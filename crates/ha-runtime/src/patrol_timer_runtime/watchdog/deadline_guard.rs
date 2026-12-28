@@ -777,9 +777,15 @@ impl KernelRuntime {
             } else {
                 "first_reminder"
             };
+            let meta = self.qqbot_sender_meta_for(
+                c.snap.agent_key.as_deref(),
+                Some(&proj_id),
+                Some(&tid),
+            );
+            let sender_header = format!("[{}]", meta.address.as_deref().unwrap_or(&proj_id));
             let text = human_approval_qq_text(
+                &sender_header,
                 "审批仍未处理",
-                &proj_id,
                 &c.snap.title,
                 &tid,
                 &c.question,
@@ -787,7 +793,7 @@ impl KernelRuntime {
                 c.has_blocked_capability,
                 c.idle_secs,
             );
-            self.spawn_qq_approval_notice(&tid, &c.approval_id, text);
+            self.spawn_qq_approval_notice(&tid, &c.approval_id, text, meta);
             self.broadcast_update(
                 "task.human_wait_reminder",
                 json!({
@@ -807,7 +813,7 @@ impl KernelRuntime {
         acted: &mut Vec<String>,
     ) {
         let now = chrono::Utc::now();
-        let pending: Vec<(String, String, String, String, String, String, bool)> = {
+        let pending: Vec<(String, String, Option<String>, String, String, String, String, bool)> = {
             let tasks: Vec<Arc<TaskSnapshot>> = self.read_scheduler().tasks.values().cloned().collect();
             let mut st = self.write_patrol();
             let mut out = Vec::new();
@@ -858,6 +864,7 @@ impl KernelRuntime {
                 out.push((
                     snap.task_id.clone(),
                     ap.approval_id.clone(),
+                    snap.agent_key.clone(),
                     proj_id,
                     snap.title.clone(),
                     question,
@@ -867,10 +874,12 @@ impl KernelRuntime {
             }
             out
         };
-        for (tid, approval_id, proj_id, title, question, opts, has_blocked) in pending {
+        for (tid, approval_id, agent_key, proj_id, title, question, opts, has_blocked) in pending {
+            let meta = self.qqbot_sender_meta_for(agent_key.as_deref(), Some(&proj_id), Some(&tid));
+            let sender_header = format!("[{}]", meta.address.as_deref().unwrap_or(&proj_id));
             let text = human_approval_qq_text(
+                &sender_header,
                 "需要你审批",
-                &proj_id,
                 &title,
                 &tid,
                 &question,
@@ -878,7 +887,7 @@ impl KernelRuntime {
                 has_blocked,
                 0,
             );
-            self.spawn_qq_approval_notice(&tid, &approval_id, text);
+            self.spawn_qq_approval_notice(&tid, &approval_id, text, meta);
             self.broadcast_update(
                 "task.human_approval_pending",
                 json!({
@@ -897,6 +906,7 @@ impl KernelRuntime {
         task_id: &str,
         approval_id: &str,
         text: String,
+        meta: ha_types::QqbotOutboundSenderMeta,
     ) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
@@ -905,7 +915,10 @@ impl KernelRuntime {
         let tid = task_id.to_string();
         let aid = approval_id.to_string();
         handle.spawn(async move {
-            match rt.qqbot_send(Some(&text), None, None, None).await {
+            match rt
+                .qqbot_send_with_meta(Some(&text), None, None, None, Some(&meta))
+                .await
+            {
                 Ok(_) => {
                     rt.broadcast_update(
                         "task.human_approval_qq_sent",
@@ -928,8 +941,8 @@ impl KernelRuntime {
 }
 
 fn human_approval_qq_text(
+    sender_header: &str,
     headline: &str,
-    project_id: &str,
     title: &str,
     task_id: &str,
     question: &str,
@@ -948,7 +961,7 @@ fn human_approval_qq_text(
         String::new()
     };
     format!(
-        "[{headline}] {project_id} · 「{title}」\n问题：{question}\n选项：{options}\n类型：{risk}{waited}\n回复：批准 {task_id} 或 拒绝 {task_id}\n（无需经过 CEO；直接在 QQ 回复即可）"
+        "{sender_header} {headline} · 「{title}」\n问题：{question}\n选项：{options}\n类型：{risk}{waited}\n回复：直接引用本消息回复即可（或回复：批准 {task_id} / 拒绝 {task_id}；无需经过 CEO）"
     )
 }
 
@@ -959,8 +972,8 @@ mod human_approval_qq_tests {
     #[test]
     fn direct_qq_approval_text_has_task_question_and_reply_format() {
         let text = human_approval_qq_text(
+            "[FIClash]",
             "需要你审批",
-            "proj-demo",
             "发布构建",
             "task-f813461f",
             "允许写入工作区？",
@@ -968,9 +981,10 @@ mod human_approval_qq_tests {
             false,
             0,
         );
-        assert!(text.contains("[需要你审批] proj-demo"));
+        assert!(text.starts_with("[FIClash] 需要你审批"));
         assert!(text.contains("问题：允许写入工作区？"));
-        assert!(text.contains("回复：批准 task-f813461f 或 拒绝 task-f813461f"));
+        assert!(text.contains("直接引用本消息回复即可"));
+        assert!(text.contains("批准 task-f813461f / 拒绝 task-f813461f"));
         assert!(text.contains("无需经过 CEO"));
         assert!(!text.contains("global:ceo"));
     }

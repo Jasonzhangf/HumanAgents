@@ -15,8 +15,8 @@ use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use crate::qqbot_op::{
-    parse_qq_slash_command, resolve_qqbot_route_pure, QqResolvedRoute, QqSlashCommandKind,
-    QqWorkspaceRouteView,
+    parse_qq_leading_bracket_header, parse_qq_slash_command, resolve_qqbot_route_pure,
+    QqQuoteRouteInput, QqResolvedRoute, QqSlashCommandKind, QqWorkspaceRouteView,
 };
 use ha_types::{
     AdmittedClusterRoute, AdmittedQqbotInbound, ClusterRouteRef, ClusterTransportPlan,
@@ -47,6 +47,8 @@ pub struct S9QqbotInboundContext<'a> {
     pub failed_attachments: &'a [QqbotFailedAttachment],
     pub is_quote_reply: bool,
     pub quoted_address: Option<&'a str>,
+    pub quoted_agent_key: Option<&'a str>,
+    pub quoted_project_id: Option<&'a str>,
     pub quoted_text: Option<&'a str>,
 }
 
@@ -223,9 +225,16 @@ fn resolve_qqbot_inbound_route<'a>(
         slash_kind.is_none(),
         (),
         |_| {
+            let quote = QqQuoteRouteInput {
+                is_quote_reply: ctx.is_quote_reply,
+                quoted_address: ctx.quoted_address,
+                quoted_agent_key: ctx.quoted_agent_key,
+                quoted_project_id: ctx.quoted_project_id,
+                quoted_text: ctx.quoted_text,
+            };
             Some(resolve_qqbot_route_pure(
                 &validated.text,
-                ctx.quoted_address,
+                &quote,
                 &validated.local_node_id,
                 ctx.workspaces,
                 ctx.peer_ids,
@@ -250,8 +259,18 @@ fn resolve_qqbot_inbound_route<'a>(
                     let Some(QqResolvedRoute::NotFound { requested }) = resolved_route else {
                         return Err("missing NotFound route resolution".to_string());
                     };
-                    let reply_text = format!(
-                        "[CEO] 未找到投递目标「{requested}」，请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
+                    let is_unresolved_quote = logic::and(
+                        ctx.is_quote_reply,
+                        parse_qq_leading_bracket_header(&validated.text).0.is_none(),
+                    );
+                    let reply_text = mux::mux2_owned(
+                        is_unresolved_quote,
+                        format!(
+                            "[系统] 无法解析被引用消息的原发件对象（{requested}），未转发给 CEO。请使用 [project] 前缀指定目标，或发送 /list 查看可用目标。"
+                        ),
+                        format!(
+                            "[系统] 未找到投递目标「{requested}」，未转发给 CEO。请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
+                        ),
                     );
                     break 'route QqbotDispatchRoute::RejectInvalid {
                         requested,

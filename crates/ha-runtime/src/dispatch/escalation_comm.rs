@@ -8,12 +8,20 @@ use serde_json::json;
 
 pub(super) fn op_qqbot_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
+        let meta = ctx
+            .rt
+            .qqbot_sender_meta_for(Some(ctx.holder), None, Some(ctx.task_id));
+        let normalized_text = ctx.args.str("text").map(|raw| match meta.address.as_deref() {
+            Some(addr) => ha_operators::qqbot_op::ensure_qq_sender_header(raw, addr),
+            None => raw.to_string(),
+        });
         ctx.rt
-            .qqbot_send(
-                ctx.args.str("text"),
+            .qqbot_send_with_meta(
+                normalized_text.as_deref(),
                 ctx.args.str("imagePath"),
                 ctx.args.str("filePath"),
                 ctx.args.str("fileName"),
+                Some(&meta),
             )
             .await
             .map(|v| ok_text(v.to_string()))

@@ -410,6 +410,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("hot_override.updated", "sse", "HotOverride", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/hot_override.rs"),
     ev("connection_route.updated", "sse", "ConnectionRoute", "WebUI", "RefreshCluster", "none", "sse_reconnect", false, Some("refresh_workspaces"), "crates/ha-runtime/src/cluster/transport.rs"),
     ev("qqbot.inbound", "sse", "QqbotBridge", "WebUI", "RefreshGateway", "none", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/qqbot.rs"),
+    ev("qqbot.approval_reply", "sse", "QqbotBridge", "WebUI", "RefreshTasks", "none", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/plugins.rs"),
     ev("zterm.auth_changed", "sse", "ZtermBridge", "WebUI", "RefreshZterm", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/zterm_bridge.rs"),
     ev("zterm.file_hub_updated", "sse", "ZtermBridge", "WebUI", "RefreshZterm", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/zterm_bridge.rs"),
     ev("image.generated", "sse", "ImageGen", "WebUI", "RefreshImages", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/image_gen.rs"),

@@ -96,6 +96,22 @@ pub enum QqbotDispatchRoute {
     },
 }
 
+/// Structured sender identity attached to outbound QQ Bot messages so quote-replies
+/// resolve directly to the originating agent/project/task without relying on text heuristics
+/// or falling back to CEO.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QqbotOutboundSenderMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
 /// Final admitted QQ Bot inbound dispatch plan emitted by `S9_QQBOT_INBOUND`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedQqbotInbound {

@@ -2401,9 +2401,13 @@ fn op_qqbot_send_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
         let image_path = opt_str(&body, "imagePath");
         let file_path = opt_str(&body, "filePath");
         let file_name = opt_str(&body, "fileName");
+        let sender_meta = body
+            .get("senderMeta")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<ha_types::QqbotOutboundSenderMeta>(v).ok());
         super::json_ok_or_bad_request(
             st.runtime
-                .qqbot_send(text, image_path, file_path, file_name)
+                .qqbot_send_with_meta(text, image_path, file_path, file_name, sender_meta.as_ref())
                 .await,
         )
     })

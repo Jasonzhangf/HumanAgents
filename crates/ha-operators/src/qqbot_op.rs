@@ -334,7 +334,7 @@ pub const QQ_HELP_TEXT: &str = "[CEO] QQ Bot 使用说明（哪里入哪里出�
 - 直接发消息：默认发给全局 CEO\n\
 - [project] 内容：发给本机对应项目显式 Agent\n\
 - [machine.project] 内容：发给指定机器的项目显式 Agent\n\
-- 引用回复：自动解析被引用消息首行 [xxx] 发回对应 Agent\n\
+- 引用回复：直接解析原发件对象与任务（若为审批卡片将直接处理并清空审批箱；无法解析时拒绝并提示，绝不经 CEO 传话）\n\
 - 30 秒合并：上一条发出后 30 秒内的连续文字/图片自动合并投递\n\
 - /list：列出所有可投递对象\n\
 - /status：查看节点与网关状态";
@@ -386,7 +386,7 @@ pub fn format_qq_targets_reply(data: &Value) -> String {
         lines.push(format!("- [{addr}] {label} ({scope} · {badge})"));
     }
     lines.push(String::new());
-    lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息回复自动路由给原发件方。".into());
+    lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息直接回复原发件方（审批卡片会直接处理并清空审批箱，无法解析时不会转发给 CEO）。".into());
     lines.join("\n")
 }
 
@@ -607,6 +607,86 @@ pub fn decide_qq_outbound_delivery_plan(
 // 11. `[address]` / `[machine.project]` / Quote-Reply Target Routing Table
 // ---------------------------------------------------------------------------
 
+// @table:protocols object=QqNonAddressBadge module=qqbot_op dir=in
+pub const QQ_NON_ADDRESS_BADGE_TABLE: &[(&str, &str)] = &[
+    ("需要你审批", "approval_notice"),
+    ("审批仍未处理", "approval_reminder"),
+    ("系统", "system_notice"),
+];
+
+pub fn is_qq_non_address_badge(addr: &str) -> bool {
+    let trimmed = addr.trim();
+    lut::lookup_value(QQ_NON_ADDRESS_BADGE_TABLE, &trimmed)
+        .expect("QQ_NON_ADDRESS_BADGE_TABLE must have unique badge labels")
+        .is_some()
+}
+
+/// Recovers a legacy `proj-...` identifier from the first line of pre-fix approval notices
+/// such as `"[需要你审批] proj-48522357 · 「鸿蒙与 Android 接入 OTA 发布」"`.
+pub fn extract_qq_legacy_project_from_preview(text: &str) -> Option<String> {
+    let first_line = text.lines().next().unwrap_or("").trim();
+    first_line.split_whitespace().find_map(|tok| {
+        let cleaned = tok.trim_matches(|c: char| {
+            matches!(c, '[' | ']' | '(' | ')' | '（' | '）' | '·' | ':' | '：' | ',' | '，')
+        });
+        let rest = cleaned.strip_prefix("proj-")?;
+        let valid = !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+        valid.then(|| cleaned.to_string())
+    })
+}
+
+/// Extracts a `task-...` identifier (6..=32 hex chars) from an approval notice preview or reply line.
+pub fn extract_qq_task_id_from_text(text: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for tok in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '[' | ']' | '(' | ')' | '（' | '）' | ':' | '：' | ',' | '，' | '。' | '；' | ';' | '·' | '#' | '＃'
+            )
+    }) {
+        if let Some(hex) = tok.strip_prefix("task-") {
+            if (6..=32).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                found = Some(tok.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// Ensures outbound QQ text carries the canonical leading `[<address>]` sender header so
+/// quote-replies always resolve directly back to the sending object.
+pub fn ensure_qq_sender_header(text: &str, address: &str) -> String {
+    let trimmed_addr = address.trim();
+    if trimmed_addr.is_empty() {
+        return text.to_string();
+    }
+    if let (Some(existing), _) = parse_qq_leading_bracket_header(text) {
+        if !is_qq_non_address_badge(&existing) {
+            let matches_exact = existing.eq_ignore_ascii_case(trimmed_addr);
+            let matches_suffix = existing
+                .rsplit_once('.')
+                .is_some_and(|(_, proj)| proj.eq_ignore_ascii_case(trimmed_addr));
+            if matches_exact || matches_suffix {
+                return text.to_string();
+            }
+        }
+    }
+    format!("[{trimmed_addr}]\n{text}")
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QqQuoteRouteInput<'a> {
+    pub is_quote_reply: bool,
+    pub quoted_address: Option<&'a str>,
+    pub quoted_agent_key: Option<&'a str>,
+    pub quoted_project_id: Option<&'a str>,
+    pub quoted_text: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QqWorkspaceRouteView {
     pub workspace_name: String,
@@ -647,6 +727,7 @@ pub enum QqResolvedRoute {
 pub enum QqTargetFallbackOutcome {
     DefaultCeo,
     ExplicitNotFound,
+    QuotedTargetNotFound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -655,23 +736,34 @@ pub struct QqTargetFallbackRule {
     pub has_candidate_addr: Option<bool>,
     pub is_ceo_keyword: Option<bool>,
     pub is_explicit_header: Option<bool>,
+    pub is_quote_reply: Option<bool>,
     pub outcome: QqTargetFallbackOutcome,
 }
 
 // @table:decisions object=QqTargetRouteRule module=qqbot_op
 pub const QQ_TARGET_ROUTE_DECISION_TABLE: &[QqTargetFallbackRule] = &[
     QqTargetFallbackRule {
-        id: "no_candidate_default_ceo",
+        id: "no_candidate_non_quote_default_ceo",
         has_candidate_addr: Some(false),
         is_ceo_keyword: None,
-        is_explicit_header: None,
+        is_explicit_header: Some(false),
+        is_quote_reply: Some(false),
         outcome: QqTargetFallbackOutcome::DefaultCeo,
+    },
+    QqTargetFallbackRule {
+        id: "no_candidate_quote_not_found",
+        has_candidate_addr: Some(false),
+        is_ceo_keyword: None,
+        is_explicit_header: Some(false),
+        is_quote_reply: Some(true),
+        outcome: QqTargetFallbackOutcome::QuotedTargetNotFound,
     },
     QqTargetFallbackRule {
         id: "ceo_keyword_default_ceo",
         has_candidate_addr: Some(true),
         is_ceo_keyword: Some(true),
         is_explicit_header: None,
+        is_quote_reply: None,
         outcome: QqTargetFallbackOutcome::DefaultCeo,
     },
     QqTargetFallbackRule {
@@ -679,14 +771,24 @@ pub const QQ_TARGET_ROUTE_DECISION_TABLE: &[QqTargetFallbackRule] = &[
         has_candidate_addr: Some(true),
         is_ceo_keyword: Some(false),
         is_explicit_header: Some(true),
+        is_quote_reply: None,
         outcome: QqTargetFallbackOutcome::ExplicitNotFound,
     },
     QqTargetFallbackRule {
-        id: "quoted_stale_default_ceo",
+        id: "quoted_unresolved_not_found",
         has_candidate_addr: Some(true),
         is_ceo_keyword: Some(false),
         is_explicit_header: Some(false),
-        outcome: QqTargetFallbackOutcome::DefaultCeo,
+        is_quote_reply: Some(true),
+        outcome: QqTargetFallbackOutcome::QuotedTargetNotFound,
+    },
+    QqTargetFallbackRule {
+        id: "non_quote_unresolved_not_found",
+        has_candidate_addr: Some(true),
+        is_ceo_keyword: Some(false),
+        is_explicit_header: Some(false),
+        is_quote_reply: Some(false),
+        outcome: QqTargetFallbackOutcome::ExplicitNotFound,
     },
 ];
 
@@ -704,34 +806,127 @@ pub fn parse_qq_leading_bracket_header(raw_text: &str) -> (Option<String>, Strin
     (None, raw_text.trim().to_string())
 }
 
+fn evaluate_qq_target_fallback(
+    has_candidate_addr: bool,
+    is_ceo_keyword: bool,
+    is_explicit_header: bool,
+    is_quote_reply: bool,
+) -> QqTargetFallbackOutcome {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(QQ_TARGET_ROUTE_DECISION_TABLE, |r| {
+        m(r.has_candidate_addr, has_candidate_addr)
+            && m(r.is_ceo_keyword, is_ceo_keyword)
+            && m(r.is_explicit_header, is_explicit_header)
+            && m(r.is_quote_reply, is_quote_reply)
+    })
+    .expect("QQ_TARGET_ROUTE_DECISION_TABLE rules must be disjoint")
+    .expect("QQ_TARGET_ROUTE_DECISION_TABLE must be exhaustive")
+    .outcome
+}
+
+fn select_quoted_candidate_addr(quote: &QqQuoteRouteInput<'_>) -> Option<String> {
+    let raw_addr = quote
+        .quoted_address
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(addr) = raw_addr.filter(|a| !is_qq_non_address_badge(a)) {
+        return Some(addr.to_string());
+    }
+    if let Some(pid) = quote
+        .quoted_project_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if ha_types::is_global_project(pid) {
+            return Some("ceo".to_string());
+        }
+        return Some(pid.to_string());
+    }
+    if let Some(legacy_pid) = quote
+        .quoted_text
+        .and_then(extract_qq_legacy_project_from_preview)
+    {
+        return Some(legacy_pid);
+    }
+    if let Some(ak) = quote
+        .quoted_agent_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if ha_types::is_ceo_agent(ak) {
+            return Some("ceo".to_string());
+        }
+        let pid = ha_types::project_id_from_agent_key(ak);
+        if !pid.is_empty() {
+            return Some(pid.to_string());
+        }
+    }
+    raw_addr.map(ToString::to_string)
+}
+
+fn resolve_local_agent_key_for_project(
+    pid: &str,
+    is_explicit: bool,
+    quote: &QqQuoteRouteInput<'_>,
+) -> String {
+    if !is_explicit && quote.is_quote_reply {
+        if let Some(ak) = quote
+            .quoted_agent_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let same_project = ha_types::project_id_from_agent_key(ak) == pid;
+            let role = ConsoleAgentRole::from_agent_key(ak);
+            if same_project
+                && matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::TechMaster)
+            {
+                return ak.to_string();
+            }
+        }
+    }
+    ha_types::agent_key_for_project(pid, ConsoleAgentRole::Explicit)
+}
+
 pub fn resolve_qqbot_route_pure(
     raw_text: &str,
-    quoted_address: Option<&str>,
+    quote: &QqQuoteRouteInput<'_>,
     local_node_id: &str,
     workspaces: &[QqWorkspaceRouteView],
     peer_ids: &[String],
 ) -> QqResolvedRoute {
     let (explicit_addr, body) = parse_qq_leading_bracket_header(raw_text);
     let is_explicit = explicit_addr.is_some();
-    let candidate_addr = explicit_addr.or_else(|| {
-        quoted_address
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    });
+    let candidate_addr = if is_explicit {
+        explicit_addr
+    } else if quote.is_quote_reply {
+        select_quoted_candidate_addr(quote)
+    } else {
+        None
+    };
 
-    let is_ceo = candidate_addr
-        .as_deref()
-        .is_some_and(|a| a.eq_ignore_ascii_case("ceo"));
-    if candidate_addr.is_none() || is_ceo {
+    let Some(addr) = candidate_addr else {
+        let outcome = evaluate_qq_target_fallback(false, false, false, quote.is_quote_reply);
+        return match outcome {
+            QqTargetFallbackOutcome::DefaultCeo => QqResolvedRoute::LocalAgent {
+                agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
+                sender_header: "[CEO]".to_string(),
+                body,
+            },
+            QqTargetFallbackOutcome::ExplicitNotFound
+            | QqTargetFallbackOutcome::QuotedTargetNotFound => QqResolvedRoute::NotFound {
+                requested: "被引用消息原发件方".to_string(),
+            },
+        };
+    };
+
+    if addr.eq_ignore_ascii_case("ceo") {
+        let _ = evaluate_qq_target_fallback(true, true, is_explicit, quote.is_quote_reply);
         return QqResolvedRoute::LocalAgent {
             agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
             sender_header: "[CEO]".to_string(),
             body,
         };
     }
-
-    let addr = candidate_addr.unwrap();
 
     // 1. Dotted `[machine.project]` form
     if let Some((mach_raw, proj_raw)) = addr.split_once('.') {
@@ -749,7 +944,7 @@ pub fn resolve_qqbot_route_pure(
                     }
                 }) {
                     return QqResolvedRoute::LocalAgent {
-                        agent_key: ha_types::agent_key_for_project(&pid, ConsoleAgentRole::Explicit),
+                        agent_key: resolve_local_agent_key_for_project(&pid, is_explicit, quote),
                         sender_header: format!("[{ws_name}]"),
                         body,
                     };
@@ -786,7 +981,7 @@ pub fn resolve_qqbot_route_pure(
         }
     }
 
-    // 2. Unqualified `[project]` or `[workspace]` form
+    // 2. Unqualified `[project]`, `[workspace]`, or `[proj-id]` form
     if let Some(w) = workspaces.iter().find(|w| w.matches_project_token(&addr)) {
         if let Some(ref mid) = w.machine_id {
             return QqResolvedRoute::RemoteProject {
@@ -798,30 +993,358 @@ pub fn resolve_qqbot_route_pure(
         }
         if let Some((pid, _)) = w.projects.first() {
             return QqResolvedRoute::LocalAgent {
-                agent_key: ha_types::agent_key_for_project(pid, ConsoleAgentRole::Explicit),
+                agent_key: resolve_local_agent_key_for_project(pid, is_explicit, quote),
                 sender_header: format!("[{}]", w.workspace_name),
                 body,
             };
         }
     }
 
-    // 3. Fallback via `QQ_TARGET_ROUTE_DECISION_TABLE`
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let outcome = appsdk_table_engine::decide(&(QQ_TARGET_ROUTE_DECISION_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
-        m(r.has_candidate_addr, true)
-            && m(r.is_ceo_keyword, false)
-            && m(r.is_explicit_header, is_explicit)
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
-    .map(|r| r.outcome)
-    .unwrap_or(QqTargetFallbackOutcome::DefaultCeo);
-
+    // 3. Fallback via `QQ_TARGET_ROUTE_DECISION_TABLE` (fail-closed for quote-reply and explicit headers)
+    let outcome = evaluate_qq_target_fallback(true, false, is_explicit, quote.is_quote_reply);
     match outcome {
-        QqTargetFallbackOutcome::ExplicitNotFound => QqResolvedRoute::NotFound { requested: addr },
+        QqTargetFallbackOutcome::ExplicitNotFound
+        | QqTargetFallbackOutcome::QuotedTargetNotFound => {
+            QqResolvedRoute::NotFound { requested: addr }
+        }
         QqTargetFallbackOutcome::DefaultCeo => QqResolvedRoute::LocalAgent {
             agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
             sender_header: "[CEO]".to_string(),
             body,
         },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 12. Direct QQ Approval Command & Dispatch Tables
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QqApprovalVerb {
+    Approve,
+    Reject,
+}
+
+// @table:protocols object=QqApprovalVerbPrefix module=qqbot_op dir=in
+pub const QQ_APPROVAL_VERB_PREFIX_TABLE: &[(&str, QqApprovalVerb)] = &[
+    ("批准", QqApprovalVerb::Approve),
+    ("同意", QqApprovalVerb::Approve),
+    ("通过", QqApprovalVerb::Approve),
+    ("拒绝", QqApprovalVerb::Reject),
+    ("不同意", QqApprovalVerb::Reject),
+    ("驳回", QqApprovalVerb::Reject),
+    ("approve", QqApprovalVerb::Approve),
+    ("approved", QqApprovalVerb::Approve),
+    ("reject", QqApprovalVerb::Reject),
+    ("rejected", QqApprovalVerb::Reject),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QqParsedApprovalCommand {
+    pub verb: QqApprovalVerb,
+    pub explicit_target_id: Option<String>,
+    pub note: String,
+}
+
+fn is_approval_verb_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(ch, ':' | '：' | '#' | '＃' | ',' | '，' | '。' | '!' | '！')
+}
+
+fn looks_like_approval_target_id(token: &str) -> bool {
+    let cleaned = token.trim_start_matches(['#', '＃']).trim();
+    if cleaned.starts_with("task-") || cleaned.starts_with("appr-") {
+        return cleaned.len() > 5;
+    }
+    (6..=32).contains(&cleaned.len()) && cleaned.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+pub fn parse_qq_approval_command(raw_text: &str) -> Option<QqParsedApprovalCommand> {
+    let (_, body) = parse_qq_leading_bracket_header(raw_text);
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let matched = appsdk_table_engine::find_rule(QQ_APPROVAL_VERB_PREFIX_TABLE, |(prefix, _)| {
+        let rest_opt = if prefix.is_ascii() {
+            lowered.strip_prefix(prefix).map(|r| &trimmed[trimmed.len() - r.len()..])
+        } else {
+            trimmed.strip_prefix(prefix)
+        };
+        rest_opt.is_some_and(|rest| {
+            rest.is_empty() || rest.chars().next().is_some_and(is_approval_verb_boundary)
+        })
+    })
+    .expect("QQ_APPROVAL_VERB_PREFIX_TABLE must have unambiguous prefixes")?;
+
+    let (prefix, verb) = *matched;
+    let rest_raw = if prefix.is_ascii() {
+        &trimmed[prefix.len()..]
+    } else {
+        trimmed.strip_prefix(prefix).unwrap_or("")
+    };
+    let rest = rest_raw
+        .trim_start_matches(|c: char| is_approval_verb_boundary(c))
+        .trim();
+    if rest.is_empty() {
+        return Some(QqParsedApprovalCommand {
+            verb,
+            explicit_target_id: None,
+            note: String::new(),
+        });
+    }
+    let (first, tail) = match rest.split_once(char::is_whitespace) {
+        Some((f, t)) => (f.trim(), t.trim()),
+        None => (rest, ""),
+    };
+    if looks_like_approval_target_id(first) {
+        let id = first.trim_start_matches(['#', '＃']).trim().to_string();
+        Some(QqParsedApprovalCommand {
+            verb,
+            explicit_target_id: Some(id),
+            note: tail.to_string(),
+        })
+    } else {
+        Some(QqParsedApprovalCommand {
+            verb,
+            explicit_target_id: None,
+            note: rest.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QqApprovalDispatchDisposition {
+    ResolveApproveExplicit,
+    ResolveRejectExplicit,
+    ResolveApproveQuoted,
+    ResolveRejectQuoted,
+    ResolveFeedbackQuotedFreeText,
+    RequireExplicitPermissionVerb,
+    NormalRoute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QqApprovalDispatchRule {
+    pub has_explicit_task_match: Option<bool>,
+    pub has_quoted_pending_approval: Option<bool>,
+    pub verb: Option<Option<QqApprovalVerb>>,
+    pub is_permission_approval: Option<bool>,
+    pub disposition: QqApprovalDispatchDisposition,
+}
+
+// @table:decisions object=QqApprovalDispatchRule module=qqbot_op
+pub const QQ_APPROVAL_DISPATCH_TABLE: &[QqApprovalDispatchRule] = &[
+    QqApprovalDispatchRule {
+        has_explicit_task_match: Some(true),
+        has_quoted_pending_approval: None,
+        verb: Some(Some(QqApprovalVerb::Approve)),
+        is_permission_approval: None,
+        disposition: QqApprovalDispatchDisposition::ResolveApproveExplicit,
+    },
+    QqApprovalDispatchRule {
+        has_explicit_task_match: Some(true),
+        has_quoted_pending_approval: None,
+        verb: Some(Some(QqApprovalVerb::Reject)),
+        is_permission_approval: None,
+        disposition: QqApprovalDispatchDisposition::ResolveRejectExplicit,
+    },
+    QqApprovalDispatchRule {
+        has_explicit_task_match: Some(false),
+        has_quoted_pending_approval: Some(true),
+        verb: Some(Some(QqApprovalVerb::Approve)),
+        is_permission_approval: None,
+        disposition: QqApprovalDispatchDisposition::ResolveApproveQuoted,
+    },
+    QqApprovalDispatchRule {
+        has_explicit_task_match: Some(false),
+        has_quoted_pending_approval: Some(true),
+        verb: Some(Some(QqApprovalVerb::Reject)),
+        is_permission_approval: None,
+        disposition: QqApprovalDispatchDisposition::ResolveRejectQuoted,
+    },
+    QqApprovalDispatchRule {
+        has_explicit_task_match: Some(false),
+        has_quoted_pending_approval: Some(true),
+        verb: Some(None),
+        is_permission_approval: Some(false),
+        disposition: QqApprovalDispatchDisposition::ResolveFeedbackQuotedFreeText,
+    },
+    QqApprovalDispatchRule {
+        has_explicit_task_match: Some(false),
+        has_quoted_pending_approval: Some(true),
+        verb: Some(None),
+        is_permission_approval: Some(true),
+        disposition: QqApprovalDispatchDisposition::RequireExplicitPermissionVerb,
+    },
+    QqApprovalDispatchRule {
+        has_explicit_task_match: Some(false),
+        has_quoted_pending_approval: Some(false),
+        verb: None,
+        is_permission_approval: None,
+        disposition: QqApprovalDispatchDisposition::NormalRoute,
+    },
+];
+
+pub fn evaluate_qq_approval_dispatch(
+    has_explicit_task_match: bool,
+    has_quoted_pending_approval: bool,
+    verb: Option<QqApprovalVerb>,
+    is_permission_approval: bool,
+) -> QqApprovalDispatchDisposition {
+    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let m_verb = |opt: Option<Option<QqApprovalVerb>>, actual: Option<QqApprovalVerb>| {
+        opt.is_none_or(|v| v == actual)
+    };
+    appsdk_table_engine::find_rule(QQ_APPROVAL_DISPATCH_TABLE, |r| {
+        m_bool(r.has_explicit_task_match, has_explicit_task_match)
+            && m_bool(r.has_quoted_pending_approval, has_quoted_pending_approval)
+            && m_verb(r.verb, verb)
+            && m_bool(r.is_permission_approval, is_permission_approval)
+    })
+    .expect("QQ_APPROVAL_DISPATCH_TABLE rules must be disjoint")
+    .expect("QQ_APPROVAL_DISPATCH_TABLE must be exhaustive")
+    .disposition
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_workspaces() -> Vec<QqWorkspaceRouteView> {
+        vec![QqWorkspaceRouteView {
+            workspace_name: "FIClash".to_string(),
+            machine_id: None,
+            projects: vec![("proj-48522357".to_string(), "鸿蒙与 Android 接入 OTA 发布".to_string())],
+        }]
+    }
+
+    #[test]
+    fn quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address() {
+        let ws = sample_workspaces();
+        let route = resolve_qqbot_route_pure(
+            "你自己点击，帮我通过这个认证就好了",
+            &QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: Some("需要你审批"),
+                ..Default::default()
+            },
+            "local",
+            &ws,
+            &[],
+        );
+        assert!(
+            matches!(route, QqResolvedRoute::NotFound { .. }),
+            "stale/unresolved quoted address must fail closed with NotFound instead of falling back to CEO, got: {route:?}"
+        );
+
+        let missing = resolve_qqbot_route_pure(
+            "继续",
+            &QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: None,
+                ..Default::default()
+            },
+            "local",
+            &ws,
+            &[],
+        );
+        assert!(
+            matches!(missing, QqResolvedRoute::NotFound { .. }),
+            "missing quoted address must fail closed with NotFound instead of falling back to CEO, got: {missing:?}"
+        );
+
+        let stale = resolve_qqbot_route_pure(
+            "继续",
+            &QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: Some("stale-deleted-proj"),
+                ..Default::default()
+            },
+            "local",
+            &ws,
+            &[],
+        );
+        assert!(
+            matches!(stale, QqResolvedRoute::NotFound { .. }),
+            "deleted quoted project must fail closed with NotFound instead of falling back to CEO, got: {stale:?}"
+        );
+    }
+
+    #[test]
+    fn quote_reply_recovers_legacy_approval_preview_project_id() {
+        let ws = sample_workspaces();
+        let preview = "[需要你审批] proj-48522357 · 「鸿蒙与 Android 接入 OTA 发布」\n回复：批准 task-12561b91 或 拒绝 task-12561b91";
+        let route = resolve_qqbot_route_pure(
+            "你自己点击，帮我通过这个认证就好了，我授权你去接受这个协议",
+            &QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: Some("需要你审批"),
+                quoted_text: Some(preview),
+                ..Default::default()
+            },
+            "local",
+            &ws,
+            &[],
+        );
+        assert_eq!(
+            route,
+            QqResolvedRoute::LocalAgent {
+                agent_key: "proj-48522357:explicit".to_string(),
+                sender_header: "[FIClash]".to_string(),
+                body: "你自己点击，帮我通过这个认证就好了，我授权你去接受这个协议".to_string(),
+            }
+        );
+        assert_eq!(
+            extract_qq_task_id_from_text(preview).as_deref(),
+            Some("task-12561b91")
+        );
+    }
+
+    #[test]
+    fn qq_approval_dispatch_table_resolves_quoted_feedback_and_guards_permission() {
+        assert_eq!(
+            parse_qq_approval_command("批准 task-12561b91"),
+            Some(QqParsedApprovalCommand {
+                verb: QqApprovalVerb::Approve,
+                explicit_target_id: Some("task-12561b91".into()),
+                note: String::new(),
+            })
+        );
+        assert_eq!(
+            parse_qq_approval_command("拒绝 #f813461f"),
+            Some(QqParsedApprovalCommand {
+                verb: QqApprovalVerb::Reject,
+                explicit_target_id: Some("f813461f".into()),
+                note: String::new(),
+            })
+        );
+        assert_eq!(
+            parse_qq_approval_command("批准"),
+            Some(QqParsedApprovalCommand {
+                verb: QqApprovalVerb::Approve,
+                explicit_target_id: None,
+                note: String::new(),
+            })
+        );
+        assert_eq!(parse_qq_approval_command("通过这个认证就好了"), None);
+        assert_eq!(
+            evaluate_qq_approval_dispatch(false, true, None, false),
+            QqApprovalDispatchDisposition::ResolveFeedbackQuotedFreeText
+        );
+        assert_eq!(
+            evaluate_qq_approval_dispatch(false, true, None, true),
+            QqApprovalDispatchDisposition::RequireExplicitPermissionVerb
+        );
+        assert_eq!(
+            evaluate_qq_approval_dispatch(false, true, Some(QqApprovalVerb::Approve), true),
+            QqApprovalDispatchDisposition::ResolveApproveQuoted
+        );
+        assert_eq!(
+            evaluate_qq_approval_dispatch(true, false, Some(QqApprovalVerb::Reject), false),
+            QqApprovalDispatchDisposition::ResolveRejectExplicit
+        );
     }
 }
 

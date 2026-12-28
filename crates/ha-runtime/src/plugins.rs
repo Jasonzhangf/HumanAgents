@@ -56,6 +56,8 @@ pub struct QqbotInboundAttachment {
     pub size: u64,
 }
 
+pub use ha_types::QqbotOutboundSenderMeta;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QqbotInboundPayload {
@@ -82,7 +84,43 @@ pub struct QqbotInboundPayload {
     #[serde(default)]
     pub quoted_address: Option<String>,
     #[serde(default)]
+    pub quoted_agent_key: Option<String>,
+    #[serde(default)]
+    pub quoted_project_id: Option<String>,
+    #[serde(default)]
+    pub quoted_task_id: Option<String>,
+    #[serde(default)]
     pub quoted_text: Option<String>,
+}
+
+pub fn load_qqbot_image_attachments(attachments: &[QqbotInboundAttachment]) -> Vec<ImageAttachment> {
+    let mut local_images: Vec<ImageAttachment> = Vec::new();
+    for att in attachments {
+        if !att.path.is_empty()
+            && att.content_type.to_lowercase().starts_with("image/")
+            && att.size <= 4 * 1024 * 1024
+        {
+            if let Ok(bytes) = std::fs::read(&att.path) {
+                let b64 = ha_types::base64_encode(&bytes);
+                let mime = att
+                    .content_type
+                    .split(';')
+                    .next()
+                    .unwrap_or("image/jpeg")
+                    .trim()
+                    .to_string();
+                local_images.push(ImageAttachment {
+                    id: Some(format!("qq-img-{}", local_images.len() + 1)),
+                    name: Some(att.filename.clone()),
+                    mime_type: mime.clone(),
+                    data_url: format!("data:{mime};base64,{b64}"),
+                    local_path: None,
+                    size_bytes: Some(bytes.len() as u64),
+                });
+            }
+        }
+    }
+    local_images
 }
 
 pub struct ExecutionContextPrepArgs<'a> {
@@ -258,6 +296,18 @@ pub trait EdgeGatewayPlugin: Send + Sync {
         file_path: Option<&'a str>,
         file_name: Option<&'a str>,
     ) -> PluginFuture<'a, Result<Value, String>>;
+
+    fn send_with_meta<'a>(
+        &'a self,
+        rt: &'a KernelRuntime,
+        text: Option<&'a str>,
+        image_path: Option<&'a str>,
+        file_path: Option<&'a str>,
+        file_name: Option<&'a str>,
+        _sender_meta: Option<&'a QqbotOutboundSenderMeta>,
+    ) -> PluginFuture<'a, Result<Value, String>> {
+        self.send(rt, text, image_path, file_path, file_name)
+    }
 
     fn receive_inbound<'a>(
         &'a self,
@@ -793,6 +843,92 @@ impl KernelRuntime {
         plugin.remove_bot(self, app_id, daemon_port).await
     }
 
+    pub fn qqbot_sender_meta_for(
+        &self,
+        agent_key: Option<&str>,
+        project_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> QqbotOutboundSenderMeta {
+        let task_snap = task_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|id| self.read_scheduler().tasks.get(id).cloned());
+        let resolved_pid = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                agent_key
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ha_types::project_id_from_agent_key)
+                    .filter(|pid| !pid.is_empty())
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                task_snap
+                    .as_ref()
+                    .and_then(|s| s.project_id.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
+        let raw_agent = agent_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| task_snap.as_ref().and_then(|s| s.agent_key.as_deref()));
+
+        let is_ceo = raw_agent.is_some_and(ha_types::is_ceo_agent)
+            || resolved_pid.as_deref().is_some_and(ha_types::is_global_project);
+        if is_ceo {
+            return QqbotOutboundSenderMeta {
+                address: Some("ceo".to_string()),
+                agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
+                project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                task_id: task_id.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+            };
+        }
+        let pid = resolved_pid.unwrap_or_default();
+        let ws_reg = self.list_workspaces();
+        let ws_match = (!pid.is_empty()).then(|| {
+            ws_reg
+                .workspaces
+                .iter()
+                .find(|w| w.projects.iter().any(|p| p.id == pid))
+        }).flatten();
+        let address = match ws_match {
+            Some(w) => {
+                if let Some(ref mid) = w.machine_id {
+                    Some(format!("{mid}.{}", w.name))
+                } else {
+                    Some(w.name.clone())
+                }
+            }
+            None => (!pid.is_empty()).then(|| pid.clone()),
+        };
+        let canonical_agent_key = match raw_agent {
+            Some(ak)
+                if matches!(
+                    ha_types::ConsoleAgentRole::from_agent_key(ak),
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::TechMaster
+                ) =>
+            {
+                Some(ak.to_string())
+            }
+            _ if !pid.is_empty() => Some(ha_types::agent_key_for_project(
+                &pid,
+                ha_types::ConsoleAgentRole::Explicit,
+            )),
+            _ => raw_agent.map(ToString::to_string),
+        };
+        QqbotOutboundSenderMeta {
+            address,
+            agent_key: canonical_agent_key,
+            project_id: (!pid.is_empty()).then_some(pid),
+            task_id: task_id.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+        }
+    }
+
     pub async fn qqbot_send(
         &self,
         text: Option<&str>,
@@ -800,17 +936,33 @@ impl KernelRuntime {
         file_path: Option<&str>,
         file_name: Option<&str>,
     ) -> Result<Value, String> {
+        self.qqbot_send_with_meta(text, image_path, file_path, file_name, None)
+            .await
+    }
+
+    pub async fn qqbot_send_with_meta(
+        &self,
+        text: Option<&str>,
+        image_path: Option<&str>,
+        file_path: Option<&str>,
+        file_name: Option<&str>,
+        sender_meta: Option<&QqbotOutboundSenderMeta>,
+    ) -> Result<Value, String> {
+        let mut params = json!({
+            "text": text,
+            "imagePath": image_path,
+            "filePath": file_path,
+            "fileName": file_name,
+        });
+        if let Some(meta) = sender_meta {
+            params["senderMeta"] = serde_json::to_value(meta).unwrap_or(Value::Null);
+        }
         if let Some(res) = self
             .try_call_plugin_for_project(
                 ha_types::DEFAULT_GLOBAL_PROJECT_ID,
                 "ha-plugin-qqbot",
                 "gateway.send",
-                json!({
-                    "text": text,
-                    "imagePath": image_path,
-                    "filePath": file_path,
-                    "fileName": file_name,
-                }),
+                params,
                 std::time::Duration::from_secs(15),
             )
             .await
@@ -820,96 +972,253 @@ impl KernelRuntime {
         let plugin = self
             .edge_gateway_plugin("qqbot")
             .ok_or_else(|| "edge gateway plugin 'qqbot' is not loaded".to_string())?;
-        plugin.send(self, text, image_path, file_path, file_name).await
+        plugin
+            .send_with_meta(self, text, image_path, file_path, file_name, sender_meta)
+            .await
     }
 
     pub async fn qqbot_receive_inbound(
         self: &Arc<Self>,
         payload: QqbotInboundPayload,
     ) -> Result<Value, KernelError> {
+        use ha_operators::qqbot_op::{
+            evaluate_qq_approval_dispatch, extract_qq_task_id_from_text, parse_qq_approval_command,
+            parse_qq_leading_bracket_header, parse_qq_slash_command,
+            QqApprovalDispatchDisposition,
+        };
+
         let plugin = self.edge_gateway_plugin("qqbot").ok_or_else(|| {
             KernelError::Invalid("edge gateway plugin 'qqbot' is not loaded".into())
         })?;
-        if let Some((approve, requested)) = parse_qq_approval_reply(&payload.text) {
-            if let Some(task_id) = self.find_pending_human_approval_task(&requested) {
-                let decision = if approve { "approve" } else { "reject" };
-                let outcome = self
-                    .resolve_task_approval_decision_with_scope(
-                        &task_id,
-                        decision,
-                        "human",
-                        Some("QQ 审批回复"),
-                        Vec::new(),
-                        ha_types::ApprovalChannel::Human,
-                    )
-                    .await;
-                let reply = match outcome {
-                    Ok(res) => format!(
-                        "已{}：{}（{}）",
-                        if approve { "批准" } else { "拒绝" },
-                        res.task.snapshot.title,
-                        task_id
-                    ),
-                    Err(err) => format!("处理审批失败（{task_id}）：{err}"),
-                };
-                if let Err(err) = plugin
-                    .send(self, Some(&reply), None, None, None)
-                    .await
-                {
-                    eprintln!("[ha-runtime][qqbot] approval reply send failed: {err}");
+        if parse_qq_slash_command(&payload.text).is_some() {
+            return plugin.receive_inbound(self, payload).await;
+        }
+
+        let parsed_cmd = parse_qq_approval_command(&payload.text);
+        let explicit_task = parsed_cmd
+            .as_ref()
+            .and_then(|c| c.explicit_target_id.as_deref())
+            .and_then(|id| self.find_pending_human_approval_snapshot(id));
+
+        let (leading_header, _) = parse_qq_leading_bracket_header(&payload.text);
+        let quoted_task = if payload.is_quote_reply && explicit_task.is_none() {
+            let candidate_tid = payload
+                .quoted_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    payload
+                        .quoted_text
+                        .as_deref()
+                        .and_then(extract_qq_task_id_from_text)
+                });
+            candidate_tid
+                .as_deref()
+                .and_then(|id| self.find_pending_human_approval_snapshot(id))
+                .filter(|snap| match leading_header.as_deref() {
+                    None => true,
+                    Some(hdr) => {
+                        let meta = self.qqbot_sender_meta_for(
+                            snap.agent_key.as_deref(),
+                            snap.project_id.as_deref(),
+                            Some(&snap.task_id),
+                        );
+                        meta.address
+                            .as_deref()
+                            .is_some_and(|a| a.eq_ignore_ascii_case(hdr))
+                            || snap
+                                .project_id
+                                .as_deref()
+                                .is_some_and(|p| p.eq_ignore_ascii_case(hdr))
+                    }
+                })
+        } else {
+            None
+        };
+
+        let is_permission_approval = quoted_task.as_ref().is_some_and(|snap| {
+            snap.pending_approval
+                .as_ref()
+                .is_some_and(|a| a.kind == ha_types::ApprovalKind::Permission)
+        });
+        let verb = parsed_cmd.as_ref().map(|c| c.verb);
+        let disposition = evaluate_qq_approval_dispatch(
+            explicit_task.is_some(),
+            quoted_task.is_some(),
+            verb,
+            is_permission_approval,
+        );
+
+        let target_snap = match disposition {
+            QqApprovalDispatchDisposition::NormalRoute => {
+                return plugin.receive_inbound(self, payload).await;
+            }
+            QqApprovalDispatchDisposition::ResolveApproveExplicit
+            | QqApprovalDispatchDisposition::ResolveRejectExplicit => explicit_task.unwrap(),
+            QqApprovalDispatchDisposition::ResolveApproveQuoted
+            | QqApprovalDispatchDisposition::ResolveRejectQuoted
+            | QqApprovalDispatchDisposition::ResolveFeedbackQuotedFreeText
+            | QqApprovalDispatchDisposition::RequireExplicitPermissionVerb => quoted_task.unwrap(),
+        };
+
+        let task_id = target_snap.task_id.clone();
+        let meta = self.qqbot_sender_meta_for(
+            target_snap.agent_key.as_deref(),
+            target_snap.project_id.as_deref(),
+            Some(&task_id),
+        );
+        let sender_header = format!("[{}]", meta.address.as_deref().unwrap_or("CEO"));
+
+        if disposition == QqApprovalDispatchDisposition::RequireExplicitPermissionVerb {
+            let reply = format!(
+                "{sender_header} 该任务（{task_id}）为权限授权审批，请直接引用回复「批准」或「拒绝」确认。"
+            );
+            if let Err(err) = self
+                .qqbot_send_with_meta(Some(&reply), None, None, None, Some(&meta))
+                .await
+            {
+                eprintln!("[ha-runtime][qqbot] permission prompt reply send failed: {err}");
+            }
+            return Ok(json!({
+                "ok": false,
+                "error": "permission_approval_requires_explicit_verb",
+                "taskId": task_id,
+                "targetAgent": meta.agent_key,
+                "senderHeader": sender_header,
+                "reply": reply,
+            }));
+        }
+
+        let is_reject = matches!(
+            disposition,
+            QqApprovalDispatchDisposition::ResolveRejectExplicit
+                | QqApprovalDispatchDisposition::ResolveRejectQuoted
+        );
+        let decision = if is_reject { "reject" } else { "approve" };
+        let is_feedback_free_text =
+            disposition == QqApprovalDispatchDisposition::ResolveFeedbackQuotedFreeText;
+
+        let local_images = load_qqbot_image_attachments(&payload.attachments);
+        let user_body = payload.text.trim();
+        let note_text = if is_reject {
+            parsed_cmd
+                .as_ref()
+                .map(|c| c.note.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("QQ 审批回复：拒绝")
+                .to_string()
+        } else {
+            let mut lines = vec![format!(
+                "[QQBot 用户来信 · 等价用户输入通道 · 哪里入哪里出：必须使用 qqbot.send 原路回复，正文第一行必须写 {sender_header}]"
+            )];
+            if payload.is_quote_reply {
+                if let Some(qt) = payload.quoted_text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    lines.push(format!("（引用消息：{}）", qt.chars().take(200).collect::<String>()));
                 }
-                self.broadcast_update(
-                    "qqbot.approval_reply",
-                    json!({
-                        "taskId": task_id,
-                        "decision": decision,
-                        "ok": outcome_is_ok(&reply),
-                        "batchId": payload.batch_id,
-                    }),
-                );
-                return Ok(json!({
-                    "ok": true,
-                    "approvalReply": true,
-                    "taskId": task_id,
-                    "decision": decision,
-                    "reply": reply,
-                }));
+            }
+            if user_body.is_empty() {
+                lines.push("用户已在 QQ 批准，请继续执行".to_string());
+            } else {
+                lines.push(user_body.to_string());
+            }
+            for att in payload.attachments.iter().filter(|att| !att.path.is_empty()) {
+                lines.push(format!("附件路径：{}", att.path));
+            }
+            lines.join("\n")
+        };
+
+        if let Some(ak) = meta.agent_key.as_deref() {
+            if let Err(err) = self.append_chat_with_delivery_id(
+                "user",
+                if user_body.is_empty() {
+                    if is_reject { "拒绝" } else { "批准" }
+                } else {
+                    user_body
+                },
+                Some(ak),
+                Some(&task_id),
+                &local_images,
+                payload.batch_id.as_deref(),
+            ) {
+                eprintln!("[ha-runtime][qqbot] append_chat for approval reply failed: {err}");
             }
         }
-        plugin.receive_inbound(self, payload).await
+
+        let outcome = self
+            .resolve_task_approval_with_images_and_delivery_id(
+                &task_id,
+                decision,
+                "human",
+                Some(&note_text),
+                local_images,
+                ha_types::ApprovalChannel::Human,
+                payload.batch_id.as_deref(),
+                Vec::new(),
+            )
+            .await;
+        let ok = outcome.is_ok();
+        let reply = match outcome {
+            Ok(res) => format!(
+                "{sender_header} 已{}：{}（{task_id}）",
+                if is_reject { "拒绝" } else { "批准" },
+                res.task.snapshot.title
+            ),
+            Err(err) => format!("{sender_header} 处理审批失败（{task_id}）：{err}"),
+        };
+        if !is_feedback_free_text || !ok {
+            if let Err(err) = self
+                .qqbot_send_with_meta(Some(&reply), None, None, None, Some(&meta))
+                .await
+            {
+                eprintln!("[ha-runtime][qqbot] approval reply send failed: {err}");
+            }
+        }
+        self.broadcast_update(
+            "qqbot.approval_reply",
+            json!({
+                "taskId": task_id,
+                "targetAgent": meta.agent_key,
+                "senderHeader": sender_header,
+                "decision": decision,
+                "ok": ok,
+                "batchId": payload.batch_id,
+            }),
+        );
+        Ok(json!({
+            "ok": ok,
+            "approvalReply": true,
+            "taskId": task_id,
+            "targetAgent": meta.agent_key,
+            "senderHeader": sender_header,
+            "decision": decision,
+            "reply": reply,
+        }))
     }
 
-    fn find_pending_human_approval_task(&self, requested: &str) -> Option<String> {
-        let requested = requested.trim().trim_start_matches('#').trim();
+    fn find_pending_human_approval_snapshot(&self, requested: &str) -> Option<TaskSnapshot> {
+        let requested = requested.trim().trim_start_matches(['#', '＃']).trim();
         if requested.is_empty() {
             return None;
         }
         let st = self.read_scheduler();
         let short = requested.strip_prefix("task-").unwrap_or(requested);
-        st.tasks
-            .values()
-            .filter(|snap| {
-                !snap.archived
-                    && matches!(
-                        snap.status,
-                        ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked
-                    )
-            })
-            .find(|snap| {
-                let Some(ap) = snap
-                    .pending_approval
-                    .as_ref()
-                    .filter(|a| a.requires_human && a.current_approver == "human")
-                else {
-                    return false;
-                };
-                let short_id = snap.task_id.strip_prefix("task-").unwrap_or(&snap.task_id);
-                snap.task_id == requested
-                    || short_id == short
-                    || ap.approval_id == requested
-                    || ap.approval_id.trim_start_matches("appr-") == short
-            })
-            .map(|snap| snap.task_id.clone())
+        st.tasks.values().find_map(|snap| {
+            let eff = Self::effective_task_status_in_state(&st, snap);
+            let mut cloned = snap.as_ref().clone();
+            cloned.status = eff;
+            if !Self::is_human_approval_required(&cloned) {
+                return None;
+            }
+            let ap = cloned.pending_approval.as_ref()?;
+            let short_id = cloned.task_id.strip_prefix("task-").unwrap_or(&cloned.task_id);
+            let matched = cloned.task_id == requested
+                || short_id == short
+                || ap.approval_id == requested
+                || ap.approval_id.trim_start_matches("appr-") == short;
+            matched.then_some(cloned)
+        })
     }
 
     // --- Narrow host bridges for ha-plugins ---
@@ -1312,45 +1621,5 @@ impl KernelRuntime {
             process_note,
             turn_file_changes,
         );
-    }
-}
-
-fn parse_qq_approval_reply(text: &str) -> Option<(bool, &str)> {
-    let trimmed = text.trim();
-    for (prefix, approve) in [
-        ("批准", true),
-        ("同意", true),
-        ("通过", true),
-        ("拒绝", false),
-        ("不同意", false),
-        ("驳回", false),
-    ] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            let id = rest
-                .trim()
-                .trim_start_matches([' ', '：', ':', '#', '＃'])
-                .trim();
-            if !id.is_empty() {
-                return Some((approve, id));
-            }
-        }
-    }
-    None
-}
-
-fn outcome_is_ok(reply: &str) -> bool {
-    !reply.starts_with("处理审批失败")
-}
-
-#[cfg(test)]
-mod qq_approval_reply_tests {
-    use super::parse_qq_approval_reply;
-
-    #[test]
-    fn parses_direct_qq_approval_commands() {
-        assert_eq!(parse_qq_approval_reply("批准 task-f813461f"), Some((true, "task-f813461f")));
-        assert_eq!(parse_qq_approval_reply("拒绝 #f813461f"), Some((false, "f813461f")));
-        assert_eq!(parse_qq_approval_reply("批准"), None);
-        assert_eq!(parse_qq_approval_reply("普通聊天内容"), None);
     }
 }
