@@ -298,3 +298,40 @@ fn manager_supervision_admission_table_and_prompt_contracts() {
     assert!(prompt.contains("swarm.send"));
     assert!(prompt.contains("swarm.stop"));
 }
+
+#[test]
+fn admission_flag_tables_are_disjoint_and_exhaustive() {
+    for mask in 0u32..(1 << 13) {
+        let bit = |i: u32| mask & (1 << i) != 0;
+        let _ = evaluate_auto_recovery_admission(AutoRecoveryAdmissionFacts {
+            is_archived: bit(0),
+            is_failed_status: bit(1),
+            is_recoverable_class: bit(2),
+            is_paused_or_frozen: bit(3),
+            is_internal_isolated_role: bit(4),
+            project_provider_available: bit(5),
+            within_wave_budget: bit(6),
+            cooldown_elapsed: bit(7),
+            is_child: bit(8),
+            parent_proved_healthy: bit(9),
+            branch_epoch_matches: bit(10),
+            peer_proved_healthy: bit(11),
+            parent_is_failed: bit(12),
+        });
+    }
+    for mask in 0u32..(1 << 10) {
+        let bit = |i: u32| mask & (1 << i) != 0;
+        let _ = evaluate_manager_supervision_admission(ManagerSupervisionFacts {
+            parent_is_waiting: bit(0),
+            parent_is_running: bit(1),
+            parent_is_human_waiting: bit(2),
+            parent_is_paused_or_archived: bit(3),
+            parent_is_internal_isolated: bit(4),
+            child_is_paused_or_archived: bit(5),
+            branch_epoch_matches: bit(6),
+            within_wave_budget: bit(7),
+            cooldown_elapsed: bit(8),
+            already_notified_for_key: bit(9),
+        });
+    }
+}

@@ -410,7 +410,7 @@ pub fn resolve_inline_error_card_mode(
     .expect("INLINE_ERROR_CARD_POLICY_TABLE covers all inputs")
 }
 
-// @table:protocols object=UiResumeHttpOp module=task_fsm_gate_op
+// @table:protocols object=UiResumeHttpOp module=task_fsm_gate_op dir=ui
 pub const UI_RESUME_HTTP_OP_TABLE: &[(ha_types::TaskStatus, &'static str)] = &[
     (ha_types::TaskStatus::Failed,    "reopen"),
     (ha_types::TaskStatus::Stopped,   "reopen"),
@@ -434,7 +434,7 @@ pub const STALE_APPROVAL_ERROR_MARKERS: &[&str] = &[
     "pending approval state changed concurrently",
 ];
 
-// @table:protocols object=UiHttpTagLabel module=task_fsm_gate_op
+// @table:protocols object=UiHttpTagLabel module=task_fsm_gate_op dir=label
 pub const UI_HTTP_TAG_LABEL_TABLE: &[(&'static str, &'static str)] = &[
     ("op:task.approve:",   "审批操作"),
     ("op:approval_inbox.", "审批操作"),

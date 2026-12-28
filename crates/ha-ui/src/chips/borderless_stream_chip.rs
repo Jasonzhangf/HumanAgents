@@ -2209,11 +2209,11 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                 );
             }
             let max_tiles = 12usize;
-            let (foreground_cards, tile_items, expanded_from_tiles, hidden_count) = ordered
+            let (foreground_cards, tile_items, expanded_from_tiles) = ordered
                 .into_iter()
                 .fold(
-                    (Vec::new(), Vec::new(), Vec::new(), 0usize),
-                    |(mut fg, mut tiles, mut exp, mut hid), (task, depth, ptitle, is_last, has_kids)| {
+                    (Vec::new(), Vec::new(), Vec::new()),
+                    |(mut fg, mut tiles, mut exp), (task, depth, ptitle, is_last, has_kids)| {
                         let is_fg = is_foreground_interactive_task(vm, task);
                         let needs_attn = live_task_needs_inline_attention(vm, task);
                         let is_user_expanded = vm.folds.is_open(&format!("live_tile:{}", task.task_id))
@@ -2247,11 +2247,9 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                                 )
                             }),
                         );
-                        hid += usize::from(mode == LiveTaskPresentation::HiddenDuringForeground);
-                        (fg, tiles, exp, hid)
+                        (fg, tiles, exp)
                     },
                 );
-            let _ = hidden_count;
             let mut html = foreground_cards.join("");
             let tile_total = tile_items.len();
             let has_dock = tile_total > 0 || !expanded_from_tiles.is_empty();

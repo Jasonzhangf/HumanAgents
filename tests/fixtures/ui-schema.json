@@ -974,7 +974,7 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 84,
+      "events": 86,
       "httpUiOps": 144,
       "modelTools": 143,
       "operations": 279,
@@ -1211,6 +1211,19 @@
         "mode": "sse",
         "onFailure": "sse_reconnect",
         "producer": "AutoRecovery",
+        "source": "crates/ha-runtime/src/patrol_timer_runtime/watchdog/auto_recovery.rs",
+        "targetOp": "PatchTask",
+        "uiDeltaAction": "patch_task",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": true,
+        "coalesce": "tasks_version",
+        "consumer": "WebUI",
+        "event": "task.manager_supervision",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "ManagerSupervision",
         "source": "crates/ha-runtime/src/patrol_timer_runtime/watchdog/auto_recovery.rs",
         "targetOp": "PatchTask",
         "uiDeltaAction": "patch_task",
@@ -1863,6 +1876,19 @@
         "producer": "QqbotBridge",
         "source": "crates/ha-runtime/src/qqbot.rs",
         "targetOp": "RefreshGateway",
+        "uiDeltaAction": "refresh_chat",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "qqbot.approval_reply",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "QqbotBridge",
+        "source": "crates/ha-runtime/src/plugins.rs",
+        "targetOp": "RefreshTasks",
         "uiDeltaAction": "refresh_chat",
         "uiWindowEvent": null
       },
@@ -4521,7 +4547,7 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Structured handoff, read, trace, rollback & search.",
+          "description": "Structured handoff & trace: save() writes verified facts, lookup history & query-back guide; trace/read inspect detail; rollback/load/tree/search.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {

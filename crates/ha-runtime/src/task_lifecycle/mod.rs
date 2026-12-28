@@ -78,84 +78,71 @@ fn commit_queue_transition(
     st: &mut TaskSchedulerState,
     id: &str,
 ) -> Result<bool, KernelError> {
-    let outcome = run_delivery_cas_retry(
-        rt,
-        st,
-        id,
-        "queue_transition",
-        |st, _| {
-            let cached = st.tasks.get(id).ok_or_else(|| KernelError::UnknownTask(id.into()))?;
-            let pending = st.pending_requeue.contains(id);
-            // Boot normalization and local pause/archival may already prohibit scheduling.
-            if !pending {
-                let ctx = TaskOpContext {
-                    is_paused: KernelRuntime::is_task_inference_paused_in_state(st, cached),
-                    ..Default::default()
-                };
-                if evaluate_task_transition(cached, TaskOp::Enqueue, &ctx).is_err() {
-                    return Ok(QueueCommitOutcome::Unchanged);
+    let cached = st.tasks.get(id).ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+    let pending = st.pending_requeue.contains(id);
+    // Boot normalization and local pause/archival may already prohibit scheduling.
+    if !pending {
+        let ctx = TaskOpContext {
+            is_paused: KernelRuntime::is_task_inference_paused_in_state(st, cached),
+            ..Default::default()
+        };
+        if evaluate_task_transition(cached, TaskOp::Enqueue, &ctx).is_err() {
+            return Ok(false);
+        }
+    }
+    let outcome = rt.store.with_task_journal(id, |journal| {
+        let current = journal.rebuild_task_snapshot(id)
+            .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+        let epoch_changed = current.owner_epoch != cached.owner_epoch;
+        if epoch_changed {
+            match ha_operators::fsm::evaluate_queue_epoch_mismatch(
+                current.current_owner == cached.current_owner,
+                current.owner_epoch > cached.owner_epoch,
+                current.status,
+                current.stage,
+            ) {
+                ha_operators::fsm::QueueEpochMismatchDisposition::RejectCasConflict => {
+                    return Err(KernelError::CasConflict {
+                        task_id: id.into(),
+                        expected: cached.owner_epoch,
+                        actual: current.owner_epoch,
+                    });
                 }
+                ha_operators::fsm::QueueEpochMismatchDisposition::AbsorbAlreadyQueued => {
+                    return Ok(QueueCommitOutcome::Queued(current));
+                }
+                ha_operators::fsm::QueueEpochMismatchDisposition::ReconcileWithCurrent => {}
             }
-            rt.store.with_task_journal(id, |journal| {
-                let current = journal.rebuild_task_snapshot(id)
-                    .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
-                let epoch_changed = current.owner_epoch != cached.owner_epoch;
-                if epoch_changed {
-                    match ha_operators::fsm::evaluate_queue_epoch_mismatch(
-                        current.current_owner == cached.current_owner,
-                        current.owner_epoch > cached.owner_epoch,
-                        current.status,
-                        current.stage,
-                    ) {
-                        ha_operators::fsm::QueueEpochMismatchDisposition::RejectCasConflict => {
-                            return Err(KernelError::CasConflict {
-                                task_id: id.into(),
-                                expected: cached.owner_epoch,
-                                actual: current.owner_epoch,
-                            });
-                        }
-                        ha_operators::fsm::QueueEpochMismatchDisposition::AbsorbAlreadyQueued => {
-                            return Ok(QueueCommitOutcome::Queued(current));
-                        }
-                        ha_operators::fsm::QueueEpochMismatchDisposition::ReconcileWithCurrent => {}
-                    }
-                }
-                let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
-                let plan = if pending {
-                    let Some(plan) = pending_wake_plan(
-                        &current,
-                        KernelRuntime::is_shared_main_session_task(&current),
-                        rt.has_unconsumed_midturn_input(id),
-                        paused,
-                    ).map_err(KernelError::Invalid)? else {
-                        return Ok(if epoch_changed {
-                            QueueCommitOutcome::RefreshedNotQueueable(current)
-                        } else {
-                            QueueCommitOutcome::Unchanged
-                        });
-                    };
-                    plan
+        }
+        let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
+        let plan = if pending {
+            let Some(plan) = pending_wake_plan(
+                &current,
+                KernelRuntime::is_shared_main_session_task(&current),
+                rt.has_unconsumed_midturn_input(id),
+                paused,
+            ).map_err(KernelError::Invalid)? else {
+                return Ok(if epoch_changed {
+                    QueueCommitOutcome::RefreshedNotQueueable(current)
                 } else {
-                    let ctx = TaskOpContext { is_paused: paused, ..Default::default() };
-                    let Ok(plan) = evaluate_task_transition(&current, TaskOp::Enqueue, &ctx) else {
-                        return Ok(if epoch_changed {
-                            QueueCommitOutcome::RefreshedNotQueueable(current)
-                        } else {
-                            QueueCommitOutcome::Unchanged
-                        });
-                    };
-                    plan
-                };
-                append_queue_plan(journal, id, plan, "pending_requeue_after_turn")
-                    .map(QueueCommitOutcome::Queued)
-            })?
-        },
-        |st| {
-            if let Some(fresh) = rt.store.rebuild_task_snapshot(id) {
-                st.tasks.insert(id.into(), Arc::new(fresh));
-            }
-        },
-    )?;
+                    QueueCommitOutcome::Unchanged
+                });
+            };
+            plan
+        } else {
+            let ctx = TaskOpContext { is_paused: paused, ..Default::default() };
+            let Ok(plan) = evaluate_task_transition(&current, TaskOp::Enqueue, &ctx) else {
+                return Ok(if epoch_changed {
+                    QueueCommitOutcome::RefreshedNotQueueable(current)
+                } else {
+                    QueueCommitOutcome::Unchanged
+                });
+            };
+            plan
+        };
+        append_queue_plan(journal, id, plan, "pending_requeue_after_turn")
+            .map(QueueCommitOutcome::Queued)
+    })??;
     st.pending_requeue.remove(id);
     match outcome {
         QueueCommitOutcome::Queued(queued) => {
@@ -2243,7 +2230,7 @@ mod cas_retry_tests {
     }
 
     #[test]
-    fn commit_queue_transition_retries_stale_owner_epoch_and_queues() {
+    fn commit_queue_transition_rejects_cross_owner_epoch_conflict() {
         let (dir, rt, tid, explicit) = make_test_rt("queue_cas");
         // Advance journal owner_epoch with a different owner so cached snapshot triggers RejectCasConflict.
         let mut handoff = BTreeMap::new();
@@ -2254,17 +2241,26 @@ mod cas_retry_tests {
             .append(&rt.store.journal_path(&tid), "task.handoff", handoff)
             .expect("append handoff");
 
-        let queued = {
+        let err = {
             let mut st = rt.write_scheduler();
             let cached = Arc::make_mut(st.tasks.get_mut(&tid).expect("task in cache"));
             cached.current_owner = Some("stale-owner".into());
             cached.owner_epoch = 1;
-            commit_queue_transition(&rt, &mut st, &tid).expect("retry must succeed")
+            commit_queue_transition(&rt, &mut st, &tid)
+                .expect_err("cross-owner epoch conflict must fail closed")
         };
-        assert!(queued, "task should be queued after refreshing epoch from journal");
-        let after = rt.get_task(&tid).expect("task after queue").snapshot;
-        assert_eq!(after.status, TaskStatus::Queued);
-        assert_eq!(after.owner_epoch, 5);
+        assert!(matches!(
+            err,
+            KernelError::CasConflict {
+                expected: 1,
+                actual: 5,
+                ..
+            }
+        ));
+        assert!(
+            !rt.read_scheduler().queue.iter().any(|q| q == &tid),
+            "cross-owner CAS conflict must not enqueue task"
+        );
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
     }
 }

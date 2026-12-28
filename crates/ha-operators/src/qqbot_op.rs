@@ -920,7 +920,6 @@ pub fn resolve_qqbot_route_pure(
     };
 
     if addr.eq_ignore_ascii_case("ceo") {
-        let _ = evaluate_qq_target_fallback(true, true, is_explicit, quote.is_quote_reply);
         return QqResolvedRoute::LocalAgent {
             agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
             sender_header: "[CEO]".to_string(),
