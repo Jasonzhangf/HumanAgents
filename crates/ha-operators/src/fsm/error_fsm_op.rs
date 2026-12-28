@@ -11,6 +11,7 @@
 use super::table_engine::{declare_ontology_transitions, ontology_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::{ConsoleAgentRole, ErrorRecoveryClass};
+use pipeline_runtime::flag_lut::{FlagRow, FlagRowPolicy, ANY, IS, NOT};
 use pipeline_runtime::operators::lut;
 use serde::{Deserialize, Serialize};
 
@@ -412,95 +413,31 @@ pub enum AutoRecoveryDecision {
     DenyNotEligible,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AutoRecoveryAdmissionRule {
-    /// Field order matches `AutoRecoveryAdmissionFacts`:
-    /// [is_archived, is_failed_status, is_recoverable_class, is_paused_or_frozen,
-    ///  is_internal_isolated_role, project_provider_available, within_wave_budget,
-    ///  cooldown_elapsed, is_child, parent_proved_healthy, branch_epoch_matches,
-    ///  peer_proved_healthy, parent_is_failed]
-    pub guard: [Option<bool>; 13],
-    pub decision: AutoRecoveryDecision,
-    pub reason_code: &'static str,
-}
-
 // @table:decisions object=AutoRecoveryAdmission module=error_fsm_op
-pub const AUTO_RECOVERY_ADMISSION_TABLE: &[AutoRecoveryAdmissionRule] = &[
-    AutoRecoveryAdmissionRule {
-        guard: [Some(true), None, None, None, None, None, None, None, None, None, None, None, None],
-        decision: AutoRecoveryDecision::DenyNotEligible,
-        reason_code: "archived",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, Some(false), None, None, None, None, None, None, None, None, None, None, None],
-        decision: AutoRecoveryDecision::DenyNotEligible,
-        reason_code: "not_failed",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, Some(false), None, None, None, None, None, None, None, None, None, None],
-        decision: AutoRecoveryDecision::DenyNotEligible,
-        reason_code: "not_recoverable_class",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, None, Some(true), None, None, None, None, None, None, None, None, None],
-        decision: AutoRecoveryDecision::DenyNotEligible,
-        reason_code: "paused_or_frozen",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, None, None, Some(true), None, None, None, None, None, None, None, None],
-        decision: AutoRecoveryDecision::DenyNotEligible,
-        reason_code: "internal_isolated_role",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, None, None, None, None, None, None, Some(true), None, Some(false), None, None],
-        decision: AutoRecoveryDecision::DenyNotEligible,
-        reason_code: "branch_epoch_mismatch",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, None, None, None, None, Some(false), None, None, None, None, None, None],
-        decision: AutoRecoveryDecision::DenyNotEligible,
-        reason_code: "wave_budget_exhausted",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, None, None, None, None, None, None, Some(true), Some(false), None, None, Some(true)],
-        decision: AutoRecoveryDecision::DeferWaitingProvider,
-        reason_code: "waiting_failed_parent_top_down",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, None, None, None, None, None, None, Some(true), Some(false), None, Some(false), None],
-        decision: AutoRecoveryDecision::DeferWaitingProvider,
-        reason_code: "waiting_parent_healthy",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, None, None, None, Some(false), None, None, None, None, None, None, None],
-        decision: AutoRecoveryDecision::DeferWaitingProvider,
-        reason_code: "waiting_project_provider",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None, None, None, None, None, None, None, Some(false), None, None, None, None, None],
-        decision: AutoRecoveryDecision::DeferCooldown,
-        reason_code: "cooldown_pending",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [Some(false), Some(true), Some(true), Some(false), Some(false), Some(true), Some(true), Some(true), Some(false), None, None, None, None],
-        decision: AutoRecoveryDecision::AdmitRootRecovery,
-        reason_code: "admit_root",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [Some(false), Some(true), Some(true), Some(false), Some(false), Some(true), Some(true), Some(true), Some(true), Some(true), Some(true), None, None],
-        decision: AutoRecoveryDecision::AdmitChildCascadeRecovery,
-        reason_code: "admit_child_cascade",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [Some(false), Some(true), Some(true), Some(false), Some(false), Some(true), Some(true), Some(true), Some(true), Some(false), Some(true), Some(true), Some(false)],
-        decision: AutoRecoveryDecision::AdmitPeerCascadeRecovery,
-        reason_code: "admit_peer_cascade",
-    },
-    AutoRecoveryAdmissionRule {
-        guard: [None; 13],
-        decision: AutoRecoveryDecision::DenyNotEligible,
-        reason_code: "default_deny",
-    },
+/// Fact order matches `AutoRecoveryAdmissionFacts`:
+/// [is_archived, is_failed_status, is_recoverable_class, is_paused_or_frozen,
+///  is_internal_isolated_role, project_provider_available, within_wave_budget,
+///  cooldown_elapsed, is_child, parent_proved_healthy, branch_epoch_matches,
+///  peer_proved_healthy, parent_is_failed]
+pub const AUTO_RECOVERY_ADMISSION_TABLE: &[FlagRow<AutoRecoveryDecision, 13>] = &[
+    FlagRow { when: [IS, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::DenyNotEligible },
+    FlagRow { when: [NOT, NOT, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::DenyNotEligible },
+    FlagRow { when: [NOT, IS, NOT, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::DenyNotEligible },
+    FlagRow { when: [NOT, IS, IS, IS, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::DenyNotEligible },
+    FlagRow { when: [NOT, IS, IS, NOT, IS, ANY, ANY, ANY, ANY, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::DenyNotEligible },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, ANY, ANY, ANY, IS, ANY, NOT, ANY, ANY], out: AutoRecoveryDecision::DenyNotEligible },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, ANY, NOT, ANY, NOT, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::DenyNotEligible },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, ANY, NOT, ANY, IS, ANY, IS, ANY, ANY], out: AutoRecoveryDecision::DenyNotEligible },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, NOT, IS, ANY, NOT, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::DeferWaitingProvider },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, NOT, IS, ANY, IS, ANY, IS, ANY, ANY], out: AutoRecoveryDecision::DeferWaitingProvider },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, IS, IS, ANY, IS, NOT, IS, ANY, IS], out: AutoRecoveryDecision::DeferWaitingProvider },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, IS, IS, ANY, IS, NOT, IS, NOT, NOT], out: AutoRecoveryDecision::DeferWaitingProvider },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, IS, IS, NOT, NOT, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::DeferCooldown },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, IS, IS, NOT, IS, IS, IS, ANY, ANY], out: AutoRecoveryDecision::DeferCooldown },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, IS, IS, NOT, IS, NOT, IS, IS, NOT], out: AutoRecoveryDecision::DeferCooldown },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, IS, IS, IS, NOT, ANY, ANY, ANY, ANY], out: AutoRecoveryDecision::AdmitRootRecovery },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, IS, IS, IS, IS, IS, IS, ANY, ANY], out: AutoRecoveryDecision::AdmitChildCascadeRecovery },
+    FlagRow { when: [NOT, IS, IS, NOT, NOT, IS, IS, IS, IS, NOT, IS, IS, NOT], out: AutoRecoveryDecision::AdmitPeerCascadeRecovery },
 ];
 
 pub fn evaluate_auto_recovery_admission(facts: AutoRecoveryAdmissionFacts) -> AutoRecoveryDecision {
@@ -519,21 +456,11 @@ pub fn evaluate_auto_recovery_admission(facts: AutoRecoveryAdmissionFacts) -> Au
         facts.peer_proved_healthy,
         facts.parent_is_failed,
     ];
-    appsdk_table_engine::decide(
-        AUTO_RECOVERY_ADMISSION_TABLE,
-        appsdk_table_engine::Mode::Ordered,
-        |rule| {
-            rule.guard
-                .iter()
-                .zip(fields.iter())
-                .all(|(expected, actual)| expected.is_none_or(|e| e == *actual))
-        },
-        |rule| Ok(rule.decision),
-    )
-    .expect("AUTO_RECOVERY_ADMISSION_TABLE must be valid")
-    .into_iter()
-    .next()
-    .expect("AUTO_RECOVERY_ADMISSION_TABLE must contain a default row")
+    FlagRowPolicy {
+        rules: AUTO_RECOVERY_ADMISSION_TABLE,
+    }
+    .decide(fields)
+    .expect("AUTO_RECOVERY_ADMISSION_TABLE must be disjoint and exhaustive")
 }
 
 pub fn format_root_auto_recovery_prompt(
@@ -611,7 +538,7 @@ pub enum ManagerSupervisionTrigger {
     ChildUnresolvedFailed,
 }
 
-// @table:protocols object=ManagerSupervisionTriggerMeta module=error_fsm_op
+// @table:protocols object=ManagerSupervisionTriggerMeta module=error_fsm_op dir=label
 pub const MANAGER_SUPERVISION_TRIGGER_META_TABLE: &[(ManagerSupervisionTrigger, (&str, &str))] = &[
     (ManagerSupervisionTrigger::ChildStalled, ("stalled", "长时间无进展/卡滞")),
     (ManagerSupervisionTrigger::ChildRepeatedRetry, ("repeated_retry", "连续重试异常")),
@@ -671,75 +598,24 @@ pub enum ManagerSupervisionDecision {
     DeliverToRunningManager,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ManagerSupervisionAdmissionRule {
-    /// Field order matches `ManagerSupervisionFacts`:
-    /// [parent_is_waiting, parent_is_running, parent_is_human_waiting,
-    ///  parent_is_paused_or_archived, parent_is_internal_isolated,
-    ///  child_is_paused_or_archived, branch_epoch_matches, within_wave_budget,
-    ///  cooldown_elapsed, already_notified_for_key]
-    pub guard: [Option<bool>; 10],
-    pub decision: ManagerSupervisionDecision,
-    pub reason_code: &'static str,
-}
-
 // @table:decisions object=ManagerSupervisionAdmission module=error_fsm_op
-pub const MANAGER_SUPERVISION_ADMISSION_TABLE: &[ManagerSupervisionAdmissionRule] = &[
-    ManagerSupervisionAdmissionRule {
-        guard: [None, None, None, Some(true), None, None, None, None, None, None],
-        decision: ManagerSupervisionDecision::DenyNotEligible,
-        reason_code: "parent_paused_or_archived",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [None, None, Some(true), None, None, None, None, None, None, None],
-        decision: ManagerSupervisionDecision::DenyNotEligible,
-        reason_code: "parent_human_waiting",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [None, None, None, None, Some(true), None, None, None, None, None],
-        decision: ManagerSupervisionDecision::DenyNotEligible,
-        reason_code: "parent_internal_isolated",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [None, None, None, None, None, Some(true), None, None, None, None],
-        decision: ManagerSupervisionDecision::DenyNotEligible,
-        reason_code: "child_paused_or_archived",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [None, None, None, None, None, None, Some(false), None, None, None],
-        decision: ManagerSupervisionDecision::DenyNotEligible,
-        reason_code: "branch_epoch_mismatch",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [None, None, None, None, None, None, None, None, None, Some(true)],
-        decision: ManagerSupervisionDecision::DenyNotEligible,
-        reason_code: "already_notified",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [None, None, None, None, None, None, None, Some(false), None, None],
-        decision: ManagerSupervisionDecision::DenyNotEligible,
-        reason_code: "wave_budget_exhausted",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [None, None, None, None, None, None, None, None, Some(false), None],
-        decision: ManagerSupervisionDecision::DeferCooldown,
-        reason_code: "cooldown_pending",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [Some(true), None, Some(false), Some(false), Some(false), Some(false), Some(true), Some(true), Some(true), Some(false)],
-        decision: ManagerSupervisionDecision::WakeWaitingManager,
-        reason_code: "wake_waiting_manager",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [Some(false), Some(true), Some(false), Some(false), Some(false), Some(false), Some(true), Some(true), Some(true), Some(false)],
-        decision: ManagerSupervisionDecision::DeliverToRunningManager,
-        reason_code: "deliver_running_manager",
-    },
-    ManagerSupervisionAdmissionRule {
-        guard: [None; 10],
-        decision: ManagerSupervisionDecision::DenyNotEligible,
-        reason_code: "default_deny",
-    },
+/// Fact order matches `ManagerSupervisionFacts`:
+/// [parent_is_waiting, parent_is_running, parent_is_human_waiting,
+///  parent_is_paused_or_archived, parent_is_internal_isolated,
+///  child_is_paused_or_archived, branch_epoch_matches, within_wave_budget,
+///  cooldown_elapsed, already_notified_for_key]
+pub const MANAGER_SUPERVISION_ADMISSION_TABLE: &[FlagRow<ManagerSupervisionDecision, 10>] = &[
+    FlagRow { when: [ANY, ANY, ANY, IS, ANY, ANY, ANY, ANY, ANY, ANY], out: ManagerSupervisionDecision::DenyNotEligible },
+    FlagRow { when: [ANY, ANY, IS, NOT, ANY, ANY, ANY, ANY, ANY, ANY], out: ManagerSupervisionDecision::DenyNotEligible },
+    FlagRow { when: [ANY, ANY, NOT, NOT, IS, ANY, ANY, ANY, ANY, ANY], out: ManagerSupervisionDecision::DenyNotEligible },
+    FlagRow { when: [ANY, ANY, NOT, NOT, NOT, IS, ANY, ANY, ANY, ANY], out: ManagerSupervisionDecision::DenyNotEligible },
+    FlagRow { when: [ANY, ANY, NOT, NOT, NOT, NOT, NOT, ANY, ANY, ANY], out: ManagerSupervisionDecision::DenyNotEligible },
+    FlagRow { when: [ANY, ANY, NOT, NOT, NOT, NOT, IS, ANY, ANY, IS], out: ManagerSupervisionDecision::DenyNotEligible },
+    FlagRow { when: [ANY, ANY, NOT, NOT, NOT, NOT, IS, NOT, ANY, NOT], out: ManagerSupervisionDecision::DenyNotEligible },
+    FlagRow { when: [ANY, ANY, NOT, NOT, NOT, NOT, IS, IS, NOT, NOT], out: ManagerSupervisionDecision::DeferCooldown },
+    FlagRow { when: [IS, ANY, NOT, NOT, NOT, NOT, IS, IS, IS, NOT], out: ManagerSupervisionDecision::WakeWaitingManager },
+    FlagRow { when: [NOT, IS, NOT, NOT, NOT, NOT, IS, IS, IS, NOT], out: ManagerSupervisionDecision::DeliverToRunningManager },
+    FlagRow { when: [NOT, NOT, NOT, NOT, NOT, NOT, IS, IS, IS, NOT], out: ManagerSupervisionDecision::DenyNotEligible },
 ];
 
 pub fn evaluate_manager_supervision_admission(
@@ -757,21 +633,11 @@ pub fn evaluate_manager_supervision_admission(
         facts.cooldown_elapsed,
         facts.already_notified_for_key,
     ];
-    appsdk_table_engine::decide(
-        MANAGER_SUPERVISION_ADMISSION_TABLE,
-        appsdk_table_engine::Mode::Ordered,
-        |rule| {
-            rule.guard
-                .iter()
-                .zip(fields.iter())
-                .all(|(expected, actual)| expected.is_none_or(|e| e == *actual))
-        },
-        |rule| Ok(rule.decision),
-    )
-    .expect("MANAGER_SUPERVISION_ADMISSION_TABLE must be valid")
-    .into_iter()
-    .next()
-    .expect("MANAGER_SUPERVISION_ADMISSION_TABLE must contain a default row")
+    FlagRowPolicy {
+        rules: MANAGER_SUPERVISION_ADMISSION_TABLE,
+    }
+    .decide(fields)
+    .expect("MANAGER_SUPERVISION_ADMISSION_TABLE must be disjoint and exhaustive")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -829,7 +695,7 @@ pub struct ErrorRecoveryPresentation {
     pub instruction_zh: &'static str,
 }
 
-// @table:protocols object=ErrorRecoveryPresentation module=error_fsm_op
+// @table:protocols object=ErrorRecoveryPresentation module=error_fsm_op dir=spec
 pub const ERROR_RECOVERY_PRESENTATION_TABLE: &[(ErrorRecoveryClass, ErrorRecoveryPresentation)] = &[
     (
         ErrorRecoveryClass::RecoverableInfra,

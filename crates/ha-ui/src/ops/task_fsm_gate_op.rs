@@ -410,7 +410,7 @@ pub fn resolve_inline_error_card_mode(
     .expect("INLINE_ERROR_CARD_POLICY_TABLE covers all inputs")
 }
 
-// @table:protocols object=UiResumeHttpOp module=task_fsm_gate_op
+// @table:protocols object=UiResumeHttpOp module=task_fsm_gate_op dir=ui
 pub const UI_RESUME_HTTP_OP_TABLE: &[(ha_types::TaskStatus, &'static str)] = &[
     (ha_types::TaskStatus::Failed,    "reopen"),
     (ha_types::TaskStatus::Stopped,   "reopen"),
