@@ -628,7 +628,7 @@ impl KernelRuntime {
                                 item.tid
                             );
                         } else {
-                            item.snap.status = TaskStatus::Failed;
+                            ha_operators::fsm::task_fsm_op::mark_task_quarantined_failed(&mut item.snap);
                             item.snap.error = Some(ha_types::TaskErrorInfo {
                                 code: "poison_pill_quarantined".into(),
                                 message: reason.clone(),

@@ -43,15 +43,15 @@ pub async fn get_bugs(
     let query = q.q.unwrap_or_default();
     let (bugs, total, has_more, auto_dispatch_status) = tokio::task::spawn_blocking(move || {
         let view = rt
-            .project_bug_view(
-                pid.as_deref(),
-                kind,
+            .project_bug_view(ha_runtime::bugs::BugViewQuery {
+                project_id: pid.as_deref(),
+                kind_filter: kind,
                 include_closed,
-                status_group.as_deref(),
-                &query,
+                status_group: status_group.as_deref(),
+                query: &query,
                 limit,
                 offset,
-            )
+            })
             .ok();
         let (bugs, total, has_more) = match view {
             Some(admitted) => {

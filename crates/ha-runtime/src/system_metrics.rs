@@ -610,11 +610,6 @@ impl KernelRuntime {
         let text = format_resource_impact_summary_zh(&node_id, &summary, &power, &throttle);
         let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let mem_dir = self.config.data_root.join("memory");
-        if let Err(err) = std::fs::create_dir_all(&mem_dir) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("[ha-runtime][system_metrics] create_dir_all failed: {err}");
-            }
-        }
         let jsonl_path = mem_dir.join("host-resource-summary.jsonl");
         let md_path = mem_dir.join("host-resource-summary.md");
 

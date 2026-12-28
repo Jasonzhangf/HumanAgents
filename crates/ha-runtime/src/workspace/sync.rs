@@ -9,6 +9,20 @@ use std::sync::Arc;
 use pipeline_runtime::operators::parse_gate;
 
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProjectAutomationPatch<'a> {
+    pub name: Option<&'a str>,
+    pub cwd: Option<&'a str>,
+    pub auto_audit_enabled: Option<bool>,
+    pub auto_audit_bug_threshold: Option<usize>,
+    pub auto_dispatch_bugs_enabled: Option<bool>,
+    pub auto_dispatch_idle_threshold: Option<usize>,
+    pub auto_dispatch_cooldown_secs: Option<u64>,
+    pub high_concurrency: Option<bool>,
+    pub max_concurrency: Option<usize>,
+    pub berserk_mode: Option<bool>,
+}
+
 pub struct EnqueuePromptRequest<'a> {
     pub agent_key: &'a str,
     pub session_id: Option<&'a str>,
@@ -243,25 +257,32 @@ impl KernelRuntime {
         cwd: Option<&str>,
     ) -> Result<ProjectNode, KernelError> {
         self.update_project_with_automation(
-            proj_id, name, cwd, None, None, None, None, None, None, None, None,
+            proj_id,
+            ProjectAutomationPatch {
+                name,
+                cwd,
+                ..Default::default()
+            },
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn update_project_with_automation(
         &self,
         proj_id: &str,
-        name: Option<&str>,
-        cwd: Option<&str>,
-        auto_audit_enabled: Option<bool>,
-        auto_audit_bug_threshold: Option<usize>,
-        auto_dispatch_bugs_enabled: Option<bool>,
-        auto_dispatch_idle_threshold: Option<usize>,
-        auto_dispatch_cooldown_secs: Option<u64>,
-        high_concurrency: Option<bool>,
-        max_concurrency: Option<usize>,
-        berserk_mode: Option<bool>,
+        patch: ProjectAutomationPatch<'_>,
     ) -> Result<ProjectNode, KernelError> {
+        let ProjectAutomationPatch {
+            name,
+            cwd,
+            auto_audit_enabled,
+            auto_audit_bug_threshold,
+            auto_dispatch_bugs_enabled,
+            auto_dispatch_idle_threshold,
+            auto_dispatch_cooldown_secs,
+            high_concurrency,
+            max_concurrency,
+            berserk_mode,
+        } = patch;
         let mut cfg = self.write_config();
         let mut st = self.write_workspaces();
         let next_conc = if high_concurrency.is_some() || max_concurrency.is_some() || berserk_mode.is_some() {
@@ -425,40 +446,24 @@ impl KernelRuntime {
         Ok(updated)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn update_project_and_reconcile_automation(
         self: &Arc<Self>,
         proj_id: &str,
-        name: Option<&str>,
-        cwd: Option<&str>,
-        auto_audit_enabled: Option<bool>,
-        auto_audit_bug_threshold: Option<usize>,
-        auto_dispatch_bugs_enabled: Option<bool>,
-        auto_dispatch_idle_threshold: Option<usize>,
-        auto_dispatch_cooldown_secs: Option<u64>,
-        high_concurrency: Option<bool>,
-        max_concurrency: Option<usize>,
-        berserk_mode: Option<bool>,
+        patch: ProjectAutomationPatch<'_>,
     ) -> Result<(ProjectNode, serde_json::Value), KernelError> {
+        let ProjectAutomationPatch {
+            high_concurrency,
+            max_concurrency,
+            berserk_mode,
+            ..
+        } = patch;
         let was_enabled = self
             .get_auto_dispatch_status_map()
             .get(proj_id)
             .and_then(|v| v.get("enabled"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let project = self.update_project_with_automation(
-            proj_id,
-            name,
-            cwd,
-            auto_audit_enabled,
-            auto_audit_bug_threshold,
-            auto_dispatch_bugs_enabled,
-            auto_dispatch_idle_threshold,
-            auto_dispatch_cooldown_secs,
-            high_concurrency,
-            max_concurrency,
-            berserk_mode,
-        )?;
+        let project = self.update_project_with_automation(proj_id, patch)?;
         if high_concurrency.is_some() || max_concurrency.is_some() || berserk_mode.is_some() {
             self.drain_queue();
         }
@@ -708,9 +713,7 @@ impl KernelRuntime {
         if to_key.trim().is_empty() || body.trim().is_empty() {
             return Err(KernelError::Invalid("toAgentKey and body are required".into()));
         }
-        let dir = self.agent_safe_dir(to_key);
-        std::fs::create_dir_all(&dir).map_err(KernelError::Io)?;
-        let inbox_path = dir.join("inbox.jsonl");
+        let inbox_path = self.agent_safe_dir(to_key).join("inbox.jsonl");
         let mut data = std::collections::BTreeMap::new();
         data.insert("from".into(), serde_json::Value::String(from_key.to_string()));
         data.insert("to".into(), serde_json::Value::String(to_key.to_string()));
@@ -1018,9 +1021,7 @@ impl KernelRuntime {
             return Err(KernelError::Invalid("path is required".into()));
         }
         let owner = Self::canonical_path_owner_key(agent_key);
-        let dir = self.agent_safe_dir(&owner);
-        std::fs::create_dir_all(&dir).map_err(KernelError::Io)?;
-        let p = dir.join("allowed-paths.json");
+        let p = self.agent_safe_dir(&owner).join("allowed-paths.json");
         let mut list = self.list_agent_allowed_paths(&owner);
         if !list.iter().any(|x| x == trimmed) {
             list.push(trimmed.to_string());
@@ -1063,9 +1064,7 @@ impl KernelRuntime {
     ) -> Result<Vec<String>, KernelError> {
         let trimmed = path_val.trim();
         let owner = Self::canonical_path_owner_key(agent_key);
-        let dir = self.agent_safe_dir(&owner);
-        std::fs::create_dir_all(&dir).map_err(KernelError::Io)?;
-        let p = dir.join("allowed-paths.json");
+        let p = self.agent_safe_dir(&owner).join("allowed-paths.json");
         let mut list = self.list_agent_allowed_paths(&owner);
         list.retain(|x| x != trimmed);
         ha_store::write_json_document(&p, &list).map_err(KernelError::Io)?;

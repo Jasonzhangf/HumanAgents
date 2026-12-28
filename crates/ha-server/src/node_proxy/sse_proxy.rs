@@ -410,9 +410,7 @@ pub async fn proxy_to_node(
         .runtime
         .execute_routed_node_http(
             &node_id,
-            method.as_str(),
-            &format!("/{clean_rest}"),
-            query_raw.as_deref(),
+            (method.as_str(), &format!("/{clean_rest}"), query_raw.as_deref()),
             &fwd_headers,
             &body_bytes,
             hop,

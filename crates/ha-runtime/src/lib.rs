@@ -79,7 +79,7 @@ pub use projection::{
     WorkspaceRegistry, DEFAULT_STALL_SUSPECT_SECS,
 };
 pub use task_lifecycle::CreateTrustLevel;
-pub use workspace::EnqueuePromptRequest;
+pub use workspace::{EnqueuePromptRequest, ProjectAutomationPatch};
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings_doc, write_file_atomic};
 use ha_config::KernelRuntimeConfig;
@@ -863,7 +863,7 @@ fn sync_local_browser_env_into_web_search_skill(data_root: &std::path::Path) {
     };
     let updated = ha_config::upsert_local_browser_env_section(&existing, &rendered);
     if updated != existing {
-        if let Err(err) = std::fs::write(&skill_path, updated) {
+        if let Err(err) = ha_types::atomic_fs::atomic_write_str(&skill_path, &updated) {
             eprintln!(
                 "[ha-runtime] failed to update {} with browser env: {err}",
                 skill_path.display()

@@ -240,13 +240,9 @@ impl KernelRuntime {
     ) -> Result<ProjectedTask, KernelError> {
         self.escalate_task_blocked_internal(
             task_id,
-            ApprovalKind::Feedback,
-            reason,
-            options,
+            (ApprovalKind::Feedback, reason, options),
             requested_by,
-            false,
-            None,
-            true,
+            (false, None, true),
         )
     }
 
@@ -263,29 +259,24 @@ impl KernelRuntime {
     ) -> Result<ProjectedTask, KernelError> {
         self.escalate_task_blocked_internal(
             task_id,
-            kind,
-            reason,
-            options,
+            (kind, reason, options),
             requested_by,
-            multi_select,
-            capability,
-            false,
+            (multi_select, capability, false),
         )
     }
 
     /// Single escalation body adjudicated by `S6_ESCALATION_TRIAGE` (`subjects::s6_escalation_intake`)
     /// and persisted to the task journal while parking any active turn.
-    #[allow(clippy::too_many_arguments)]
     fn escalate_task_blocked_internal(
         self: &Arc<Self>,
         task_id: &str,
-        kind: ApprovalKind,
-        reason: &str,
-        options: &[String],
+        (kind, reason, options): (ApprovalKind, &str, &[String]),
         requested_by: &str,
-        multi_select: bool,
-        capability: Option<ha_types::BlockedCapability>,
-        agent_only: bool,
+        (multi_select, capability, agent_only): (
+            bool,
+            Option<ha_types::BlockedCapability>,
+            bool,
+        ),
     ) -> Result<ProjectedTask, KernelError> {
         let Some(snap) = self.read_scheduler().tasks.get(task_id).cloned() else {
             return Err(KernelError::UnknownTask(task_id.to_string()));
@@ -293,12 +284,9 @@ impl KernelRuntime {
         let admitted = self.admit_escalation_triage(
             &snap,
             kind,
-            reason,
-            options,
-            requested_by,
-            multi_select,
+            (reason, options, requested_by),
+            (multi_select, agent_only),
             capability,
-            agent_only,
         )?;
 
         let mut m = BTreeMap::new();
@@ -559,17 +547,13 @@ impl KernelRuntime {
 
 
 impl KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
     fn admit_escalation_triage(
         &self,
         snap: &ha_types::TaskSnapshot,
         kind: ha_types::ApprovalKind,
-        reason: &str,
-        options: &[String],
-        requested_by: &str,
-        multi_select: bool,
+        (reason, options, requested_by): (&str, &[String], &str),
+        (multi_select, agent_only): (bool, bool),
         capability: Option<ha_types::BlockedCapability>,
-        agent_only: bool,
     ) -> Result<ha_types::AdmittedEscalationTriage, ha_types::KernelError> {
         use ha_operators::subjects::s6_escalation_intake::{
             s6_escalation_triage, EscalationChainFacts, EscalationTriageContext,

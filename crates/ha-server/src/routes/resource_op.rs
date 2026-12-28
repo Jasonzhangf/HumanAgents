@@ -93,6 +93,10 @@ fn wrap_task(t: ha_runtime::ProjectedTask) -> Value {
     json!({ "ok": true, "task": compact_projected_task(t) })
 }
 
+fn wrap_task_json<T: serde::Serialize>(task: T) -> Value {
+    json!({ "ok": true, "task": task })
+}
+
 fn wrap_bug(bug: ha_types::BugRecord) -> Value {
     json!({ "ok": true, "bug": ha_operators::fsm::project_bug_with_ops(&bug) })
 }
@@ -189,11 +193,7 @@ fn op_task_batch_review((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_task_audit_rework((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_created(
-        st.runtime
-            .create_audit_rework_task(&id, opt_str(&body, "note"))
-            .map(|task| json!({ "ok": true, "task": task })),
-    )
+    sync_created(st.runtime.create_audit_rework_task(&id, opt_str(&body, "note")).map(wrap_task_json))
 }
 
 fn op_task_switch_model((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -288,11 +288,9 @@ fn finish_ticket_http(st: &AppState, id: &str, body: &Value, rejected: bool, key
         &st.runtime,
         id,
         "user",
-        rejected,
-        text,
+        (rejected, text),
         delivery_outcome(body)?,
-        true,
-        None,
+        (true, None),
     )
     .map(|rec| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&rec) }))
     .map_err(err_str)
@@ -307,11 +305,7 @@ fn op_ticket_reject((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_ticket_audit((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_created(
-        st.runtime
-            .create_ticket_audit(&id, opt_str(&body, "focus"))
-            .map(|task| json!({ "ok": true, "task": task })),
-    )
+    sync_created(st.runtime.create_ticket_audit(&id, opt_str(&body, "focus")).map(wrap_task_json))
 }
 
 fn op_bug_dispatch_ticket((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -347,11 +341,7 @@ fn op_bug_reopen((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_bug_review((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok(
-        st.runtime
-            .create_bug_review_task(&id, opt_str(&body, "focus"))
-            .map(|task| json!({ "ok": true, "task": task })),
-    )
+    sync_ok(st.runtime.create_bug_review_task(&id, opt_str(&body, "focus")).map(wrap_task_json))
 }
 
 fn op_bug_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -616,11 +606,7 @@ fn op_patrol_delete((st, id, _): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_project_review((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok(
-        st.runtime
-            .create_project_code_review_task(&id, opt_str(&body, "focus"))
-            .map(|task| json!({ "ok": true, "task": task })),
-    )
+    sync_ok(st.runtime.create_project_code_review_task(&id, opt_str(&body, "focus")).map(wrap_task_json))
 }
 
 fn op_project_audit_dead_upstream((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -674,22 +660,23 @@ fn op_agent_runtime((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
-fn op_agent_add_path((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+fn mutate_agent_allowed_path(
+    (st, id, body): ResourceOpCall,
+    op: fn(&ha_runtime::KernelRuntime, &str, &str) -> Result<Vec<String>, ha_types::KernelError>,
+) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
-        st.runtime
-            .add_agent_allowed_path(&id, req_str(&body, "path")?)
+        op(&st.runtime, &id, req_str(&body, "path")?)
             .map(|paths| json!({ "ok": true, "allowedPaths": paths }))
             .map_err(err_str)
     })())
 }
 
-fn op_agent_remove_path((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok((|| -> Result<Value, String> {
-        st.runtime
-            .remove_agent_allowed_path(&id, req_str(&body, "path")?)
-            .map(|paths| json!({ "ok": true, "allowedPaths": paths }))
-            .map_err(err_str)
-    })())
+fn op_agent_add_path(call: ResourceOpCall) -> ResourceOpOutcome {
+    mutate_agent_allowed_path(call, ha_runtime::KernelRuntime::add_agent_allowed_path)
+}
+
+fn op_agent_remove_path(call: ResourceOpCall) -> ResourceOpOutcome {
+    mutate_agent_allowed_path(call, ha_runtime::KernelRuntime::remove_agent_allowed_path)
 }
 
 fn op_agent_session_create((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -789,16 +776,21 @@ fn op_agent_session_delete((st, id, body): ResourceOpCall) -> ResourceOpOutcome 
     })
 }
 
-fn op_agent_session_remove((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+fn run_agent_session_seq_op(
+    (st, id, body): ResourceOpCall,
+    op: fn(&ha_runtime::KernelRuntime, &str, Option<&str>, u64) -> bool,
+) -> ResourceOpOutcome {
     let seq = opt_u64(&body, "seq").unwrap_or(0);
-    let sid = opt_trimmed(&body, "sessionId");
-    sync_resp(Json(json!({ "ok": st.runtime.remove_chat_seq_in_session(&id, sid, seq), "seq": seq })).into_response())
+    let ok = op(&st.runtime, &id, opt_trimmed(&body, "sessionId"), seq);
+    sync_resp(Json(json!({ "ok": ok, "seq": seq })).into_response())
 }
 
-fn op_agent_session_fork((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    let seq = opt_u64(&body, "seq").unwrap_or(0);
-    let sid = opt_trimmed(&body, "sessionId");
-    sync_resp(Json(json!({ "ok": st.runtime.fork_chat_from_seq_in_session(&id, sid, seq), "seq": seq })).into_response())
+fn op_agent_session_remove(call: ResourceOpCall) -> ResourceOpOutcome {
+    run_agent_session_seq_op(call, ha_runtime::KernelRuntime::remove_chat_seq_in_session)
+}
+
+fn op_agent_session_fork(call: ResourceOpCall) -> ResourceOpOutcome {
+    run_agent_session_seq_op(call, ha_runtime::KernelRuntime::fork_chat_from_seq_in_session)
 }
 
 fn op_agent_session_rerun((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -861,16 +853,10 @@ fn op_agent_add_ticket((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         let bug_ids = str_vec(&body, "bugIds");
         ha_runtime::tickets::create_ticket_via_chip(
             &st.runtime,
-            target_proj,
-            raw_kind,
-            title,
-            description,
-            opt_trimmed(&body, "assigneeAgentKey"),
-            "user",
-            None,
+            (target_proj, raw_kind, title, description),
+            (opt_trimmed(&body, "assigneeAgentKey"), "user", None),
             &bug_ids,
-            None,
-            false,
+            (None, false),
             None,
         )
         .map(|res| json!({ "ok": true, "ticket": st.runtime.project_single_ticket(&res.into_record()) }))
@@ -1672,17 +1658,11 @@ fn op_zterm_exec((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
 }
 
 fn op_connection_route_update_policy((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
-    ResourceOpOutcome::Ready(match st.runtime.update_connection_route_policy(&body) {
-        Ok(v) => Json(v).into_response(),
-        Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
-    })
+    sync_ok(st.runtime.update_connection_route_policy(&body))
 }
 
 fn op_hot_override_manage((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    ResourceOpOutcome::Ready(match st.runtime.manage_hot_override_json(&id, &body) {
-        Ok(v) => Json(v).into_response(),
-        Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
-    })
+    sync_ok(st.runtime.manage_hot_override_json(&id, &body))
 }
 
 fn op_plugin_stage((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
@@ -2327,16 +2307,18 @@ fn op_project_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         st.runtime
             .update_project_and_reconcile_automation(
                 &id,
-                opt_str(&body, "name"),
-                opt_str(&body, "cwd"),
-                args.opt_bool("autoAuditEnabled"),
-                opt_u64(&body, "autoAuditBugThreshold").map(|n| n as usize),
-                args.opt_bool("autoDispatchBugsEnabled"),
-                opt_u64(&body, "autoDispatchIdleThreshold").map(|n| n as usize),
-                opt_u64(&body, "autoDispatchCooldownSecs"),
-                high_concurrency,
-                max_concurrency,
-                berserk_mode,
+                ha_runtime::ProjectAutomationPatch {
+                    name: opt_str(&body, "name"),
+                    cwd: opt_str(&body, "cwd"),
+                    auto_audit_enabled: args.opt_bool("autoAuditEnabled"),
+                    auto_audit_bug_threshold: opt_u64(&body, "autoAuditBugThreshold").map(|n| n as usize),
+                    auto_dispatch_bugs_enabled: args.opt_bool("autoDispatchBugsEnabled"),
+                    auto_dispatch_idle_threshold: opt_u64(&body, "autoDispatchIdleThreshold").map(|n| n as usize),
+                    auto_dispatch_cooldown_secs: opt_u64(&body, "autoDispatchCooldownSecs"),
+                    high_concurrency,
+                    max_concurrency,
+                    berserk_mode,
+                },
             )
             .map(|(p, auto_status)| {
                 let swarm_conc = st.runtime.project_swarm_concurrency_json(Some(&id));

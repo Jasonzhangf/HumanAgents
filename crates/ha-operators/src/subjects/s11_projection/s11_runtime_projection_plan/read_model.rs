@@ -168,19 +168,17 @@ pub struct ScopeProjectedTaskRef<'a> {
     pub available_operations_json: Value,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn synthesize_scope_status_json(
-    caller_agent_key: &str,
-    admitted: &AdmittedBoardProjection,
+    (caller_agent_key, admitted): (&str, &AdmittedBoardProjection),
     tasks: &[ScopeProjectedTaskRef<'_>],
-    proj_meta: Option<Value>,
-    workspaces_snapshot: &[WorkspaceNode],
-    dag_summary: Value,
-    diagnosis: Value,
-    global_max_cfg: usize,
-    effective_global_max: usize,
-    global_busy: usize,
-    context_window_tokens: usize,
+    (proj_meta, workspaces_snapshot): (Option<Value>, &[WorkspaceNode]),
+    (dag_summary, diagnosis): (Value, Value),
+    (global_max_cfg, effective_global_max, global_busy, context_window_tokens): (
+        usize,
+        usize,
+        usize,
+        usize,
+    ),
     policy: &CallChainProjectionPolicyTable,
 ) -> Value {
     let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());

@@ -535,14 +535,14 @@ pub(super) fn op_task_update(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         let out = crate::task_lifecycle::mutate_task_via_chip(
             ctx.rt,
-            &tid,
-            ctx.task_id,
-            ctx.holder,
-            title.as_deref(),
-            progress_note.as_deref(),
-            directive.as_deref(),
-            stage.as_deref(),
-            delivery_mode.as_deref(),
+            (&tid, ctx.task_id, ctx.holder),
+            crate::task_lifecycle::TaskMutateChipPatch {
+                title: title.as_deref(),
+                progress_note: progress_note.as_deref(),
+                directive: directive.as_deref(),
+                stage: stage.as_deref(),
+                delivery_mode: delivery_mode.as_deref(),
+            },
         )
         .await?;
         ok_payload(out)
@@ -579,14 +579,11 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         crate::task_lifecycle::mutate_task_via_chip(
             ctx.rt,
-            &tid,
-            ctx.task_id,
-            ctx.holder,
-            Some(&clean_title),
-            None,
-            None,
-            None,
-            None,
+            (&tid, ctx.task_id, ctx.holder),
+            crate::task_lifecycle::TaskMutateChipPatch {
+                title: Some(&clean_title),
+                ..Default::default()
+            },
         )
         .await?;
 
@@ -648,12 +645,9 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .rt
             .amend_task_goal_with_mode(
                 &tid,
-                mode,
-                &goal,
-                title.as_deref(),
+                (mode, &goal, title.as_deref()),
                 Vec::new(),
-                None,
-                false,
+                (None, false),
             )
             .await
             .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e.to_string()))?;
@@ -870,11 +864,8 @@ pub(super) fn op_swarm_rewire(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     let (next_deps, next_reqs) = if mutates_depends_on {
         let tasks_snapshot = ctx.rt.read_scheduler().tasks.clone();
         plan_swarm_rewire_depends_on(
-            &target_snap.depends_on,
-            &target_snap.dependency_requirements,
-            replace_deps_vec.as_deref(),
-            &add_deps,
-            &remove_deps,
+            (&target_snap.depends_on, &target_snap.dependency_requirements),
+            (replace_deps_vec.as_deref(), &add_deps, &remove_deps),
             req_updates.as_ref(),
             &target_tid,
             &tasks_snapshot,

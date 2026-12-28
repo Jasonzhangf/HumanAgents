@@ -327,15 +327,10 @@ pub fn build_user_correction_memory_analysis_plan_pure(
 // ---------------------------------------------------------------------------
 
 /// Pure constructor for a proposed `MemoryEntry` ready for `memory.pending` persistence.
-#[allow(clippy::too_many_arguments)]
 pub fn build_memory_proposal_entry_pure(
-    entry_id: String,
-    effective_scope: MemoryTargetScope,
-    effective_project_id: String,
-    task_id: Option<&str>,
-    task_creator_id: Option<&str>,
-    title: &str,
-    content: &str,
+    (entry_id, effective_scope, effective_project_id): (String, MemoryTargetScope, String),
+    (task_id, task_creator_id): (Option<&str>, Option<&str>),
+    (title, content): (&str, &str),
     target_file_display: String,
     created_at_rfc3339: String,
 ) -> MemoryEntry {

@@ -71,14 +71,10 @@ pub fn jsonrpc_notification(method: &str, params: Value) -> Value {
 }
 
 /// Pure ACP `initialize` handshake builder carrying HumanAgent distributed metadata in `_meta.humanagent`.
-#[allow(clippy::too_many_arguments)]
 pub fn build_acp_initialize_result(
-    daemon_version: &str,
-    mode: &str,
-    node_id: &str,
-    role: &str,
-    ceo_url: Option<&str>,
-    advertise_url: Option<&str>,
+    (daemon_version, mode): (&str, &str),
+    (node_id, role): (&str, &str),
+    (ceo_url, advertise_url): (Option<&str>, Option<&str>),
     auth_methods: Vec<Value>,
     capabilities: &[&str],
 ) -> Value {

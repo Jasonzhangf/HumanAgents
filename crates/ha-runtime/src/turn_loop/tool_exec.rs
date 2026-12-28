@@ -478,17 +478,11 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_turn_tools(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        role: ConsoleAgentRole,
-        ws_root: &PathBuf,
-        tool_policy: &TurnToolPolicy,
-        tool_calls: Vec<ToolCall>,
-        round_model_timing: &Value,
+        (task_id, snap, holder, role): (&str, &TaskSnapshot, &str, ConsoleAgentRole),
+        (ws_root, tool_policy): (&PathBuf, &TurnToolPolicy),
+        (tool_calls, round_model_timing): (Vec<ToolCall>, &Value),
         abort_rx: &mut watch::Receiver<bool>,
         mut state: TurnToolState,
     ) -> ToolBatchOutcome {
@@ -522,12 +516,8 @@ impl KernelRuntime {
         // (`AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`).
         let mut admitted_batch = admit_tool_exec_gate(
             self,
-            task_id,
-            snap.turn_count as usize,
-            snap,
-            holder,
-            role,
-            ws_root,
+            (task_id, snap.turn_count as usize, snap),
+            (holder, role, ws_root),
             tool_policy,
             tool_calls.clone(),
         )
@@ -1479,13 +1469,13 @@ impl KernelRuntime {
         self.save_live_turn_context_disk_only(
             task_id,
             &state.inbox,
-            holder,
-            role,
-            snap.workspace_cwd.as_deref(),
-            state.checkpoint_count,
-            seen_journal_len,
-            state.seen_goal_patch_seq,
-            state.folded_goal_patch_seq,
+            (holder, role, snap.workspace_cwd.as_deref()),
+            (
+                state.checkpoint_count,
+                seen_journal_len,
+                state.seen_goal_patch_seq,
+                state.folded_goal_patch_seq,
+            ),
             &state.messages,
         );
         ToolBatchOutcome {
@@ -1562,15 +1552,10 @@ pub(crate) fn exec_read_image_tool(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn admit_tool_exec_gate(
     rt: &crate::KernelRuntime,
-    task_id: &str,
-    step_index: usize,
-    snap: &ha_types::TaskSnapshot,
-    holder: &str,
-    role: ha_types::ConsoleAgentRole,
-    ws_root: &std::path::Path,
+    (task_id, step_index, snap): (&str, usize, &ha_types::TaskSnapshot),
+    (holder, role, ws_root): (&str, ha_types::ConsoleAgentRole, &std::path::Path),
     tool_policy: &ha_operators::fsm::TurnToolPolicy,
     tool_calls: Vec<ha_types::ToolCall>,
 ) -> Result<ha_types::AdmittedToolBatch, String> {

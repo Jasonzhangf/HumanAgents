@@ -757,13 +757,11 @@ impl KernelRuntime {
         let img = &imgs[0];
 
         let out_dir = self.effective_image_output_dir_from_cfg(&img_cfg);
-        std::fs::create_dir_all(&out_dir)
-            .map_err(|e| format!("创建生图保存目录失败 {}: {e}", out_dir.display()))?;
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
         let slug = sanitize_slug(prompt);
         let short_id = &Uuid::new_v4().simple().to_string()[..6];
         let saved_path = out_dir.join(format!("{stamp}-{slug}-{short_id}.{}", img.ext));
-        std::fs::write(&saved_path, &img.bytes)
+        ha_types::atomic_fs::atomic_write_bytes(&saved_path, &img.bytes)
             .map_err(|e| format!("保存生成图片失败 {}: {e}", saved_path.display()))?;
 
         let android_visible_export = if cfg!(target_os = "android") {
@@ -807,11 +805,7 @@ impl KernelRuntime {
             {
                 dest.set_extension(img.ext);
             }
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("创建工作区图片目录失败 {}: {e}", parent.display()))?;
-            }
-            std::fs::write(&dest, &img.bytes)
+            ha_types::atomic_fs::atomic_write_bytes(&dest, &img.bytes)
                 .map_err(|e| format!("写入工作区副本失败 {}: {e}", dest.display()))?;
             Some(dest.to_string_lossy().to_string())
         } else {

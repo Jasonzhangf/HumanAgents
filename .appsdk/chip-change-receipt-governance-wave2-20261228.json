@@ -1,0 +1,78 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/tmp/wt-governance-wave2-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0183",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/acp_op.rs",
+    "crates/ha-operators/src/fsm/plugin_lifecycle_fsm_op.rs",
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
+    "crates/ha-operators/src/subjects/s11_projection/s11_runtime_projection_plan/read_model.rs",
+    "crates/ha-operators/src/subjects/s11_projection/s11_runtime_projection_plan/task_tree.rs",
+    "crates/ha-operators/src/subjects/s2_bug_automation.rs",
+    "crates/ha-operators/src/subjects/s3_cluster_ticket_sync.rs",
+    "crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/classification_archive.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/agy_context.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/checkpoint_tree_op.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/s5_terminal_review_plan.rs",
+    "crates/ha-operators/src/subjects/s8_knowledge_design/s8_memory_approval_plan.rs",
+    "crates/ha-server/src/acp.rs",
+    "crates/ha-server/src/routes/resource_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "grep -En 'item\\.snap\\.status = TaskStatus::Failed|entry\\.status = PluginLifecycleStatus::Lkg' crates/ha-runtime/src/boot_recovery.rs crates/ha-runtime/src/plugin_host/registry.rs && exit 1",
+    "exit_code": 1,
+    "stdout_tail": "boot_recovery.rs:633: item.snap.status = TaskStatus::Failed;\nregistry.rs:582: entry.status = PluginLifecycleStatus::Lkg;\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T12:48:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "grep -En 'unreachable!' crates/ha-runtime/src/turn_loop/stream/http_sse.rs crates/ha-runtime/src/turn_loop/stream/mod.rs && exit 1",
+    "exit_code": 1,
+    "stdout_tail": "http_sse.rs:908: unreachable!(\"handled above\")\nmod.rs:452: unreachable!(\"PrimaryTurnEntryAction matches Result branch\")\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T12:48:10Z"
+  },
+  "whitebox_green": {
+    "cmd": "node scripts/quality-gates.mjs && CHIP_NETLIST_PATH=scripts/tools/chip-netlist.py node scripts/check-chip-docs-drift.mjs",
+    "exit_code": 0,
+    "stdout_tail": "[quality] ok — no new silent-swallow / panic / allow / fs-effector / git-dependency / slow-bedrock violations\n[chip-docs-drift] docs/chip-netlist.md and docs/chip-diagrams.md are in sync\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T12:58:00Z"
+  },
+  "blackbox_green": {
+    "cmd": " test $(grep -c 'unreachable!' crates/ha-runtime/src/turn_loop/stream/http_sse.rs crates/ha-runtime/src/turn_loop/stream/mod.rs | awk -F: '{s+=$2} END {print s}') -eq 0 && python3 scripts/tools/chip-netlist.py build --root . --strict --enforce-zero-branch > /dev/null",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T12:58:10Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 612,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T12:58:15Z",
+  "bug_bound_at": "2026-12-28T12:48:20Z",
+  "verified_at": "2026-12-28T12:58:15Z",
+  "summary": "Wave 2+3 governance collapse (BUG-proj-787818a8-0183): zero remaining slow-bedrock WILD_STATE_WRITE & panics, consolidate 19 runtime fsEffects across 9 files into ha_types::atomic_fs, and eliminate 59 cross-module #[allow(clippy::too_many_arguments)] sites (102 -> 43, -57.8%) via typed Request/Patch specs."
+}

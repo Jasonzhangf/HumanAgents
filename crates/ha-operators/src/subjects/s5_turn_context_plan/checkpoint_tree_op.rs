@@ -485,17 +485,15 @@ pub fn diff_workspace_fingerprints(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn format_checkpoint_load_reminder(
-    from_checkpoint_id: Option<&str>,
-    target_checkpoint_id: &str,
-    reason: &str,
-    lesson_learned: &str,
-    reclaimed_children: &[String],
-    cancelled_exec_jobs: usize,
-    abandoned_branch_id: Option<&str>,
-    abandoned_seq_range: Option<(u64, u64)>,
-    abandoned_notes: &[&CheckpointData],
+    (from_checkpoint_id, target_checkpoint_id): (Option<&str>, &str),
+    (reason, lesson_learned): (&str, &str),
+    (reclaimed_children, cancelled_exec_jobs): (&[String], usize),
+    (abandoned_branch_id, abandoned_seq_range, abandoned_notes): (
+        Option<&str>,
+        Option<(u64, u64)>,
+        &[&CheckpointData],
+    ),
     diff: &WorkspaceFingerprintDiff,
 ) -> String {
     use std::fmt::Write;

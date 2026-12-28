@@ -44,12 +44,8 @@ pub(crate) fn read_bugs_ledger_lines(root: &std::path::Path) -> Result<Vec<Strin
 /// Owner-only atomic ledger replace (`*.compact.tmp` + fsync + rename).
 pub(crate) fn replace_bugs_ledger_atomic(root: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     let path = bugs_ledger_path(root);
-    let tmp = PathBuf::from(format!("{}.compact.tmp", path.display()));
-    let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    std::io::Write::write_all(&mut file, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    file.sync_all().map_err(|e| format!("fsync {}: {e}", tmp.display()))?;
-    drop(file);
-    std::fs::rename(&tmp, &path).map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))
+    ha_types::atomic_fs::atomic_write_bytes(&path, bytes)
+        .map_err(|e| format!("atomic write {}: {e}", path.display()))
 }
 
 impl KernelRuntime {
@@ -208,17 +204,19 @@ impl KernelRuntime {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn project_bug_view(
         &self,
-        project_id: Option<&str>,
-        kind_filter: Option<BugKind>,
-        include_closed: bool,
-        status_group: Option<&str>,
-        query: &str,
-        limit: Option<usize>,
-        offset: usize,
+        req: BugViewQuery<'_>,
     ) -> Result<ha_types::AdmittedBugViewProjection, KernelError> {
+        let BugViewQuery {
+            project_id,
+            kind_filter,
+            include_closed,
+            status_group,
+            query,
+            limit,
+            offset,
+        } = req;
         {
             use pipeline_runtime::ontology::CompositeChip;
             let ctx = ha_types::BugViewProjectionContext {
@@ -258,15 +256,17 @@ impl KernelRuntime {
     ) -> Result<BugRecord, KernelError> {
         crate::bugs::create_bug_via_chip(
             self,
-            project_id,
-            kind,
-            title,
-            description,
-            severity,
-            source,
-            tags,
-            evidence,
-            created_by,
+            BugCreateChipInput {
+                project_id,
+                kind,
+                title,
+                description,
+                severity,
+                source,
+                tags,
+                evidence,
+                created_by,
+            },
         )
     }
 
@@ -384,12 +384,12 @@ impl KernelRuntime {
         if !ha_operators::fsm::is_bug_op_enabled(existing.status, ha_operators::fsm::BugOp::Reopen) {
             return self.update_bug_by_ref(
                 &bug_ref,
-                None,
-                Some(reason),
-                evidence,
-                None,
-                None,
-                updated_by,
+                BugChipPatch {
+                    note: Some(reason),
+                    evidence,
+                    updated_by,
+                    ..Default::default()
+                },
             );
         }
         let mut data = BTreeMap::new();
@@ -399,42 +399,20 @@ impl KernelRuntime {
         self.append_bug_event_and_broadcast(&bug_ref, "bug.reopened", data, updated_by)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_bug_by_ref(
         &self,
         bug: &BugArchiveRef,
-        status: Option<BugStatus>,
-        note: Option<&str>,
-        evidence: Option<&str>,
-        resolution: Option<&str>,
-        linked_ticket: Option<&TicketCommitmentRef>,
-        updated_by: &str,
+        patch: BugChipPatch<'_>,
     ) -> Result<BugRecord, KernelError> {
-        crate::bugs::update_bug_via_chip_ref(
-            self,
-            bug,
-            status,
-            None,
-            None,
-            note,
-            evidence,
-            resolution,
-            linked_ticket,
-            false,
-            None,
-            updated_by,
-        )
+        crate::bugs::update_bug_via_chip_ref(self, bug, patch)
     }
-    #[allow(clippy::too_many_arguments)]
+
     pub fn update_bug_with_actor(
         &self,
         bug_id: &str,
         status: Option<BugStatus>,
-        note: Option<&str>,
-        evidence: Option<&str>,
-        resolution: Option<&str>,
-        linked_ticket_id: Option<&str>,
-        actor_task_id: Option<&str>,
+        (note, evidence, resolution): (Option<&str>, Option<&str>, Option<&str>),
+        (linked_ticket_id, actor_task_id): (Option<&str>, Option<&str>),
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
         crate::bugs::update_bug_via_chip(
@@ -507,16 +485,14 @@ impl KernelRuntime {
         crate::bugs::update_bug_via_chip_ref(
             self,
             bug,
-            None,
-            title,
-            description,
-            note,
-            evidence,
-            None,
-            None,
-            false,
-            None,
-            updated_by,
+            BugChipPatch {
+                title,
+                description,
+                note,
+                evidence,
+                updated_by,
+                ..Default::default()
+            },
         )
     }
 
@@ -631,18 +607,20 @@ impl KernelRuntime {
         format!("audit-{}", &uuid::Uuid::new_v4().simple().to_string()[..8])
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_deep_audit_task(
         self: &std::sync::Arc<Self>,
-        task_id: Option<String>,
-        title: String,
-        directive: String,
-        project_id: Option<String>,
-        ticket_id: Option<String>,
-        workspace_cwd: Option<String>,
-        agent_key: String,
-        dispatch_purpose: Option<ha_types::DispatchPurpose>,
+        spec: DeepAuditTaskSpec,
     ) -> Result<crate::ProjectedTask, KernelError> {
+        let DeepAuditTaskSpec {
+            task_id,
+            title,
+            directive,
+            project_id,
+            ticket_id,
+            workspace_cwd,
+            agent_key,
+            dispatch_purpose,
+        } = spec;
         self.create_task(
             ha_operators::task_ops::TaskCreateInput {
                 task_id,
@@ -1159,16 +1137,16 @@ impl KernelRuntime {
         let mut dispatch_errors: Vec<Value> = Vec::new();
 
         for audit in plan.0.auto_audit_plans {
-            if let Ok(first) = self.spawn_deep_audit_task(
-                Some(Self::new_audit_task_id()),
-                audit.title,
-                audit.directive,
-                Some(audit.canonical_project_id),
-                None,
-                audit.workspace_cwd,
-                audit.auditor_agent_key,
-                None,
-            ) {
+            if let Ok(first) = self.spawn_deep_audit_task(DeepAuditTaskSpec {
+                task_id: Some(Self::new_audit_task_id()),
+                title: audit.title,
+                directive: audit.directive,
+                project_id: Some(audit.canonical_project_id),
+                ticket_id: None,
+                workspace_cwd: audit.workspace_cwd,
+                agent_key: audit.auditor_agent_key,
+                dispatch_purpose: None,
+            }) {
                 self.last_auto_audit
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1233,6 +1211,7 @@ impl KernelRuntime {
 
 
 mod s2_archive_bridge {
+    use super::{BugChipPatch, BugCreateChipInput};
     use super::*;
     use crate::CreateTrustLevel;
     use ha_operators::fsm::bug_fsm_op::{
@@ -1255,19 +1234,21 @@ mod s2_archive_bridge {
 
 
 /// Adjudicates a Bug/Feature create via `s2_bug_create` and persists `bug.created` under `alloc.lock`.
-#[allow(clippy::too_many_arguments)]
 pub fn create_bug_via_chip(
     rt: &KernelRuntime,
-    project_id: Option<&str>,
-    kind: BugKind,
-    title: &str,
-    description: &str,
-    severity: Option<&str>,
-    source: Option<&str>,
-    tags: Vec<String>,
-    evidence: Vec<String>,
-    created_by: &str,
+    input: BugCreateChipInput<'_>,
 ) -> Result<BugRecord, KernelError> {
+    let BugCreateChipInput {
+        project_id,
+        kind,
+        title,
+        description,
+        severity,
+        source,
+        tags,
+        evidence,
+        created_by,
+    } = input;
     let candidate_pid = project_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1324,34 +1305,25 @@ pub fn update_bug_via_chip(
         rt,
         existing,
         &bug_ref,
-        status,
-        None,
-        None,
-        note,
-        evidence,
-        resolution,
-        linked_ticket_id,
-        discard,
-        actor_task_id,
-        updated_by,
+        BugChipPatch {
+            status,
+            note,
+            evidence,
+            resolution,
+            linked_ticket_id,
+            discard,
+            actor_task_id,
+            updated_by,
+            ..Default::default()
+        },
     )
 }
 
 /// Typed `BugArchiveRef` entrypoint for `S2_BUG_TRANSITION` used by internal S2/S3 ledger callers.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn update_bug_via_chip_ref(
     rt: &KernelRuntime,
     bug: &BugArchiveRef,
-    status: Option<BugStatus>,
-    title: Option<&str>,
-    description: Option<&str>,
-    note: Option<&str>,
-    evidence: Option<&str>,
-    resolution: Option<&str>,
-    linked_ticket: Option<&TicketCommitmentRef>,
-    discard: bool,
-    actor_task: Option<&TaskExecutionRef>,
-    updated_by: &str,
+    patch: BugChipPatch<'_>,
 ) -> Result<BugRecord, KernelError> {
     let Some(existing) = rt.get_bug_by_ref(bug) else {
         return Err(KernelError::Invalid(format_agent_error(
@@ -1359,39 +1331,27 @@ pub(crate) fn update_bug_via_chip_ref(
             &format!("bug not found: {bug}"),
         )));
     };
-    update_bug_with_existing_and_ref(
-        rt,
-        existing,
-        bug,
+    update_bug_with_existing_and_ref(rt, existing, bug, patch)
+}
+
+fn update_bug_with_existing_and_ref(
+    rt: &KernelRuntime,
+    existing: BugRecord,
+    bug_ref: &BugArchiveRef,
+    patch: BugChipPatch<'_>,
+) -> Result<BugRecord, KernelError> {
+    let BugChipPatch {
         status,
         title,
         description,
         note,
         evidence,
         resolution,
-        linked_ticket.map(TicketCommitmentRef::as_str),
+        linked_ticket_id,
         discard,
-        actor_task.map(TaskExecutionRef::as_str),
+        actor_task_id,
         updated_by,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn update_bug_with_existing_and_ref(
-    rt: &KernelRuntime,
-    existing: BugRecord,
-    bug_ref: &BugArchiveRef,
-    status: Option<BugStatus>,
-    title: Option<&str>,
-    description: Option<&str>,
-    note: Option<&str>,
-    evidence: Option<&str>,
-    resolution: Option<&str>,
-    linked_ticket_id: Option<&str>,
-    discard: bool,
-    actor_task_id: Option<&str>,
-    updated_by: &str,
-) -> Result<BugRecord, KernelError> {
+    } = patch;
     let closes_record = status.as_ref().is_some_and(|st| st.is_closed_like());
     let actor_tid = parse_gate::first_non_empty(&[actor_task_id.as_deref()]);
     let proj_tasks = if closes_record && !discard {
@@ -1801,16 +1761,11 @@ pub fn dispatch_bug_via_chip_with_mode(
             update_bug_via_chip_ref(
                 rt,
                 &bug_ref,
-                Some(BugStatus::InProgress),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                None,
-                actor,
+                BugChipPatch {
+                    status: Some(BugStatus::InProgress),
+                    updated_by: actor,
+                    ..Default::default()
+                },
             )?;
         }
         if task.snapshot.status == TaskStatus::Created {
@@ -1961,16 +1916,11 @@ pub fn dispatch_bugs_batch_to_explicit(
                         update_bug_via_chip_ref(
                             rt,
                             bug_ref,
-                            Some(BugStatus::InProgress),
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            false,
-                            None,
-                            actor,
+                            BugChipPatch {
+                                status: Some(BugStatus::InProgress),
+                                updated_by: actor,
+                                ..Default::default()
+                            },
                         )?;
                     }
                 }
@@ -2093,16 +2043,11 @@ pub fn dispatch_bugs_batch_to_explicit(
                         update_bug_via_chip_ref(
                             rt,
                             bug_ref,
-                            Some(BugStatus::InProgress),
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            false,
-                            None,
-                            actor,
+                            BugChipPatch {
+                                status: Some(BugStatus::InProgress),
+                                updated_by: actor,
+                                ..Default::default()
+                            },
                         )?;
                     }
                 }
@@ -2174,5 +2119,55 @@ pub fn dispatch_bugs_batch_to_explicit(
 }
 
 }
+#[derive(Debug, Clone, Default)]
+pub struct BugViewQuery<'a> {
+    pub project_id: Option<&'a str>,
+    pub kind_filter: Option<ha_types::BugKind>,
+    pub include_closed: bool,
+    pub status_group: Option<&'a str>,
+    pub query: &'a str,
+    pub limit: Option<usize>,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct BugCreateChipInput<'a> {
+    pub project_id: Option<&'a str>,
+    pub kind: ha_types::BugKind,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub severity: Option<&'a str>,
+    pub source: Option<&'a str>,
+    pub tags: Vec<String>,
+    pub evidence: Vec<String>,
+    pub created_by: &'a str,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BugChipPatch<'a> {
+    pub status: Option<ha_types::BugStatus>,
+    pub title: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub note: Option<&'a str>,
+    pub evidence: Option<&'a str>,
+    pub resolution: Option<&'a str>,
+    pub linked_ticket_id: Option<&'a str>,
+    pub discard: bool,
+    pub actor_task_id: Option<&'a str>,
+    pub updated_by: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DeepAuditTaskSpec {
+    pub task_id: Option<String>,
+    pub title: String,
+    pub directive: String,
+    pub project_id: Option<String>,
+    pub ticket_id: Option<String>,
+    pub workspace_cwd: Option<String>,
+    pub agent_key: String,
+    pub dispatch_purpose: Option<ha_types::DispatchPurpose>,
+}
+
 pub use s2_archive_bridge::{create_bug_via_chip, dispatch_bug_via_chip, dispatch_bug_via_chip_with_mode, dispatch_bugs_batch_to_explicit, update_bug_via_chip};
 pub(crate) use s2_archive_bridge::update_bug_via_chip_ref;

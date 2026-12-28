@@ -371,9 +371,7 @@ impl KernelRuntime {
         match self
             .execute_routed_node_http(
                 target_device,
-                method.as_str(),
-                api_path,
-                query,
+                (method.as_str(), api_path, query),
                 &headers,
                 &body_bytes,
                 0,

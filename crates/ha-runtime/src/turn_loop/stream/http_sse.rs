@@ -45,29 +45,30 @@ fn restore_messages_for_paused_auto_summary(
 }
 
 impl KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_stream_loop(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &String,
-        ws_root: &PathBuf,
+        (task_id, snap, holder, ws_root, role): (&str, &TaskSnapshot, &String, &PathBuf, ConsoleAgentRole),
         abort_rx: &mut watch::Receiver<bool>,
-        mut messages: Vec<ModelMessage>,
-        tool_policy: &ha_operators::fsm::TurnToolPolicy,
-        mut endpoint: ha_types::ModelEndpointConfig,
-        mut resolved_provider_id: String,
-        mut resolved_key_id: String,
-        used_failover: bool,
-        mut tried_providers: std::collections::HashSet<String>,
-        is_ceo_emergency_pool: bool,
-        mut cache_key: Option<String>,
-        session_id: Option<String>,
-        conversation_id: Option<String>,
-        debug_path: PathBuf,
-        role: ConsoleAgentRole,
-        layout: &mut super::super::context::TurnLayout,
-        initial_prompt: Option<TransientPrompt>,
+        (mut messages, tool_policy, layout, initial_prompt): (
+            Vec<ModelMessage>,
+            &ha_operators::fsm::TurnToolPolicy,
+            &mut super::super::context::TurnLayout,
+            Option<TransientPrompt>,
+        ),
+        (mut endpoint, mut resolved_provider_id, mut resolved_key_id, used_failover, mut tried_providers, is_ceo_emergency_pool): (
+            ha_types::ModelEndpointConfig,
+            String,
+            String,
+            bool,
+            std::collections::HashSet<String>,
+            bool,
+        ),
+        (mut cache_key, session_id, conversation_id, debug_path): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            PathBuf,
+        ),
     ) -> Vec<ModelMessage> {
         let tools = &tool_policy.tools;
         let cached_tool_tokens = ha_operators::context_op::budget::tool_tokens(tools);
@@ -202,12 +203,11 @@ impl KernelRuntime {
                                 ControlFlow::Continue(err) => {
                                     let call_latency_ms = started.elapsed().as_millis() as u64;
                                     self.handle_stream_step_model_error(
-                                        task_id, snap, holder, abort_rx, tools, &messages,
-                                        &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
-                                        turn, &mut tried_providers, &turn_file_changes,
-                                        cache_key.as_deref(), session_id.as_deref(),
-                                        &stat_project_id, stat_agent_cat, stat_work_role,
-                                        call_latency_ms, false, err,
+                                        (task_id, snap, holder),
+                                        (abort_rx, tools, &messages, &turn_file_changes),
+                                        (&mut endpoint, &mut resolved_provider_id, &mut resolved_key_id, turn, &mut tried_providers, cache_key.as_deref(), session_id.as_deref()),
+                                        (stat_project_id.as_str(), stat_agent_cat, stat_work_role, call_latency_ms, false),
+                                        err,
                                     ).await?
                                 }
                             }
@@ -463,22 +463,12 @@ impl KernelRuntime {
                                                         saw_tool_calls = !ok_out.2.is_empty() && pending_rotation.is_none();
                                                         let prev_provider = resolved_provider_id.clone();
                                                         let flow = self.handle_stream_step_model_output(
-                                                            task_id, snap, holder, ws_root, abort_rx, tool_policy,
-                                                            &mut messages, &mut prompt, &mut endpoint,
-                                                            &mut resolved_provider_id, &mut resolved_key_id, turn,
-                                                            &mut tried_providers, is_ceo_emergency_pool,
-                                                            cache_key.as_deref(), session_id.as_deref(),
-                                                            &debug_path,
-                                                            role, layout, &mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace,
-                                                            &mut last_failed_tool,
-                                                            &mut consecutive_tool_failures, &mut repeat_tool_chain,
-                                                            &mut readonly_exploration_state,
-                                                            &mut compaction_pressure_state,
-                                                            &mut tool_fold_cache_state,
-                                                            &mut pending_rotation,
-                                                            &mut rotated_this_step, &stat_project_id, stat_agent_cat,
-                                                            stat_work_role, call_latency_ms, sent_sticky_turn_state,
-                                                            cached_tool_tokens, ok_out,
+                                                            (task_id, snap, holder, ws_root, debug_path.as_path(), role),
+                                                            (abort_rx, tool_policy, &mut messages, &mut prompt, layout),
+                                                            (&mut endpoint, &mut resolved_provider_id, &mut resolved_key_id, turn, &mut tried_providers, is_ceo_emergency_pool, cache_key.as_deref(), session_id.as_deref()),
+                                                            (&mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace, &mut last_failed_tool, &mut consecutive_tool_failures, &mut repeat_tool_chain, &mut readonly_exploration_state, &mut compaction_pressure_state, &mut tool_fold_cache_state, &mut pending_rotation, &mut rotated_this_step),
+                                                            (stat_project_id.as_str(), stat_agent_cat, stat_work_role, call_latency_ms, sent_sticky_turn_state, cached_tool_tokens),
+                                                            ok_out,
                                                         ).await?;
                                                         if resolved_provider_id != prev_provider {
                                                             compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
@@ -530,12 +520,11 @@ impl KernelRuntime {
                                                     } else {
                                                         let prev_provider = resolved_provider_id.clone();
                                                         let flow = self.handle_stream_step_model_error(
-                                                            task_id, snap, holder, abort_rx, tools, &messages,
-                                                            &mut endpoint, &mut resolved_provider_id, &mut resolved_key_id,
-                                                            turn, &mut tried_providers, &turn_file_changes,
-                                                            cache_key.as_deref(), session_id.as_deref(),
-                                                            &stat_project_id, stat_agent_cat, stat_work_role,
-                                                            call_latency_ms, sent_sticky_turn_state, err,
+                                                            (task_id, snap, holder),
+                                                            (abort_rx, tools, &messages, &turn_file_changes),
+                                                            (&mut endpoint, &mut resolved_provider_id, &mut resolved_key_id, turn, &mut tried_providers, cache_key.as_deref(), session_id.as_deref()),
+                                                            (stat_project_id.as_str(), stat_agent_cat, stat_work_role, call_latency_ms, sent_sticky_turn_state),
+                                                            err,
                                                         ).await?;
                                                         if resolved_provider_id != prev_provider {
                                                             compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
@@ -601,8 +590,11 @@ impl KernelRuntime {
         .await;
         if let Err(reason) = result {
             self.escalate_terminal_task_failure(
-                task_id, snap, holder, &resolved_provider_id, &resolved_key_id, &endpoint.model,
-                "turn.step_failed", &reason, &turn_file_changes, &tried_providers, None,
+                (task_id, snap, holder),
+                (&resolved_provider_id, &resolved_key_id, &endpoint.model),
+                ("turn.step_failed", &reason),
+                (&turn_file_changes, &tried_providers),
+                None,
             );
         }
         messages
@@ -678,45 +670,47 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_stream_step_model_output(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &String,
-        ws_root: &PathBuf,
-        abort_rx: &mut watch::Receiver<bool>,
-        tool_policy: &ha_operators::fsm::TurnToolPolicy,
-        messages: &mut Vec<ModelMessage>,
-        prompt: &mut Option<TransientPrompt>,
-        endpoint: &mut ha_types::ModelEndpointConfig,
-        resolved_provider_id: &mut String,
-        resolved_key_id: &mut String,
-        turn: &mut TurnStepCounters,
-        tried_providers: &mut std::collections::HashSet<String>,
-        is_ceo_emergency_pool: bool,
-        cache_key: Option<&str>,
-        session_id: Option<&str>,
-        debug_path: &std::path::Path,
-        role: ConsoleAgentRole,
-        layout: &mut super::super::context::TurnLayout,
-        turn_file_changes: &mut Vec<FileChangeRecord>,
-        turn_tool_calls_used: &mut usize,
-        turn_tool_trace: &mut Vec<String>,
-        last_failed_tool: &mut Option<String>,
-        consecutive_tool_failures: &mut u8,
-        repeat_tool_chain: &mut ha_operators::fsm::RepeatToolChain,
-        readonly_exploration_state: &mut ha_operators::fsm::ReadonlyExplorationState,
-        compaction_pressure_state: &mut ha_operators::fsm::CompactionPressureState,
-        tool_fold_cache_state: &mut super::super::tool_fold::ToolFoldCacheAnchorState,
-        pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
-        rotated_this_step: &mut bool,
-        stat_project_id: &str,
-        stat_agent_cat: &str,
-        stat_work_role: &str,
-        call_latency_ms: u64,
-        sent_sticky_turn_state: bool,
-        cached_tool_tokens: usize,
+        (task_id, snap, holder, ws_root, debug_path, role): (&str, &TaskSnapshot, &String, &PathBuf, &std::path::Path, ConsoleAgentRole),
+        (abort_rx, tool_policy, messages, prompt, layout): (
+            &mut watch::Receiver<bool>,
+            &ha_operators::fsm::TurnToolPolicy,
+            &mut Vec<ModelMessage>,
+            &mut Option<TransientPrompt>,
+            &mut super::super::context::TurnLayout,
+        ),
+        (endpoint, resolved_provider_id, resolved_key_id, turn, tried_providers, is_ceo_emergency_pool, cache_key, session_id): (
+            &mut ha_types::ModelEndpointConfig,
+            &mut String,
+            &mut String,
+            &mut TurnStepCounters,
+            &mut std::collections::HashSet<String>,
+            bool,
+            Option<&str>,
+            Option<&str>,
+        ),
+        (turn_file_changes, turn_tool_calls_used, turn_tool_trace, last_failed_tool, consecutive_tool_failures, repeat_tool_chain, readonly_exploration_state, compaction_pressure_state, tool_fold_cache_state, pending_rotation, rotated_this_step): (
+            &mut Vec<FileChangeRecord>,
+            &mut usize,
+            &mut Vec<String>,
+            &mut Option<String>,
+            &mut u8,
+            &mut ha_operators::fsm::RepeatToolChain,
+            &mut ha_operators::fsm::ReadonlyExplorationState,
+            &mut ha_operators::fsm::CompactionPressureState,
+            &mut super::super::tool_fold::ToolFoldCacheAnchorState,
+            &mut Option<super::super::context::PendingCheckpointRotation>,
+            &mut bool,
+        ),
+        (stat_project_id, stat_agent_cat, stat_work_role, call_latency_ms, sent_sticky_turn_state, cached_tool_tokens): (
+            &str,
+            &str,
+            &str,
+            u64,
+            bool,
+            usize,
+        ),
         ok_out: ModelAttemptSuccess,
     ) -> Result<ControlFlow<()>, String> {
         let (text, reasoning, tool_calls, usage, model_duration_ms, first_token_ms, _finish_reason) = ok_out;
@@ -867,10 +861,11 @@ impl KernelRuntime {
         if pending_rotation_active {
             return self
                 .settle_pending_checkpoint_rotation_response(
-                    task_id, snap, holder, abort_rx, tool_policy, messages, prompt,
-                    endpoint, resolved_provider_id, resolved_key_id, turn, tried_providers,
-                    is_ceo_emergency_pool, cache_key, session_id, role, layout, turn_file_changes,
-                    compaction_pressure_state, pending_rotation, rotated_this_step, &text,
+                    (task_id, snap, holder, role),
+                    (abort_rx, tool_policy, messages, prompt, layout),
+                    (endpoint, resolved_provider_id, resolved_key_id, turn, tried_providers, is_ceo_emergency_pool, cache_key, session_id),
+                    (turn_file_changes, compaction_pressure_state, pending_rotation, rotated_this_step),
+                    &text,
                 )
                 .await;
         }
@@ -905,7 +900,9 @@ impl KernelRuntime {
 
         let flow = match out_plan.action {
             PostDecisionOutputActionPlan::PendingRotationHandledSeparately
-            | PostDecisionOutputActionPlan::FailoverEmptyResponse { .. } => unreachable!("handled above"),
+            | PostDecisionOutputActionPlan::FailoverEmptyResponse { .. } => {
+                return Ok(ControlFlow::Continue(()));
+            }
             PostDecisionOutputActionPlan::RetryEmptyResponse {
                 retry_receipt_data,
                 delay_secs,
@@ -931,9 +928,11 @@ impl KernelRuntime {
                 request_context,
             } => {
                 self.escalate_terminal_task_failure(
-                    task_id, snap, holder, resolved_provider_id, resolved_key_id,
-                    &endpoint.model, error_code, &error_summary, turn_file_changes,
-                    tried_providers, Some(request_context),
+                    (task_id, snap, holder),
+                    (resolved_provider_id, resolved_key_id, &endpoint.model),
+                    (error_code, &error_summary),
+                    (turn_file_changes, tried_providers),
+                    Some(request_context),
                 );
                 ControlFlow::Break(())
             }
@@ -989,8 +988,10 @@ impl KernelRuntime {
                 messages.push(assistant_msg);
                 let batch_outcome = self
                     .execute_turn_tools(
-                        task_id, snap, holder, role, ws_root, tool_policy,
-                        tool_calls, &round_model_timing, abort_rx,
+                        (task_id, snap, holder, role),
+                        (ws_root, tool_policy),
+                        (tool_calls, &round_model_timing),
+                        abort_rx,
                         super::super::tool_exec::TurnToolState {
                             messages: std::mem::take(messages),
                             turn_file_changes: std::mem::take(turn_file_changes),
@@ -1070,30 +1071,32 @@ impl KernelRuntime {
         Ok(if aborted { ControlFlow::Break(()) } else { flow })
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn settle_pending_checkpoint_rotation_response(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &String,
-        abort_rx: &mut watch::Receiver<bool>,
-        tool_policy: &ha_operators::fsm::TurnToolPolicy,
-        messages: &mut Vec<ModelMessage>,
-        prompt: &Option<TransientPrompt>,
-        endpoint: &mut ha_types::ModelEndpointConfig,
-        resolved_provider_id: &mut String,
-        resolved_key_id: &mut String,
-        turn: &mut TurnStepCounters,
-        tried_providers: &mut std::collections::HashSet<String>,
-        is_ceo_emergency_pool: bool,
-        cache_key: Option<&str>,
-        session_id: Option<&str>,
-        role: ConsoleAgentRole,
-        layout: &mut super::super::context::TurnLayout,
-        turn_file_changes: &mut [FileChangeRecord],
-        compaction_pressure_state: &mut ha_operators::fsm::CompactionPressureState,
-        pending_rotation: &mut Option<super::super::context::PendingCheckpointRotation>,
-        rotated_this_step: &mut bool,
+        (task_id, snap, holder, role): (&str, &TaskSnapshot, &String, ConsoleAgentRole),
+        (abort_rx, tool_policy, messages, prompt, layout): (
+            &mut watch::Receiver<bool>,
+            &ha_operators::fsm::TurnToolPolicy,
+            &mut Vec<ModelMessage>,
+            &Option<TransientPrompt>,
+            &mut super::super::context::TurnLayout,
+        ),
+        (endpoint, resolved_provider_id, resolved_key_id, turn, tried_providers, is_ceo_emergency_pool, cache_key, session_id): (
+            &mut ha_types::ModelEndpointConfig,
+            &mut String,
+            &mut String,
+            &mut TurnStepCounters,
+            &mut std::collections::HashSet<String>,
+            bool,
+            Option<&str>,
+            Option<&str>,
+        ),
+        (turn_file_changes, compaction_pressure_state, pending_rotation, rotated_this_step): (
+            &mut [FileChangeRecord],
+            &mut ha_operators::fsm::CompactionPressureState,
+            &mut Option<super::super::context::PendingCheckpointRotation>,
+            &mut bool,
+        ),
         text: &str,
     ) -> Result<ControlFlow<()>, String> {
         turn.tried_provider_count = tried_providers.len();
@@ -1241,28 +1244,31 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn handle_stream_step_model_error(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &String,
-        abort_rx: &mut watch::Receiver<bool>,
-        tools: &[ha_types::ToolDefinition],
-        messages: &[ModelMessage],
-        endpoint: &mut ha_types::ModelEndpointConfig,
-        resolved_provider_id: &mut String,
-        resolved_key_id: &mut String,
-        turn: &mut TurnStepCounters,
-        tried_providers: &mut std::collections::HashSet<String>,
-        turn_file_changes: &[FileChangeRecord],
-        cache_key: Option<&str>,
-        session_id: Option<&str>,
-        stat_project_id: &str,
-        stat_agent_cat: &str,
-        stat_work_role: &str,
-        call_latency_ms: u64,
-        sent_sticky_turn_state: bool,
+        (task_id, snap, holder): (&str, &TaskSnapshot, &String),
+        (abort_rx, tools, messages, turn_file_changes): (
+            &mut watch::Receiver<bool>,
+            &[ha_types::ToolDefinition],
+            &[ModelMessage],
+            &[FileChangeRecord],
+        ),
+        (endpoint, resolved_provider_id, resolved_key_id, turn, tried_providers, cache_key, session_id): (
+            &mut ha_types::ModelEndpointConfig,
+            &mut String,
+            &mut String,
+            &mut TurnStepCounters,
+            &mut std::collections::HashSet<String>,
+            Option<&str>,
+            Option<&str>,
+        ),
+        (stat_project_id, stat_agent_cat, stat_work_role, call_latency_ms, sent_sticky_turn_state): (
+            &str,
+            &str,
+            &str,
+            u64,
+            bool,
+        ),
         err: RetryError,
     ) -> Result<ControlFlow<()>, String> {
         let pre_error_kind = ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message);
@@ -1393,9 +1399,11 @@ impl KernelRuntime {
                     self.record_model_usage(&rec);
                 }
                 self.escalate_terminal_task_failure(
-                    task_id, snap, holder, resolved_provider_id, resolved_key_id,
-                    &endpoint.model, &err.code, &error_summary, turn_file_changes,
-                    tried_providers, Some(request_context),
+                    (task_id, snap, holder),
+                    (resolved_provider_id, resolved_key_id, &endpoint.model),
+                    (&err.code, &error_summary),
+                    (turn_file_changes, tried_providers),
+                    Some(request_context),
                 );
                 ControlFlow::Break(())
             }

@@ -802,16 +802,11 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
     // 5. Patrol subscription persistence + runtime settings persistence across restart
     rt.update_project_with_automation(
         &proj_b,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(false),
-        Some(2),
-        None,
+        ha_runtime::ProjectAutomationPatch {
+            high_concurrency: Some(false),
+            max_concurrency: Some(2),
+            ..Default::default()
+        },
     )
     .unwrap();
     let sub = rt.subscribe_patrol("gp-mvp:ceo", 60, vec![], "watch");
@@ -3226,7 +3221,7 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
     // 1. Local President MUST NOT originate cross-machine Ticket dispatch
     assert!(
         rt_pres
-            .dispatch_cross_machine_ticket("mac-studio", "missing-origin-task", &proj_id, "Illegal", "Should fail", "search", &[], None, None)
+            .dispatch_cross_machine_ticket(("mac-studio", "missing-origin-task", &proj_id), ("Illegal", "Should fail", "search"), &[], (None, None))
             .is_err(),
         "only active_ceo may originate cross-machine ticket dispatch"
     );
@@ -3256,15 +3251,10 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
         .snapshot;
     let res = rt_ceo
         .dispatch_cross_machine_ticket(
-            "macbookair",
-            &origin_task.task_id,
-            &proj_id,
-            "Run remote diagnostics",
-            "Verify local build on macbookair",
-            "dev",
+            ("macbookair", &origin_task.task_id, &proj_id),
+            ("Run remote diagnostics", "Verify local build on macbookair", "dev"),
             std::slice::from_ref(&feature.bug_id),
-            None,
-            Some("tkt-ceo-9001".into()),
+            (None, Some("tkt-ceo-9001".into())),
         )
         .unwrap();
     assert_eq!(res["queuedForReconnect"], serde_json::json!(true));
@@ -4678,7 +4668,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
         )
         .expect("create_bug");
     let tkt = rt
-        .mint_dispatch_ticket_with_kind_and_bugs(ha_types::DEFAULT_GLOBAL_PROJECT_ID, None, Some("debug"), "zombie in_progress ticket", "linked to vanished task", "remote-source:explicit", None, ha_types::DEFAULT_CEO_AGENT_KEY, None, std::slice::from_ref(&bug.bug_id))
+        .mint_dispatch_ticket_with_kind_and_bugs((ha_types::DEFAULT_GLOBAL_PROJECT_ID, None, Some("debug")), ("zombie in_progress ticket", "linked to vanished task"), ("remote-source:explicit", None), (ha_types::DEFAULT_CEO_AGENT_KEY, None), std::slice::from_ref(&bug.bug_id))
         .expect("create_structured_ticket_with_bugs");
     // Bind ticket to a non-existent (purged) task and mark InProgress, and mark Bug InProgress
     let _ = rt

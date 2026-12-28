@@ -834,15 +834,12 @@ impl KernelRuntime {
 
     /// Runs ONE member turn (Author or Reviewer) via the MAIN KernelRuntime `run_task` engine!
     /// Returns `(task_id, output_text)` on success.
-    #[allow(clippy::too_many_arguments)]
     async fn run_design_member_via_kernel_task(
         self: &Arc<Self>,
         session: &DesignSession,
         participant: &DesignParticipant,
-        round: u32,
-        is_author: bool,
-        system_prompt: &str,
-        user_prompt: &str,
+        (round, is_author): (u32, bool),
+        (system_prompt, user_prompt): (&str, &str),
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Result<(String, String), String> {
         if *abort_rx.borrow() {
@@ -1126,10 +1123,8 @@ impl KernelRuntime {
                     .run_design_member_via_kernel_task(
                         &session,
                         &author,
-                        round_num,
-                        true,
-                        &sys_prompt,
-                        &user_prompt,
+                        (round_num, true),
+                        (&sys_prompt, &user_prompt),
                         &mut abort_rx,
                     )
                     .await;
@@ -1316,10 +1311,8 @@ impl KernelRuntime {
                     .run_design_member_via_kernel_task(
                         &sess_before,
                         rev,
-                        round_num,
-                        false,
-                        &r_sys,
-                        &r_usr,
+                        (round_num, false),
+                        (&r_sys, &r_usr),
                         &mut abort_rx,
                     )
                     .await;

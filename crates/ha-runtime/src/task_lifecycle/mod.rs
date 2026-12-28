@@ -1295,18 +1295,27 @@ pub fn create_task_via_chip(
 }
 
 /// Authoritative S4 runtime Task mutation (`task.update`) entrypoint backed by `S4_TASK_MUTATION`.
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Default)]
+pub struct TaskMutateChipPatch<'a> {
+    pub title: Option<&'a str>,
+    pub progress_note: Option<&'a str>,
+    pub directive: Option<&'a str>,
+    pub stage: Option<&'a str>,
+    pub delivery_mode: Option<&'a str>,
+}
+
 pub async fn mutate_task_via_chip(
     rt: &Arc<KernelRuntime>,
-    target_task_id: &str,
-    caller_task_id: &str,
-    caller_agent_key: &str,
-    title: Option<&str>,
-    progress_note: Option<&str>,
-    directive: Option<&str>,
-    stage: Option<&str>,
-    delivery_mode: Option<&str>,
+    (target_task_id, caller_task_id, caller_agent_key): (&str, &str, &str),
+    patch: TaskMutateChipPatch<'_>,
 ) -> Result<Value, String> {
+    let TaskMutateChipPatch {
+        title,
+        progress_note,
+        directive,
+        stage,
+        delivery_mode,
+    } = patch;
     let target_snapshot = rt.get_task(target_task_id).map(|p| p.snapshot);
     let origin_anchor = target_snapshot.as_ref().and_then(|task| {
         if task.subagent_role.is_some() {
@@ -1541,9 +1550,7 @@ fn collect_close_turn_delivery_facts(
             let mut failed = None;
             for (child_snap, child_delivery_outcome) in &direct_eng_children {
                 match rt.evaluate_snapshot_delivery_indexed(
-                    &st,
-                    &children_by_parent,
-                    &ticket_idx,
+                    (&st, &children_by_parent, &ticket_idx),
                     child_snap,
                     AcceptanceConsumer::TaskCloseSucceeded,
                     *child_delivery_outcome,
@@ -1711,17 +1718,16 @@ pub fn admit_task_close_via_chip(
 }
 
 /// Authoritative S4 runtime `task.close` tool entrypoint backed by `S4_TASK_CLOSE_TURN`.
-#[allow(clippy::too_many_arguments)]
 pub fn admit_task_close_tool_via_chip(
     rt: &KernelRuntime,
-    target_task_id: &str,
-    caller_task_id: &str,
-    holder: &str,
+    (target_task_id, caller_task_id, holder): (&str, &str, &str),
     outcome: &str,
-    raw_summary: Option<&str>,
-    user_reply: Option<&str>,
-    raw_stop_reason: Option<&str>,
-    raw_next_step: Option<&str>,
+    (raw_summary, user_reply, raw_stop_reason, raw_next_step): (
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+    ),
     raw_delivery_outcome: Option<&str>,
     pending_edits: bool,
 ) -> Result<(TaskSnapshot, AdmittedCloseTurn), KernelError> {
@@ -1820,22 +1826,18 @@ pub fn admit_task_close_tool_via_chip(
 }
 
 /// Authoritative S4 runtime `turn.end` entrypoint backed by `S4_TASK_CLOSE_TURN`.
-#[allow(clippy::too_many_arguments)]
 pub fn admit_turn_end_via_chip(
     rt: &KernelRuntime,
-    expected_snap: &TaskSnapshot,
-    caller_task_id: &str,
-    holder: &str,
-    outcome: &str,
-    raw_summary: Option<&str>,
-    user_summary: Option<&str>,
-    raw_delivery_outcome: Option<&str>,
-    checkpoint_title: Option<&str>,
-    should_rollback: bool,
-    explicit_verdict: Option<&str>,
-    raw_report_path: Option<&str>,
-    wait_since_board_seq: Option<u64>,
-    raw_wake_on_board: Option<&str>,
+    (expected_snap, caller_task_id, holder): (&TaskSnapshot, &str, &str),
+    (outcome, raw_summary, user_summary, raw_delivery_outcome): (
+        &str,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+    ),
+    (checkpoint_title, should_rollback): (Option<&str>, bool),
+    (explicit_verdict, raw_report_path): (Option<&str>, Option<&str>),
+    (wait_since_board_seq, raw_wake_on_board): (Option<u64>, Option<&str>),
 ) -> Result<AdmittedCloseTurn, KernelError> {
     let tid = expected_snap.task_id.as_str();
     let current_snap = rt.store.rebuild_task_snapshot(tid);

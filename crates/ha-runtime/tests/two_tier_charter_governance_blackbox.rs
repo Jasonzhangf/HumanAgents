@@ -286,16 +286,11 @@ async fn two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot
     // 7. Bidirectional SSOT: toggling automation from UI/runtime writes back to on-disk CHARTER.md
     rt.update_project_with_automation(
         &pid_b,
-        None,
-        None,
-        Some(false),
-        None,
-        Some(true),
-        None,
-        None,
-        None,
-        None,
-        None,
+        ha_runtime::ProjectAutomationPatch {
+            auto_audit_enabled: Some(false),
+            auto_dispatch_bugs_enabled: Some(true),
+            ..Default::default()
+        },
     )
     .expect("UI automation update");
     let raw_b_md = fs::read_to_string(proj_b_dir.join(".agents/CHARTER.md")).expect("read B CHARTER.md");

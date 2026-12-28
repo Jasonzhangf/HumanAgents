@@ -1458,15 +1458,14 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             }
         }
         let reminder = ha_operators::checkpoint_tree_op::format_checkpoint_load_reminder(
-            from_ckpt_id.as_deref(),
-            &target_id,
-            &reason,
-            &lesson,
-            &reclaimed_children,
-            cancelled_exec_jobs,
-            synthetic_abandoned_id.as_deref(),
-            abandoned_seq_range,
-            &abandoned_notes,
+            (from_ckpt_id.as_deref(), &target_id),
+            (&reason, &lesson),
+            (&reclaimed_children, cancelled_exec_jobs),
+            (
+                synthetic_abandoned_id.as_deref(),
+                abandoned_seq_range,
+                &abandoned_notes,
+            ),
             &diff,
         );
 
@@ -1856,7 +1855,11 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             let mut open_bug_total = 0usize;
             let bugs: Vec<Value> = ctx
                 .rt
-                .project_bug_view(pid, None, false, None, "", Some(bug_cap), 0)
+                .project_bug_view(crate::bugs::BugViewQuery {
+                    project_id: pid,
+                    limit: Some(bug_cap),
+                    ..Default::default()
+                })
                 .map(|view| {
                     open_bug_total = view.total_matched;
                     view.items
@@ -2589,17 +2592,15 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 json!({ "workspaceId": ws.id, "machineId": ws.machine_id }),
             );
             ctx.rt.record_dispatch_event(
-                ctx.task_id,
-                None,
-                None,
-                ctx.holder,
-                explicit_key.as_deref(),
-                None,
-                None,
-                "workspace.create",
-                "created",
-                None,
-                Some(&format!("{} ({})", ws.name, ws.cwd)),
+                ha_operators::subjects::s5_terminal_review_plan::DispatchLogEventSpec {
+                    task_id: ctx.task_id,
+                    actor_agent_key: ctx.holder,
+                    target_agent_key: explicit_key.as_deref(),
+                    action: "workspace.create",
+                    status: "created",
+                    summary: Some(&format!("{} ({})", ws.name, ws.cwd)),
+                    ..Default::default()
+                },
             );
             (ws, false)
         };
@@ -2749,11 +2750,8 @@ pub(super) fn op_swarm_post(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .rt
         .post_swarm_board_message(
             &root_id,
-            Some(ctx.task_id),
-            &ctx.snap.title,
-            from_role,
-            kind,
-            text,
+            (Some(ctx.task_id), &ctx.snap.title, from_role),
+            (kind, text),
             &mentions,
         )
         .map_err(|e| e.to_string())?;

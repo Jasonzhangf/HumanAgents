@@ -192,15 +192,9 @@ fn render_agy_payload_pure(
             );
         });
     build_agy_prompt_payload(
-        ctx.mode,
-        ctx.snap.subagent_role,
-        req.readonly,
-        ctx.task_id,
-        ctx.holder,
-        ctx.cwd_name,
-        req.port,
-        &system,
-        &user,
+        (ctx.mode, ctx.snap.subagent_role, req.readonly),
+        (ctx.task_id, ctx.holder, ctx.cwd_name, req.port),
+        (&system, &user),
     )
 }
 

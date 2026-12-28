@@ -1093,18 +1093,17 @@ impl KernelRuntime {
 
     /// Persists a task's live turn message history directly to disk (`live-turn-context.json`)
     /// without cloning `messages` or holding a duplicate copy in `KernelRuntime.live_turn_contexts`.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn save_live_turn_context_disk_only(
         &self,
         task_id: &str,
         inbox: &crate::inbox::InboxNotices,
-        holder: &str,
-        role: ConsoleAgentRole,
-        workspace_cwd: Option<&str>,
-        checkpoint_count: usize,
-        seen_journal_len: usize,
-        seen_goal_patch_seq: u64,
-        folded_goal_patch_seq: u64,
+        (holder, role, workspace_cwd): (&str, ConsoleAgentRole, Option<&str>),
+        (checkpoint_count, seen_journal_len, seen_goal_patch_seq, folded_goal_patch_seq): (
+            usize,
+            usize,
+            u64,
+            u64,
+        ),
         messages: &[ha_types::ModelMessage],
     ) {
         let mut end = messages.len();
@@ -1466,12 +1465,9 @@ impl KernelRuntime {
     ) -> Result<ProjectedTask, KernelError> {
         self.amend_task_goal_with_mode(
             task_id,
-            ha_types::GoalPatchMode::Append,
-            patch_text,
-            None,
+            (ha_types::GoalPatchMode::Append, patch_text, None),
             images,
-            delivery_event_id,
-            true,
+            (delivery_event_id, true),
         )
         .await
     }
@@ -1479,16 +1475,12 @@ impl KernelRuntime {
     /// Records a typed (`append` or `replace`) goal update patch on an existing task without
     /// mutating its frozen `directive`. When called by an Agent's `task.update_goal` tool,
     /// pass `emit_task_input = false` so no synthetic user message is injected.
-    #[allow(clippy::too_many_arguments)]
     pub async fn amend_task_goal_with_mode(
         self: &Arc<Self>,
         task_id: &str,
-        mode: ha_types::GoalPatchMode,
-        patch_text: &str,
-        optional_title: Option<&str>,
+        (mode, patch_text, optional_title): (ha_types::GoalPatchMode, &str, Option<&str>),
         images: Vec<ImageAttachment>,
-        delivery_event_id: Option<&str>,
-        emit_task_input: bool,
+        (delivery_event_id, emit_task_input): (Option<&str>, bool),
     ) -> Result<ProjectedTask, KernelError> {
         let trimmed = patch_text.trim();
         if trimmed.is_empty() {

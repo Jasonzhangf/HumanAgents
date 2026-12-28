@@ -200,21 +200,15 @@ async fn swarm_read_and_swarm_board_support_native_keyword_and_seq_search() {
     // 3. swarm.board keyword search returns only matching message.
     rt.post_swarm_board_message(
         &tid,
-        None,
-        "alpha",
-        "worker",
-        "progress",
-        "normal heartbeat update without special term",
+        (None, "alpha", "worker"),
+        ("progress", "normal heartbeat update without special term"),
         &[],
     )
     .expect("post msg 1");
     rt.post_swarm_board_message(
         &tid,
-        None,
-        "beta",
-        "worker",
-        "handoff",
-        "ready with unique_board_token_验收通过",
+        (None, "beta", "worker"),
+        ("handoff", "ready with unique_board_token_验收通过"),
         &[],
     )
     .expect("post msg 2");

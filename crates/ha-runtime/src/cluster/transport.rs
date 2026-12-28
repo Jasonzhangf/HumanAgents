@@ -340,13 +340,10 @@ impl KernelRuntime {
 
     /// Executes an HTTP request against a remote peer following the route plan
     /// (`UDP P2P hole-punch -> Tailscale -> Relay -> LAN fallback`) or manual pin policy.
-    #[allow(clippy::too_many_arguments)]
     pub async fn execute_routed_node_http(
         self: &Arc<Self>,
         node_id: &str,
-        method: &str,
-        path: &str,
-        query: Option<&str>,
+        (method, path, query): (&str, &str, Option<&str>),
         headers: &BTreeMap<String, String>,
         body: &[u8],
         hop: u8,

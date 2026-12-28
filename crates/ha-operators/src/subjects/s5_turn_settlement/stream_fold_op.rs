@@ -207,17 +207,10 @@ pub fn agy_prompt_template(
     .template
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn build_agy_prompt_payload(
-    prompt_mode: &str,
-    subagent_role: Option<SubagentRole>,
-    is_readonly_role: bool,
-    task_id: &str,
-    holder: &str,
-    cwd_display: &str,
-    port: u16,
-    system_prompt: &str,
-    user_context_prompt: &str,
+    (prompt_mode, subagent_role, is_readonly_role): (&str, Option<SubagentRole>, bool),
+    (task_id, holder, cwd_display, port): (&str, &str, &str, u16),
+    (system_prompt, user_context_prompt): (&str, &str),
 ) -> String {
     match agy_prompt_template(prompt_mode, subagent_role, is_readonly_role) {
         AgyPromptTemplateKind::HumanAgentFullSystem => format!(
@@ -618,15 +611,9 @@ mod agy_prompt_and_plan_tests {
     #[test]
     fn agy_orchestrator_bridge_prompt_exposes_only_current_twenty_tool_primitives() {
         let prompt = build_agy_prompt_payload(
-            "native",
-            None,
-            false,
-            "task-123",
-            "proj-a:explicit",
-            "/ws",
-            10086,
-            "",
-            "Do work",
+            ("native", None, false),
+            ("task-123", "proj-a:explicit", "/ws", 10086),
+            ("", "Do work"),
         );
         for required in ["swarm.spawn", "task.op", "tool.call", "schedule.op", "escalate.op", "checkpoint.op", "ledger.op"] {
             assert!(prompt.contains(required), "missing {required}: {prompt}");

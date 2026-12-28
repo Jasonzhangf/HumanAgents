@@ -381,19 +381,12 @@ impl OpContractRow {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 const fn row_full(
-    name: &'static str,
-    aliases: &'static [&'static str],
-    expose_to_model: bool,
-    requires_active_ceo_node: bool,
-    backend: OpBackend,
-    exec_class: OpExecClass,
-    turn_exit: TurnExitMode,
-    roles: RoleSurfaceMask,
-    permission: PermissionMeta,
-    description: &'static str,
-    params: &'static [ParamSpec],
+    (name, aliases): (&'static str, &'static [&'static str]),
+    (expose_to_model, requires_active_ceo_node): (bool, bool),
+    (backend, exec_class, turn_exit): (OpBackend, OpExecClass, TurnExitMode),
+    (roles, permission): (RoleSurfaceMask, PermissionMeta),
+    (description, params): (&'static str, &'static [ParamSpec]),
 ) -> OpContractRow {
     OpContractRow {
         name,
@@ -421,17 +414,11 @@ const fn ws_ro(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        false,
-        OpBackend::WorkspaceToolOp,
-        OpExecClass::PureReadonly,
-        TurnExitMode::Continue,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, false),
+        (OpBackend::WorkspaceToolOp, OpExecClass::PureReadonly, TurnExitMode::Continue),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn ws_mut(
@@ -442,17 +429,11 @@ const fn ws_mut(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        false,
-        OpBackend::WorkspaceToolOp,
-        OpExecClass::Mutating,
-        TurnExitMode::Continue,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, false),
+        (OpBackend::WorkspaceToolOp, OpExecClass::Mutating, TurnExitMode::Continue),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_ro(
@@ -463,17 +444,11 @@ const fn kr_ro(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        false,
-        OpBackend::KernelRuntime,
-        OpExecClass::ReadQuery,
-        TurnExitMode::Continue,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, false),
+        (OpBackend::KernelRuntime, OpExecClass::ReadQuery, TurnExitMode::Continue),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_ro_alias(
@@ -485,17 +460,11 @@ const fn kr_ro_alias(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        aliases,
-        false,
-        false,
-        OpBackend::KernelRuntime,
-        OpExecClass::ReadQuery,
-        TurnExitMode::Continue,
-        roles,
-        p,
-        desc,
-        params,
+        (name, aliases),
+        (false, false),
+        (OpBackend::KernelRuntime, OpExecClass::ReadQuery, TurnExitMode::Continue),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_ro_compat(
@@ -506,17 +475,11 @@ const fn kr_ro_compat(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        false,
-        OpBackend::KernelRuntime,
-        OpExecClass::ReadQuery,
-        TurnExitMode::Continue,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, false),
+        (OpBackend::KernelRuntime, OpExecClass::ReadQuery, TurnExitMode::Continue),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_mut(
@@ -527,17 +490,11 @@ const fn kr_mut(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        false,
-        OpBackend::KernelRuntime,
-        OpExecClass::Mutating,
-        TurnExitMode::Continue,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, false),
+        (OpBackend::KernelRuntime, OpExecClass::Mutating, TurnExitMode::Continue),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_mut_alias(
@@ -549,17 +506,11 @@ const fn kr_mut_alias(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        aliases,
-        false,
-        false,
-        OpBackend::KernelRuntime,
-        OpExecClass::Mutating,
-        TurnExitMode::Continue,
-        roles,
-        p,
-        desc,
-        params,
+        (name, aliases),
+        (false, false),
+        (OpBackend::KernelRuntime, OpExecClass::Mutating, TurnExitMode::Continue),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_mut_compat(
@@ -570,17 +521,11 @@ const fn kr_mut_compat(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        false,
-        OpBackend::KernelRuntime,
-        OpExecClass::Mutating,
-        TurnExitMode::Continue,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, false),
+        (OpBackend::KernelRuntime, OpExecClass::Mutating, TurnExitMode::Continue),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_exit(
@@ -592,17 +537,11 @@ const fn kr_exit(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        false,
-        OpBackend::KernelRuntime,
-        OpExecClass::Mutating,
-        exit,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, false),
+        (OpBackend::KernelRuntime, OpExecClass::Mutating, exit),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_exit_ceo(
@@ -614,17 +553,11 @@ const fn kr_exit_ceo(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        true,
-        OpBackend::KernelRuntime,
-        OpExecClass::Mutating,
-        exit,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, true),
+        (OpBackend::KernelRuntime, OpExecClass::Mutating, exit),
+        (roles, p),
+        (desc, params),
     )
 }
 const fn kr_exit_compat(
@@ -636,17 +569,11 @@ const fn kr_exit_compat(
     params: &'static [ParamSpec],
 ) -> OpContractRow {
     row_full(
-        name,
-        &[],
-        false,
-        false,
-        OpBackend::KernelRuntime,
-        OpExecClass::Mutating,
-        exit,
-        roles,
-        p,
-        desc,
-        params,
+        (name, &[]),
+        (false, false),
+        (OpBackend::KernelRuntime, OpExecClass::Mutating, exit),
+        (roles, p),
+        (desc, params),
     )
 }
 

@@ -167,14 +167,10 @@ pub fn evaluate_cluster_ticket_delivery_facts_pure(
 }
 
 /// Validates an existing local origin `TicketRecord` before re-dispatching across machines.
-#[allow(clippy::too_many_arguments)]
 pub fn validate_existing_origin_ticket_for_dispatch(
     existing: &TicketRecord,
-    target_node_id: &str,
-    project_id: &str,
-    kind: &str,
-    clean_title: &str,
-    clean_directive: &str,
+    (target_node_id, project_id, kind): (&str, &str, &str),
+    (clean_title, clean_directive): (&str, &str),
     origin_task_id: &str,
     bug_ids: &[String],
 ) -> Result<(), String> {
@@ -207,19 +203,12 @@ pub fn validate_existing_origin_ticket_for_dispatch(
 
 /// Pure construction of `(ClusterTicketDispatch, CrossMachineTicketRecord, PendingClusterOutboxItem)`
 /// for `ActiveCeo` outbound cross-machine ticket dispatch.
-#[allow(clippy::too_many_arguments)]
 pub fn build_cluster_ticket_dispatch_and_record(
     cluster: &ClusterState,
-    origin_ticket_id: &str,
-    target_node_id: &str,
-    project_id: &str,
-    clean_title: &str,
-    clean_directive: &str,
-    kind: &str,
-    bug_ids: &[String],
-    parent_ticket_id: Option<String>,
-    msg_id: String,
-    now_ms: u64,
+    (origin_ticket_id, target_node_id, project_id, kind): (&str, &str, &str, &str),
+    (clean_title, clean_directive): (&str, &str),
+    (bug_ids, parent_ticket_id): (&[String], Option<String>),
+    (msg_id, now_ms): (String, u64),
 ) -> Result<
     (
         ClusterTicketDispatch,
@@ -293,17 +282,15 @@ pub fn build_cluster_ticket_dispatch_and_record(
 
 /// Pure CAS validation + construction of `(ClusterTicketReport, PendingClusterOutboxItem)`
 /// for `LocalPresident` return reporting.
-#[allow(clippy::too_many_arguments)]
 pub fn build_cluster_ticket_report_and_outbox(
     cluster: &ClusterState,
     captured_rec: &CrossMachineTicketRecord,
-    requested_ticket_id: &str,
-    status: &str,
-    summary: &str,
-    block_reason: Option<String>,
-    delivery_outcome: Option<DeliveryOutcome>,
-    review_receipt: Option<ReviewReceipt>,
-    delivery_proof: Option<RemoteDeliveryProof>,
+    (requested_ticket_id, status, summary, block_reason): (&str, &str, &str, Option<String>),
+    (delivery_outcome, review_receipt, delivery_proof): (
+        Option<DeliveryOutcome>,
+        Option<ReviewReceipt>,
+        Option<RemoteDeliveryProof>,
+    ),
     now_ms: u64,
 ) -> Result<(ClusterTicketReport, PendingClusterOutboxItem), String> {
     let current = cluster

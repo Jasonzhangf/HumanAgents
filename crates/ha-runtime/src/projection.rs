@@ -403,12 +403,13 @@ fn resolve_projected_execution_phase(
             });
     ha_operators::subjects::s11_runtime_projection_plan::resolve_projected_execution_phase_pure(
         snap.subagent_role,
-        desc_summary.has_live_auditor,
-        desc_summary.has_live_reviewer,
-        parent_rejected,
-        prior_sibling_rejected,
-        has_rejected_review_receipt(snap),
-        desc_summary.has_rejected_reviewer,
+        (desc_summary.has_live_auditor, desc_summary.has_live_reviewer),
+        (
+            parent_rejected,
+            prior_sibling_rejected,
+            has_rejected_review_receipt(snap),
+            desc_summary.has_rejected_reviewer,
+        ),
     )
 }
 
@@ -707,9 +708,7 @@ impl KernelRuntime {
                         None
                     } else {
                         self.evaluate_snapshot_delivery_indexed(
-                            &st,
-                            &children_by_parent,
-                            &ticket_idx,
+                            (&st, &children_by_parent, &ticket_idx),
                             &effective,
                             ha_operators::review_op::AcceptanceConsumer::AvailableOperations,
                             effective.delivery_outcome,
@@ -1214,17 +1213,16 @@ impl KernelRuntime {
             })
             .collect();
         synthesize_scope_status_json(
-            caller_agent_key,
-            admitted,
+            (caller_agent_key, admitted),
             &refs,
-            proj_meta,
-            &workspaces_snapshot,
-            dag_summary,
-            diagnosis,
-            self.config.max_concurrent_tasks,
-            effective_global_max,
-            global_busy,
-            self.config.context_window_tokens,
+            (proj_meta, &workspaces_snapshot),
+            (dag_summary, diagnosis),
+            (
+                self.config.max_concurrent_tasks,
+                effective_global_max,
+                global_busy,
+                self.config.context_window_tokens,
+            ),
             &DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE,
         )
     }

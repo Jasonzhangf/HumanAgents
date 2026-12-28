@@ -62,7 +62,7 @@ use ha_operators::subjects::s5_terminal_review_plan::{
     s5_explicit_session_conclusion_plan, s5_ticket_delivery_acceptance_plan,
     snapshot_has_file_changes_pure, CascadeCloseContext, CascadeCloseRequest,
     ExplicitConclusionPlan, ExplicitConclusionPlanContext, ExplicitConclusionPlanRequest,
-    TicketAcceptancePlanContext, TicketAcceptancePlanRequest,
+    DispatchLogEventSpec, TicketAcceptancePlanContext, TicketAcceptancePlanRequest,
     DEFAULT_TERMINAL_REVIEW_POLICY_TABLE,
 };
 use ha_operators::subjects::s5_turn_settlement::{
@@ -413,36 +413,12 @@ impl KernelRuntime {
         resolve_root_task_id_pure(&st.tasks, task_id, &DEFAULT_TERMINAL_REVIEW_POLICY_TABLE)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_dispatch_event(
-        &self,
-        task_id: &str,
-        parent_task_id: Option<&str>,
-        ticket_id: Option<&str>,
-        actor_agent_key: &str,
-        target_agent_key: Option<&str>,
-        subagent_role: Option<ha_types::SubagentRole>,
-        task_kind: Option<ha_types::TaskKind>,
-        action: &str,
-        status: &str,
-        review_receipt_id: Option<&str>,
-        summary: Option<&str>,
-    ) {
+    pub fn record_dispatch_event(&self, spec: DispatchLogEventSpec<'_>) {
         let ev = build_dispatch_log_event_pure(
             &DEFAULT_TERMINAL_REVIEW_POLICY_TABLE,
             chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            self.resolve_root_task_id(task_id),
-            task_id,
-            parent_task_id,
-            ticket_id,
-            actor_agent_key,
-            target_agent_key,
-            subagent_role,
-            task_kind,
-            action,
-            status,
-            review_receipt_id,
-            summary,
+            self.resolve_root_task_id(spec.task_id),
+            &spec,
         );
         ha_operators::dispatch_log_op::append_dispatch_event(&self.config.data_root, &ev);
     }
@@ -500,19 +476,18 @@ impl KernelRuntime {
             "task.updated",
             serde_json::json!({ "taskId": parent_tid, "reviewReceiptId": receipt.receipt_id }),
         );
-        self.record_dispatch_event(
-            parent_tid,
-            None,
-            receipt.review_ticket_id.as_deref(),
-            &receipt.reviewer_agent_key,
-            None,
-            Some(ha_types::SubagentRole::Reviewer),
-            reviewer.task_kind,
-            "review.receipt",
-            &receipt.verdict,
-            Some(&receipt.receipt_id),
-            Some(&receipt.summary),
-        );
+        self.record_dispatch_event(DispatchLogEventSpec {
+            task_id: parent_tid,
+            ticket_id: receipt.review_ticket_id.as_deref(),
+            actor_agent_key: &receipt.reviewer_agent_key,
+            subagent_role: Some(ha_types::SubagentRole::Reviewer),
+            task_kind: reviewer.task_kind,
+            action: "review.receipt",
+            status: &receipt.verdict,
+            review_receipt_id: Some(&receipt.receipt_id),
+            summary: Some(&receipt.summary),
+            ..Default::default()
+        });
         Ok(())
     }
 
@@ -650,12 +625,13 @@ impl KernelRuntime {
             .tier
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_snapshot_delivery_indexed(
         &self,
-        st: &crate::TaskSchedulerState,
-        children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
-        ticket_idx: &crate::tickets::TicketLedgerIndex,
+        (st, children_by_parent, ticket_idx): (
+            &crate::TaskSchedulerState,
+            &HashMap<&str, Vec<&TaskSnapshot>>,
+            &crate::tickets::TicketLedgerIndex,
+        ),
         task: &TaskSnapshot,
         consumer: ha_operators::review_op::AcceptanceConsumer,
         delivery_outcome: Option<ha_types::DeliveryOutcome>,
@@ -755,9 +731,7 @@ impl KernelRuntime {
             let mut failed = None;
             for (child_snap, child_delivery_outcome) in &direct_eng_children {
                 match self.evaluate_snapshot_delivery_indexed(
-                    st,
-                    children_by_parent,
-                    ticket_idx,
+                    (st, children_by_parent, ticket_idx),
                     child_snap,
                     consumer,
                     *child_delivery_outcome,
@@ -805,17 +779,15 @@ impl KernelRuntime {
         };
         match assemble_task_review_acceptance_request_pure(
             task,
-            consumer,
-            delivery_outcome,
-            pending_edits,
-            requires_plan_and_review,
-            parent_is_implicit,
-            has_live_children_or_delegations,
-            any_child_file_changes,
+            (consumer, delivery_outcome, pending_edits),
+            (
+                requires_plan_and_review,
+                parent_is_implicit,
+                has_live_children_or_delegations,
+                any_child_file_changes,
+            ),
             delegated_children,
-            task_tkt_kind,
-            latest_receipt,
-            review_tier,
+            (task_tkt_kind, latest_receipt, review_tier),
         ) {
             Ok(req) => {
             use ha_operators::review_op::{EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict};
@@ -848,9 +820,7 @@ impl KernelRuntime {
             }
         }
         self.evaluate_snapshot_delivery_indexed(
-            &st,
-            &children_by_parent,
-            &ticket_idx,
+            (&st, &children_by_parent, &ticket_idx),
             task,
             consumer,
             delivery_outcome,
@@ -1209,24 +1179,17 @@ impl KernelRuntime {
         self.return_authorized_turn(
             &effective_snap,
             holder,
-            outcome,
-            explicit_verdict,
-            summary_note,
-            report_path,
-            reviewed_delivery_version,
+            (outcome, explicit_verdict, summary_note),
+            (report_path, reviewed_delivery_version),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn return_authorized_turn(
         &self,
         effective_snap: &TaskSnapshot,
         holder: &str,
-        outcome: &str,
-        explicit_verdict: Option<&str>,
-        summary_note: &str,
-        report_path: Option<&str>,
-        reviewed_delivery_version: Option<u64>,
+        (outcome, explicit_verdict, summary_note): (&str, Option<&str>, &str),
+        (report_path, reviewed_delivery_version): (Option<&str>, Option<u64>),
     ) -> Result<Option<String>, KernelError> {
         let task_id = effective_snap.task_id.as_str();
         if self.complete_memory_independent_review(effective_snap, outcome, summary_note) {
@@ -1375,19 +1338,19 @@ impl KernelRuntime {
                 self.publish_returned_review(effective_snap, receipt)?;
             }
 
-            self.record_dispatch_event(
+            self.record_dispatch_event(DispatchLogEventSpec {
                 task_id,
-                effective_snap.parent_task_id.as_deref(),
-                effective_snap.ticket_id.as_deref(),
-                &plan.holder,
-                Some(&target),
-                effective_snap.subagent_role,
-                effective_snap.task_kind,
-                "ownership.return",
-                &plan.outcome,
-                None,
-                Some(&plan.summary_note),
-            );
+                parent_task_id: effective_snap.parent_task_id.as_deref(),
+                ticket_id: effective_snap.ticket_id.as_deref(),
+                actor_agent_key: &plan.holder,
+                target_agent_key: Some(&target),
+                subagent_role: effective_snap.subagent_role,
+                task_kind: effective_snap.task_kind,
+                action: "ownership.return",
+                status: &plan.outcome,
+                review_receipt_id: None,
+                summary: Some(&plan.summary_note),
+            });
 
             if let Some(card) = plan.final_summary_card {
                 let chat_policy =

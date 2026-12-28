@@ -252,17 +252,10 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let explicit_timeout_secs = ctx.args.alias_u64(&["timeoutSec", "timeout_sec", "timeoutSecs"]);
         ctx.rt
             .execute_remote_exec_unified(
-                ctx.task_id,
-                ctx.holder,
-                ctx.call,
-                device,
-                raw_cmd,
-                effective_cmd,
-                secrets,
-                used_vault_sudo,
-                managed,
-                wake_policy,
-                explicit_timeout_secs,
+                (ctx.task_id, ctx.holder, ctx.call),
+                (device, raw_cmd, effective_cmd),
+                (secrets, used_vault_sudo),
+                (managed, wake_policy, explicit_timeout_secs),
                 crate::managed_exec::remote_exec::RemoteExecZTermOpts {
                     session,
                     cwd,

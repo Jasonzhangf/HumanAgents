@@ -1039,16 +1039,11 @@ impl KernelRuntime {
             let updated_node = self
                 .update_project_with_automation(
                     &node.id,
-                    None,
-                    None,
-                    next_auto_discover,
-                    None,
-                    next_auto_heal,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
+                    super::ProjectAutomationPatch {
+                        auto_audit_enabled: next_auto_discover,
+                        auto_dispatch_bugs_enabled: next_auto_heal,
+                        ..Default::default()
+                    },
                 )
                 .map_err(|e| format!("同步项目内核自治开关失败：{e}"))?;
             doc.card.autonomy.auto_discover_bugs = updated_node.auto_audit_enabled;

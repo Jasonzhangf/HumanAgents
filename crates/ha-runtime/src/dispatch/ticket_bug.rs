@@ -153,17 +153,15 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             let local_origin_tkt = ctx
                 .rt
                 .mint_dispatch_ticket_with_kind_and_bugs(
-                    &target_proj,
-                    parent_tkt_for_remote,
-                    Some(&kind_norm),
-                    &title,
-                    &effective_desc,
-                    ctx.holder,
-                    Some(ctx.task_id),
-                    assignee
-                        .as_deref()
-                        .unwrap_or(default_remote_assignee.as_str()),
-                    None,
+                    (&target_proj, parent_tkt_for_remote, Some(&kind_norm)),
+                    (&title, &effective_desc),
+                    (ctx.holder, Some(ctx.task_id)),
+                    (
+                        assignee
+                            .as_deref()
+                            .unwrap_or(default_remote_assignee.as_str()),
+                        None,
+                    ),
                     &bug_ids,
                 )
                 .map_err(|e| e.to_string())?
@@ -172,15 +170,13 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             let res = ctx
                 .rt
                 .dispatch_cross_machine_ticket(
-                    &remote_dev_id,
-                    ctx.task_id,
-                    &target_proj,
-                    &title,
-                    &effective_desc,
-                    &kind_norm,
+                    (&remote_dev_id, ctx.task_id, &target_proj),
+                    (&title, &effective_desc, &kind_norm),
                     &bug_ids,
-                    parent_tkt_for_remote.map(str::to_string),
-                    Some(local_origin_tkt.clone()),
+                    (
+                        parent_tkt_for_remote.map(str::to_string),
+                        Some(local_origin_tkt.clone()),
+                    ),
                 )
                 .map_err(|e| {
                     err_text(
@@ -243,7 +239,13 @@ pub(super) fn op_bug_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .or_else(|| compact.then_some(25));
     let view = ctx
         .rt
-        .project_bug_view(target_proj, kind, include_closed, None, query, None, 0)
+        .project_bug_view(crate::bugs::BugViewQuery {
+            project_id: target_proj,
+            kind_filter: kind,
+            include_closed,
+            query,
+            ..Default::default()
+        })
         .map_err(|e| e.to_string())?;
     let total = view.items.len();
     let projected_bugs: Vec<Value> = view
@@ -418,11 +420,12 @@ pub(super) fn op_bug_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .update_bug_with_actor(
             bug_id,
             requested_status,
-            ctx.args.str("note"),
-            ctx.args.str("evidence"),
-            ctx.args.str("resolution"),
-            ctx.args.trimmed("linkedTicketId"),
-            Some(ctx.task_id),
+            (
+                ctx.args.str("note"),
+                ctx.args.str("evidence"),
+                ctx.args.str("resolution"),
+            ),
+            (ctx.args.trimmed("linkedTicketId"), Some(ctx.task_id)),
             ctx.holder,
         )
         .map_err(|e| e.to_string())?;
@@ -555,17 +558,17 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
         .resolve_or_reject_ticket_with_outcome(tid, ctx.holder, rejected, res_text, effective_parsed_do)
         .map_err(|e| e.to_string())?;
     ctx.rt.record_dispatch_event(
-        rec.linked_task_id.as_deref().unwrap_or(ctx.task_id),
-        None,
-        Some(&rec.ticket_id),
-        ctx.holder,
-        Some(&rec.from_agent_key),
-        None,
-        None,
-        if rejected { "ticket.reject" } else { "ticket.resolve" },
-        if rejected { "rejected" } else { "resolved" },
-        ticket_review_receipt_id.as_deref(),
-        Some(res_text),
+        ha_operators::subjects::s5_terminal_review_plan::DispatchLogEventSpec {
+            task_id: rec.linked_task_id.as_deref().unwrap_or(ctx.task_id),
+            ticket_id: Some(&rec.ticket_id),
+            actor_agent_key: ctx.holder,
+            target_agent_key: Some(&rec.from_agent_key),
+            action: if rejected { "ticket.reject" } else { "ticket.resolve" },
+            status: if rejected { "rejected" } else { "resolved" },
+            review_receipt_id: ticket_review_receipt_id.as_deref(),
+            summary: Some(res_text),
+            ..Default::default()
+        },
     );
     ok_payload(json!({
         "ok": true,

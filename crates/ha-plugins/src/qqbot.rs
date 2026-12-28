@@ -628,19 +628,31 @@ async fn native_send_text(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct QqMediaPayload<'a> {
+    scope: &'a str,
+    target_id: &'a str,
+    kind: &'a str,
+    file_path: &'a str,
+    file_name: Option<&'a str>,
+    caption: Option<&'a str>,
+    sender_meta: Option<&'a QqbotOutboundSenderMeta>,
+}
+
 async fn native_send_media(
     client: &reqwest::Client,
     creds: &QqCredentials,
     state_dir: &Path,
-    scope: &str,
-    target_id: &str,
-    kind: &str,
-    file_path: &str,
-    file_name: Option<&str>,
-    caption: Option<&str>,
-    sender_meta: Option<&QqbotOutboundSenderMeta>,
+    payload: QqMediaPayload<'_>,
 ) -> Result<Value, String> {
+    let QqMediaPayload {
+        scope,
+        target_id,
+        kind,
+        file_path,
+        file_name,
+        caption,
+        sender_meta,
+    } = payload;
     let p = Path::new(file_path);
     if !p.is_absolute() {
         return Err("--file must be an absolute path".to_string());
@@ -2145,13 +2157,15 @@ impl QqbotHostExt for KernelRuntime {
                     self.http_client(),
                     &creds,
                     &state_dir,
-                    &target.scope,
-                    &target.target_id,
-                    "image",
-                    clean_img.unwrap_or(""),
-                    file_name,
-                    text,
-                    sender_meta,
+                    QqMediaPayload {
+                        scope: &target.scope,
+                        target_id: &target.target_id,
+                        kind: "image",
+                        file_path: clean_img.unwrap_or(""),
+                        file_name,
+                        caption: text,
+                        sender_meta,
+                    },
                 )
                 .await
             }
@@ -2160,13 +2174,15 @@ impl QqbotHostExt for KernelRuntime {
                     self.http_client(),
                     &creds,
                     &state_dir,
-                    &target.scope,
-                    &target.target_id,
-                    "file",
-                    clean_fp.unwrap_or(""),
-                    file_name,
-                    text,
-                    sender_meta,
+                    QqMediaPayload {
+                        scope: &target.scope,
+                        target_id: &target.target_id,
+                        kind: "file",
+                        file_path: clean_fp.unwrap_or(""),
+                        file_name,
+                        caption: text,
+                        sender_meta,
+                    },
                 )
                 .await
             }

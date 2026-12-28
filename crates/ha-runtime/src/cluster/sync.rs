@@ -116,18 +116,12 @@ impl KernelRuntime {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_cross_machine_ticket(
         self: &Arc<Self>,
-        target_node_id: &str,
-        origin_task_id: &str,
-        project_id: &str,
-        title: &str,
-        directive: &str,
-        kind: &str,
+        (target_node_id, origin_task_id, project_id): (&str, &str, &str),
+        (title, directive, kind): (&str, &str, &str),
         bug_ids: &[String],
-        parent_ticket_id: Option<String>,
-        explicit_ticket_id: Option<String>,
+        (parent_ticket_id, explicit_ticket_id): (Option<String>, Option<String>),
     ) -> Result<Value, KernelError> {
         let now = now_epoch_ms();
         let target = target_node_id.trim();
@@ -165,11 +159,8 @@ impl KernelRuntime {
             Some(existing) => {
                 validate_existing_origin_ticket_for_dispatch(
                     &existing,
-                    target,
-                    pid,
-                    kind,
-                    clean_title,
-                    clean_dir,
+                    (target, pid, kind),
+                    (clean_title, clean_dir),
                     origin_task_id,
                     bug_ids,
                 )
@@ -177,13 +168,10 @@ impl KernelRuntime {
                 existing
             }
             None => self.mint_cross_machine_origin_ticket(
-                ticket_id,
-                origin_task_id,
-                target,
+                (ticket_id, origin_task_id, target),
                 kind,
                 admission,
-                clean_title,
-                clean_dir,
+                (clean_title, clean_dir),
             )?,
         };
 
@@ -191,16 +179,10 @@ impl KernelRuntime {
         let dispatch = self.mutate_cluster(|cluster| -> Result<_, KernelError> {
             let (dispatch, record, outbox) = build_cluster_ticket_dispatch_and_record(
                 cluster,
-                &origin_ticket.ticket_id,
-                target,
-                pid,
-                clean_title,
-                clean_dir,
-                kind,
-                bug_ids,
-                parent_ticket_id,
-                msg_id,
-                now,
+                (&origin_ticket.ticket_id, target, pid, kind),
+                (clean_title, clean_dir),
+                (bug_ids, parent_ticket_id),
+                (msg_id, now),
             )
             .map_err(KernelError::Invalid)?;
             cluster
@@ -246,13 +228,8 @@ impl KernelRuntime {
             );
             let created_local_ticket_id = self
                 .create_structured_ticket_with_wakeup_opt(
-                    &dispatch.project_id,
-                    &dispatch.kind,
-                    &dispatch.title,
-                    &dispatch.directive,
-                    None,
-                    &remote_from,
-                    None,
+                    (&dispatch.project_id, &dispatch.kind, &dispatch.title, &dispatch.directive),
+                    (None, &remote_from, None),
                     &dispatch.bug_ids,
                     Some(ha_types::RemoteTicketOrigin {
                         node_id: dispatch.issuer_node_id.clone(),
@@ -316,13 +293,8 @@ impl KernelRuntime {
             let (report, outbox) = build_cluster_ticket_report_and_outbox(
                 cluster,
                 &rec,
-                ticket_id,
-                status,
-                summary,
-                block_reason,
-                delivery_outcome,
-                review_receipt,
-                delivery_proof,
+                (ticket_id, status, summary, block_reason),
+                (delivery_outcome, review_receipt, delivery_proof),
                 now,
             )
             .map_err(KernelError::Invalid)?;

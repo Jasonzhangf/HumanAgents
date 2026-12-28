@@ -409,15 +409,10 @@ pub struct BugAutoDispatchPlanBody {
 pub struct AdmittedBugAutoDispatchPlan(pub Box<BugAutoDispatchPlanBody>);
 
 /// Single Source of Truth evaluating a project's auto-dispatch gate state via `BUG_DISPATCH_GATE_TABLE`.
-#[allow(clippy::too_many_arguments)]
 pub fn compute_project_dispatch_gate_pure(
-    auto_dispatch_bugs_enabled: bool,
-    auto_dispatch_idle_threshold: usize,
-    auto_dispatch_cooldown_secs: u64,
+    (auto_dispatch_bugs_enabled, auto_dispatch_idle_threshold, auto_dispatch_cooldown_secs): (bool, usize, u64),
     _pool_tier: ProviderPoolHealthTier,
-    in_progress: usize,
-    open_count: usize,
-    pending_triage: usize,
+    (in_progress, open_count, pending_triage): (usize, usize, usize),
     dispatch_cooldown_env: Option<u64>,
     last_rec: Option<&AutoDispatchProjectState>,
     now_ms: i64,
@@ -501,13 +496,13 @@ fn evaluate_auto_dispatch_gates(
             cooldown_remaining_secs,
             next_eligible_at_ms,
         ) = compute_project_dispatch_gate_pure(
-            proj.auto_dispatch_bugs_enabled,
-            proj.auto_dispatch_idle_threshold,
-            proj.auto_dispatch_cooldown_secs,
+            (
+                proj.auto_dispatch_bugs_enabled,
+                proj.auto_dispatch_idle_threshold,
+                proj.auto_dispatch_cooldown_secs,
+            ),
             req.pool_tier,
-            in_progress,
-            open_count,
-            pending_triage,
+            (in_progress, open_count, pending_triage),
             req.dispatch_cooldown_env,
             rec,
             req.now_ms,
