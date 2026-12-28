@@ -3060,7 +3060,7 @@ pub(super) fn op_charter_update(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
         .args
         .req_str_with("reason", "charter.update 缺少必填参数 reason（请说明宪章演进原因）")?;
     let actor_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
-    let is_subagent = ctx.snap.policy_subagent_role().is_some();
+    let is_subagent = ctx.snap.subagent_role.is_some();
     let caller_pid = ctx.caller_project_id();
     let scope = ctx.args.trimmed_or("scope", "project");
     let target_is_base = scope.eq_ignore_ascii_case("base");
@@ -3078,10 +3078,14 @@ pub(super) fn op_charter_update(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
     let weakens_redline_unapproved =
         mutation_kind.eq_ignore_ascii_case("weaken_redline") && !human_approved;
 
+    let actor_is_project_mgr = matches!(
+        actor_role,
+        ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::TechMaster
+    );
     let verdict = evaluate_charter_mutation_auth(CharterMutationAuthFacts {
         is_subagent,
         actor_is_ceo: actor_role == ha_types::ConsoleAgentRole::Ceo,
-        actor_is_explicit: actor_role == ha_types::ConsoleAgentRole::Explicit,
+        actor_is_explicit: actor_is_project_mgr,
         target_is_base,
         targets_own_project,
         weakens_redline_unapproved,
@@ -3181,10 +3185,28 @@ pub(super) fn op_charter_update(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
         updated_by: Some(ctx.holder.to_string()),
     };
 
+    let enabling_auto_discover = patch.auto_discover_bugs == Some(true);
+    let enabling_auto_heal = patch.auto_heal_bugs == Some(true);
     let (path, updated_doc) = ctx
         .rt
         .apply_project_charter_update(target_pid, patch)
         .map_err(|msg| err_text(AgentErrorCode::OperationFailed, &msg))?;
+    if enabling_auto_heal {
+        ctx.rt
+            .clear_auto_dispatch_cooldown(&updated_doc.card.project_id);
+    }
+    if (enabling_auto_discover || enabling_auto_heal)
+        && tokio::runtime::Handle::try_current().is_ok()
+    {
+        let rt_bg = std::sync::Arc::clone(ctx.rt);
+        tokio::spawn(async move {
+            if let Err(err) =
+                tokio::task::spawn_blocking(move || rt_bg.evaluate_project_automations()).await
+            {
+                eprintln!("[ha-runtime][charter] evaluate_project_automations join error: {err}");
+            }
+        });
+    }
 
     ok_payload(json!({
         "ok": true,

@@ -1104,6 +1104,13 @@ pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         presentations_json,
         batch.hide_fallback_content,
     );
+    ctx.rt.maybe_stamp_charter_explore_on_user_output(
+        ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+        ctx.snap.subagent_role.is_some() || ctx.snap.is_tech_master_mode(),
+        ctx.caller_project_id(),
+        content_for_chat,
+        false,
+    );
     let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
         .then(|| {
             ctx.rt.trigger_user_correction_memory_analysis(
@@ -1275,10 +1282,12 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     )?;
     let formatted_q =
         ha_operators::escalation_op::validate_and_format_human_approval_brief(ctx.args.0)?;
-    ctx.rt.maybe_stamp_charter_explore_prompt_on_ask(
+    ctx.rt.maybe_stamp_charter_explore_on_user_output(
         caller_role,
+        ctx.snap.subagent_role.is_some() || ctx.snap.is_tech_master_mode(),
         ctx.caller_project_id(),
         &formatted_q,
+        false,
     );
     if !ctx.rt.is_active_ceo_node() {
         let q = formatted_q.as_str();

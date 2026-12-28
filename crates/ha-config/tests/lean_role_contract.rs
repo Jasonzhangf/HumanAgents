@@ -793,7 +793,11 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         assert!(explicit_prompt.contains(marker), "explicit prompt missing `{marker}`");
     }
 
-    for mask in [RoleSurfaceMask::CEO, RoleSurfaceMask::EXPLICIT] {
+    for mask in [
+        RoleSurfaceMask::CEO,
+        RoleSurfaceMask::EXPLICIT,
+        RoleSurfaceMask::TECH_MASTER,
+    ] {
         let tools = authorized_tools_for_mask(mask);
         assert!(tools.contains(&"charter.read"));
         assert!(tools.contains(&"charter.update"));
@@ -803,6 +807,7 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         RoleSurfaceMask::PATROL,
         RoleSurfaceMask::SUB_WORKER,
         RoleSurfaceMask::SUB_REVIEWER,
+        RoleSurfaceMask::SUB_TECH_MASTER,
     ] {
         let tools = authorized_tools_for_mask(readonly_mask);
         assert!(tools.contains(&"charter.read"));
@@ -810,5 +815,29 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
             !tools.contains(&"charter.update"),
             "mask {readonly_mask:?} must NOT hold charter.update authority"
         );
+    }
+
+    assert!(explicit_prompt.contains("1-sentence opt-in suffix"));
+    assert!(explicit_prompt.contains("auto_ticket_and_regression"));
+    let implicit_prompt = prompt_profile(ConsoleAgentRole::Implicit, None).prompt;
+    assert!(implicit_prompt.contains("deliveryStop"));
+    assert!(implicit_prompt.contains("downstreams"));
+
+    // Built-in SKILL.md cold-tool hygiene: no bare direct `task.close` or bare `user.habits_save`.
+    for (skill_name, body) in ha_config::builtin_skill_entries() {
+        for (line_no, line) in body.lines().enumerate() {
+            assert!(
+                !line.contains("`task.close`") && !line.contains("`task.close("),
+                "built-in skill `{skill_name}` line {} still references retired direct `task.close`: {line}",
+                line_no + 1
+            );
+            if line.contains("user.habits_save") {
+                assert!(
+                    line.contains(r#"tool.call(name="user.habits_save""#),
+                    "built-in skill `{skill_name}` line {} must invoke `user.habits_save` via `tool.call`: {line}",
+                    line_no + 1
+                );
+            }
+        }
     }
 }

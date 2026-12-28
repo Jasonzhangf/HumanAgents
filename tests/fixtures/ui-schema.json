@@ -4339,7 +4339,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 3,
+          "roleMask": 67,
           "turnExit": "continue"
         },
         "surfaces": [

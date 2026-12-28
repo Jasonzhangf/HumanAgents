@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/charter-autonomy-closure-v2-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-HA-CHARTER-CLOSURE-01",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/chip-change-receipt-charter-autonomy-closure-20261228.json",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-config/tests/lean_role_contract.rs",
+    "crates/ha-operators/src/charter_op.rs",
+    "crates/ha-operators/src/tool_ops/safety_guard.rs",
+    "crates/ha-runtime/src/memory/approval.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-charter-closure cargo test -p ha-config --test lean_role_contract",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "help: missing `,`\n\nerror: suffixes on string literals are invalid\n   --> crates/ha-config/tests/lean_role_contract.rs:836:35\n    |\n836 |                     line.contains(\"tool.call(name=\"user.habits_save\"\"),\n    |                                   ^^^^^^^^^^^^^^^^^^^^^ invalid suffix `user`\n\nerror[E0061]: this method takes 1 argument but 2 arguments were supplied\n    --> crates/ha-config/tests/lean_role_contract.rs:836:26\n     |\n 836 |                     line.contains(\"tool.call(name=\"user.habits_save\"\"),\n     |                          ^^^^^^^^ --------------------------------- unexpected argument #1\n     |\nnote: method defined here\n    --> /Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/src/rust/library/core/src/str/mod.rs:1383:12\n     |\n1383 |     pub fn contains<P: Pattern>(&self, pat: P) -> bool {\n     |            ^^^^^^^^\nhelp: remove the extra argument\n     |\n 836 -                     line.contains(\"tool.call(name=\"user.habits_save\"\"),\n 836 +                     line.contains(\"\"),\n     |\n\nFor more information about this error, try `rustc --explain E0061`.\nerror: could not compile `ha-config` (test \"lean_role_contract\") due to 4 previous errors\n",
+    "ran_at": "2026-12-28T10:59:55Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-charter-closure cargo test -p ha-runtime --test two_tier_charter_governance_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot_sync ... FAILED\n\nfailures:\n\n---- two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot_sync stdout ----\n\nthread 'two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot_sync' (205805459) panicked at crates/ha-runtime/tests/two_tier_charter_governance_blackbox.rs:60:10:\ntemplate_default charter must register in .git/info/exclude: Os { code: 2, kind: NotFound, message: \"No such file or directory\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot_sync\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n\n",
+    "stderr_tail": "c8b#17ebfba4)\n   Compiling hyper-util v0.1.21\n   Compiling tokio-rustls v0.26.6\n   Compiling hyper-rustls v0.27.10\n   Compiling tinystr v0.8.5\n   Compiling potential_utf v0.1.6\n   Compiling icu_collections v2.4.0\n   Compiling icu_locale_core v2.4.0\n   Compiling icu_provider v2.4.0\n   Compiling icu_normalizer v2.4.0\n   Compiling icu_properties v2.4.0\n   Compiling idna_adapter v1.2.2\n   Compiling idna v1.1.0\n   Compiling url v2.5.9\n   Compiling tower-http v0.6.11\n   Compiling reqwest v0.12.28\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 58.16s\n     Running tests/two_tier_charter_governance_blackbox.rs (/Volumes/extension/tmp/humanagent/target-charter-closure/debug/deps/two_tier_charter_governance_blackbox-5b0f9dd6f493544e)\nerror: test failed, to rerun pass `-p ha-runtime --test two_tier_charter_governance_blackbox`\n",
+    "ran_at": "2026-12-28T11:00:55Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-charter-closure cargo test -p ha-config --test lean_role_contract",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 12 tests\ntest builtin_prompts_enforce_core_first_and_no_defensive_programming ... ok\ntest compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication ... ok\ntest swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role ... ok\ntest project_agents_md_fits_runtime_budget_and_no_duplicate_skills ... ok\ntest durable_agent_vocabulary_contracts_stay_locked ... ok\ntest parallel_fanout_and_shared_worktree_worker_contract ... ok\ntest two_tier_charter_prompt_and_cold_tool_contract ... ok\ntest standalone_prompts_line_lengths_and_skill_descriptions_stay_lean ... ok\ntest p0_contracts_no_wake_policy_any_shards_visible_and_wide_dag_protocol ... ok\ntest builtin_prompt_items_do_not_reference_deprecated_chat_reply ... ok\ntest compiled_role_prompts_only_reference_role_exposed_tools ... ok\ntest builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec_confirm ... ok\n\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s\n     Running tests/lean_role_contract.rs (/Volumes/extension/tmp/humanagent/target-charter-closure/debug/deps/lean_role_contract-4e57afc1b7075941)\n",
+    "ran_at": "2026-12-28T11:05:59Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-charter-closure cargo test -p ha-runtime --test two_tier_charter_governance_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot_sync ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s\n     Running tests/two_tier_charter_governance_blackbox.rs (/Volumes/extension/tmp/humanagent/target-charter-closure/debug/deps/two_tier_charter_governance_blackbox-5b0f9dd6f493544e)\n",
+    "ran_at": "2026-12-28T11:05:59Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 609,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T11:06:03Z",
+  "bug_bound_at": "2026-12-28T11:00:55Z",
+  "verified_at": "2026-12-28T11:06:03Z"
+}

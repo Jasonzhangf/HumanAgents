@@ -183,7 +183,7 @@ impl CharterMutationVerdict {
                 "跨项目主权隔离拒绝：项目 Explicit 仅允许更新本项目自身的 .agents/CHARTER.md，严禁跨项目改写兄弟项目宪章。",
             ),
             Self::DenyRoleReadOnly => Some(
-                "宪章权限拒绝：仅 global:ceo 与目标项目 <projectId>:explicit 拥有宪章写入权；后台角色只读遵守。",
+                "宪章权限拒绝：仅 global:ceo 与目标项目主会话（Explicit / TechMaster）拥有宪章写入权；后台角色只读遵守。",
             ),
         }
     }
@@ -441,7 +441,151 @@ pub fn lookup_charter_context_visibility(role: ConsoleAgentRole) -> CharterConte
 }
 
 // ---------------------------------------------------------------------------
-// 4. Default Template, Parser, Serializer & Progressive Context Renderer
+// 4. Declarative Spontaneous Cross-Project Sync & Delivery Stop Tables
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharterCrossSyncAction {
+    SkipNoDownstreams,
+    SkipInternalOnly,
+    ConfirmBeforeDownstreamTickets,
+    AutoDispatchDownstreamTickets,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CharterCrossSyncDecisionRule {
+    pub has_downstreams: Option<bool>,
+    pub exports_changed: Option<bool>,
+    pub mode: Option<CrossProjectSyncMode>,
+    pub action: CharterCrossSyncAction,
+}
+
+// @table:decisions object=CharterCrossSyncDecision module=charter_op
+pub const CHARTER_CROSS_SYNC_DECISION_TABLE: &[CharterCrossSyncDecisionRule] = &[
+    CharterCrossSyncDecisionRule {
+        has_downstreams: Some(false),
+        exports_changed: None,
+        mode: None,
+        action: CharterCrossSyncAction::SkipNoDownstreams,
+    },
+    CharterCrossSyncDecisionRule {
+        has_downstreams: Some(true),
+        exports_changed: Some(false),
+        mode: None,
+        action: CharterCrossSyncAction::SkipInternalOnly,
+    },
+    CharterCrossSyncDecisionRule {
+        has_downstreams: Some(true),
+        exports_changed: Some(true),
+        mode: Some(CrossProjectSyncMode::ManualConfirm),
+        action: CharterCrossSyncAction::ConfirmBeforeDownstreamTickets,
+    },
+    CharterCrossSyncDecisionRule {
+        has_downstreams: Some(true),
+        exports_changed: Some(true),
+        mode: Some(CrossProjectSyncMode::AutoTicketAndRegression),
+        action: CharterCrossSyncAction::AutoDispatchDownstreamTickets,
+    },
+];
+
+pub fn evaluate_charter_cross_sync_action(
+    has_downstreams: bool,
+    exports_changed: bool,
+    mode: CrossProjectSyncMode,
+) -> CharterCrossSyncAction {
+    find_rule(CHARTER_CROSS_SYNC_DECISION_TABLE, |r| {
+        r.has_downstreams.is_none_or(|v| v == has_downstreams)
+            && r.exports_changed.is_none_or(|v| v == exports_changed)
+            && r.mode.is_none_or(|m| m == mode)
+    })
+    .ok()
+    .flatten()
+    .map_or(CharterCrossSyncAction::SkipNoDownstreams, |r| r.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharterDeliveryStopAction {
+    HoldForRemediation,
+    StopAtCandidateBranchOrPr,
+    AutoSettleAndClose,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CharterDeliveryStopDecisionRule {
+    pub gates_and_review_green: Option<bool>,
+    pub policy: Option<DeliveryStopPolicy>,
+    pub action: CharterDeliveryStopAction,
+}
+
+// @table:decisions object=CharterDeliveryStopDecision module=charter_op
+pub const CHARTER_DELIVERY_STOP_DECISION_TABLE: &[CharterDeliveryStopDecisionRule] = &[
+    CharterDeliveryStopDecisionRule {
+        gates_and_review_green: Some(false),
+        policy: None,
+        action: CharterDeliveryStopAction::HoldForRemediation,
+    },
+    CharterDeliveryStopDecisionRule {
+        gates_and_review_green: Some(true),
+        policy: Some(DeliveryStopPolicy::CandidateBranchOrPr),
+        action: CharterDeliveryStopAction::StopAtCandidateBranchOrPr,
+    },
+    CharterDeliveryStopDecisionRule {
+        gates_and_review_green: Some(true),
+        policy: Some(DeliveryStopPolicy::AutoCloseWhenGatesGreen),
+        action: CharterDeliveryStopAction::AutoSettleAndClose,
+    },
+];
+
+pub fn evaluate_charter_delivery_stop(
+    policy: DeliveryStopPolicy,
+    gates_and_review_green: bool,
+) -> CharterDeliveryStopAction {
+    find_rule(CHARTER_DELIVERY_STOP_DECISION_TABLE, |r| {
+        r.gates_and_review_green
+            .is_none_or(|v| v == gates_and_review_green)
+            && r.policy.is_none_or(|p| p == policy)
+    })
+    .ok()
+    .flatten()
+    .map_or(CharterDeliveryStopAction::StopAtCandidateBranchOrPr, |r| {
+        r.action
+    })
+}
+
+pub fn is_charter_explore_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.contains("charter")
+        || trimmed.contains("宪章")
+        || trimmed.contains("协作规则")
+        || trimmed.contains("项目规则")
+        || trimmed.contains("专属规则")
+        || trimmed.contains("开发规范")
+        || trimmed.contains("边界规则")
+}
+
+pub fn normalize_project_display_stem<'a>(project_id: &'a str, project_name: &'a str) -> &'a str {
+    let raw = if project_name.trim().is_empty() {
+        project_id.trim()
+    } else {
+        project_name.trim()
+    };
+    for suffix in [" 项目", " project", " Project"] {
+        if let Some(stripped) = raw.strip_suffix(suffix) {
+            let clean = stripped.trim();
+            if !clean.is_empty() {
+                return clean;
+            }
+        }
+    }
+    raw
+}
+
+// ---------------------------------------------------------------------------
+// 5. Default Template, Parser, Serializer & Progressive Context Renderer
 // ---------------------------------------------------------------------------
 
 pub fn build_default_project_charter(
@@ -455,11 +599,12 @@ pub fn build_default_project_charter(
     } else {
         project_name.trim()
     };
+    let stem = normalize_project_display_stem(project_id, display_name);
     let card = ProjectCharterCard {
         project_id: project_id.to_string(),
         project_name: display_name.to_string(),
         charter_status: CharterStatus::TemplateDefault,
-        summary: format!("{display_name} autonomous bounded context (pending co-created L2 specialization)."),
+        summary: format!("{stem} autonomous bounded context (pending co-created L2 specialization)."),
         non_goals: vec!["Out-of-scope domain logic belonging to peer repositories".to_string()],
         exports: Vec::new(),
         upstreams: Vec::new(),
@@ -475,7 +620,7 @@ pub fn build_default_project_charter(
         updated_by: Some("system:bootstrap".to_string()),
     };
     let body_l2 = format!(
-        "# {display_name} — L2 Project Collaboration Charter\n\
+        "# {stem} — L2 Project Collaboration Charter\n\
 \n\
 ## 1. Bounded Context & Development Gates\n\
 - Enforce single-owner module boundaries and run project verification gates before delivery.\n\
@@ -807,29 +952,72 @@ pub fn render_charter_context_section(
 
     if vis.include_own_l2_body {
         if let Some((charter_path, doc)) = own_project_doc {
+            let c = &doc.card;
+            let list_or_none = |items: &[String]| {
+                if items.is_empty() {
+                    "none".to_string()
+                } else {
+                    items.join(", ")
+                }
+            };
             let body = doc.body_l2.trim();
-            if !body.is_empty() {
-                let char_count = body.chars().count();
-                let clipped: String = body.chars().take(CHARTER_L2_INLINE_MAX_CHARS).collect();
-                let mut l2_block = format!(
-                    "# 本项目 L2 独立协作宪章 (.agents/CHARTER.md)\n路径：`{charter_path}`（status=`{}`；本域 Explicit 可经 `tool.call(name=\"charter.update\", ...)` 自主维护）\n\n{}",
-                    doc.card.charter_status.as_str(),
-                    clipped
-                );
-                if char_count > CHARTER_L2_INLINE_MAX_CHARS {
+            let char_count = body.chars().count();
+            let clipped: String = body.chars().take(CHARTER_L2_INLINE_MAX_CHARS).collect();
+            let mut l2_block = format!(
+                "# 本项目 L2 独立协作宪章 (.agents/CHARTER.md)\n路径：`{charter_path}`（status=`{}` | autoDiscover=`{}` | autoHeal=`{}` | crossSync=`{}` | deliveryStop=`{}`；本域 Explicit/TechMaster 可经 `tool.call(name=\"charter.update\", ...)` 自主维护）\n主权边界：summary=\"{}\" | nonGoals=[{}] | exports=[{}] | upstreams=[{}] | downstreams=[{}] | inboundGate=\"{}\"",
+                c.charter_status.as_str(),
+                c.autonomy.auto_discover_bugs,
+                c.autonomy.auto_heal_bugs,
+                c.autonomy.cross_project_sync.as_str(),
+                c.autonomy.delivery_stop.as_str(),
+                c.summary,
+                list_or_none(&c.non_goals),
+                list_or_none(&c.exports),
+                list_or_none(&c.upstreams),
+                list_or_none(&c.downstreams),
+                c.inbound_gate,
+            );
+            if !clipped.is_empty() {
+                l2_block.push_str("\n\n");
+                l2_block.push_str(&clipped);
+            }
+            if char_count > CHARTER_L2_INLINE_MAX_CHARS {
+                l2_block.push_str(&format!(
+                    "\n\n[CHARTER.md 已按预算截断；完整内容请用 `read_file(path=\"{charter_path}\")` 查看]"
+                ));
+            }
+            match evaluate_charter_cross_sync_action(
+                !c.downstreams.is_empty(),
+                true,
+                c.autonomy.cross_project_sync,
+            ) {
+                CharterCrossSyncAction::AutoDispatchDownstreamTickets => {
                     l2_block.push_str(&format!(
-                        "\n\n[CHARTER.md 已按预算截断；完整内容请用 `read_file(path=\"{charter_path}\")` 查看]"
+                        "\n\n<charter-cross-sync-policy mode=\"auto_ticket_and_regression\" downstreams=\"{}\" stop=\"{}\">\n自发跨项目契约同步已启用：凡本次改动触及 `exports` 公共接口/契约，结单前必须由本域 Explicit 自发向各下游 `<downstreamId>:explicit` 创建 `ledger.op(action=\"ticket_create\")` 契约联调单（无需等待用户要求）；终验全绿后按 `deliveryStop={}` 收口。\n</charter-cross-sync-policy>",
+                        c.downstreams.join(","),
+                        c.autonomy.delivery_stop.as_str(),
+                        c.autonomy.delivery_stop.as_str(),
                     ));
                 }
-                blocks.push(l2_block);
+                CharterCrossSyncAction::ConfirmBeforeDownstreamTickets => {
+                    l2_block.push_str(&format!(
+                        "\n\n<charter-cross-sync-policy mode=\"manual_confirm\" downstreams=\"{}\" stop=\"{}\">\n凡本次改动触及 `exports` 公共接口/契约，本域 Explicit 须在交付总结中列出受影响的 `downstreams` 并先向用户确认是否派发跨项目 SLA Ticket；终验全绿后按 `deliveryStop={}` 收口。\n</charter-cross-sync-policy>",
+                        c.downstreams.join(","),
+                        c.autonomy.delivery_stop.as_str(),
+                        c.autonomy.delivery_stop.as_str(),
+                    ));
+                }
+                CharterCrossSyncAction::SkipNoDownstreams
+                | CharterCrossSyncAction::SkipInternalOnly => {}
             }
+            blocks.push(l2_block);
         }
     }
 
     if vis.allow_explore_nudge && emit_explore_nudge {
         if let Some((charter_path, doc)) = own_project_doc {
             blocks.push(format!(
-                "<charter-exploration-nudge projectId=\"{}\" path=\"{charter_path}\" frequency=\"max_once_per_24h\">\n本项目当前使用默认协作宪章模板（`charter_status=template_default`），且今日尚未提醒。请先不阻塞完成用户当前核心诉求；在收尾交互时通过 `ask.user` 轻量询问用户是否需要现在一起探索并敲定本项目的专属规则（开发边界与 Non-Goals、演进契约、解 Bug 归因、外界协作准入与自治开关）。若用户同意，按 `grill-me` 逐项给出代码实证推荐项定规并调 `tool.call(name=\"charter.update\", arguments={{\"charterStatus\":\"customized\", ...}})` 落盘；若用户选永久不再提醒，调 `charter.update` 设 `charterStatus=\"muted\"`。\n</charter-exploration-nudge>",
+                "<charter-exploration-nudge projectId=\"{}\" path=\"{charter_path}\" frequency=\"max_once_per_24h\">\n本项目当前使用默认协作宪章模板（`charter_status=template_default`），且今日尚未提醒。请先正常完成并收口用户当前核心诉求（勿因宪章提醒把已完成任务挂起为 `ask.user` 阻塞态）；仅在收尾回复（`task.op(action=\"close\", userReply=...)` / `turn.end(userSummary=...)` / `user.reply`）末尾附一句轻量询问：是否需要一起定制本项目的专属协作宪章（开发边界与 Non-Goals、演进契约、解 Bug 归因与自治开关）。待用户下一轮确认同意后，再按 `grill-me` 通过 `ask.user` 逐项定规并调 `tool.call(name=\"charter.update\", arguments={{\"charterStatus\":\"customized\", ...}})` 落盘；若用户明确永久不再提醒，调 `charter.update` 设 `charterStatus=\"muted\"`。\n</charter-exploration-nudge>",
                 doc.card.project_id
             ));
         }
@@ -1002,5 +1190,50 @@ mod tests {
             None,
             now
         ));
+    }
+
+    #[test]
+    fn implicit_and_reviewer_projection_includes_l1_card_cross_sync_and_deduped_stem() {
+        let mut doc = build_default_project_charter("proj-ha", "humanagent 项目", true, false);
+        assert!(
+            doc.body_l2.starts_with("# humanagent — L2 Project Collaboration Charter"),
+            "duplicate trailing `项目` must be stripped in L2 heading: {}",
+            doc.body_l2
+        );
+        assert!(
+            doc.card.summary.starts_with("humanagent autonomous bounded context"),
+            "duplicate trailing `项目` must be stripped in default summary: {}",
+            doc.card.summary
+        );
+        apply_charter_patch(
+            &mut doc,
+            CharterPatchInput {
+                non_goals: Some(vec!["No UI business logic".to_string()]),
+                exports: Some(vec!["ha-rpc/v2".to_string()]),
+                downstreams: Some(vec!["proj-zterm".to_string()]),
+                cross_project_sync: Some(CrossProjectSyncMode::AutoTicketAndRegression),
+                delivery_stop: Some(DeliveryStopPolicy::AutoCloseWhenGatesGreen),
+                ..Default::default()
+            },
+        );
+        let rendered = render_charter_context_section(
+            ConsoleAgentRole::Implicit,
+            "",
+            "",
+            &[],
+            Some(("/repo/.agents/CHARTER.md", &doc)),
+            false,
+        )
+        .expect("Implicit/Reviewer charter projection");
+        assert!(rendered.contains("nonGoals=[No UI business logic]"));
+        assert!(rendered.contains("exports=[ha-rpc/v2]"));
+        assert!(rendered.contains("downstreams=[proj-zterm]"));
+        assert!(rendered.contains("deliveryStop=`auto_close_when_gates_green`"));
+        assert!(rendered.contains(r#"<charter-cross-sync-policy mode="auto_ticket_and_regression""#));
+        assert_eq!(
+            evaluate_charter_delivery_stop(DeliveryStopPolicy::AutoCloseWhenGatesGreen, true),
+            CharterDeliveryStopAction::AutoSettleAndClose
+        );
+        assert!(is_charter_explore_text("另外，需要一起定一下本项目的专属规则和开发规范吗？"));
     }
 }

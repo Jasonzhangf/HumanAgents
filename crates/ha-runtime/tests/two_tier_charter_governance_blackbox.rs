@@ -35,8 +35,10 @@ async fn two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot
     let root = make_temp_dir("two-tier-charter");
     let proj_a_dir = root.join("proj-a-repo");
     let proj_b_dir = root.join("proj-b-repo");
-    fs::create_dir_all(&proj_a_dir).expect("create proj_a_dir");
+    let proj_c_dir = root.join("proj-c-repo");
+    fs::create_dir_all(proj_a_dir.join(".git/info")).expect("create proj_a .git/info");
     fs::create_dir_all(&proj_b_dir).expect("create proj_b_dir");
+    fs::create_dir_all(&proj_c_dir).expect("create proj_c_dir");
 
     let rt = make_fake_runtime(&root);
     let ws_a = rt.create_workspace_with_machine("AlphaRepo", &proj_a_dir.display().to_string(), None, None);
@@ -53,6 +55,12 @@ async fn two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot
     assert!(
         proj_a_dir.join(".agents/CHARTER.md").is_file(),
         ".agents/CHARTER.md must materialize silently on first load"
+    );
+    let exclude_before = fs::read_to_string(proj_a_dir.join(".git/info/exclude"))
+        .expect("template_default charter must register in .git/info/exclude");
+    assert!(
+        exclude_before.contains("/.agents/CHARTER.md"),
+        "template_default charter must stay git-excluded to keep worktree clean: {exclude_before}"
     );
     assert!(
         exp_a_prompt.contains("<charter-exploration-nudge"),
@@ -258,6 +266,176 @@ async fn two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot
         ceo_after.contains("alpha-rpc/v1")
             && ceo_after.contains("autoDiscover=true | autoHeal=true | crossSync=auto_ticket_and_regression"),
         "CEO L1 directory must immediately reflect updated exports and autonomy switches: {ceo_after}"
+    );
+
+    // 6. Customized charter clears temporary .git/info/exclude entry so repo can commit CHARTER.md,
+    //    and Implicit/Reviewer receives own-project L1-B card + cross-sync policy.
+    let exclude_after = fs::read_to_string(proj_a_dir.join(".git/info/exclude")).unwrap_or_default();
+    assert!(
+        !exclude_after.contains("/.agents/CHARTER.md"),
+        "customized charter must be un-excluded from .git/info/exclude: {exclude_after}"
+    );
+    let implicit_a_prompt = rt.build_scoped_core_memory_prompt(ConsoleAgentRole::Implicit, Some(&pid_a));
+    assert!(
+        implicit_a_prompt.contains("exports=[alpha-rpc/v1]")
+            && implicit_a_prompt.contains(&format!("downstreams=[{pid_b}]"))
+            && implicit_a_prompt.contains("<charter-cross-sync-policy"),
+        "Implicit/Reviewer context must project own-project L1-B card and cross-sync directive: {implicit_a_prompt}"
+    );
+
+    // 7. Bidirectional SSOT: toggling automation from UI/runtime writes back to on-disk CHARTER.md
+    rt.update_project_with_automation(
+        &pid_b,
+        None,
+        None,
+        Some(false),
+        None,
+        Some(true),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("UI automation update");
+    let raw_b_md = fs::read_to_string(proj_b_dir.join(".agents/CHARTER.md")).expect("read B CHARTER.md");
+    assert!(
+        raw_b_md.contains("auto_discover_bugs: false") && raw_b_md.contains("auto_heal_bugs: true"),
+        "UI/runtime automation toggle must write back to on-disk CHARTER.md: {raw_b_md}"
+    );
+
+    // 8. Non-blocking 24h explore stamping on normal task close + shared-session TechMaster auth + sandbox file guard
+    let ws_c = rt.create_workspace_with_machine("Gamma 项目", &proj_c_dir.display().to_string(), None, None);
+    let pid_c = ws_c.projects[0].id.clone();
+    let exp_c = ha_types::agent_key_for_project(&pid_c, ConsoleAgentRole::Explicit);
+    let task_c = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Quick status check".into(),
+                directive: "answer question".into(),
+                project_id: Some(pid_c.clone()),
+                agent_key: Some(exp_c.clone()),
+                initial_owner: Some(exp_c.clone()),
+                workspace_cwd: Some(proj_c_dir.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task_c");
+    // Mid-turn progress user.reply without charter mention does NOT consume daily nudge
+    let prog_reply = rt
+        .handle_kernel_tool(
+            &task_c.snapshot.task_id,
+            &task_c.snapshot,
+            &exp_c,
+            &ToolCall {
+                call_id: "c-prog".into(),
+                name: "user.reply".into(),
+                arguments: BTreeMap::from([
+                    ("message".into(), Value::String("收到，正在检查配置。".into())),
+                    ("needsUserCorrection".into(), Value::Bool(false)),
+                ]),
+            },
+            &[],
+        )
+        .await
+        .expect("progress reply");
+    assert!(prog_reply.ok);
+    let (_, c_mid_doc) = rt.ensure_or_load_project_charter(&pid_c).expect("load c mid");
+    assert!(
+        c_mid_doc.card.last_explore_prompt_at_ms.is_none(),
+        "mid-turn progress ack must not prematurely consume daily charter nudge"
+    );
+    // Normal non-blocking task.close stamps 24h cooldown without needing blocking ask.user
+    let close_c = rt
+        .handle_kernel_tool(
+            &task_c.snapshot.task_id,
+            &task_c.snapshot,
+            &exp_c,
+            &ToolCall {
+                call_id: "c-close".into(),
+                name: "task.close".into(),
+                arguments: BTreeMap::from([
+                    ("outcome".into(), Value::String("succeeded".into())),
+                    ("summary".into(), Value::String("已完成检查".into())),
+                    ("userReply".into(), Value::String("配置正常。顺便问一句：需要一起定制本项目的开发规范吗？".into())),
+                    ("needsUserCorrection".into(), Value::Bool(false)),
+                ]),
+            },
+            &[],
+        )
+        .await
+        .expect("close task_c");
+    assert!(close_c.ok, "task.close must succeed: {close_c:?}");
+    let (_, c_after_doc) = rt.ensure_or_load_project_charter(&pid_c).expect("load c after");
+    assert!(
+        c_after_doc.card.last_explore_prompt_at_ms.is_some(),
+        "non-blocking task.close must stamp 24h charter explore cooldown"
+    );
+
+    // Top-level shared-session TechMaster mode can update own project charter, while SubagentRole::TechMaster cannot
+    let mut tm_main_snap = task_a.snapshot.clone();
+    tm_main_snap.subagent_role = None;
+    tm_main_snap.interactive_mode = Some(ha_types::InteractiveMode::TechMaster);
+    let tm_main_ok = rt
+        .handle_kernel_tool(
+            &task_a.snapshot.task_id,
+            &tm_main_snap,
+            &exp_a,
+            &ToolCall {
+                call_id: "c-tm-main".into(),
+                name: "charter.update".into(),
+                arguments: BTreeMap::from([
+                    ("deliveryStop".into(), Value::String("auto_close_when_gates_green".into())),
+                    ("reason".into(), Value::String("shared-session TechMaster redline update".into())),
+                ]),
+            },
+            &[],
+        )
+        .await
+        .expect("tm main charter update");
+    assert!(tm_main_ok.ok, "top-level shared-session TechMaster must be able to update own charter: {tm_main_ok:?}");
+
+    let mut tm_sub_snap = task_a.snapshot.clone();
+    tm_sub_snap.subagent_role = Some(SubagentRole::TechMaster);
+    let tm_sub_deny = rt
+        .handle_kernel_tool(
+            &task_a.snapshot.task_id,
+            &tm_sub_snap,
+            &exp_a,
+            &ToolCall {
+                call_id: "c-tm-sub".into(),
+                name: "charter.update".into(),
+                arguments: BTreeMap::from([
+                    ("summary".into(), Value::String("subagent override".into())),
+                    ("reason".into(), Value::String("subagent attempt".into())),
+                ]),
+            },
+            &[],
+        )
+        .await
+        .expect("tm subagent charter update");
+    assert!(!tm_sub_deny.ok, "spawned SubagentRole::TechMaster must be denied charter.update: {tm_sub_deny:?}");
+
+    // Sandbox safety_guard blocks raw write_file/edit_file on .agents/CHARTER.md and charters/base_charter.md
+    let safety_cfg = ha_types::SafetyGuardConfig::default();
+    assert!(
+        ha_operators::tool_ops::detect_dangerous_file_write_with_workspace(
+            &proj_a_dir.join(".agents/CHARTER.md"),
+            &proj_a_dir,
+            &safety_cfg,
+        )
+        .is_some(),
+        "raw file-write tools must be blocked from mutating .agents/CHARTER.md directly"
+    );
+    assert!(
+        ha_operators::tool_ops::detect_dangerous_file_write(
+            &root.join("charters/base_charter.md"),
+            &safety_cfg,
+        )
+        .is_some(),
+        "raw file-write tools must be blocked from mutating charters/base_charter.md directly"
     );
 
     if let Err(err) = fs::remove_dir_all(&root) {
