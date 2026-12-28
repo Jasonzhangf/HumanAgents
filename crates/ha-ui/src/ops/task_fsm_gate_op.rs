@@ -427,6 +427,177 @@ pub fn resolve_ui_resume_http_op(status: Option<ha_types::TaskStatus>) -> &'stat
         .unwrap_or("resume")
 }
 
+pub const STALE_APPROVAL_ERROR_MARKERS: &[&str] = &[
+    "当前任务未处于等待/阻塞审批态",
+    "不存在待处理的审批请求",
+    "未在等待人类回复",
+    "pending approval state changed concurrently",
+];
+
+// @table:protocols object=UiHttpTagLabel module=task_fsm_gate_op
+pub const UI_HTTP_TAG_LABEL_TABLE: &[(&'static str, &'static str)] = &[
+    ("op:task.approve:",   "审批操作"),
+    ("op:approval_inbox.", "审批操作"),
+    ("op:task.",           "任务操作"),
+    ("op:agent.",          "会话操作"),
+    ("op:workspace.",      "工作区操作"),
+    ("op:project.",        "项目操作"),
+    ("op:bug.",            "缺陷操作"),
+    ("op:memory.",         "记忆操作"),
+    ("put:",               "设置保存"),
+    ("chat_send",          "消息发送"),
+    ("chat:",              "会话加载"),
+    ("",                   "操作"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiHttpErrorDisposition {
+    SilentIgnore,
+    ReconcileStaleApproval,
+    ShowUserError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiHttpErrorPolicyRule {
+    pub is_bridge_status_tag: Option<bool>,
+    pub is_background_poll: Option<bool>,
+    pub is_not_found_or_forbidden: Option<bool>,
+    pub is_approve_tag: Option<bool>,
+    pub is_stale_approval_error: Option<bool>,
+    pub is_bad_request_or_conflict: Option<bool>,
+    pub disposition: UiHttpErrorDisposition,
+}
+
+// @table:decisions object=UiHttpErrorPolicy module=task_fsm_gate_op
+pub const UI_HTTP_ERROR_POLICY_TABLE: &[UiHttpErrorPolicyRule] = &[
+    UiHttpErrorPolicyRule { is_bridge_status_tag: Some(true),  is_background_poll: None,       is_not_found_or_forbidden: None,       is_approve_tag: None,       is_stale_approval_error: None,       is_bad_request_or_conflict: None,       disposition: UiHttpErrorDisposition::SilentIgnore },
+    UiHttpErrorPolicyRule { is_bridge_status_tag: Some(false), is_background_poll: Some(true), is_not_found_or_forbidden: Some(true), is_approve_tag: None,       is_stale_approval_error: None,       is_bad_request_or_conflict: None,       disposition: UiHttpErrorDisposition::SilentIgnore },
+    UiHttpErrorPolicyRule { is_bridge_status_tag: Some(false), is_background_poll: None,       is_not_found_or_forbidden: None,       is_approve_tag: Some(true), is_stale_approval_error: Some(true), is_bad_request_or_conflict: Some(true), disposition: UiHttpErrorDisposition::ReconcileStaleApproval },
+    UiHttpErrorPolicyRule { is_bridge_status_tag: None,        is_background_poll: None,       is_not_found_or_forbidden: None,       is_approve_tag: None,       is_stale_approval_error: None,       is_bad_request_or_conflict: None,       disposition: UiHttpErrorDisposition::ShowUserError },
+];
+
+pub fn resolve_ui_http_error_disposition(
+    tag: &str,
+    status_code: u16,
+    detail: Option<&str>,
+) -> UiHttpErrorDisposition {
+    let is_bridge_status_tag = matches!(tag, "a11y_status" | "android_browser_status");
+    let is_background_poll = !(tag.starts_with("op:")
+        || tag.starts_with("put:")
+        || tag.starts_with("chat")
+        || tag.starts_with("sidebar")
+        || tag.starts_with("project:"));
+    let is_not_found_or_forbidden = matches!(status_code, 403 | 404);
+    let is_approve_tag = tag.starts_with("op:task.approve:") || tag.starts_with("op:approval_inbox.");
+    let is_stale_approval_error = detail
+        .map(str::trim)
+        .is_some_and(|msg| STALE_APPROVAL_ERROR_MARKERS.iter().any(|m| msg.contains(m)));
+    let is_bad_request_or_conflict = matches!(status_code, 400 | 409);
+    let refs: Vec<&UiHttpErrorPolicyRule> = UI_HTTP_ERROR_POLICY_TABLE.iter().collect();
+    appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            r.is_bridge_status_tag.is_none_or(|b| b == is_bridge_status_tag)
+                && r.is_background_poll.is_none_or(|b| b == is_background_poll)
+                && r.is_not_found_or_forbidden.is_none_or(|b| b == is_not_found_or_forbidden)
+                && r.is_approve_tag.is_none_or(|b| b == is_approve_tag)
+                && r.is_stale_approval_error.is_none_or(|b| b == is_stale_approval_error)
+                && r.is_bad_request_or_conflict.is_none_or(|b| b == is_bad_request_or_conflict)
+        },
+        |r| Ok(r.disposition),
+    )
+    .expect("UI_HTTP_ERROR_POLICY_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .expect("UI_HTTP_ERROR_POLICY_TABLE must have a fallback rule")
+}
+
+pub fn format_ui_http_error_notice(
+    tag: &str,
+    status_code: u16,
+    detail: Option<&str>,
+) -> String {
+    let refs: Vec<&(&'static str, &'static str)> = UI_HTTP_TAG_LABEL_TABLE.iter().collect();
+    let label = appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |(prefix, _)| tag.starts_with(prefix),
+        |(_, lbl)| Ok(*lbl),
+    )
+    .expect("UI_HTTP_TAG_LABEL_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .unwrap_or("操作");
+    match detail.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(msg) => format!("{label}失败：{msg}"),
+        None => format!("{label}失败 (HTTP {status_code})"),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SseApprovalSyncPlan {
+    pub prune_local_approval: bool,
+    pub refresh_inbox: bool,
+    pub refresh_snapshot: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SseApprovalSyncRule {
+    pub is_approval_kind: Option<bool>,
+    pub has_decision_field: Option<bool>,
+    pub inline_needs_human_decision: Option<bool>,
+    pub is_waiting_or_blocked_kind: Option<bool>,
+    pub tid_in_local_inbox: Option<bool>,
+    pub inline_task_left_waiting: Option<bool>,
+    pub prune_local_approval: bool,
+    pub refresh_inbox: bool,
+    pub refresh_snapshot: bool,
+}
+
+// @table:decisions object=SseApprovalSyncPolicy module=task_fsm_gate_op
+pub const SSE_APPROVAL_SYNC_POLICY_TABLE: &[SseApprovalSyncRule] = &[
+    SseApprovalSyncRule { is_approval_kind: None,       has_decision_field: None,       inline_needs_human_decision: Some(true), is_waiting_or_blocked_kind: None,       tid_in_local_inbox: None,       inline_task_left_waiting: None,       prune_local_approval: false, refresh_inbox: true,  refresh_snapshot: false },
+    SseApprovalSyncRule { is_approval_kind: None,       has_decision_field: Some(true), inline_needs_human_decision: None,       is_waiting_or_blocked_kind: None,       tid_in_local_inbox: None,       inline_task_left_waiting: None,       prune_local_approval: true,  refresh_inbox: true,  refresh_snapshot: true  },
+    SseApprovalSyncRule { is_approval_kind: None,       has_decision_field: None,       inline_needs_human_decision: None,       is_waiting_or_blocked_kind: None,       tid_in_local_inbox: Some(true), inline_task_left_waiting: Some(true), prune_local_approval: true,  refresh_inbox: true,  refresh_snapshot: true  },
+    SseApprovalSyncRule { is_approval_kind: Some(true), has_decision_field: None,       inline_needs_human_decision: None,       is_waiting_or_blocked_kind: None,       tid_in_local_inbox: None,       inline_task_left_waiting: None,       prune_local_approval: false, refresh_inbox: true,  refresh_snapshot: false },
+    SseApprovalSyncRule { is_approval_kind: None,       has_decision_field: None,       inline_needs_human_decision: None,       is_waiting_or_blocked_kind: Some(true), tid_in_local_inbox: None,       inline_task_left_waiting: None,       prune_local_approval: false, refresh_inbox: true,  refresh_snapshot: false },
+    SseApprovalSyncRule { is_approval_kind: None,       has_decision_field: None,       inline_needs_human_decision: None,       is_waiting_or_blocked_kind: None,       tid_in_local_inbox: Some(true), inline_task_left_waiting: None,       prune_local_approval: false, refresh_inbox: true,  refresh_snapshot: false },
+    SseApprovalSyncRule { is_approval_kind: None,       has_decision_field: None,       inline_needs_human_decision: None,       is_waiting_or_blocked_kind: None,       tid_in_local_inbox: None,       inline_task_left_waiting: None,       prune_local_approval: false, refresh_inbox: false, refresh_snapshot: false },
+];
+
+pub fn resolve_sse_approval_sync_plan(
+    is_approval_kind: bool,
+    has_decision_field: bool,
+    inline_needs_human_decision: bool,
+    is_waiting_or_blocked_kind: bool,
+    tid_in_local_inbox: bool,
+    inline_task_left_waiting: bool,
+) -> SseApprovalSyncPlan {
+    let refs: Vec<&SseApprovalSyncRule> = SSE_APPROVAL_SYNC_POLICY_TABLE.iter().collect();
+    appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            r.is_approval_kind.is_none_or(|b| b == is_approval_kind)
+                && r.has_decision_field.is_none_or(|b| b == has_decision_field)
+                && r.inline_needs_human_decision.is_none_or(|b| b == inline_needs_human_decision)
+                && r.is_waiting_or_blocked_kind.is_none_or(|b| b == is_waiting_or_blocked_kind)
+                && r.tid_in_local_inbox.is_none_or(|b| b == tid_in_local_inbox)
+                && r.inline_task_left_waiting.is_none_or(|b| b == inline_task_left_waiting)
+        },
+        |r| Ok(SseApprovalSyncPlan {
+            prune_local_approval: r.prune_local_approval,
+            refresh_inbox: r.refresh_inbox,
+            refresh_snapshot: r.refresh_snapshot,
+        }),
+    )
+    .expect("SSE_APPROVAL_SYNC_POLICY_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .expect("SSE_APPROVAL_SYNC_POLICY_TABLE must have a fallback rule")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveStreamHeadVisualRule {
     pub has_transient_error: bool,
@@ -1201,5 +1372,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ui_http_error_and_sse_approval_sync_tables_cover_stale_approval_and_labels() {
+        assert_eq!(
+            resolve_ui_http_error_disposition(
+                "op:task.approve:task-456e2f08",
+                400,
+                Some("当前任务未处于等待/阻塞审批态")
+            ),
+            UiHttpErrorDisposition::ReconcileStaleApproval
+        );
+        assert_eq!(
+            resolve_ui_http_error_disposition(
+                "op:task.approve:task-456e2f08",
+                409,
+                Some("pending approval state changed concurrently")
+            ),
+            UiHttpErrorDisposition::ReconcileStaleApproval
+        );
+        assert_eq!(
+            resolve_ui_http_error_disposition("a11y_status", 500, Some("err")),
+            UiHttpErrorDisposition::SilentIgnore
+        );
+        assert_eq!(
+            resolve_ui_http_error_disposition("some_poll", 404, None),
+            UiHttpErrorDisposition::SilentIgnore
+        );
+        assert_eq!(
+            resolve_ui_http_error_disposition("op:task.stop:task-xyz", 500, Some("内部调度异常")),
+            UiHttpErrorDisposition::ShowUserError
+        );
+        assert_eq!(
+            format_ui_http_error_notice("op:task.stop:task-xyz", 500, Some("内部调度异常")),
+            "任务操作失败：内部调度异常"
+        );
+        assert_eq!(
+            format_ui_http_error_notice("op:task.approve:task-1", 400, None),
+            "审批操作失败 (HTTP 400)"
+        );
+        assert_eq!(
+            format_ui_http_error_notice("custom_unknown", 502, Some("bad gateway")),
+            "操作失败：bad gateway"
+        );
+        assert_eq!(
+            resolve_sse_approval_sync_plan(false, true, false, false, false, false),
+            SseApprovalSyncPlan {
+                prune_local_approval: true,
+                refresh_inbox: true,
+                refresh_snapshot: true,
+            }
+        );
+        assert_eq!(
+            resolve_sse_approval_sync_plan(false, true, true, false, true, false),
+            SseApprovalSyncPlan {
+                prune_local_approval: false,
+                refresh_inbox: true,
+                refresh_snapshot: false,
+            }
+        );
+        assert_eq!(
+            resolve_sse_approval_sync_plan(false, false, false, false, true, true),
+            SseApprovalSyncPlan {
+                prune_local_approval: true,
+                refresh_inbox: true,
+                refresh_snapshot: true,
+            }
+        );
+        assert_eq!(
+            resolve_sse_approval_sync_plan(false, false, false, false, false, false),
+            SseApprovalSyncPlan {
+                prune_local_approval: false,
+                refresh_inbox: false,
+                refresh_snapshot: false,
+            }
+        );
     }
 }

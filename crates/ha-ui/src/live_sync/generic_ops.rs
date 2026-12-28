@@ -186,6 +186,10 @@ pub fn on_generic_backend_op(
             store.remote_flags.status_notice = Some(msg.to_string());
         });
     });
+    when(resource == "client" && op == "dismiss", || {
+        store.remote_flags.status_error_notice = None;
+        store.remote_flags.status_notice = None;
+    });
     when(resource == "android" && op == "restart_daemon", || {
         push_android_bridge_cmd(
             store,

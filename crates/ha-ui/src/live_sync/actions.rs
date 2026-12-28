@@ -848,6 +848,30 @@ pub fn on_remote_flag_toggled(store: &mut UiV2AppStore, flag: &str) {
 
 }
 
+fn clear_stale_approval_local_state(store: &mut UiV2AppStore, tid: &str) {
+    store.approval_items.retain(|it| it.id != tid);
+    store.approval_selection.remove(tid);
+    store.approval_audit_advice.remove(tid);
+    store.approval_multi_selected.remove(tid);
+    let _cleared = store
+        .sse_store
+        .clear_task_pending_decision_in_place(tid, None);
+    on_some(store.task_details.get_mut(tid), |detail| {
+        detail.waiting_question = None;
+    });
+    let task_turn_id = format!("task-{tid}");
+    for turns in std::iter::once(&mut store.ceo_turns)
+        .chain(store.project_turns.values_mut())
+        .chain(store.session_turns.values_mut())
+    {
+        for turn in turns {
+            when(turn.turn_id == tid || turn.turn_id == task_turn_id, || {
+                turn.pending_ask = None;
+            });
+        }
+    }
+}
+
 pub fn on_endpoint_switched(store: &mut UiV2AppStore) {
     let next_url = store.conn.active_url.clone();
     let sw_cmd = BridgeCommand::SwitchEndpoint {
@@ -1031,21 +1055,45 @@ pub fn ingest_http_response(
         when(tag == "android_browser_status", || {
             store.mobile_exec.browser_last_msg = "Android 内置浏览器桥接未就绪".to_string();
         });
-        let background_poll = !(tag.starts_with("op:")
-            || tag.starts_with("put:")
-            || tag.starts_with("chat")
-            || tag.starts_with("sidebar")
-            || tag.starts_with("project:"));
-        let silent_background_404 = background_poll && matches!(status_code, 403 | 404);
+        let disposition = crate::ops::resolve_ui_http_error_disposition(
+            tag,
+            status_code,
+            detail.as_deref(),
+        );
         when(
-            !silent_background_404 && !matches!(tag, "a11y_status" | "android_browser_status"),
+            disposition == crate::ops::UiHttpErrorDisposition::ReconcileStaleApproval,
+            || {
+                on_some(tag.strip_prefix("op:task.approve:"), |tid| {
+                    clear_stale_approval_local_state(store, tid);
+                });
+                store.remote_flags.status_error_notice = None;
+                store.remote_flags.status_notice =
+                    Some("该审批已处理或任务已继续，已同步最新状态".to_string());
+                push_get_effect(store, "approvals", "api/approvals/inbox");
+                push_get_effect(
+                    store,
+                    "runtime_status",
+                    "api/runtime/status?includeTasks=true&limit=150",
+                );
+                push_get_effect(
+                    store,
+                    "state_snapshot",
+                    "api/state/snapshot?activeLimit=150",
+                );
+                let ak = store.active_agent_key.clone();
+                queue_session_hydration(store, &ak);
+                on_some(store.active_drill_task_id.clone(), |drilled_tid| {
+                    on_task_drilled(store, &drilled_tid);
+                });
+            },
+        );
+        when(
+            disposition == crate::ops::UiHttpErrorDisposition::ShowUserError,
             || {
                 store.remote_flags.status_notice = None;
-                store.remote_flags.status_error_notice = Some(mux_opt_lazy(
-                    detail.clone(),
-                    |msg| format!("远端接口 `{tag}` 返回 HTTP {status_code}：{msg}"),
-                    || format!("远端接口 `{tag}` 返回异常状态码 HTTP {status_code}"),
-                ));
+                store.remote_flags.status_error_notice = Some(
+                    crate::ops::format_ui_http_error_notice(tag, status_code, detail.as_deref()),
+                );
             },
         );
     });
@@ -1054,6 +1102,12 @@ pub fn ingest_http_response(
     store.auth_issue = None;
     store.conn.last_probe_ok = Some(true);
     store.live_hydrating = false;
+    when(
+        tag.starts_with("op:") || tag.starts_with("put:") || tag == "chat_send",
+        || {
+            store.remote_flags.status_error_notice = None;
+        },
+    );
 
     let Ok(val) = serde_json::from_str::<Value>(body) else {
         on_some(chat_slot_key.as_ref(), |slot_key| {
@@ -2208,14 +2262,43 @@ pub fn ingest_sse_event(
                     );
                 },
             );
-            when(
-                kind.contains("approval")
-                    || inline_needs_human_decision
-                    || matches!(kind, "task.waiting" | "task.blocked" | "task.escalation"),
-                || {
-                    push_get_effect(store, "approvals", "api/approvals/inbox");
-                },
+            let has_decision_field = val
+                .get("decision")
+                .or_else(|| val.get("data").and_then(|d| d.get("decision")))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            let tid_in_local_inbox = ev_tid
+                .is_some_and(|id| store.approval_items.iter().any(|it| it.id == id));
+            let inline_task_left_waiting =
+                inline_task_id.is_some() && !inline_needs_human_decision;
+            let sync_plan = crate::ops::resolve_sse_approval_sync_plan(
+                kind.contains("approval"),
+                has_decision_field,
+                inline_needs_human_decision,
+                matches!(kind, "task.waiting" | "task.blocked" | "task.escalation"),
+                tid_in_local_inbox,
+                inline_task_left_waiting,
             );
+            when(sync_plan.prune_local_approval, || {
+                on_some(ev_tid, |tid| {
+                    clear_stale_approval_local_state(store, tid);
+                });
+            });
+            when(sync_plan.refresh_inbox, || {
+                push_get_effect(store, "approvals", "api/approvals/inbox");
+            });
+            when(sync_plan.refresh_snapshot, || {
+                push_get_effect(
+                    store,
+                    "state_snapshot",
+                    "api/state/snapshot?activeLimit=150",
+                );
+                push_get_effect(
+                    store,
+                    "runtime_status",
+                    "api/runtime/status?includeTasks=true&limit=150",
+                );
+            });
             on_some(store.active_drill_task_id.clone(), |drilled_tid| {
                 when(ev_tid.is_none() || ev_tid == Some(drilled_tid.as_str()), || {
                     on_task_drilled(store, &drilled_tid);

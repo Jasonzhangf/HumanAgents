@@ -1024,3 +1024,228 @@
         assert!(worker_op.contains("\"worker\""), "{worker_op}");
         assert!(worker_op.contains("\"effort\":\"low\""), "{worker_op}");
     }
+
+    fn seed_stale_approval_item(store: &mut UiV2AppStore, task_id: &str, project_id: &str) {
+        store.approval_items.push(ApprovalInboxItem {
+            id: task_id.to_string(),
+            project_id: project_id.to_string(),
+            project_name: "NNAnything".to_string(),
+            ticket_id: task_id.to_string(),
+            issued_by: format!("{project_id}:explicit"),
+            origin_initiator: format!("{project_id}:explicit"),
+            is_ceo_initiated: false,
+            kind_tag: "[请示确认]".to_string(),
+            title: "待审批测试任务".to_string(),
+            reason: "请确认是否继续".to_string(),
+            options: vec!["批准".to_string(), "拒绝".to_string()],
+            reviewer_hint: String::new(),
+        });
+    }
+
+    #[test]
+    fn stale_approval_whitebox_sse_task_updated_decision_clears_local_approval_and_refreshes_inbox() {
+        let mut store = UiV2AppStore::demo(390);
+        store.live_sync_enabled = true;
+        store.sse_store.reset_stream_cursor();
+        seed_stale_approval_item(&mut store, "task-456e2f08", "proj-cb4a27fd");
+        store.pending_http_effects.clear();
+
+        let payload = json!({
+            "taskId": "task-456e2f08",
+            "decision": "approved"
+        });
+        ingest_sse_event(&mut store, "task.updated", Some(10), &payload.to_string());
+
+        assert!(
+            !store.approval_items.iter().any(|it| it.id == "task-456e2f08"),
+            "SSE task.updated with decision must prune resolved task from approval_items"
+        );
+        assert!(
+            store.pending_http_effects.iter().any(|eff| eff.tag == "approvals"),
+            "SSE task.updated with decision must queue api/approvals/inbox refresh, got tags: {:?}",
+            store.pending_http_effects.iter().map(|e| e.tag.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            store.pending_http_effects.iter().any(|eff| eff.tag == "state_snapshot"),
+            "SSE task.updated with decision must queue state_snapshot refresh, got tags: {:?}",
+            store.pending_http_effects.iter().map(|e| e.tag.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn stale_approval_whitebox_synthesized_approvals_suppresses_items_no_longer_waiting_in_sse_store() {
+        let mut store = UiV2AppStore::demo(390);
+        seed_stale_approval_item(&mut store, "task-456e2f08", "proj-cb4a27fd");
+        seed_stale_approval_item(&mut store, "task-not-yet-loaded", "proj-cb4a27fd");
+        seed_stale_approval_item(&mut store, "task-still-waiting", "proj-cb4a27fd");
+
+        let running_snap: ha_types::TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-456e2f08",
+            "projectId": "proj-cb4a27fd",
+            "agentKey": "proj-cb4a27fd:explicit",
+            "title": "已恢复运行任务",
+            "directive": "run",
+            "ownerEpoch": 3,
+            "status": "running",
+            "createdAt": "2026-12-28T08:00:00Z",
+            "updatedAt": "2026-12-28T09:00:00Z"
+        }))
+        .unwrap();
+        let waiting_snap: ha_types::TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-still-waiting",
+            "projectId": "proj-cb4a27fd",
+            "agentKey": "proj-cb4a27fd:explicit",
+            "title": "仍在等待审批任务",
+            "directive": "ask",
+            "ownerEpoch": 2,
+            "status": "waiting",
+            "waitingQuestion": "请确认",
+            "pendingAsk": {
+                "question": "请确认",
+                "multiSelect": false,
+                "askedBy": "proj-cb4a27fd:explicit",
+                "options": [{ "label": "确认" }]
+            },
+            "createdAt": "2026-12-28T08:00:00Z",
+            "updatedAt": "2026-12-28T09:00:00Z"
+        }))
+        .unwrap();
+        let _ = store.sse_store.upsert_task_snapshot(None, running_snap);
+        let _ = store.sse_store.upsert_task_snapshot(None, waiting_snap);
+
+        let list = store.synthesized_and_inbox_approvals();
+        assert!(
+            !list.iter().any(|it| it.id == "task-456e2f08"),
+            "approval_items entry whose authoritative snapshot is running must be suppressed"
+        );
+        assert!(
+            list.iter().any(|it| it.id == "task-not-yet-loaded"),
+            "approval_items entry not yet present in sse_store must be preserved"
+        );
+        assert!(
+            list.iter().any(|it| it.id == "task-still-waiting"),
+            "approval_items entry still requiring human decision must be preserved"
+        );
+    }
+
+    #[test]
+    fn stale_approval_whitebox_stale_approve_http_400_clears_local_state_and_reconciles() {
+        let mut store = UiV2AppStore::demo(390);
+        store.live_sync_enabled = true;
+        seed_stale_approval_item(&mut store, "task-456e2f08", "proj-cb4a27fd");
+        store.pending_http_effects.clear();
+
+        ingest_http_response(
+            &mut store,
+            "op:task.approve:task-456e2f08",
+            400,
+            "application/json",
+            &json!({ "error": "当前任务未处于等待/阻塞审批态" }).to_string(),
+        );
+
+        assert!(
+            store.remote_flags.status_error_notice.is_none(),
+            "stale approve HTTP 400 must not leave status_error_notice: {:?}",
+            store.remote_flags.status_error_notice
+        );
+        assert!(
+            store
+                .remote_flags
+                .status_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("已处理") || s.contains("同步")),
+            "stale approve HTTP 400 must show calm reconciliation notice: {:?}",
+            store.remote_flags.status_notice
+        );
+        assert!(
+            !store.approval_items.iter().any(|it| it.id == "task-456e2f08"),
+            "stale approve HTTP 400 must prune task from approval_items"
+        );
+        let tags: Vec<&str> = store
+            .pending_http_effects
+            .iter()
+            .map(|e| e.tag.as_str())
+            .collect();
+        assert!(
+            tags.contains(&"approvals")
+                && tags.contains(&"runtime_status")
+                && tags.contains(&"state_snapshot"),
+            "stale approve HTTP 400 must queue approvals + runtime_status + state_snapshot refresh, got: {tags:?}"
+        );
+    }
+
+    #[test]
+    fn stale_approval_whitebox_error_notice_clears_on_dismiss_project_switch_and_subsequent_success() {
+        let mut store = UiV2AppStore::demo(390);
+        store.live_sync_enabled = true;
+
+        ingest_http_response(
+            &mut store,
+            "op:task.stop:task-xyz",
+            500,
+            "application/json",
+            &json!({ "error": "内部调度异常" }).to_string(),
+        );
+        let err = store
+            .remote_flags
+            .status_error_notice
+            .as_deref()
+            .expect("genuine 500 must set status_error_notice");
+        assert!(
+            !err.contains("op:task.stop:task-xyz") && !err.contains("op:"),
+            "status_error_notice must not leak raw internal tag: {err}"
+        );
+        assert!(err.contains("内部调度异常"), "error detail must remain readable: {err}");
+
+        store
+            .apply_action(crate::store::UiV2Action::BackendOp {
+                resource: "client".to_string(),
+                target_id: "notice".to_string(),
+                op: "dismiss".to_string(),
+                arg1: String::new(),
+                arg2: String::new(),
+                arg3: String::new(),
+            })
+            .expect("client:notice:dismiss should succeed");
+        assert!(store.remote_flags.status_error_notice.is_none());
+
+        // Error clears on switching project/workspace.
+        ingest_http_response(
+            &mut store,
+            "op:task.stop:task-xyz",
+            500,
+            "application/json",
+            &json!({ "error": "内部调度异常" }).to_string(),
+        );
+        assert!(store.remote_flags.status_error_notice.is_some());
+        store
+            .apply_action(crate::store::UiV2Action::SelectProject {
+                project_id: "proj-48522357".to_string(),
+            })
+            .expect("SelectProject should succeed");
+        assert!(
+            store.remote_flags.status_error_notice.is_none(),
+            "switching project must clear stale status_error_notice"
+        );
+
+        // Error clears on subsequent successful user op.
+        ingest_http_response(
+            &mut store,
+            "op:task.stop:task-xyz",
+            500,
+            "application/json",
+            &json!({ "error": "内部调度异常" }).to_string(),
+        );
+        assert!(store.remote_flags.status_error_notice.is_some());
+        ingest_http_response(
+            &mut store,
+            "op:task.resume:task-abc",
+            200,
+            "application/json",
+            &json!({ "ok": true }).to_string(),
+        );
+        assert!(
+            store.remote_flags.status_error_notice.is_none(),
+            "subsequent successful user op must clear status_error_notice"
+        );
+    }

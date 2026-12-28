@@ -4871,7 +4871,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         vm.status_error_notice,
         |notice| {
             format!(
-                r#"<div class="context-notice-pill" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line-1);">{}</div>"#,
+                r#"<div class="context-notice-pill" role="alert" style="margin-bottom:10px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid var(--line-1);display:flex;align-items:center;justify-content:space-between;gap:10px;"><span style="min-width:0;overflow-wrap:anywhere;">{}</span><button type="button" class="mini-pill-action" data-bop="client:notice:dismiss" aria-label="关闭提示" title="关闭提示" style="flex-shrink:0;">关闭</button></div>"#,
                 render_dot_label(DotSemantic::Abnormal, notice, true)
             )
         },
@@ -4882,7 +4882,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         vm.status_notice,
         |notice| {
             format!(
-                r#"<div class="context-notice-pill" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line-1);">{}</div>"#,
+                r#"<div class="context-notice-pill" role="status" style="margin-bottom:10px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid var(--line-1);display:flex;align-items:center;justify-content:space-between;gap:10px;"><span style="min-width:0;overflow-wrap:anywhere;">{}</span><button type="button" class="mini-pill-action" data-bop="client:notice:dismiss" aria-label="关闭提示" title="关闭提示" style="flex-shrink:0;">关闭</button></div>"#,
                 render_dot_label(DotSemantic::Normal, notice, true)
             )
         },

@@ -276,6 +276,9 @@ mod tests {
         zterm_task.creator_id = Some("user".to_string());
         zterm_task.current_owner = Some("zterm:explicit".to_string());
         zterm_task.status = ha_types::TaskStatus::Waiting;
+        zterm_task.stage = Some(ha_types::TaskStage::WaitingUser);
+        zterm_task.archived = false;
+        zterm_task.subagent_role = None;
         zterm_task.pending_approval = Some(ha_types::PendingApproval {
             approval_id: "ap-zterm-1".to_string(),
             kind: ha_types::ApprovalKind::Permission,
