@@ -434,7 +434,7 @@ pub const STALE_APPROVAL_ERROR_MARKERS: &[&str] = &[
     "pending approval state changed concurrently",
 ];
 
-// @table:protocols object=UiHttpTagLabel module=task_fsm_gate_op
+// @table:protocols object=UiHttpTagLabel module=task_fsm_gate_op dir=label
 pub const UI_HTTP_TAG_LABEL_TABLE: &[(&'static str, &'static str)] = &[
     ("op:task.approve:",   "审批操作"),
     ("op:approval_inbox.", "审批操作"),
