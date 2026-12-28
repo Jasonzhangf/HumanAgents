@@ -1207,6 +1207,124 @@ pub fn evaluate_qq_approval_dispatch(
     .disposition
 }
 
+// ---------------------------------------------------------------------------
+// 13. Target-Sticky 30s Inbound Batch Coalescing Table
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QqBatchTargetKey {
+    LocalAgent(String),
+    RemoteProject {
+        machine_id: String,
+        project_address: String,
+    },
+}
+
+pub fn qq_batch_target_key_from_route(route: &QqResolvedRoute) -> Option<QqBatchTargetKey> {
+    match route {
+        QqResolvedRoute::LocalAgent { agent_key, .. } => {
+            Some(QqBatchTargetKey::LocalAgent(agent_key.clone()))
+        }
+        QqResolvedRoute::RemoteProject {
+            machine_id,
+            project_address,
+            ..
+        } => Some(QqBatchTargetKey::RemoteProject {
+            machine_id: machine_id.to_ascii_lowercase(),
+            project_address: project_address.to_ascii_lowercase(),
+        }),
+        QqResolvedRoute::NotFound { .. } => None,
+    }
+}
+
+pub fn qq_message_specifies_target(raw_text: &str, is_quote_reply: bool) -> bool {
+    is_quote_reply || parse_qq_leading_bracket_header(raw_text).0.is_some()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QqBatchCoalesceAction {
+    FlushPendingAndDispatchInvalidNow,
+    StartNewBatch,
+    AppendToExistingBatch,
+    FlushExistingAndStartNewBatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QqBatchCoalesceRule {
+    pub has_pending_batch: Option<bool>,
+    pub incoming_specifies_target: Option<bool>,
+    pub incoming_target_resolved: Option<bool>,
+    pub incoming_matches_pending_target: Option<bool>,
+    pub action: QqBatchCoalesceAction,
+}
+
+// @table:decisions object=QqBatchCoalesceRule module=qqbot_op
+pub const QQ_BATCH_COALESCE_DECISION_TABLE: &[QqBatchCoalesceRule] = &[
+    QqBatchCoalesceRule {
+        has_pending_batch: None,
+        incoming_specifies_target: Some(true),
+        incoming_target_resolved: Some(false),
+        incoming_matches_pending_target: None,
+        action: QqBatchCoalesceAction::FlushPendingAndDispatchInvalidNow,
+    },
+    QqBatchCoalesceRule {
+        has_pending_batch: Some(false),
+        incoming_specifies_target: Some(false),
+        incoming_target_resolved: None,
+        incoming_matches_pending_target: None,
+        action: QqBatchCoalesceAction::StartNewBatch,
+    },
+    QqBatchCoalesceRule {
+        has_pending_batch: Some(false),
+        incoming_specifies_target: Some(true),
+        incoming_target_resolved: Some(true),
+        incoming_matches_pending_target: None,
+        action: QqBatchCoalesceAction::StartNewBatch,
+    },
+    QqBatchCoalesceRule {
+        has_pending_batch: Some(true),
+        incoming_specifies_target: Some(false),
+        incoming_target_resolved: None,
+        incoming_matches_pending_target: None,
+        action: QqBatchCoalesceAction::AppendToExistingBatch,
+    },
+    QqBatchCoalesceRule {
+        has_pending_batch: Some(true),
+        incoming_specifies_target: Some(true),
+        incoming_target_resolved: Some(true),
+        incoming_matches_pending_target: Some(true),
+        action: QqBatchCoalesceAction::AppendToExistingBatch,
+    },
+    QqBatchCoalesceRule {
+        has_pending_batch: Some(true),
+        incoming_specifies_target: Some(true),
+        incoming_target_resolved: Some(true),
+        incoming_matches_pending_target: Some(false),
+        action: QqBatchCoalesceAction::FlushExistingAndStartNewBatch,
+    },
+];
+
+pub fn evaluate_qq_batch_coalesce_decision(
+    has_pending_batch: bool,
+    incoming_specifies_target: bool,
+    incoming_target_resolved: bool,
+    incoming_matches_pending_target: bool,
+) -> QqBatchCoalesceAction {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(QQ_BATCH_COALESCE_DECISION_TABLE, |r| {
+        m(r.has_pending_batch, has_pending_batch)
+            && m(r.incoming_specifies_target, incoming_specifies_target)
+            && m(r.incoming_target_resolved, incoming_target_resolved)
+            && m(
+                r.incoming_matches_pending_target,
+                incoming_matches_pending_target,
+            )
+    })
+    .expect("QQ_BATCH_COALESCE_DECISION_TABLE rules must be disjoint")
+    .expect("QQ_BATCH_COALESCE_DECISION_TABLE must be exhaustive")
+    .action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1343,6 +1461,67 @@ mod tests {
         assert_eq!(
             evaluate_qq_approval_dispatch(true, false, Some(QqApprovalVerb::Reject), false),
             QqApprovalDispatchDisposition::ResolveRejectExplicit
+        );
+    }
+
+    #[test]
+    fn qq_batch_coalesce_decision_table_is_exhaustive_and_disjoint() {
+        for has_pending in [false, true] {
+            for specifies in [false, true] {
+                for resolved in [false, true] {
+                    for matches_pending in [false, true] {
+                        let actual = evaluate_qq_batch_coalesce_decision(
+                            has_pending,
+                            specifies,
+                            resolved,
+                            matches_pending,
+                        );
+                        let expected = if specifies && !resolved {
+                            QqBatchCoalesceAction::FlushPendingAndDispatchInvalidNow
+                        } else if !has_pending {
+                            QqBatchCoalesceAction::StartNewBatch
+                        } else if !specifies || matches_pending {
+                            QqBatchCoalesceAction::AppendToExistingBatch
+                        } else {
+                            QqBatchCoalesceAction::FlushExistingAndStartNewBatch
+                        };
+                        assert_eq!(
+                            actual, expected,
+                            "pending={has_pending} specifies={specifies} resolved={resolved} matches={matches_pending}"
+                        );
+                    }
+                }
+            }
+        }
+
+        assert!(qq_message_specifies_target("普通后续补充", false) == false);
+        assert!(qq_message_specifies_target("[FIClash] 补充", false));
+        assert!(qq_message_specifies_target("补充", true));
+        assert_eq!(
+            qq_batch_target_key_from_route(&QqResolvedRoute::LocalAgent {
+                agent_key: "proj-1:explicit".into(),
+                sender_header: "[P]".into(),
+                body: "hi".into(),
+            }),
+            Some(QqBatchTargetKey::LocalAgent("proj-1:explicit".into()))
+        );
+        assert_eq!(
+            qq_batch_target_key_from_route(&QqResolvedRoute::RemoteProject {
+                machine_id: "Mac-Studio".into(),
+                project_address: "FIClash".into(),
+                sender_header: "[Mac-Studio.FIClash]".into(),
+                body: "hi".into(),
+            }),
+            Some(QqBatchTargetKey::RemoteProject {
+                machine_id: "mac-studio".into(),
+                project_address: "ficlash".into(),
+            })
+        );
+        assert_eq!(
+            qq_batch_target_key_from_route(&QqResolvedRoute::NotFound {
+                requested: "ghost".into(),
+            }),
+            None
         );
     }
 }

@@ -622,3 +622,203 @@ async fn qqbot_quote_reply_permission_approval_requires_explicit_verb_and_clears
     assert!(rt.get_task(&tid).unwrap().snapshot.pending_approval.is_none());
     assert!(rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).is_empty());
 }
+
+#[tokio::test]
+async fn qqbot_batch_coalescer_locks_target_for_30s_and_splits_on_target_switch_or_invalid_quote() {
+    use ha_operators::qqbot_op::QqWorkspaceRouteView;
+    use ha_plugins::qqbot::{QqbotBatchCoalescer, QqbotBatchInboundMessage};
+    use std::time::{Duration, Instant};
+
+    let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+        "ha-s9-sticky-batch-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_a_dir = dir.join("ws-alpha");
+    let ws_b_dir = dir.join("ws-beta");
+    std::fs::create_dir_all(&ws_a_dir).unwrap();
+    std::fs::create_dir_all(&ws_b_dir).unwrap();
+    let _cleanup = RemoveOnDrop(dir.clone());
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    ha_plugins::install_default_plugins(&rt);
+    let ws_a = rt.create_workspace_with_machine("Alpha", ws_a_dir.to_str().unwrap(), None, None);
+    let proj_a = ws_a.projects[0].id.clone();
+    let ws_b = rt.create_workspace_with_machine("Beta", ws_b_dir.to_str().unwrap(), None, None);
+    let proj_b = ws_b.projects[0].id.clone();
+    let explicit_a = default_explicit_agent_for_project(&proj_a);
+    let explicit_b = default_explicit_agent_for_project(&proj_b);
+
+    let ws_views = vec![
+        QqWorkspaceRouteView {
+            workspace_name: "Alpha".into(),
+            machine_id: None,
+            projects: vec![(proj_a.clone(), "Alpha".into())],
+        },
+        QqWorkspaceRouteView {
+            workspace_name: "Beta".into(),
+            machine_id: None,
+            projects: vec![(proj_b.clone(), "Beta".into())],
+        },
+    ];
+    let img_path = dir.join("followup.png");
+    std::fs::write(&img_path, b"png-bytes").unwrap();
+
+    let mut coalescer = QqbotBatchCoalescer::new(Duration::from_secs(30), Duration::from_secs(60));
+    let t0 = Instant::now();
+
+    let msg = |id: &str, content: &str, is_quote: bool, q_addr: Option<&str>, q_agent: Option<&str>, q_proj: Option<&str>, atts: Vec<QqbotInboundAttachment>| {
+        QqbotBatchInboundMessage {
+            sender_id: "qq-u1".into(),
+            message_id: id.into(),
+            content: content.into(),
+            attachments: atts,
+            failed_attachments: Vec::new(),
+            newly_bound: false,
+            is_quote_reply: is_quote,
+            quoted_address: q_addr.map(ToString::to_string),
+            quoted_agent_key: q_agent.map(ToString::to_string),
+            quoted_project_id: q_proj.map(ToString::to_string),
+            quoted_task_id: None,
+            quoted_text: q_addr.map(|a| format!("[{a}] 之前消息")),
+        }
+    };
+
+    // 1. Quote-reply to Alpha + plain text + plain image follow-up within 30s -> ONE merged batch to Alpha, zero CEO.
+    assert!(coalescer
+        .ingest(
+            msg("m1", "第一句引用回复", true, Some("Alpha"), Some(&explicit_a), Some(&proj_a), vec![]),
+            "local",
+            &ws_views,
+            &[],
+            t0,
+        )
+        .is_empty());
+    assert!(coalescer
+        .ingest(
+            msg("m2", "补充文字", false, None, None, None, vec![]),
+            "local",
+            &ws_views,
+            &[],
+            t0 + Duration::from_secs(10),
+        )
+        .is_empty());
+    assert!(coalescer
+        .ingest(
+            msg(
+                "m3",
+                "[Alpha] 同目标带头补充",
+                false,
+                None,
+                None,
+                None,
+                vec![QqbotInboundAttachment {
+                    path: img_path.display().to_string(),
+                    filename: "followup.png".into(),
+                    content_type: "image/png".into(),
+                    size: 9,
+                }],
+            ),
+            "local",
+            &ws_views,
+            &[],
+            t0 + Duration::from_secs(20),
+        )
+        .is_empty());
+
+    // Not due yet at t0 + 49s (m3 refreshed quiet window to t0 + 50s).
+    assert!(coalescer.drain_due(t0 + Duration::from_secs(49)).is_empty());
+    let due_alpha = coalescer.drain_due(t0 + Duration::from_secs(50));
+    assert_eq!(due_alpha.len(), 1);
+    assert_eq!(due_alpha[0].message_ids, vec!["m1", "m2", "m3"]);
+    assert_eq!(due_alpha[0].attachments.len(), 1);
+    assert!(due_alpha[0].is_quote_reply);
+    assert_eq!(due_alpha[0].text, "第一句引用回复\n\n补充文字\n\n同目标带头补充");
+    let res_alpha = rt.qqbot_receive_inbound(due_alpha.into_iter().next().unwrap()).await.unwrap();
+    assert_eq!(res_alpha["ok"], true, "res_alpha={res_alpha}");
+    assert_eq!(res_alpha["targetAgent"], explicit_a);
+    assert!(rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).is_empty());
+
+    // 2. Target switch within 30s: Alpha quote followed by Beta quote flushes Alpha immediately and batches Beta.
+    let t1 = t0 + Duration::from_secs(100);
+    assert!(coalescer
+        .ingest(
+            msg("m4", "Alpha 问题", true, Some("Alpha"), Some(&explicit_a), Some(&proj_a), vec![]),
+            "local",
+            &ws_views,
+            &[],
+            t1,
+        )
+        .is_empty());
+    let switched = coalescer.ingest(
+        msg("m5", "Beta 新问题", true, Some("Beta"), Some(&explicit_b), Some(&proj_b), vec![]),
+        "local",
+        &ws_views,
+        &[],
+        t1 + Duration::from_secs(5),
+    );
+    assert_eq!(switched.len(), 1, "target switch must flush previous batch immediately");
+    assert_eq!(switched[0].message_ids, vec!["m4"]);
+    let sw_res = rt.qqbot_receive_inbound(switched.into_iter().next().unwrap()).await.unwrap();
+    assert_eq!(sw_res["targetAgent"], explicit_a);
+
+    // Follow-up without address merges into Beta (NOT Alpha or CEO).
+    assert!(coalescer
+        .ingest(
+            msg("m6", "Beta 补充", false, None, None, None, vec![]),
+            "local",
+            &ws_views,
+            &[],
+            t1 + Duration::from_secs(10),
+        )
+        .is_empty());
+    let due_beta = coalescer.drain_due(t1 + Duration::from_secs(40));
+    assert_eq!(due_beta.len(), 1);
+    assert_eq!(due_beta[0].message_ids, vec!["m5", "m6"]);
+    assert_eq!(due_beta[0].text, "Beta 新问题\n\nBeta 补充");
+    let beta_res = rt.qqbot_receive_inbound(due_beta.into_iter().next().unwrap()).await.unwrap();
+    assert_eq!(beta_res["targetAgent"], explicit_b);
+
+    // 3. Default CEO batch + plain follow-up within 30s merges into ONE CEO delivery.
+    let t2 = t0 + Duration::from_secs(200);
+    assert!(coalescer
+        .ingest(msg("m7", "给CEO第一句", false, None, None, None, vec![]), "local", &ws_views, &[], t2)
+        .is_empty());
+    assert!(coalescer
+        .ingest(msg("m8", "给CEO第二句", false, None, None, None, vec![]), "local", &ws_views, &[], t2 + Duration::from_secs(5))
+        .is_empty());
+    let due_ceo = coalescer.drain_due(t2 + Duration::from_secs(36));
+    assert_eq!(due_ceo.len(), 1);
+    assert_eq!(due_ceo[0].text, "给CEO第一句\n\n给CEO第二句");
+    let ceo_res = rt.qqbot_receive_inbound(due_ceo.into_iter().next().unwrap()).await.unwrap();
+    assert_eq!(ceo_res["targetAgent"], DEFAULT_CEO_AGENT_KEY);
+
+    // 4. Unresolved quote after Alpha flushes Alpha and immediately rejects unresolved quote without touching CEO.
+    let t4 = t0 + Duration::from_secs(400);
+    let ceo_count_before = rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).len();
+    assert!(coalescer
+        .ingest(msg("m10", "[Alpha] 正常消息", false, None, None, None, vec![]), "local", &ws_views, &[], t4)
+        .is_empty());
+    let flushed_and_invalid = coalescer.ingest(
+        msg("m11", "坏引用", true, Some("ghost-proj"), None, None, vec![]),
+        "local",
+        &ws_views,
+        &[],
+        t4 + Duration::from_secs(5),
+    );
+    assert_eq!(flushed_and_invalid.len(), 2);
+    let mut it = flushed_and_invalid.into_iter();
+    let r_ok = rt.qqbot_receive_inbound(it.next().unwrap()).await.unwrap();
+    assert_eq!(r_ok["ok"], true);
+    assert_eq!(r_ok["targetAgent"], explicit_a);
+    let r_err = rt.qqbot_receive_inbound(it.next().unwrap()).await.unwrap();
+    assert_eq!(r_err["ok"], false);
+    assert_eq!(r_err["error"], "target_not_found");
+    assert_eq!(
+        rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).len(),
+        ceo_count_before
+    );
+}
