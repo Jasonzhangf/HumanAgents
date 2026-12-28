@@ -750,3 +750,65 @@ fn p0_contracts_no_wake_policy_any_shards_visible_and_wide_dag_protocol() {
     assert!(explicit.contains("Wave 0"));
     assert!(explicit.contains("double-hop tax"));
 }
+
+
+#[test]
+fn two_tier_charter_prompt_and_cold_tool_contract() {
+    use ha_config::{authorized_tools_for_mask, default_base_charter_md, prompt_profile, RoleSurfaceMask};
+    use ha_types::ConsoleAgentRole;
+
+    let base_md = default_base_charter_md();
+    for marker in [
+        "L1 Global Base Collaboration Charter",
+        "Sovereign Bounded Context",
+        "Contract Evolution & Topology Sync",
+        "Fault Domain Attribution",
+        "Mandatory Inbound Gatekeeping",
+        "Ping-Pong Circuit Breaker",
+    ] {
+        assert!(base_md.contains(marker), "base_charter.md missing `{marker}`");
+    }
+
+    let ceo_prompt = prompt_profile(ConsoleAgentRole::Ceo, None).prompt;
+    for marker in [
+        "Two-Tier Charter Stewardship & Habit-Driven Autonomy",
+        "L1 Global Base Charter",
+        "L1 Sovereign Cards & Autonomy Matrix",
+        "autoDiscoverBugs",
+        "autoHealBugs",
+        r#"tool.call(name="charter.update""#,
+    ] {
+        assert!(ceo_prompt.contains(marker), "ceo prompt missing `{marker}`");
+    }
+
+    let explicit_prompt = prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
+    for marker in [
+        "Sovereign Project Charter (`.agents/CHARTER.md`, Dual-Authority Evolution)",
+        "<charter-exploration-nudge>",
+        "<= 1/24h",
+        "Autonomous Evolution Gate (`4 Update / 3 Skip`)",
+        "Sovereign Inbound Triage",
+        "Counter-Propose",
+    ] {
+        assert!(explicit_prompt.contains(marker), "explicit prompt missing `{marker}`");
+    }
+
+    for mask in [RoleSurfaceMask::CEO, RoleSurfaceMask::EXPLICIT] {
+        let tools = authorized_tools_for_mask(mask);
+        assert!(tools.contains(&"charter.read"));
+        assert!(tools.contains(&"charter.update"));
+    }
+    for readonly_mask in [
+        RoleSurfaceMask::IMPLICIT,
+        RoleSurfaceMask::PATROL,
+        RoleSurfaceMask::SUB_WORKER,
+        RoleSurfaceMask::SUB_REVIEWER,
+    ] {
+        let tools = authorized_tools_for_mask(readonly_mask);
+        assert!(tools.contains(&"charter.read"));
+        assert!(
+            !tools.contains(&"charter.update"),
+            "mask {readonly_mask:?} must NOT hold charter.update authority"
+        );
+    }
+}
