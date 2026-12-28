@@ -121,6 +121,28 @@ pub fn compact_snapshot_for_list_preserving_active_plan(snap: &mut ha_types::Tas
     snap.plan_steps = active_plan_steps;
 }
 
+/// Inputs for appending a chat message that carries presentation cards.
+pub struct ChatPresentationsAppendInput<'a> {
+    pub role: &'a str,
+    pub content: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub images: &'a [ImageAttachment],
+    pub presentations: Option<Value>,
+    pub hide_fallback_content: bool,
+}
+
+/// Inputs for appending a chat message with delivery id and provider metadata.
+pub(crate) struct ChatDeliveryAppendInput<'a> {
+    pub role: &'a str,
+    pub content: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub images: &'a [ImageAttachment],
+    pub delivery_event_id: Option<&'a str>,
+    pub provider_id: Option<&'a str>,
+}
+
 impl KernelRuntime {
     /// Serialize one compact list projection through the byte cache. Returned `Bytes` are
     /// ref-counted and concatenated directly into list responses without re-encoding.
@@ -1385,17 +1407,16 @@ impl KernelRuntime {
         strip_zero_width_and_trim_pure(content)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn append_chat_with_presentations(
-        &self,
-        role: &str,
-        content: &str,
-        agent_key: Option<&str>,
-        task_id: Option<&str>,
-        images: &[ImageAttachment],
-        presentations: Option<Value>,
-        hide_fallback_content: bool,
-    ) {
+    pub fn append_chat_with_presentations(&self, input: ChatPresentationsAppendInput<'_>) {
+        let ChatPresentationsAppendInput {
+            role,
+            content,
+            agent_key,
+            task_id,
+            images,
+            presentations,
+            hide_fallback_content,
+        } = input;
         let has_presentations = presentations
             .as_ref()
             .and_then(Value::as_array)
@@ -1466,28 +1487,30 @@ impl KernelRuntime {
         images: &[ImageAttachment],
         delivery_event_id: Option<&str>,
     ) -> Result<(), KernelError> {
-        self.append_chat_with_delivery_id_and_provider(
+        self.append_chat_with_delivery_id_and_provider(ChatDeliveryAppendInput {
+            role: role,
+            content: content,
+            agent_key: agent_key,
+            task_id: task_id,
+            images: images,
+            delivery_event_id: delivery_event_id,
+            provider_id: None,
+        })
+    }
+
+    pub(crate) fn append_chat_with_delivery_id_and_provider(
+        &self,
+        input: ChatDeliveryAppendInput<'_>,
+    ) -> Result<(), KernelError> {
+        let ChatDeliveryAppendInput {
             role,
             content,
             agent_key,
             task_id,
             images,
             delivery_event_id,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn append_chat_with_delivery_id_and_provider(
-        &self,
-        role: &str,
-        content: &str,
-        agent_key: Option<&str>,
-        task_id: Option<&str>,
-        images: &[ImageAttachment],
-        delivery_event_id: Option<&str>,
-        provider_id: Option<&str>,
-    ) -> Result<(), KernelError> {
+            provider_id,
+        } = input;
         let inferred_sid = self.resolve_task_session_id(task_id);
         self.append_chat_with_delivery_id_and_provider_in_session(ChatAppendInSession {
             role,

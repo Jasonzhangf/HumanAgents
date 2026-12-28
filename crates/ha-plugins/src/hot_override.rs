@@ -19,29 +19,30 @@ use ha_operators::fsm::{
     validate_hot_tool_manifest, validate_override_slug, validate_relative_override_path,
     DryRunBinding, HotOverrideEntryState, HotOverrideFallbackDecision, HotOverrideKind,
     HotOverrideOp, HotOverrideRegistryState, HotOverrideStatus, HotToolManifest,
-    OverrideTelemetryRecord, PromptOverrideMode, TargetAuditVerdict, TelemetryThresholds, WatchedEvolutionTarget,
-    WatchedTargetsConfig, DEFAULT_CIRCUIT_BREAKER_THRESHOLD, DEFAULT_WATCH_MIN_SAMPLES,
-    DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT, MAX_HOT_OVERRIDE_CONTENT_BYTES,
-    MAX_HOT_OVERRIDE_TEST_BYTES,
+    OverrideTelemetryRecord, PromptOverrideMode, TargetAuditVerdict, TelemetryThresholds,
+    WatchedEvolutionTarget, WatchedTargetsConfig, DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
+    DEFAULT_WATCH_MIN_SAMPLES, DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT,
+    MAX_HOT_OVERRIDE_CONTENT_BYTES, MAX_HOT_OVERRIDE_TEST_BYTES,
 };
 use ha_operators::runtime_policy_tables::{
     hot_override_builtin_source_hint, hot_override_kind_active_filename,
     hot_override_kind_artifact_format, hot_override_kind_builtin_diff_source,
     hot_override_kind_requires_content, hot_override_kind_requires_manifest,
     render_prompt_override_prompt, HotOverrideArtifactFormat, HotOverrideBuiltinDiffSource,
+    PromptOverrideRenderInput,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_operators::tool_action_tables::extract_skill_telemetry_slugs;
 use ha_types::{SubagentRole, ToolCall};
-use std::sync::Arc;
+use pipeline_runtime::operators::parse_gate;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use pipeline_runtime::operators::parse_gate;
 
 const MAX_TELEMETRY_BYTES: u64 = 8 * 1024 * 1024;
 const KEEP_TELEMETRY_TAIL_BYTES: usize = 4 * 1024 * 1024;
@@ -477,15 +478,16 @@ impl DefaultHotOverridePlugin {
                                 let body = raw.trim();
                                 if !body.is_empty() {
                                     let ver = &binding.version;
-                                    let rendered = render_prompt_override_prompt(
-                                        binding.mode,
-                                        true,
-                                        &base_prompt,
-                                        role_id,
-                                        ver,
-                                        body,
-                                        IMMUTABLE_REPLACE_PROMPT_HEADER,
-                                    );
+                                    let rendered =
+                                        render_prompt_override_prompt(PromptOverrideRenderInput {
+                                            mode: binding.mode,
+                                            dry_run: true,
+                                            base_prompt: &base_prompt,
+                                            role_id: role_id,
+                                            ver: ver,
+                                            body: body,
+                                            header: IMMUTABLE_REPLACE_PROMPT_HEADER,
+                                        });
                                     return (rendered, format!("dry_run:{ver}"));
                                 }
                             }
@@ -563,15 +565,15 @@ impl DefaultHotOverridePlugin {
         }
         let body = file_content.unwrap();
         let src = format!("override:{ver}");
-        let rendered = render_prompt_override_prompt(
-            mode,
-            false,
-            &base_prompt,
-            role_id,
-            &ver,
-            &body,
-            IMMUTABLE_REPLACE_PROMPT_HEADER,
-        );
+        let rendered = render_prompt_override_prompt(PromptOverrideRenderInput {
+            mode: mode,
+            dry_run: false,
+            base_prompt: &base_prompt,
+            role_id: role_id,
+            ver: &ver,
+            body: &body,
+            header: IMMUTABLE_REPLACE_PROMPT_HEADER,
+        });
         (rendered, src)
     }
 

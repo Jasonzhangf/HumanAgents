@@ -1,12 +1,12 @@
 use super::cli_args::{
     build_pi_native_turn_args, extract_pi_message_text, normalize_pi_usage, PiTurnOutput,
 };
+use super::PiHostExt;
 use super::{
     create_stdin_stdio_for_text, stop_failure_error, unsettled_difference_error, PiRequest,
     CANCELLED_REASON, SNAPSHOT_DISABLED_NOTE,
 };
-use super::PiHostExt;
-use crate::ext_cli_common::ExtCliHostExt;
+use crate::ext_cli_common::{ExtCliHostExt, ExtCliStepUsageInput};
 use ha_runtime::KernelRuntime;
 use ha_types::{KernelError, TaskSnapshot};
 use serde_json::{json, Value};
@@ -15,36 +15,42 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
+/// Inputs for executing one Pi native JSON turn.
+pub(super) struct PiNativeJsonTurnInput<'a> {
+    pub bin: &'a std::path::Path,
+    pub task_id: &'a str,
+    pub snap: &'a TaskSnapshot,
+    pub holder: &'a str,
+    pub provider_id: &'a str,
+    pub model: &'a str,
+    pub effort: Option<&'a str>,
+    pub request: &'a PiRequest,
+    pub abort_rx: &'a mut tokio::sync::watch::Receiver<bool>,
+}
+
 pub(super) trait PiNativeJsonHostExt {
-    #[allow(clippy::too_many_arguments)]
     async fn run_pi_native_json_turn(
         self: &Arc<Self>,
-        bin: &std::path::Path,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        model: &str,
-        effort: Option<&str>,
-        request: &PiRequest,
-        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+        input: PiNativeJsonTurnInput<'_>,
     ) -> Result<(PiTurnOutput, u64), KernelError>;
 }
 
 impl PiNativeJsonHostExt for KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
     async fn run_pi_native_json_turn(
         self: &Arc<Self>,
-        bin: &std::path::Path,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        model: &str,
-        effort: Option<&str>,
-        request: &PiRequest,
-        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+        input: PiNativeJsonTurnInput<'_>,
     ) -> Result<(PiTurnOutput, u64), KernelError> {
+        let PiNativeJsonTurnInput {
+            bin,
+            task_id,
+            snap,
+            holder,
+            provider_id,
+            model,
+            effort,
+            request,
+            abort_rx,
+        } = input;
         let started = std::time::Instant::now();
         let cwd = &request.cwd;
         let _effective_sandbox = self.prepare_ext_cli_sandbox(snap, holder, cwd)?;
@@ -209,33 +215,9 @@ impl PiNativeJsonHostExt for KernelRuntime {
                                                         "cacheHitRate": u.cache_hit_rate,
                                                         "model": effective_model,
                                                     }));
-                                                    self.record_ext_cli_step_usage(
-                                                        provider_id,
-                                                        "pi-cli-native",
-                                                        &effective_model,
-                                                        holder,
-                                                        snap,
-                                                        task_id,
-                                                        u.input_tokens,
-                                                        u.output_tokens,
-                                                        u.cached_input_tokens,
-                                                        u.total_tokens,
-                                                        step_ms,
-                                                    );
+                                                    self.record_ext_cli_step_usage(ExtCliStepUsageInput { provider_id: provider_id, key_id: "pi-cli-native", effective_model: &effective_model, holder: holder, snap: snap, task_id: task_id, input_tokens: u.input_tokens, output_tokens: u.output_tokens, cached_input_tokens: u.cached_input_tokens, total_tokens: u.total_tokens, latency_ms: step_ms });
                                                 } else {
-                                                    self.record_ext_cli_step_usage(
-                                                        provider_id,
-                                                        "pi-cli-native",
-                                                        &effective_model,
-                                                        holder,
-                                                        snap,
-                                                        task_id,
-                                                        0,
-                                                        0,
-                                                        0,
-                                                        0,
-                                                        step_ms,
-                                                    );
+                                                    self.record_ext_cli_step_usage(ExtCliStepUsageInput { provider_id: provider_id, key_id: "pi-cli-native", effective_model: &effective_model, holder: holder, snap: snap, task_id: task_id, input_tokens: 0, output_tokens: 0, cached_input_tokens: 0, total_tokens: 0, latency_ms: step_ms });
                                                 }
                                             }
                                             self.flush_pi_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);

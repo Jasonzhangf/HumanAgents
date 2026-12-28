@@ -67,16 +67,26 @@ pub struct TicketDispatchRequest {
     pub kind_archive: Box<TicketKindArchiveFacts>,
 }
 
+/// Inputs for constructing a trimmed `TicketDispatchRequest`.
+pub struct TicketDispatchRequestInput<'a> {
+    pub target_project_id: &'a str,
+    pub from_agent_key: &'a str,
+    pub requested_assignee: Option<&'a str>,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub kind_archive: TicketKindArchiveFacts,
+}
+
 impl TicketDispatchRequest {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        target_project_id: &str,
-        from_agent_key: &str,
-        requested_assignee: Option<&str>,
-        title: &str,
-        description: &str,
-        kind_archive: TicketKindArchiveFacts,
-    ) -> Self {
+    pub fn new(input: TicketDispatchRequestInput<'_>) -> Self {
+        let TicketDispatchRequestInput {
+            target_project_id,
+            from_agent_key,
+            requested_assignee,
+            title,
+            description,
+            kind_archive,
+        } = input;
         Self {
             target_project_id: Box::new(target_project_id.trim().to_string()),
             from_agent_key: Box::new(from_agent_key.trim().to_string()),

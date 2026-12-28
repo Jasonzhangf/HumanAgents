@@ -1,10 +1,13 @@
 //! Shared external-CLI turn lifecycle, session-scope, sandbox-scope validation, usage-ledger,
 //! unlinked-stdin, stderr-drain, and RAII cleanup helpers shared across `agy_backend` and `pi_backend`.
+use ha_runtime::{CliTurnOutputSettlementInput, EffectivePermissionInput};
 
 use ha_operators::cli_backend_op::should_use_agent_cli_session_scope;
 use ha_operators::retry_op::RetryError;
 use ha_runtime::KernelRuntime;
-use ha_types::{ConsoleAgentRole, FileChangeRecord, KernelError, SandboxConfig, SubagentRole, TaskSnapshot};
+use ha_types::{
+    ConsoleAgentRole, FileChangeRecord, KernelError, SandboxConfig, SubagentRole, TaskSnapshot,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Seek, SeekFrom, Write};
@@ -307,22 +310,60 @@ pub(crate) fn finish_ext_cli_stream_result(
     ha_runtime::plugins::merge_bounded_turn_file_changes(turn_file_changes, &file_changes);
     match exec_res {
         Ok((response_text, _, terminal_outcome_committed)) => {
-            rt.record_provider_outcome(resolved_provider_id, true, started.elapsed().as_millis() as u64, Some(model), None);
-            if terminal_outcome_committed { return ControlFlow::Break(()); }
+            rt.record_provider_outcome(
+                resolved_provider_id,
+                true,
+                started.elapsed().as_millis() as u64,
+                Some(model),
+                None,
+            );
+            if terminal_outcome_committed {
+                return ControlFlow::Break(());
+            }
             let Some(latest_snap) = rt.store.rebuild_task_snapshot(task_id) else {
-                rt.report_cli_turn_failure(task_id, failure_code, &KernelError::UnknownTask(task_id.into()).to_string());
+                rt.report_cli_turn_failure(
+                    task_id,
+                    failure_code,
+                    &KernelError::UnknownTask(task_id.into()).to_string(),
+                );
                 return ControlFlow::Break(());
             };
-            if let (Some(on_reset), Some(reset)) = (on_context_reset, rt.take_pending_context_reset_for_plugin(task_id)) {
+            if let (Some(on_reset), Some(reset)) = (
+                on_context_reset,
+                rt.take_pending_context_reset_for_plugin(task_id),
+            ) {
                 on_reset(rt, &latest_snap);
                 rt.commit_cli_checkpoint_reset_requeue(task_id, &latest_snap, reset, backend_label);
                 return ControlFlow::Break(());
             }
-            rt.settle_completed_cli_turn_output(task_id, snap, &latest_snap, holder, &response_text, summary, turn_file_changes);
+            rt.settle_completed_cli_turn_output(CliTurnOutputSettlementInput {
+                task_id: task_id,
+                initial_snap: snap,
+                latest_snap: &latest_snap,
+                holder: holder,
+                response_text: &response_text,
+                process_note: summary,
+                turn_file_changes: turn_file_changes,
+            });
             ControlFlow::Break(())
         }
         Err(err) => ControlFlow::Continue(err),
     }
+}
+
+/// Inputs for recording one external-CLI model step usage row.
+pub(crate) struct ExtCliStepUsageInput<'a> {
+    pub provider_id: &'a str,
+    pub key_id: &'a str,
+    pub effective_model: &'a str,
+    pub holder: &'a str,
+    pub snap: &'a TaskSnapshot,
+    pub task_id: &'a str,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub total_tokens: u64,
+    pub latency_ms: u64,
 }
 
 pub(crate) trait ExtCliHostExt {
@@ -339,21 +380,7 @@ pub(crate) trait ExtCliHostExt {
         holder: &str,
         cwd: &Path,
     ) -> Result<SandboxConfig, KernelError>;
-    #[allow(clippy::too_many_arguments)]
-    fn record_ext_cli_step_usage(
-        &self,
-        provider_id: &str,
-        key_id: &str,
-        effective_model: &str,
-        holder: &str,
-        snap: &TaskSnapshot,
-        task_id: &str,
-        input_tokens: u64,
-        output_tokens: u64,
-        cached_input_tokens: u64,
-        total_tokens: u64,
-        latency_ms: u64,
-    );
+    fn record_ext_cli_step_usage(&self, input: ExtCliStepUsageInput<'_>);
 }
 
 impl ExtCliHostExt for KernelRuntime {
@@ -384,36 +411,35 @@ impl ExtCliHostExt for KernelRuntime {
         cwd: &Path,
     ) -> Result<SandboxConfig, KernelError> {
         let effective_sandbox = self
-            .resolve_effective_permission_view(
-                snap.agent_key.as_deref().or(Some(holder)),
-                snap.project_id.as_deref(),
-                Some(cwd),
-                snap.subagent_role,
-                snap.is_design_member(),
-                &snap.write_scope,
-                &snap.approved_extra_paths,
-            )
+            .resolve_effective_permission_view(EffectivePermissionInput {
+                agent_key: snap.agent_key.as_deref().or(Some(holder)),
+                project_id: snap.project_id.as_deref(),
+                workspace_cwd_override: Some(cwd),
+                subagent_role: snap.subagent_role,
+                is_design_agent: snap.is_design_member(),
+                write_scope: &snap.write_scope,
+                approved_extra_paths: &snap.approved_extra_paths,
+            })
             .effective_sandbox;
         ha_operators::tool_ops::validate_write_scope(cwd, &effective_sandbox)
             .map_err(KernelError::Invalid)?;
         Ok(effective_sandbox)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn record_ext_cli_step_usage(
-        &self,
-        provider_id: &str,
-        key_id: &str,
-        effective_model: &str,
-        holder: &str,
-        snap: &TaskSnapshot,
-        task_id: &str,
-        input_tokens: u64,
-        output_tokens: u64,
-        cached_input_tokens: u64,
-        total_tokens: u64,
-        latency_ms: u64,
-    ) {
+    fn record_ext_cli_step_usage(&self, input: ExtCliStepUsageInput<'_>) {
+        let ExtCliStepUsageInput {
+            provider_id,
+            key_id,
+            effective_model,
+            holder,
+            snap,
+            task_id,
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+            total_tokens,
+            latency_ms,
+        } = input;
         let (agent_cat, work_role) = ha_runtime::stats::classify_task_agent_and_role(holder, snap);
         let project_id = resolve_usage_ledger_project_id(holder, snap);
         let now_utc = chrono::Utc::now();

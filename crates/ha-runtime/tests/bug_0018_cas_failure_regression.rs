@@ -1,3 +1,4 @@
+use ha_runtime::ReviewReturnReportInput;
 use ha_operators::task_ops::{task_handoff_op, TaskCreateInput};
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{ApprovalChannel, KernelError, SubagentRole, TaskStage};
@@ -215,16 +216,7 @@ fn review_return_epoch_conflict_has_no_review_wakeup_or_delivery_side_effects() 
         .rebuild_task_snapshot(&task_id)
         .expect("persisted CAS target before review return");
     let busy_before = rt.is_agent_busy("bug0018-review:explicit");
-    let result = rt.try_return_ownership_to_creator_with_report(
-        &task_id,
-        &task.snapshot,
-        "bug0018-review:implicit",
-        "succeeded",
-        None,
-        "review result must not publish after a stale owner epoch",
-        None,
-        None,
-    );
+    let result = rt.try_return_ownership_to_creator_with_report(ReviewReturnReportInput { task_id: &task_id, snap: &task.snapshot, holder: "bug0018-review:implicit", outcome: "succeeded", explicit_verdict: None, summary_note: "review result must not publish after a stale owner epoch", report_path: None, reviewed_delivery_version: None });
     assert!(
         matches!(result, Err(KernelError::CasConflict { expected, actual, .. }) if expected == cached_epoch && actual == persisted_epoch),
         "review return must return its explicit owner_epoch CAS conflict"

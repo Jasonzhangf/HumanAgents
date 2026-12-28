@@ -241,33 +241,8 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_bug(
-        &self,
-        project_id: Option<&str>,
-        kind: BugKind,
-        title: &str,
-        description: &str,
-        severity: Option<&str>,
-        source: Option<&str>,
-        tags: Vec<String>,
-        evidence: Vec<String>,
-        created_by: &str,
-    ) -> Result<BugRecord, KernelError> {
-        crate::bugs::create_bug_via_chip(
-            self,
-            BugCreateChipInput {
-                project_id,
-                kind,
-                title,
-                description,
-                severity,
-                source,
-                tags,
-                evidence,
-                created_by,
-            },
-        )
+    pub fn create_bug(&self, input: BugCreateChipInput<'_>) -> Result<BugRecord, KernelError> {
+        crate::bugs::create_bug_via_chip(self, input)
     }
 
     pub(crate) fn insert_non_empty(
@@ -415,18 +390,18 @@ impl KernelRuntime {
         (linked_ticket_id, actor_task_id): (Option<&str>, Option<&str>),
         updated_by: &str,
     ) -> Result<BugRecord, KernelError> {
-        crate::bugs::update_bug_via_chip(
-            self,
+        crate::bugs::update_bug_via_chip(UpdateBugChipInput {
+            rt: self,
             bug_id,
             status,
             note,
             evidence,
             resolution,
             linked_ticket_id,
-            false,
+            discard: false,
             actor_task_id,
             updated_by,
-        )
+        })
     }
 
     /// Executes the authoritative `BUG_IDLE_ROLLBACK_TABLE` verdict against the raw persisted
@@ -1275,19 +1250,33 @@ pub fn create_bug_via_chip(
 
 /// Adjudicates a Bug/Feature transition/close via `S2_BUG_TRANSITION` (excluding `actor_task_id`
 /// from self-blocking) and persists `bug.updated`.
-#[allow(clippy::too_many_arguments)]
-pub fn update_bug_via_chip(
-    rt: &KernelRuntime,
-    bug_id: &str,
-    status: Option<BugStatus>,
-    note: Option<&str>,
-    evidence: Option<&str>,
-    resolution: Option<&str>,
-    linked_ticket_id: Option<&str>,
-    discard: bool,
-    actor_task_id: Option<&str>,
-    updated_by: &str,
-) -> Result<BugRecord, KernelError> {
+/// Inputs for updating a Bug/Feature via the S2 transition chip.
+pub struct UpdateBugChipInput<'a> {
+    pub rt: &'a KernelRuntime,
+    pub bug_id: &'a str,
+    pub status: Option<BugStatus>,
+    pub note: Option<&'a str>,
+    pub evidence: Option<&'a str>,
+    pub resolution: Option<&'a str>,
+    pub linked_ticket_id: Option<&'a str>,
+    pub discard: bool,
+    pub actor_task_id: Option<&'a str>,
+    pub updated_by: &'a str,
+}
+
+pub fn update_bug_via_chip(input: UpdateBugChipInput<'_>) -> Result<BugRecord, KernelError> {
+    let UpdateBugChipInput {
+        rt,
+        bug_id,
+        status,
+        note,
+        evidence,
+        resolution,
+        linked_ticket_id,
+        discard,
+        actor_task_id,
+        updated_by,
+    } = input;
     // Status writes are adjudicated against the journal's persisted state (`bugs.jsonl`).
     let Some(existing) = rt
         .list_bugs_raw(None, None, true)
@@ -2169,5 +2158,5 @@ pub(crate) struct DeepAuditTaskSpec {
     pub dispatch_purpose: Option<ha_types::DispatchPurpose>,
 }
 
-pub use s2_archive_bridge::{create_bug_via_chip, dispatch_bug_via_chip, dispatch_bug_via_chip_with_mode, dispatch_bugs_batch_to_explicit, update_bug_via_chip};
+pub use s2_archive_bridge::{create_bug_via_chip, dispatch_bug_via_chip, dispatch_bug_via_chip_with_mode, dispatch_bugs_batch_to_explicit, update_bug_via_chip, UpdateBugChipInput};
 pub(crate) use s2_archive_bridge::update_bug_via_chip_ref;

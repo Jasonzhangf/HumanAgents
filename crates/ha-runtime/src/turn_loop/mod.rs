@@ -490,7 +490,7 @@ mod storm_tests {
             "drain_queue must schedule one coalesced backoff wake"
         );
         drop(st);
-
     }
 }
 
+pub use stream::{SingleTurnCancellableInput, SingleTurnOptionsInput};

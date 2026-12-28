@@ -1,4 +1,6 @@
 use super::{err_outcome, err_text, ok_payload, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
+use crate::bugs::BugCreateChipInput;
+use crate::tickets::StructuredTicketCreateInput;
 use crate::KernelRuntime;
 use ha_operators::fsm::{project_bug_with_ops, AgentErrorCode};
 use ha_types::{BugStatus, TicketStatus, DEFAULT_GLOBAL_PROJECT_ID};
@@ -198,19 +200,19 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         let (rec, newly_created) = ctx
             .rt
-            .create_structured_ticket_with_wakeup_status_admitted(
-                &target_proj,
-                &kind_norm,
-                &title,
-                &effective_desc,
-                assignee.as_deref(),
-                ctx.holder,
-                Some(ctx.task_id),
-                &bug_ids,
-                None,
-                false,
-                Some((admission, bug_ids.clone())),
-            )
+            .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput {
+                target_proj: &target_proj,
+                kind: &kind_norm,
+                title: &title,
+                description: &effective_desc,
+                requested_assignee: assignee.as_deref(),
+                from_agent_key: ctx.holder,
+                from_task_id: Some(ctx.task_id),
+                bug_ids: &bug_ids,
+                remote_origin: None,
+                suppress_explicit_wakeup: false,
+                pre_admitted: Some((admission, bug_ids.clone())),
+            })
             .map_err(|e| e.to_string())?;
 
         ok_payload(json!({
@@ -347,17 +349,17 @@ pub(super) fn op_bug_create(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     let rec = ctx
         .rt
-        .create_bug(
-            target_proj,
-            kind,
-            title,
-            ctx.args.str_or("description", ""),
-            Some(&norm_severity),
-            ctx.args.trimmed("source"),
-            ctx.args.opt_str_vec("tags"),
-            ctx.args.opt_str_vec("evidence"),
-            ctx.holder,
-        )
+        .create_bug(BugCreateChipInput {
+            project_id: target_proj,
+            kind: kind,
+            title: title,
+            description: ctx.args.str_or("description", ""),
+            severity: Some(&norm_severity),
+            source: ctx.args.trimmed("source"),
+            tags: ctx.args.opt_str_vec("tags"),
+            evidence: ctx.args.opt_str_vec("evidence"),
+            created_by: ctx.holder,
+        })
         .map_err(|e| e.to_string())?;
 
     let hint = if is_blocking_bug {

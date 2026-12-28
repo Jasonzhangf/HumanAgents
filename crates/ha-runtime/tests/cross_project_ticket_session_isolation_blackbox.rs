@@ -1,3 +1,4 @@
+use ha_runtime::StructuredTicketCreateInput;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::ToolCall;
@@ -85,19 +86,7 @@ async fn cross_project_ticket_isolates_from_closed_main_session_and_blocks_auto_
     let (main_tid, main_msgs_before) = seed_human_main_session(&rt, &proj_zt, &exp_zt, true);
 
     let (ticket, created) = rt
-        .create_structured_ticket_with_wakeup_status_admitted(
-            &proj_zt,
-            "feature",
-            "为 FlClash 提供独立 OTA 接口",
-            "需要授权和发布回读接口",
-            Some(&exp_zt),
-            &exp_fl,
-            None,
-            &[],
-            None,
-            false,
-            None,
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_zt, kind: "feature", title: "为 FlClash 提供独立 OTA 接口", description: "需要授权和发布回读接口", requested_assignee: Some(&exp_zt), from_agent_key: &exp_fl, from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None })
         .expect("create cross-project ticket");
     assert!(created);
 
@@ -170,19 +159,7 @@ async fn cross_project_ticket_isolates_from_closed_main_session_and_blocks_auto_
     );
 
     // Re-creating/re-waking the same ticket via the public entry is idempotent and leaves main untouched.
-    let _ = rt.create_structured_ticket_with_wakeup_status_admitted(
-        &proj_zt,
-        "feature",
-        "为 FlClash 提供独立 OTA 接口",
-        "需要授权和发布回读接口",
-        Some(&exp_zt),
-        &exp_fl,
-        None,
-        &[],
-        None,
-        false,
-        None,
-    );
+    let _ = rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_zt, kind: "feature", title: "为 FlClash 提供独立 OTA 接口", description: "需要授权和发布回读接口", requested_assignee: Some(&exp_zt), from_agent_key: &exp_fl, from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None });
     assert_eq!(
         rt.read_chat_history_for_session(Some(&exp_zt), Some("main"))
             .len(),

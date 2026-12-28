@@ -42,11 +42,12 @@ use tokio::sync::{watch, Mutex};
 
 pub(crate) mod async_tool_exec;
 pub(crate) mod capture;
-pub(crate) mod exec_types;
-mod runtime_jobs;
-mod local_exec;
-pub(crate) mod remote_exec;
 mod delivery;
+pub(crate) mod exec_types;
+mod local_exec;
 mod ops;
+pub(crate) mod remote_exec;
+mod runtime_jobs;
+pub(crate) use delivery::ManagedExecCompletionInput;
+pub(crate) use local_exec::LocalShellExecutionInput;
 pub(crate) use ops::{op_exec_cancel, op_exec_set_timeout, op_exec_status};
-

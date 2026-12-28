@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use super::{err_outcome, err_text, ok_payload, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
+use crate::tickets::StructuredTicketCreateInput;
 use crate::{CreateTrustLevel, ProjectedTask};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::subjects::s4_swarm_spawn::{
@@ -10,6 +10,7 @@ use ha_types::{TaskSnapshot, TicketStatus};
 use pipeline_runtime::ontology::CompositeChip;
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -421,127 +422,133 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                     plan.task_input.session_id = Some(parent_sid.to_string());
                 }
             }
-            let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
-                if plan.mint_cross_project_ticket {
-                    let _pre_admitted = crate::task_lifecycle::admit_task_create_via_chip(
-                        ctx.rt,
-                        &plan.task_input,
-                        plan.auto_dispatch_on_create,
-                        CreateTrustLevel::Internal,
-                        true,
+            let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) = if plan
+                .mint_cross_project_ticket
+            {
+                let _pre_admitted = crate::task_lifecycle::admit_task_create_via_chip(
+                    ctx.rt,
+                    &plan.task_input,
+                    plan.auto_dispatch_on_create,
+                    CreateTrustLevel::Internal,
+                    true,
+                )
+                .map_err(|e| e.to_string())?;
+                let (created_tkt, newly_created) = ctx
+                    .rt
+                    .create_structured_ticket_with_wakeup_status_admitted(
+                        StructuredTicketCreateInput {
+                            target_proj: &plan.dispatch_proj,
+                            kind: plan.admission.wire_name,
+                            title: &plan.title,
+                            description: &plan.effective_directive,
+                            requested_assignee: Some(&plan.assignee_agent_key),
+                            from_agent_key: ctx.holder,
+                            from_task_id: Some(ctx.task_id),
+                            bug_ids: &plan.bug_ids,
+                            remote_origin: None,
+                            suppress_explicit_wakeup: true,
+                            pre_admitted: Some((plan.admission, plan.bug_ids.clone())),
+                        },
                     )
                     .map_err(|e| e.to_string())?;
-                    let (created_tkt, newly_created) = ctx
-                        .rt
-                        .create_structured_ticket_with_wakeup_status_admitted(
-                            &plan.dispatch_proj,
-                            plan.admission.wire_name,
-                            &plan.title,
-                            &plan.effective_directive,
-                            Some(&plan.assignee_agent_key),
-                            ctx.holder,
-                            Some(ctx.task_id),
-                            &plan.bug_ids,
-                            None,
-                            true,
-                            Some((plan.admission, plan.bug_ids.clone())),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    let minted_tid = created_tkt.ticket_id;
-                    let ticket_sid = match ctx.rt.ensure_ticket_sub_session(
-                        &plan.assignee_agent_key,
-                        &minted_tid,
-                        ctx.holder,
-                        &plan.title,
-                        Some(&plan.effective_directive),
-                    ) {
-                        Ok(sid) => sid,
-                        Err(e) => {
-                            if newly_created {
-                                if let Err(comp_err) = ctx.rt.close_sub_ticket(
-                                    &minted_tid,
-                                    ctx.holder,
-                                    true,
-                                    &format!("跨项目子会话创建失败，自动回滚新建工单：{e}"),
-                                ) {
-                                    return err_outcome(
+                let minted_tid = created_tkt.ticket_id;
+                let ticket_sid = match ctx.rt.ensure_ticket_sub_session(
+                    &plan.assignee_agent_key,
+                    &minted_tid,
+                    ctx.holder,
+                    &plan.title,
+                    Some(&plan.effective_directive),
+                ) {
+                    Ok(sid) => sid,
+                    Err(e) => {
+                        if newly_created {
+                            if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                &minted_tid,
+                                ctx.holder,
+                                true,
+                                &format!("跨项目子会话创建失败，自动回滚新建工单：{e}"),
+                            ) {
+                                return err_outcome(
                                         AgentErrorCode::OperationFailed,
                                         &format!(
                                             "跨项目子会话创建失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
                                         ),
                                     );
-                                }
                             }
-                            return Err(e.to_string());
                         }
-                    };
-                    plan.task_input.ticket_id = Some(minted_tid.clone());
-                    plan.task_input.session_id = Some(ticket_sid);
-                    // Re-run admission with the dedicated Ticket sub-session ID so routing
-                    // never falls back to reusing the target project's `"main"` session.
-                    let admitted = match crate::task_lifecycle::admit_task_create_via_chip(
-                        ctx.rt,
-                        &plan.task_input,
-                        plan.auto_dispatch_on_create,
-                        CreateTrustLevel::Internal,
-                        true,
-                    ) {
-                        Ok(a) => a,
-                        Err(e) => {
-                            if newly_created {
-                                if let Err(comp_err) = ctx.rt.close_sub_ticket(
-                                    &minted_tid,
-                                    ctx.holder,
-                                    true,
-                                    &format!("跨项目任务准入失败，自动回滚新建工单：{e}"),
-                                ) {
-                                    return err_outcome(
+                        return Err(e.to_string());
+                    }
+                };
+                plan.task_input.ticket_id = Some(minted_tid.clone());
+                plan.task_input.session_id = Some(ticket_sid);
+                // Re-run admission with the dedicated Ticket sub-session ID so routing
+                // never falls back to reusing the target project's `"main"` session.
+                let admitted = match crate::task_lifecycle::admit_task_create_via_chip(
+                    ctx.rt,
+                    &plan.task_input,
+                    plan.auto_dispatch_on_create,
+                    CreateTrustLevel::Internal,
+                    true,
+                ) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        if newly_created {
+                            if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                &minted_tid,
+                                ctx.holder,
+                                true,
+                                &format!("跨项目任务准入失败，自动回滚新建工单：{e}"),
+                            ) {
+                                return err_outcome(
                                         AgentErrorCode::OperationFailed,
                                         &format!(
                                             "跨项目任务准入失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
                                         ),
                                     );
-                                }
                             }
-                            return Err(e.to_string());
                         }
-                    };
-                    match ctx.rt.persist_admitted_task_create(plan.task_input, &admitted) {
-                        Ok(c) => (Some(minted_tid), newly_created, c),
-                        Err(e) => {
-                            if newly_created {
-                                if let Err(comp_err) = ctx.rt.close_sub_ticket(
-                                    &minted_tid,
-                                    ctx.holder,
-                                    true,
-                                    &format!("跨项目任务投递失败，自动回滚新建工单：{e}"),
-                                ) {
-                                    return err_outcome(
+                        return Err(e.to_string());
+                    }
+                };
+                match ctx
+                    .rt
+                    .persist_admitted_task_create(plan.task_input, &admitted)
+                {
+                    Ok(c) => (Some(minted_tid), newly_created, c),
+                    Err(e) => {
+                        if newly_created {
+                            if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                &minted_tid,
+                                ctx.holder,
+                                true,
+                                &format!("跨项目任务投递失败，自动回滚新建工单：{e}"),
+                            ) {
+                                return err_outcome(
                                         AgentErrorCode::OperationFailed,
                                         &format!(
                                             "跨项目任务投递失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
                                         ),
                                     );
-                                }
                             }
-                            return Err(e.to_string());
                         }
+                        return Err(e.to_string());
                     }
-                } else {
-                    if let Some(ref target_proj) = plan.task_input.project_id {
-                        ctx.rt
-                            .clear_project_internal_subrole_pauses(target_proj, true);
-                    }
-                    let created = ctx
-                        .rt
-                        .create_task(
-                            plan.task_input,
-                            plan.auto_dispatch_on_create,
-                            CreateTrustLevel::Internal,
-                        )
-                        .map_err(|e| e.to_string())?;
-                    (plan.pre_existing_ticket_id.clone(), false, created)
-                };
+                }
+            } else {
+                if let Some(ref target_proj) = plan.task_input.project_id {
+                    ctx.rt
+                        .clear_project_internal_subrole_pauses(target_proj, true);
+                }
+                let created = ctx
+                    .rt
+                    .create_task(
+                        plan.task_input,
+                        plan.auto_dispatch_on_create,
+                        CreateTrustLevel::Internal,
+                    )
+                    .map_err(|e| e.to_string())?;
+                (plan.pre_existing_ticket_id.clone(), false, created)
+            };
 
             if plan.requires_inbound_ticket_bind {
                 if let Some(ref tid_str) = bound_ticket_id {

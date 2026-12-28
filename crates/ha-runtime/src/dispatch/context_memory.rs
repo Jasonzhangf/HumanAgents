@@ -1,11 +1,12 @@
-use std::sync::Arc;
 use super::{
     err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx,
 };
+use crate::EffectivePermissionInput;
 use ha_operators::fsm::AgentErrorCode;
 use ha_types::{ApprovalChannel, TaskStage, DEFAULT_GLOBAL_PROJECT_ID};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 pub(super) fn op_scope_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let vis = ha_operators::fsm::lookup_scope_visibility(
@@ -42,15 +43,17 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
     if action == "inspect" {
         let overrides = ctx.rt.get_runtime_policy_overrides();
         let ws_override = ctx.snap.workspace_cwd.as_deref().map(std::path::Path::new);
-        let view = ctx.rt.resolve_effective_permission_view(
-            Some(ctx.holder),
-            target_pid,
-            ws_override,
-            ctx.snap.policy_subagent_role(),
-            ctx.snap.is_design_member(),
-            &ctx.snap.write_scope,
-            &ctx.snap.approved_extra_paths,
-        );
+        let view = ctx
+            .rt
+            .resolve_effective_permission_view(EffectivePermissionInput {
+                agent_key: Some(ctx.holder),
+                project_id: target_pid,
+                workspace_cwd_override: ws_override,
+                subagent_role: ctx.snap.policy_subagent_role(),
+                is_design_agent: ctx.snap.is_design_member(),
+                write_scope: &ctx.snap.write_scope,
+                approved_extra_paths: &ctx.snap.approved_extra_paths,
+            });
         return ok_payload(json!({
             "ok": true,
             "actor": ctx.holder,

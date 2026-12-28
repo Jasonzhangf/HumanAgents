@@ -629,21 +629,23 @@ impl KernelRuntime {
         };
 
         let mut read_ctx = ProjectCenterReadContext::new(
-            pid.to_string(),
-            project_name.clone(),
-            admitted.viewer_agent_key.clone(),
-            admitted.root_task_id.clone(),
-            boot_check,
-            admitted.history_limit,
-            admitted.history_offset,
-            admitted.done_limit,
-            admitted.done_offset,
-            admitted.deliverables_limit,
-            active_set,
-            agent_live_map,
-            entries,
-            design_sessions,
-            req_goal_probe,
+            ha_operators::subjects::s11_project_center::ProjectCenterReadContextInput {
+                project_id: pid.to_string(),
+                project_name: project_name.clone(),
+                viewer_agent_key: admitted.viewer_agent_key.clone(),
+                root_filter: admitted.root_task_id.clone(),
+                boot_check,
+                history_limit: admitted.history_limit,
+                history_offset: admitted.history_offset,
+                done_limit: admitted.done_limit,
+                done_offset: admitted.done_offset,
+                deliverables_limit: admitted.deliverables_limit,
+                active_set,
+                agent_live_map,
+                tasks: entries,
+                design_sessions,
+                requirements_goal_probe: req_goal_probe,
+            },
         )
         .with_scope_metadata(
             local_node_id,

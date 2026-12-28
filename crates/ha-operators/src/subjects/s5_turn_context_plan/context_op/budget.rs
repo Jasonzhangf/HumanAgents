@@ -282,18 +282,33 @@ impl Budget {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Inputs for evaluating a budget step against the message cursor.
+pub struct BudgetMessagesEvalInput<'a> {
+    pub policy: &'a BudgetPolicyTable,
+    pub stage: Stage,
+    pub cursor: TokenCursor,
+    pub force_rescan: bool,
+    pub frozen_len: usize,
+    pub steps_since_checkpoint: usize,
+    pub tools_tokens: usize,
+    pub messages: &'a [ModelMessage],
+    pub prompt: Option<&'a ModelMessage>,
+}
+
 pub fn eval_messages_with_cursor(
-    policy: &BudgetPolicyTable,
-    stage: Stage,
-    cursor: TokenCursor,
-    force_rescan: bool,
-    frozen_len: usize,
-    steps_since_checkpoint: usize,
-    tools_tokens: usize,
-    messages: &[ModelMessage],
-    prompt: Option<&ModelMessage>,
+    input: BudgetMessagesEvalInput<'_>,
 ) -> Result<BudgetStepPlan, crate::wasm_chips::WasmChipError> {
+    let BudgetMessagesEvalInput {
+        policy,
+        stage,
+        cursor,
+        force_rescan,
+        frozen_len,
+        steps_since_checkpoint,
+        tools_tokens,
+        messages,
+        prompt,
+    } = input;
     let frozen_end = frozen_len.min(messages.len());
     if stage == Stage::Live
         && !force_rescan

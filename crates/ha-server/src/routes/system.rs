@@ -1,12 +1,13 @@
+use super::api::compact_projected_task;
 use super::api_error;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ha_runtime::EffectivePermissionInput;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use super::api::compact_projected_task;
 
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
     let cluster = st.runtime.cluster_status();
@@ -290,15 +291,17 @@ pub async fn get_agent_paths(
     State(st): State<AppState>,
     AxumPath(key): AxumPath<String>,
 ) -> Json<Value> {
-    let view = st.runtime.resolve_effective_permission_view(
-        Some(&key),
-        None,
-        None,
-        None,
-        false,
-        &[],
-        &[],
-    );
+    let view = st
+        .runtime
+        .resolve_effective_permission_view(EffectivePermissionInput {
+            agent_key: Some(&key),
+            project_id: None,
+            workspace_cwd_override: None,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            approved_extra_paths: &[],
+        });
     Json(json!({
         "ok": true,
         "primaryPath": view.primary_path,

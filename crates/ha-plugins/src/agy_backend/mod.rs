@@ -2,15 +2,14 @@
 //! `run_agy_turn` coordinates `cli_args` construction and `stream_parse` decoding.
 //! Adapts the external process to runtime task and journal semantics; AGY conversation
 //! identifiers remain backend details rather than HumanAgent task identities.
-use ha_runtime::KernelRuntime;
-use ha_types::{
-    KernelError, SandboxMode, TaskSnapshot,
-};
-use serde_json::{json, Value};
-use crate::ext_cli_common::{ExtCliHostExt, 
+use crate::ext_cli_common::ExtCliStepUsageInput;
+use crate::ext_cli_common::{
     create_unlinked_stdin_stdio, ext_cli_stop_failure_error, spawn_stderr_collector,
-    unsettled_difference_error, SNAPSHOT_DISABLED_NOTE,
+    unsettled_difference_error, ExtCliHostExt, SNAPSHOT_DISABLED_NOTE,
 };
+use ha_runtime::KernelRuntime;
+use ha_types::{KernelError, SandboxMode, TaskSnapshot};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -173,19 +172,19 @@ impl AgyHostExt for KernelRuntime {
         } = spec;
         let started = std::time::Instant::now();
         let emit_usage_record = |eff_model: &str, u: &AgyUsage, latency_ms: u64| {
-            self.record_ext_cli_step_usage(
-                provider_id,
-                "agy-cli",
-                eff_model,
-                holder,
-                snap,
-                task_id,
-                u.input_tokens,
-                u.output_tokens,
-                u.cached_input_tokens,
-                u.total_tokens,
-                latency_ms,
-            );
+            self.record_ext_cli_step_usage(ExtCliStepUsageInput {
+                provider_id: provider_id,
+                key_id: "agy-cli",
+                effective_model: eff_model,
+                holder: holder,
+                snap: snap,
+                task_id: task_id,
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cached_input_tokens: u.cached_input_tokens,
+                total_tokens: u.total_tokens,
+                latency_ms: latency_ms,
+            });
         };
         let line = json!({
             "event": "user",

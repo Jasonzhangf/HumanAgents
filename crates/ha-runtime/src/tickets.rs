@@ -46,6 +46,21 @@ pub(crate) fn replace_tickets_ledger_atomic(root: &std::path::Path, bytes: &[u8]
         .map_err(|e| format!("atomic write {}: {e}", path.display()))
 }
 
+/// Inputs for the admitted structured Ticket creation entrypoint.
+pub struct StructuredTicketCreateInput<'a> {
+    pub target_proj: &'a str,
+    pub kind: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub requested_assignee: Option<&'a str>,
+    pub from_agent_key: &'a str,
+    pub from_task_id: Option<&'a str>,
+    pub bug_ids: &'a [String],
+    pub remote_origin: Option<ha_types::RemoteTicketOrigin>,
+    pub suppress_explicit_wakeup: bool,
+    pub pre_admitted: Option<(&'static ha_operators::fsm::SwarmDispatchAdmissionRow, Vec<String>)>,
+}
+
 impl KernelRuntime {
     pub(crate) fn mint_cross_machine_origin_ticket(
         &self,
@@ -748,7 +763,18 @@ impl KernelRuntime {
         remote_origin: Option<ha_types::RemoteTicketOrigin>,
         suppress_explicit_wakeup: bool,
     ) -> Result<TicketRecord, KernelError> {
-        self.create_structured_ticket_with_wakeup_status_admitted(
+        self.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: target_proj, kind: kind, title: title, description: description, requested_assignee: requested_assignee, from_agent_key: from_agent_key, from_task_id: from_task_id, bug_ids: bug_ids, remote_origin: remote_origin, suppress_explicit_wakeup: suppress_explicit_wakeup, pre_admitted: None })
+        .map(|(rec, _)| rec)
+    }
+
+    /// Single authoritative Ticket creation / reuse entrypoint. Callers that already ran
+    /// `admit_ticket_dispatch_and_bugs` (e.g., `op_ticket_create` / `task.create`) pass
+    /// `pre_admitted = Some(...)` so kind and `bugIds` are validated once, never twice.
+    pub fn create_structured_ticket_with_wakeup_status_admitted(
+        self: &Arc<Self>,
+        input: StructuredTicketCreateInput<'_>,
+    ) -> Result<(TicketRecord, bool), KernelError> {
+        let StructuredTicketCreateInput {
             target_proj,
             kind,
             title,
@@ -759,29 +785,8 @@ impl KernelRuntime {
             bug_ids,
             remote_origin,
             suppress_explicit_wakeup,
-            None,
-        )
-        .map(|(rec, _)| rec)
-    }
-
-    /// Single authoritative Ticket creation / reuse entrypoint. Callers that already ran
-    /// `admit_ticket_dispatch_and_bugs` (e.g., `op_ticket_create` / `task.create`) pass
-    /// `pre_admitted = Some(...)` so kind and `bugIds` are validated once, never twice.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_structured_ticket_with_wakeup_status_admitted(
-        self: &Arc<Self>,
-        target_proj: &str,
-        kind: &str,
-        title: &str,
-        description: &str,
-        requested_assignee: Option<&str>,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        bug_ids: &[String],
-        remote_origin: Option<ha_types::RemoteTicketOrigin>,
-        suppress_explicit_wakeup: bool,
-        pre_admitted: Option<(&'static ha_operators::fsm::SwarmDispatchAdmissionRow, Vec<String>)>,
-    ) -> Result<(TicketRecord, bool), KernelError> {
+            pre_admitted,
+        } = input;
         let res = crate::tickets::create_ticket_via_chip(
             self,
             (target_proj, kind, title, description),
@@ -1649,14 +1654,14 @@ pub fn create_ticket_via_chip(
         },
     };
 
-    let req = TicketDispatchRequest::new(
-        target_proj,
+    let req = TicketDispatchRequest::new(ha_operators::subjects::s3_commitment::TicketDispatchRequestInput {
+        target_project_id: target_proj,
         from_agent_key,
         requested_assignee,
         title,
         description,
         kind_archive,
-    );
+    });
     let plan = s3_ticket_dispatch()
         .run(&delegation_ctx, req)
         .map_err(KernelError::Invalid)?;

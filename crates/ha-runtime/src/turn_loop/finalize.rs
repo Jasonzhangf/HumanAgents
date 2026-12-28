@@ -1,7 +1,8 @@
 // @evolution:slow-bedrock
-use std::sync::Arc;
 use super::*;
+use crate::RecordTaskInput;
 use pipeline_runtime::ontology::CompositeChip;
+use std::sync::Arc;
 
 fn is_valid_dispatcher_agent_key(candidate: &str, holder: &str) -> bool {
     let c = candidate.trim();
@@ -606,15 +607,7 @@ impl KernelRuntime {
                                 parent_idle && has_other_live_sibling
                             };
                         if defer_for_wave_barrier {
-                            match self.record_task_input_with_event_id(
-                                pid,
-                                &notice,
-                                "task_outcome",
-                                None,
-                                &[],
-                                false,
-                                Some(&delivery_event_id),
-                            ) {
+                            match self.record_task_input_with_event_id(RecordTaskInput { task_id: pid, text: &notice, source: "task_outcome", raw_user_text: None, images: &[], use_directive_field: false, delivery_event_id: Some(&delivery_event_id) }) {
                                 Ok(appended) => {
                                     if appended.is_some() {
                                         let mut upd = BTreeMap::new();

@@ -1,18 +1,28 @@
-use std::sync::Arc;
 use super::*;
+use std::sync::Arc;
+
+/// Terminal data for one managed execution job completion.
+pub(crate) struct ManagedExecCompletionInput<'a> {
+    pub job_id: &'a str,
+    pub next_status: ManagedExecStatus,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    pub output_preview: Option<String>,
+    pub error: Option<String>,
+    pub file_changes_recorded: usize,
+}
 
 impl KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn complete_managed_exec_job(
-        self: &Arc<Self>,
-        job_id: &str,
-        next_status: ManagedExecStatus,
-        exit_code: Option<i32>,
-        duration_ms: u64,
-        output_preview: Option<String>,
-        error: Option<String>,
-        file_changes_recorded: usize,
-    ) {
+    pub(crate) fn complete_managed_exec_job(self: &Arc<Self>, input: ManagedExecCompletionInput) {
+        let ManagedExecCompletionInput {
+            job_id,
+            next_status,
+            exit_code,
+            duration_ms,
+            output_preview,
+            error,
+            file_changes_recorded,
+        } = input;
         let task_id_opt = {
             let mut st = self.write_exec_pool();
             st.managed_exec_abort_txs.remove(job_id);

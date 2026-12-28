@@ -6,6 +6,7 @@
 //!     artifacts is caught as `orphaned_wait_timeout` instead of freezing forever.
 //! (c) Stall visibility: `detect_stalled_active_tasks_at` emits deduplicated `task.stalled`
 //!     SSE diagnostics without journaling `task.stalled` or aborting/re-enqueuing the task.
+use ha_runtime::EscalateBlockedOptionsInput;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -138,15 +139,7 @@ async fn ficlash_managed_exec_timeout_during_ask_user_preserves_approval_and_cha
     // Ask the human user (requires_human = true) while managed_exec is still running.
     let opts = vec!["确认重启".to_string(), "暂不重启".to_string()];
     let waited = rt
-        .escalate_task_blocked_with_options_ex(
-            &tid,
-            ApprovalKind::Feedback,
-            "是否允许重启本机代理？",
-            &opts,
-            &explicit_key,
-            false,
-            None,
-        )
+        .escalate_task_blocked_with_options_ex(EscalateBlockedOptionsInput { task_id: &tid, kind: ApprovalKind::Feedback, reason: "是否允许重启本机代理？", options: &opts, requested_by: &explicit_key, multi_select: false, capability: None })
         .expect("ask.user escalation")
         .snapshot;
     assert_eq!(waited.status, TaskStatus::Waiting);
@@ -170,15 +163,7 @@ async fn ficlash_managed_exec_timeout_during_ask_user_preserves_approval_and_cha
     assert_eq!(ask_msgs.len(), 1, "ask.user must appear exactly once in chat history");
 
     // Re-escalating the same question must deduplicate in chat stream.
-    rt.escalate_task_blocked_with_options_ex(
-        &tid,
-        ApprovalKind::Feedback,
-        "是否允许重启本机代理？",
-        &opts,
-        &explicit_key,
-        false,
-        None,
-    )
+    rt.escalate_task_blocked_with_options_ex(EscalateBlockedOptionsInput { task_id: &tid, kind: ApprovalKind::Feedback, reason: "是否允许重启本机代理？", options: &opts, requested_by: &explicit_key, multi_select: false, capability: None })
     .expect("second ask.user escalation");
     let chat_after_dup = rt.read_chat_history_for_session(Some(&explicit_key), Some("main"));
     let ask_msgs_dup = chat_after_dup

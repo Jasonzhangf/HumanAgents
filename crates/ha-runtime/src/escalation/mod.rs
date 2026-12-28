@@ -802,3 +802,6 @@ impl KernelRuntime {
         })
     }
 }
+
+pub(crate) use approval::ResolveApprovalInput;
+pub use escalate_flow::EscalateBlockedOptionsInput;

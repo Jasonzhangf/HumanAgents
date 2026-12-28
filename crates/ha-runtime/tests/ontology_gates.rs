@@ -1,3 +1,4 @@
+use ha_runtime::{BugCreateChipInput, ReviewReturnReportInput, StructuredTicketCreateInput, UpdateBugChipInput};
 use std::sync::Arc;
 use ha_operators::context_op::{
     assemble_static_system_prompt_for_role_id, build_checkpoints_reference_message,
@@ -611,7 +612,7 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
     let proj_b_implicit = format!("{proj_b}:implicit");
 
     // 1. Cross-project ticket to :implicit is rejected; ticket to :explicit succeeds and creates linked triage task
-    let err = rt.create_structured_ticket_with_wakeup_status_admitted(&proj_b, "bug", "forbidden implicit target", "must fail", Some(&proj_b_implicit), "gp-mvp:implicit", None, &[], None, false, None).map(|(rec, _)| rec);
+    let err = rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_b, kind: "bug", title: "forbidden implicit target", description: "must fail", requested_assignee: Some(&proj_b_implicit), from_agent_key: "gp-mvp:implicit", from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec);
     assert!(err.is_err());
 
     let origin_task = rt
@@ -630,9 +631,9 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
         )
         .unwrap();
 
-    let archive = rt.create_bug(Some(&proj_b), ha_types::BugKind::Bug, "Cross-project API", "Endpoint returns 500", None, None, vec![], vec![], "user").unwrap();
+    let archive = rt.create_bug(BugCreateChipInput { project_id: Some(&proj_b), kind: ha_types::BugKind::Bug, title: "Cross-project API", description: "Endpoint returns 500", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
     let ticket = rt
-        .create_structured_ticket_with_wakeup_status_admitted(&proj_b, "bug", "Fix cross-project API", "Endpoint returns 500", None, "gp-mvp:implicit", Some(&origin_task.snapshot.task_id), &[archive.bug_id], None, false, None).map(|(rec, _)| rec)
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_b, kind: "bug", title: "Fix cross-project API", description: "Endpoint returns 500", requested_assignee: None, from_agent_key: "gp-mvp:implicit", from_task_id: Some(&origin_task.snapshot.task_id), bug_ids: &[archive.bug_id], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec)
         .unwrap();
     assert_eq!(ticket.assignee_agent_key, proj_b_explicit);
     // Cross-project tickets routed to a shared Explicit Main Session must NOT bind the shared
@@ -2171,10 +2172,10 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
         .unwrap();
     // 2. Two distinct delegations with the same Ticket title in the same project MUST succeed
     let t1 = rt
-        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "simple", "修复 SSE 帧投影", "desc", None, "gp-mvp:ceo", None, &[], None, false, None).map(|(rec, _)| rec)
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_id, kind: "simple", title: "修复 SSE 帧投影", description: "desc", requested_assignee: None, from_agent_key: "gp-mvp:ceo", from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec)
         .unwrap();
     let t2 = rt
-        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "simple", "修复 SSE 帧投影", "desc 2", None, "gp-mvp:ceo", None, &[], None, false, None).map(|(rec, _)| rec)
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_id, kind: "simple", title: "修复 SSE 帧投影", description: "desc 2", requested_assignee: None, from_agent_key: "gp-mvp:ceo", from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec)
         .unwrap();
     assert_ne!(t1.ticket_id, t2.ticket_id, "Same-title distinct delegations must mint distinct Tickets");
 
@@ -2545,7 +2546,7 @@ async fn gate_hierarchical_ticket_chain_mandatory_summary_and_issuer_only_displa
     //    misbinding the shared Explicit Main Session as a 1:1 `linked_task_id`, and any wakeup
     //    task carrying `ticket_id == ceo_tkt.ticket_id` routes back to CEO.
     let ceo_tkt = rt
-        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "search", "CEO cross-project audit", "Inspect and report", None, ha_types::DEFAULT_CEO_AGENT_KEY, None, &[], None, false, None).map(|(rec, _)| rec)
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_id, kind: "search", title: "CEO cross-project audit", description: "Inspect and report", requested_assignee: None, from_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY, from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec)
         .unwrap();
     assert_eq!(ceo_tkt.ticket_id, "tkt-ceo-0001");
     assert!(ceo_tkt.linked_task_id.is_none());
@@ -2625,10 +2626,8 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
 
     // 2) Implicit session bound to an unresolved Ticket is closed/stopped -> routing to that
     //    same Ticket MUST wake/reopen that EXACT Implicit session instead of opening a new one.
-    let archive = rt.create_bug(Some(&proj_id), ha_types::BugKind::Bug,
-        "Session restart", "Preserve unresolved execution identity", None, None,
-        vec![], vec![], "user").unwrap();
-    let ticket = rt.create_structured_ticket_with_wakeup_status_admitted(&proj_id, "bug", "Session restart", "Preserve unresolved execution identity", None, "source:explicit", None, std::slice::from_ref(&archive.bug_id), None, false, None).map(|(rec, _)| rec).unwrap();
+    let archive = rt.create_bug(BugCreateChipInput { project_id: Some(&proj_id), kind: ha_types::BugKind::Bug, title: "Session restart", description: "Preserve unresolved execution identity", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
+    let ticket = rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_id, kind: "bug", title: "Session restart", description: "Preserve unresolved execution identity", requested_assignee: None, from_agent_key: "source:explicit", from_task_id: None, bug_ids: std::slice::from_ref(&archive.bug_id), remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec).unwrap();
     let tkt_id = ticket.ticket_id;
     assert_eq!(ticket.status, ha_types::TicketStatus::Open);
     let imp1 = rt
@@ -3214,9 +3213,7 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
     );
     let ws = rt_pres.create_workspace_with_machine("air-ws", proj_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
-    let feature = rt_pres.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
-        "Remote build verification", "Verify local build on macbookair", None, None,
-        vec![], vec![], "user").unwrap();
+    let feature = rt_pres.create_bug(BugCreateChipInput { project_id: Some(&proj_id), kind: ha_types::BugKind::Feature, title: "Remote build verification", description: "Verify local build on macbookair", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
 
     // 1. Local President MUST NOT originate cross-machine Ticket dispatch
     assert!(
@@ -3228,9 +3225,7 @@ async fn gate_cluster_cross_machine_ticket_routing_and_reconnect_reconcile() {
 
     // 2. Active CEO dispatches Ticket while peer is offline -> queued in pending_outbox
     let origin_feature = rt_ceo
-        .create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature,
-            "Origin remote engineering", "Valid origin-side Feature", None, None,
-            vec![], vec![], "user")
+        .create_bug(BugCreateChipInput { project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), kind: ha_types::BugKind::Feature, title: "Origin remote engineering", description: "Valid origin-side Feature", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" })
         .unwrap();
     let origin_task = rt_ceo
         .create_task(
@@ -3765,16 +3760,7 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
         .unwrap();
 
     let returned_to = rt
-        .try_return_ownership_to_creator_with_report(
-            &task.snapshot.task_id,
-            &task.snapshot,
-            orphan_implicit,
-            "succeeded",
-            None,
-            "PR #721 test job 已通过并具备合并条件。",
-            None,
-            None,
-        )
+        .try_return_ownership_to_creator_with_report(ReviewReturnReportInput { task_id: &task.snapshot.task_id, snap: &task.snapshot, holder: orphan_implicit, outcome: "succeeded", explicit_verdict: None, summary_note: "PR #721 test job 已通过并具备合并条件。", report_path: None, reviewed_delivery_version: None })
         .expect("must fall back to a registered project hub rather than dropping into black hole")
         .expect("ownership return must produce an actual receiver receipt");
     // BUG-2026-1221-CEO-ESCALATION-BOUNDARY: a non-global orphan implicit MUST return its
@@ -3995,17 +3981,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
     let implicit_key = ha_types::default_implicit_agent_for_project(&proj_id);
 
     let bug = rt
-        .create_bug(
-            Some(&proj_id),
-            ha_types::BugKind::Bug,
-            "Ticketless review & stale delivery_version regression",
-            "Verify ticketless review receipt and version invalidation",
-            Some("p1"),
-            Some("test"),
-            Vec::new(),
-            Vec::new(),
-            &explicit_key,
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&proj_id), kind: ha_types::BugKind::Bug, title: "Ticketless review & stale delivery_version regression", description: "Verify ticketless review receipt and version invalidation", severity: Some("p1"), source: Some("test"), tags: Vec::new(), evidence: Vec::new(), created_by: &explicit_key })
         .unwrap();
 
     let eng_task = rt
@@ -4092,16 +4068,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
     assert!(w1_end.ok, "worker1 turn.end must return ok: {}", w1_end.output);
     let rebuilt_after_w1 = rt.store.rebuild_task_snapshot(&eng_task.task_id).unwrap();
     assert_eq!(rebuilt_after_w1.delivery_version, 1);
-    rt.try_return_ownership_to_creator_with_report(
-        &worker.task_id,
-        &rt.store.rebuild_task_snapshot(&worker.task_id).unwrap(),
-        &implicit_key,
-        "succeeded",
-        None,
-        "duplicate return of same worker1 result",
-        None,
-        None,
-    )
+    rt.try_return_ownership_to_creator_with_report(ReviewReturnReportInput { task_id: &worker.task_id, snap: &rt.store.rebuild_task_snapshot(&worker.task_id).unwrap(), holder: &implicit_key, outcome: "succeeded", explicit_verdict: None, summary_note: "duplicate return of same worker1 result", report_path: None, reviewed_delivery_version: None })
     .unwrap();
     assert_eq!(
         rt.store.rebuild_task_snapshot(&eng_task.task_id).unwrap().delivery_version,
@@ -4290,17 +4257,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
 
     // Non-delivery `plan_proposed` blocks Bug archive resolution; internal comm.send/ask.agent stay out of chat!
     let bug_plan = rt
-        .create_bug(
-            Some(&proj_id),
-            ha_types::BugKind::Feature,
-            "Plan only feature",
-            "Must not resolve archive",
-            Some("p2"),
-            Some("test"),
-            Vec::new(),
-            Vec::new(),
-            &explicit_key,
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&proj_id), kind: ha_types::BugKind::Feature, title: "Plan only feature", description: "Must not resolve archive", severity: Some("p2"), source: Some("test"), tags: Vec::new(), evidence: Vec::new(), created_by: &explicit_key })
         .unwrap();
     let plan_task = rt
         .create_task(
@@ -4351,7 +4308,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         plan_close.output
     );
     assert!(
-        ha_runtime::bugs::update_bug_via_chip(&rt, &bug_plan.bug_id, Some(ha_types::BugStatus::Resolved), Some("try close"), None, Some("plan done"), None, false, None, &explicit_key)
+        ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug_plan.bug_id, status: Some(ha_types::BugStatus::Resolved), note: Some("try close"), evidence: None, resolution: Some("plan done"), linked_ticket_id: None, discard: false, actor_task_id: None, updated_by: &explicit_key })
             .is_ok(),
         "softened policy must allow resolving bug without hard delivery gate"
     );
@@ -4436,17 +4393,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     let rt = ha_runtime::KernelRuntime::new(cfg.clone(), true);
 
     let bug = rt
-        .create_bug(
-            None,
-            ha_types::BugKind::Bug,
-            "gate-reopen-clears-resolution",
-            "initial description",
-            Some("p1"),
-            Some("gate"),
-            vec![],
-            vec![],
-            "user",
-        )
+        .create_bug(BugCreateChipInput { project_id: None, kind: ha_types::BugKind::Bug, title: "gate-reopen-clears-resolution", description: "initial description", severity: Some("p1"), source: Some("gate"), tags: vec![], evidence: vec![], created_by: "user" })
         .expect("create_bug");
 
     // A historical, reviewed delivery is the prerequisite for testing reopen and
@@ -4495,7 +4442,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     rt.close_task_by_actor_with_result(&task.task_id, "user", "succeeded", Some("accepted"), None)
         .unwrap();
     // Resolve with closure note
-    let resolved = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 1"), None, Some("旧结案说明"), None, false, None, "gp-mvp:explicit")
+    let resolved = ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug.bug_id, status: Some(ha_types::BugStatus::Resolved), note: Some("fixed in commit 1"), evidence: None, resolution: Some("旧结案说明"), linked_ticket_id: None, discard: false, actor_task_id: None, updated_by: "gp-mvp:explicit" })
         .expect("resolve bug");
     assert_eq!(resolved.status, ha_types::BugStatus::Resolved);
     assert_eq!(resolved.resolution.as_deref(), Some("旧结案说明"));
@@ -4589,9 +4536,9 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     // Re-resolve from the new post-reopen delivery, then verify rejecting an obsolete ticket
     // does NOT revert the resolved bug.
     let tkt = rt
-        .create_structured_ticket_with_wakeup_status_admitted(ha_types::DEFAULT_GLOBAL_PROJECT_ID, "debug", "obsolete sibling ticket", "old attempt", Some(ha_types::DEFAULT_CEO_AGENT_KEY), "user", None, std::slice::from_ref(&bug.bug_id), None, false, None).map(|(rec, _)| rec)
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: ha_types::DEFAULT_GLOBAL_PROJECT_ID, kind: "debug", title: "obsolete sibling ticket", description: "old attempt", requested_assignee: Some(ha_types::DEFAULT_CEO_AGENT_KEY), from_agent_key: "user", from_task_id: None, bug_ids: std::slice::from_ref(&bug.bug_id), remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec)
         .expect("create_structured_ticket_with_bugs");
-    let _ = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 2"), None, Some("最终结案说明"), None, false, None, "gp-mvp:explicit")
+    let _ = ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug.bug_id, status: Some(ha_types::BugStatus::Resolved), note: Some("fixed in commit 2"), evidence: None, resolution: Some("最终结案说明"), linked_ticket_id: None, discard: false, actor_task_id: None, updated_by: "gp-mvp:explicit" })
         .expect("re-resolve bug");
 
     let _ = rt
@@ -4611,7 +4558,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     assert_eq!(after.resolution.as_deref(), Some("最终结案说明"));
 
     // Requesting Open from a resolved Bug follows the authoritative reopen transition.
-    let back_open = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Open), Some("manual rollback to open"), None, None, None, false, None, "user")
+    let back_open = ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug.bug_id, status: Some(ha_types::BugStatus::Open), note: Some("manual rollback to open"), evidence: None, resolution: None, linked_ticket_id: None, discard: false, actor_task_id: None, updated_by: "user" })
         .expect("reopen resolved bug");
     assert_eq!(back_open.status, ha_types::BugStatus::Reopened);
     assert_eq!(back_open.reopen_count, 2);
@@ -4655,17 +4602,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
 
     let bug = rt
-        .create_bug(
-            None,
-            ha_types::BugKind::Bug,
-            "gate-orphaned-inprogress-bug",
-            "desc",
-            Some("p1"),
-            Some("gate"),
-            vec![],
-            vec![],
-            "user",
-        )
+        .create_bug(BugCreateChipInput { project_id: None, kind: ha_types::BugKind::Bug, title: "gate-orphaned-inprogress-bug", description: "desc", severity: Some("p1"), source: Some("gate"), tags: vec![], evidence: vec![], created_by: "user" })
         .expect("create_bug");
     let tkt = rt
         .mint_dispatch_ticket_with_kind_and_bugs((ha_types::DEFAULT_GLOBAL_PROJECT_ID, None, Some("debug")), ("zombie in_progress ticket", "linked to vanished task"), ("remote-source:explicit", None), (ha_types::DEFAULT_CEO_AGENT_KEY, None), std::slice::from_ref(&bug.bug_id))
@@ -4680,7 +4617,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
             None,
         )
         .expect("mark ticket in_progress");
-    let _ = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::InProgress), None, None, None, Some(&tkt.ticket_id), false, None, "gp-mvp:explicit")
+    let _ = ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug.bug_id, status: Some(ha_types::BugStatus::InProgress), note: None, evidence: None, resolution: None, linked_ticket_id: Some(&tkt.ticket_id), discard: false, actor_task_id: None, updated_by: "gp-mvp:explicit" })
         .expect("mark bug in_progress");
 
     // Pass 1 (PurgedOrMissing task on open Bug):
@@ -4742,7 +4679,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
 
     // Distinct attribution check: once linked Bug is explicitly Closed (`obsolete`), an InProgress
     // ticket with PurgedOrMissing task converges to `Rejected`!
-    ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Closed), Some("superseded"), None, None, None, true, None, "user")
+    ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug.bug_id, status: Some(ha_types::BugStatus::Closed), note: Some("superseded"), evidence: None, resolution: None, linked_ticket_id: None, discard: true, actor_task_id: None, updated_by: "user" })
         .unwrap();
     rt.update_structured_ticket(
         &tkt.ticket_id,
@@ -4853,17 +4790,7 @@ async fn gate_swarm_leader_worker_multi_swarm_and_unified_tables() {
 
     // 2) Explicit files Feature archive and hands off engineering task (`taskKind="dev"`) to single Implicit Leader
     let feat = rt
-        .create_bug(
-            Some(&proj_id),
-            ha_types::BugKind::Feature,
-            "Feature 1",
-            "Implement feature 1",
-            Some("P1"),
-            None,
-            vec![],
-            vec![],
-            &explicit_key,
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&proj_id), kind: ha_types::BugKind::Feature, title: "Feature 1", description: "Implement feature 1", severity: Some("P1"), source: None, tags: vec![], evidence: vec![], created_by: &explicit_key })
         .unwrap();
     let lead1 = rt
         .handle_kernel_tool(
@@ -5218,20 +5145,10 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
     // 3. P1-3: Authoritative deliveryVersion / ReviewReceipt / deliveryOutcome write errors propagate
     // -----------------------------------------------------------------------
     let bug = rt2
-        .create_bug(
-            Some(&proj_id),
-            ha_types::BugKind::Bug,
-            "P1-3 write error & Part III leaf isolation bug",
-            "repro",
-            Some("p1"),
-            Some("test"),
-            Vec::new(),
-            Vec::new(),
-            &explicit_key,
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&proj_id), kind: ha_types::BugKind::Bug, title: "P1-3 write error & Part III leaf isolation bug", description: "repro", severity: Some("p1"), source: Some("test"), tags: Vec::new(), evidence: Vec::new(), created_by: &explicit_key })
         .unwrap();
     let inbound_tkt = rt2
-        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "debug", "Inbound engineering ticket", "fix and verify", Some(&explicit_key), "user", None, std::slice::from_ref(&bug.bug_id), None, false, None).map(|(rec, _)| rec)
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_id, kind: "debug", title: "Inbound engineering ticket", description: "fix and verify", requested_assignee: Some(&explicit_key), from_agent_key: "user", from_task_id: None, bug_ids: std::slice::from_ref(&bug.bug_id), remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec)
         .unwrap();
     assert!(inbound_tkt.linked_task_id.is_none(), "cross-project triage is not execution ownership");
     let imp_snap = rt2
@@ -5746,20 +5663,20 @@ async fn business_ticket_receive_failure_is_retryable_on_original_ticket() {
     let rt = ha_runtime::KernelRuntime::new(cfg(), false);
     let ws = rt.create_workspace_with_machine("Ticket retry", dir.to_str().unwrap(), None, None);
     let project = &ws.projects[0].id;
-    let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "Retry original", "desc", None, None, vec![], vec![], "user").unwrap();
+    let bug = rt.create_bug(BugCreateChipInput { project_id: Some(project), kind: ha_types::BugKind::Bug, title: "Retry original", description: "desc", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
     let tasks = dir.join("tasks");
     std::fs::write(&tasks, "injected task storage failure").unwrap();
-    let result = rt.create_structured_ticket_with_wakeup_status_admitted(project, "debug", "Retry original", "desc", None, "source:explicit", None, std::slice::from_ref(&bug.bug_id), None, false, None).map(|(rec, _)| rec);
+    let result = rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: project, kind: "debug", title: "Retry original", description: "desc", requested_assignee: None, from_agent_key: "source:explicit", from_task_id: None, bug_ids: std::slice::from_ref(&bug.bug_id), remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec);
     assert!(result.is_err(), "target Task acceptance failure must propagate");
     let tickets = rt.list_structured_tickets(Some(project));
     assert_eq!(tickets.len(), 1, "original Ticket remains durable for recovery");
     let original = tickets[0].ticket_id.clone();
     // Both new-ticket and reused-ticket acceptance failures must be visible.
-    assert!(rt.create_structured_ticket_with_wakeup_status_admitted(project, "debug", "Retry original", "desc", None, "source:explicit", None, std::slice::from_ref(&bug.bug_id), None, false, None).map(|(rec, _)| rec).is_err());
+    assert!(rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: project, kind: "debug", title: "Retry original", description: "desc", requested_assignee: None, from_agent_key: "source:explicit", from_task_id: None, bug_ids: std::slice::from_ref(&bug.bug_id), remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec).is_err());
     std::fs::remove_file(&tasks).unwrap();
-    let recovered = rt.create_structured_ticket_with_wakeup_status_admitted(project, "debug", "Retry original", "desc", None, "source:explicit", None, std::slice::from_ref(&bug.bug_id), None, false, None).map(|(rec, _)| rec).unwrap();
+    let recovered = rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: project, kind: "debug", title: "Retry original", description: "desc", requested_assignee: None, from_agent_key: "source:explicit", from_task_id: None, bug_ids: std::slice::from_ref(&bug.bug_id), remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec).unwrap();
     assert_eq!(recovered.ticket_id, original);
-    rt.create_structured_ticket_with_wakeup_status_admitted(project, "debug", "Retry original", "desc", None, "source:explicit", None, &[bug.bug_id], None, false, None).map(|(rec, _)| rec).unwrap();
+    rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: project, kind: "debug", title: "Retry original", description: "desc", requested_assignee: None, from_agent_key: "source:explicit", from_task_id: None, bug_ids: &[bug.bug_id], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec).unwrap();
     assert_eq!(rt.list_structured_tickets(Some(project)).len(), 1);
     let delivery = format!("event:ticket_received:{original}");
     assert_eq!(rt.list_tasks(Some(project)).iter().flat_map(|t| &t.snapshot.consumed_delivery_ids).filter(|id| **id == delivery).count(), 1);
@@ -5781,7 +5698,7 @@ async fn business_targeted_question_keeps_label_as_answer_and_local_ticket_is_re
     let ws = rt.create_workspace_with_machine("Question", dir.to_str().unwrap(), None, None);
     let project = &ws.projects[0].id;
     let key = ha_types::default_explicit_agent_for_project(project);
-    assert!(rt.create_structured_ticket_with_wakeup_status_admitted(project, "simple", "Local handoff", "use Task", None, &key, None, &[], None, false, None).map(|(rec, _)| rec).is_err());
+    assert!(rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: project, kind: "simple", title: "Local handoff", description: "use Task", requested_assignee: None, from_agent_key: &key, from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec).is_err());
     assert!(rt.list_structured_tickets(Some(project)).is_empty());
     let task = rt.create_task(TaskCreateInput {
         title: "Explicit question".into(), directive: "wait".into(), project_id: Some(project.clone()),
@@ -5812,7 +5729,7 @@ async fn gate_local_bug_dispatch_preserves_ticketless_lineage_and_restart_respon
     let ws = rt.create_workspace_with_machine("Local Bug", &dir.display().to_string(), None, None);
     let project = &ws.projects[0].id;
     rt.pause_project(project).await;
-    let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "Recover local ownership", "Do not lose the original archive", Some("p1"), None, vec![], vec![], "user").unwrap();
+    let bug = rt.create_bug(BugCreateChipInput { project_id: Some(project), kind: ha_types::BugKind::Bug, title: "Recover local ownership", description: "Do not lose the original archive", severity: Some("p1"), source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
     assert!(rt.list_tasks(Some(project)).is_empty());
     let (first, second) = std::thread::scope(|scope| {
         let first = scope.spawn(|| rt.dispatch_bugs_to_explicit(std::slice::from_ref(&bug.bug_id), "user").unwrap());
@@ -5891,35 +5808,15 @@ async fn gate_ticket_reused_ticket_not_rolled_back_on_downstream_task_failure() 
     let dst_explicit = ha_types::default_explicit_agent_for_project(&dst_proj);
 
     let reused_bug = rt
-        .create_bug(
-            Some(&dst_proj),
-            ha_types::BugKind::Bug,
-            "Reusable cross-project bug",
-            "desc",
-            Some("P1"),
-            None,
-            vec![],
-            vec![],
-            "user",
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&dst_proj), kind: ha_types::BugKind::Bug, title: "Reusable cross-project bug", description: "desc", severity: Some("P1"), source: None, tags: vec![], evidence: vec![], created_by: "user" })
         .unwrap();
     let fresh_bug = rt
-        .create_bug(
-            Some(&dst_proj),
-            ha_types::BugKind::Bug,
-            "Fresh cross-project bug",
-            "desc",
-            Some("P1"),
-            None,
-            vec![],
-            vec![],
-            "user",
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&dst_proj), kind: ha_types::BugKind::Bug, title: "Fresh cross-project bug", description: "desc", severity: Some("P1"), source: None, tags: vec![], evidence: vec![], created_by: "user" })
         .unwrap();
 
     // Seed an existing active cross-project Ticket from `src_explicit` to `dst_proj` for `reused_bug`.
     let existing_tkt = rt
-        .create_structured_ticket_with_wakeup_status_admitted(&dst_proj, "bug", "Existing delegation", "existing desc", Some(&dst_explicit), &src_explicit, None, std::slice::from_ref(&reused_bug.bug_id), None, false, None).map(|(rec, _)| rec)
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &dst_proj, kind: "bug", title: "Existing delegation", description: "existing desc", requested_assignee: Some(&dst_explicit), from_agent_key: &src_explicit, from_task_id: None, bug_ids: std::slice::from_ref(&reused_bug.bug_id), remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec)
         .unwrap();
 
     // Create a host task in `src_explicit` so `task.create` runs through the real Agent tool path.

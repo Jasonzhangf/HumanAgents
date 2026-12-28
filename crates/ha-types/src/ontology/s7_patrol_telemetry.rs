@@ -76,22 +76,38 @@ pub struct AdmittedPatrolEvent {
     pub decision: PatrolIngestDecision,
 }
 
+/// Inputs for validating and constructing an `AdmittedPatrolEvent`.
+pub struct AdmittedPatrolEventInput<'a> {
+    pub sweep: PatrolSweepRef,
+    pub pool_key: &'a str,
+    pub source_id: &'a str,
+    pub dedup_key: &'a str,
+    pub status: &'a str,
+    pub severity: InboxPriority,
+    pub summary: String,
+    pub fingerprint: &'a str,
+    pub metrics: Option<Value>,
+    pub now_epoch: i64,
+    pub retry_after_secs: i64,
+    pub decision: PatrolIngestDecision,
+}
+
 impl AdmittedPatrolEvent {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        sweep: PatrolSweepRef,
-        pool_key: &str,
-        source_id: &str,
-        dedup_key: &str,
-        status: &str,
-        severity: InboxPriority,
-        summary: String,
-        fingerprint: &str,
-        metrics: Option<Value>,
-        now_epoch: i64,
-        retry_after_secs: i64,
-        decision: PatrolIngestDecision,
-    ) -> Result<Self, String> {
+    pub fn new(input: AdmittedPatrolEventInput<'_>) -> Result<Self, String> {
+        let AdmittedPatrolEventInput {
+            sweep,
+            pool_key,
+            source_id,
+            dedup_key,
+            status,
+            severity,
+            summary,
+            fingerprint,
+            metrics,
+            now_epoch,
+            retry_after_secs,
+            decision,
+        } = input;
         let changed = decision.is_changed();
         let mark_pending_evaluation = decision.should_mark_pending();
         Ok(Self {

@@ -8,6 +8,7 @@
 //! - BUG-0019: ha-store single atomic JSON persistence & explicit error visibility
 //! - BUG-0022: OrchestrationGateway boundary for ha-server routes
 //! - Bug CLI / HTTP ledger lifecycle: create -> list -> update -> close -> reopen
+use ha_runtime::{BugCreateChipInput, ReviewReturnReportInput, StructuredTicketCreateInput, UpdateBugChipInput};
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_runtime::KernelRuntime;
@@ -1795,16 +1796,7 @@ async fn blackbox_approval_independent_audit_dispatches_reviewer_and_exposes_adv
 
     // 2. Simulate Reviewer completion callback and verify GET /api/approvals/inbox exposes advice
     let rev_snap = rt.get_task(&reviewer_tid).unwrap().snapshot;
-    let recipient = rt.try_return_ownership_to_creator_with_report(
-        &reviewer_tid,
-        &rev_snap,
-        "proj-demo:reviewer",
-        "succeeded",
-        None,
-        "VERDICT: REVISE\n请不要回滚，直接按单入口方案 B 补齐最小回归测试。",
-        None,
-        None,
-    ).expect("independent audit callback must commit");
+    let recipient = rt.try_return_ownership_to_creator_with_report(ReviewReturnReportInput { task_id: &reviewer_tid, snap: &rev_snap, holder: "proj-demo:reviewer", outcome: "succeeded", explicit_verdict: None, summary_note: "VERDICT: REVISE\n请不要回滚，直接按单入口方案 B 补齐最小回归测试。", report_path: None, reviewed_delivery_version: None }).expect("independent audit callback must commit");
     assert!(recipient.is_none(), "independent audit closes itself");
 
     let inbox: Value = client
@@ -1946,10 +1938,9 @@ async fn blackbox_stage2a_approval_inbox_narrow_port_ticket_issuer_and_auth() {
     // from the pending approval's `origin_initiator` so fallback cannot accidentally match.
     let ledger_issuer = ha_types::default_explicit_agent_for_project("proj-issuer");
     let approval_origin_initiator = ha_types::DEFAULT_CEO_AGENT_KEY;
-    let archive = rt.create_bug(Some(&proj_id), ha_types::BugKind::Feature,
-        "Inbox fixture", "Verify issuer projection", None, None, vec![], vec![], "user").unwrap();
+    let archive = rt.create_bug(BugCreateChipInput { project_id: Some(&proj_id), kind: ha_types::BugKind::Feature, title: "Inbox fixture", description: "Verify issuer projection", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
     let ticket = rt
-        .create_structured_ticket_with_wakeup_status_admitted(&proj_id, "feature", "Stage 2A Inbox Slice Verification", "verify ticket ledger issuer projection through narrow inbox handle", None, &ledger_issuer, None, &[archive.bug_id], None, false, None).map(|(rec, _)| rec)
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_id, kind: "feature", title: "Stage 2A Inbox Slice Verification", description: "verify ticket ledger issuer projection through narrow inbox handle", requested_assignee: None, from_agent_key: &ledger_issuer, from_task_id: None, bug_ids: &[archive.bug_id], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None }).map(|(rec, _)| rec)
         .unwrap();
 
     let created = rt
@@ -2066,10 +2057,10 @@ async fn blackbox_business_archive_admission_before_ticket_effects() {
     let ws = rt.create_workspace_with_machine("Business admission", dir.to_str().unwrap(), None, None);
     let project = &ws.projects[0].id;
     let key = ha_types::default_explicit_agent_for_project(project);
-    let bug = rt.create_bug(Some(project), ha_types::BugKind::Bug, "wrong kind", "desc", None, None, vec![], vec![], "user").unwrap();
-    let closed = rt.create_bug(Some(project), ha_types::BugKind::Feature, "closed", "desc", None, None, vec![], vec![], "user").unwrap();
-    ha_runtime::bugs::update_bug_via_chip(&rt, &closed.bug_id, Some(ha_types::BugStatus::Closed), Some("no work"), None, None, None, true, None, "user").unwrap();
-    let foreign = rt.create_bug(Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), ha_types::BugKind::Feature, "foreign", "desc", None, None, vec![], vec![], "user").unwrap();
+    let bug = rt.create_bug(BugCreateChipInput { project_id: Some(project), kind: ha_types::BugKind::Bug, title: "wrong kind", description: "desc", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
+    let closed = rt.create_bug(BugCreateChipInput { project_id: Some(project), kind: ha_types::BugKind::Feature, title: "closed", description: "desc", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
+    ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &closed.bug_id, status: Some(ha_types::BugStatus::Closed), note: Some("no work"), evidence: None, resolution: None, linked_ticket_id: None, discard: true, actor_task_id: None, updated_by: "user" }).unwrap();
+    let foreign = rt.create_bug(BugCreateChipInput { project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID), kind: ha_types::BugKind::Feature, title: "foreign", description: "desc", severity: None, source: None, tags: vec![], evidence: vec![], created_by: "user" }).unwrap();
     let client = reqwest::Client::new();
     let before_tasks = rt.list_tasks(None).len();
     for ids in [vec!["missing-archive".to_string()], vec![closed.bug_id.clone()], vec![foreign.bug_id.clone()]] {

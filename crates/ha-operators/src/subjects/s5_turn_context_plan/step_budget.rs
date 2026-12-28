@@ -1,8 +1,9 @@
 // @chip:circuit-pure
+use super::context_op::budget::BudgetMessagesEvalInput;
+use super::*;
 use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
 use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
-use super::*;
 
 type BudgetFailure = (&'static str, String);
 
@@ -184,22 +185,24 @@ fn evaluate_live_and_folded_inner(
     )
     .map_err(|err| ("context.input_source", err.to_string()))?;
 
-    let steps_since_ckpt = ctx.initial_layout.steps_since_checkpoint(&messages[..base_len]);
+    let steps_since_ckpt = ctx
+        .initial_layout
+        .steps_since_checkpoint(&messages[..base_len]);
     let resume_tokens = ctx.initial_layout.resume_message().map_or(0, |m| {
         ctx.budget.tokens_with_prompt(&[], Some(m)) - ctx.budget.tokens(&[])
     });
 
-    let initial_plan = eval_messages_with_cursor(
-        &budget_policy,
-        Stage::Live,
-        prepared.token_cursor,
-        false,
-        prepared.frozen_len,
-        steps_since_ckpt,
-        ctx.budget.tools_tokens() + deferred + resume_tokens,
-        &messages,
-        ctx.prompt,
-    )
+    let initial_plan = eval_messages_with_cursor(BudgetMessagesEvalInput {
+        policy: &budget_policy,
+        stage: Stage::Live,
+        cursor: prepared.token_cursor,
+        force_rescan: false,
+        frozen_len: prepared.frozen_len,
+        steps_since_checkpoint: steps_since_ckpt,
+        tools_tokens: ctx.budget.tools_tokens() + deferred + resume_tokens,
+        messages: &messages,
+        prompt: ctx.prompt,
+    })
     .map_err(|err| ("context.budget", err.to_string()))?;
 
     let before = initial_plan.estimated_tokens;
@@ -230,17 +233,17 @@ fn evaluate_live_and_folded_inner(
                 },
                 |_| Ok(deferred),
             )?;
-            let recheck = eval_messages_with_cursor(
-                &budget_policy,
-                Stage::Folded,
-                TokenCursor::default(),
-                true,
-                prep.frozen_len,
-                steps_since_ckpt,
-                ctx.budget.tools_tokens() + next_deferred + resume_tokens,
-                msgs,
-                ctx.prompt,
-            )
+            let recheck = eval_messages_with_cursor(BudgetMessagesEvalInput {
+                policy: &budget_policy,
+                stage: Stage::Folded,
+                cursor: TokenCursor::default(),
+                force_rescan: true,
+                frozen_len: prep.frozen_len,
+                steps_since_checkpoint: steps_since_ckpt,
+                tools_tokens: ctx.budget.tools_tokens() + next_deferred + resume_tokens,
+                messages: msgs,
+                prompt: ctx.prompt,
+            })
             .map_err(|err| ("context.budget", err.to_string()))?;
             prep.token_cursor = recheck.next_cursor;
             let receipt = mux::mux2_lazy(
@@ -428,17 +431,17 @@ fn fit_auxiliary_compaction_inner(
     mut cand: AuxiliaryFitCandidateState,
 ) -> Result<AdmittedStepContextBudgetOutcome, BudgetFailure> {
     let aux_policy = ctx.budget.policy(0, cand.keep_recent_steps);
-    let initial_aux_plan = eval_messages_with_cursor(
-        &aux_policy,
-        Stage::Auxiliary,
-        TokenCursor::default(),
-        true,
-        ctx.initial_layout.frozen_len,
-        0,
-        ctx.budget.tools_tokens(),
-        &cand.messages,
-        None,
-    )
+    let initial_aux_plan = eval_messages_with_cursor(BudgetMessagesEvalInput {
+        policy: &aux_policy,
+        stage: Stage::Auxiliary,
+        cursor: TokenCursor::default(),
+        force_rescan: true,
+        frozen_len: ctx.initial_layout.frozen_len,
+        steps_since_checkpoint: 0,
+        tools_tokens: ctx.budget.tools_tokens(),
+        messages: &cand.messages,
+        prompt: None,
+    })
     .map_err(|err| ("context.budget", err.to_string()))?;
 
     let excerpted_aux_plan = ctx
@@ -458,17 +461,17 @@ fn fit_auxiliary_compaction_inner(
                             chars,
                         )
                         .map_err(|err| ("context.budget", err.to_string()))?;
-                        eval_messages_with_cursor(
-                            &aux_policy,
-                            Stage::Auxiliary,
-                            TokenCursor::default(),
-                            true,
-                            ctx.initial_layout.frozen_len,
-                            0,
-                            ctx.budget.tools_tokens(),
-                            msgs,
-                            None,
-                        )
+                        eval_messages_with_cursor(BudgetMessagesEvalInput {
+                            policy: &aux_policy,
+                            stage: Stage::Auxiliary,
+                            cursor: TokenCursor::default(),
+                            force_rescan: true,
+                            frozen_len: ctx.initial_layout.frozen_len,
+                            steps_since_checkpoint: 0,
+                            tools_tokens: ctx.budget.tools_tokens(),
+                            messages: msgs,
+                            prompt: None,
+                        })
                         .map_err(|err| ("context.budget", err.to_string()))
                     },
                     |(p, _)| Ok(p),
@@ -494,17 +497,17 @@ fn fit_auxiliary_compaction_inner(
                         cmp::gt(dropped, 0),
                         (),
                         |_| {
-                            eval_messages_with_cursor(
-                                &aux_policy,
-                                Stage::Auxiliary,
-                                TokenCursor::default(),
-                                true,
-                                ctx.initial_layout.frozen_len,
-                                0,
-                                ctx.budget.tools_tokens(),
-                                msgs,
-                                None,
-                            )
+                            eval_messages_with_cursor(BudgetMessagesEvalInput {
+                                policy: &aux_policy,
+                                stage: Stage::Auxiliary,
+                                cursor: TokenCursor::default(),
+                                force_rescan: true,
+                                frozen_len: ctx.initial_layout.frozen_len,
+                                steps_since_checkpoint: 0,
+                                tools_tokens: ctx.budget.tools_tokens(),
+                                messages: msgs,
+                                prompt: None,
+                            })
                             .map_err(|err| ("context.budget", err.to_string()))
                         },
                         |_| Ok(prev),

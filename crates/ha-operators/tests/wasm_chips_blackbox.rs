@@ -1,4 +1,4 @@
-use ha_operators::context_op::budget::{eval_messages_with_cursor, PlanAction, TokenCursor};
+use ha_operators::context_op::budget::{eval_messages_with_cursor, BudgetMessagesEvalInput, PlanAction, TokenCursor};
 use ha_operators::wasm_chips::budget::{
     eval_budget_wasm, ha_budget_policy, BudgetEvalInputRef, BudgetMessageRef, BudgetStage,
     BUDGET_CHIP_ID, BUDGET_CHIP_VERSION,
@@ -134,71 +134,21 @@ fn cold_table_swap_changes_behavior_and_cursor_matches_full_rescan() {
     let permissive = ha_budget_policy(32_000, 95, 0, 0, 4, false);
     let strict = ha_budget_policy(32_000, 50, 0, 0, 4, false);
 
-    let p1 = eval_messages_with_cursor(
-        &permissive,
-        BudgetStage::Live,
-        TokenCursor::default(),
-        false,
-        1,
-        0,
-        100,
-        &msgs,
-        None,
-    )
+    let p1 = eval_messages_with_cursor(BudgetMessagesEvalInput { policy: &permissive, stage: BudgetStage::Live, cursor: TokenCursor::default(), force_rescan: false, frozen_len: 1, steps_since_checkpoint: 0, tools_tokens: 100, messages: &msgs, prompt: None })
     .expect("permissive eval");
-    let p2 = eval_messages_with_cursor(
-        &strict,
-        BudgetStage::Live,
-        TokenCursor::default(),
-        false,
-        1,
-        0,
-        100,
-        &msgs,
-        None,
-    )
+    let p2 = eval_messages_with_cursor(BudgetMessagesEvalInput { policy: &strict, stage: BudgetStage::Live, cursor: TokenCursor::default(), force_rescan: false, frozen_len: 1, steps_since_checkpoint: 0, tools_tokens: 100, messages: &msgs, prompt: None })
     .expect("strict eval");
     assert_eq!(p1.action, PlanAction::Send);
     assert_eq!(p2.action, PlanAction::FoldHistory);
 
     // Incremental O(delta) TokenCursor parity against force_rescan = true
     let mut seq = vec![msgs[0].clone()];
-    let step1 = eval_messages_with_cursor(
-        &permissive,
-        BudgetStage::Live,
-        TokenCursor::default(),
-        false,
-        1,
-        0,
-        50,
-        &seq,
-        None,
-    )
+    let step1 = eval_messages_with_cursor(BudgetMessagesEvalInput { policy: &permissive, stage: BudgetStage::Live, cursor: TokenCursor::default(), force_rescan: false, frozen_len: 1, steps_since_checkpoint: 0, tools_tokens: 50, messages: &seq, prompt: None })
     .expect("step1");
     seq.push(msgs[1].clone());
-    let inc = eval_messages_with_cursor(
-        &permissive,
-        BudgetStage::Live,
-        step1.next_cursor,
-        false,
-        1,
-        0,
-        50,
-        &seq,
-        None,
-    )
+    let inc = eval_messages_with_cursor(BudgetMessagesEvalInput { policy: &permissive, stage: BudgetStage::Live, cursor: step1.next_cursor, force_rescan: false, frozen_len: 1, steps_since_checkpoint: 0, tools_tokens: 50, messages: &seq, prompt: None })
     .expect("incremental");
-    let full = eval_messages_with_cursor(
-        &permissive,
-        BudgetStage::Live,
-        TokenCursor::default(),
-        true,
-        1,
-        0,
-        50,
-        &seq,
-        None,
-    )
+    let full = eval_messages_with_cursor(BudgetMessagesEvalInput { policy: &permissive, stage: BudgetStage::Live, cursor: TokenCursor::default(), force_rescan: true, frozen_len: 1, steps_since_checkpoint: 0, tools_tokens: 50, messages: &seq, prompt: None })
     .expect("full rescan");
     assert_eq!(inc.estimated_tokens, full.estimated_tokens);
     assert_eq!(inc.next_cursor, full.next_cursor);

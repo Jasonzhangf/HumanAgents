@@ -41,11 +41,25 @@ pub(crate) fn task_input_fields(
 }
 use pipeline_runtime::operators::parse_gate;
 
+/// Inputs for recording one inbound task input journal entry.
+pub(crate) struct RecordTaskInput<'a> {
+    pub task_id: &'a str,
+    pub text: &'a str,
+    pub source: &'a str,
+    pub raw_user_text: Option<&'a str>,
+    pub images: &'a [ImageAttachment],
+    pub use_directive_field: bool,
+    pub delivery_event_id: Option<&'a str>,
+}
+
 impl KernelRuntime {
     /// Lock in scheduler order. An ask, stop, replacement timer or pause cannot
     /// slip between reading the persisted Task and committing its wake.
     pub(crate) fn commit_timer_wake(
-        &self, id: &str, timer_id: &str, notice: &str,
+        &self,
+        id: &str,
+        timer_id: &str,
+        notice: &str,
     ) -> Result<PatrolTickOutcome, KernelError> {
         use ha_operators::fsm::TimerFireAdmissionAction;
         use PatrolTickOutcome::*;
@@ -267,17 +281,19 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_task_input_with_event_id(
         &self,
-        task_id: &str,
-        text: &str,
-        source: &str,
-        raw_user_text: Option<&str>,
-        images: &[ImageAttachment],
-        use_directive_field: bool,
-        delivery_event_id: Option<&str>,
+        input: RecordTaskInput<'_>,
     ) -> Result<Option<ha_types::JournalEntry>, KernelError> {
+        let RecordTaskInput {
+            task_id,
+            text,
+            source,
+            raw_user_text,
+            images,
+            use_directive_field,
+            delivery_event_id,
+        } = input;
         let clean_ev = parse_gate::first_non_empty(&[delivery_event_id.as_deref()]);
         if let Some(ev_id) = clean_ev {
             let already_consumed_in_projection = self
@@ -416,19 +432,22 @@ impl KernelRuntime {
 
         if admitted.route == ha_types::TaskWakeupRoute::ReopenAndEnqueue && !defer_into_window {
             let mut reopen_data = BTreeMap::new();
-            reopen_data.insert("reason".into(), Value::String(admitted.reopen_reason.clone()));
+            reopen_data.insert(
+                "reason".into(),
+                Value::String(admitted.reopen_reason.clone()),
+            );
             self.store.append(&jpath, "task.reopened", reopen_data)?;
         }
 
-        let appended = self.record_task_input_with_event_id(
-            task_id,
-            input_text,
-            admitted.source,
-            None,
-            &[],
-            false,
-            admitted.delivery_event_id.as_deref(),
-        )?;
+        let appended = self.record_task_input_with_event_id(RecordTaskInput {
+            task_id: task_id,
+            text: input_text,
+            source: admitted.source,
+            raw_user_text: None,
+            images: &[],
+            use_directive_field: false,
+            delivery_event_id: admitted.delivery_event_id.as_deref(),
+        })?;
         if appended.is_none() {
             return Ok(false);
         }
@@ -1420,15 +1439,15 @@ impl KernelRuntime {
                     .get_task(task_id)
                     .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()));
             }
-            self.record_task_input_with_event_id(
-                task_id,
-                trimmed,
-                "user",
-                Some(trimmed),
-                &images,
-                false,
-                clean_delivery_id.as_deref(),
-            )?;
+            self.record_task_input_with_event_id(RecordTaskInput {
+                task_id: task_id,
+                text: trimmed,
+                source: "user",
+                raw_user_text: Some(trimmed),
+                images: &images,
+                use_directive_field: false,
+                delivery_event_id: clean_delivery_id.as_deref(),
+            })?;
             if needs_stage_exec {
                 let jpath = self.store.journal_path(task_id);
                 self.store.append(
@@ -1545,24 +1564,21 @@ impl KernelRuntime {
                 }
 
                 if emit_task_input {
-                    self.record_task_input_with_event_id(
-                        task_id,
-                        trimmed,
-                        "amend",
-                        Some(trimmed),
-                        &images,
-                        false,
-                        clean_delivery_id.as_deref(),
-                    )?;
+                    self.record_task_input_with_event_id(RecordTaskInput {
+                        task_id: task_id,
+                        text: trimmed,
+                        source: "amend",
+                        raw_user_text: Some(trimmed),
+                        images: &images,
+                        use_directive_field: false,
+                        delivery_event_id: clean_delivery_id.as_deref(),
+                    })?;
                 }
 
                 if let Some(current) = self.store.rebuild_task_snapshot(task_id) {
                     self.cache_task_snapshot(task_id, current);
                 }
-                let is_active_now = self
-                    .read_scheduler()
-                    .active
-                    .contains(task_id);
+                let is_active_now = self.read_scheduler().active.contains(task_id);
                 Some((next_seq, is_active_now))
             }
         };
@@ -1681,15 +1697,15 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "task.updated", upd)?;
 
-        self.record_task_input_with_event_id(
-            task_id,
-            corrected_directive,
-            input_source,
-            human.then_some(corrected_directive),
-            &images,
-            false,
-            delivery_event_id,
-        )?;
+        self.record_task_input_with_event_id(RecordTaskInput {
+            task_id: task_id,
+            text: corrected_directive,
+            source: input_source,
+            raw_user_text: human.then_some(corrected_directive),
+            images: &images,
+            use_directive_field: false,
+            delivery_event_id: delivery_event_id,
+        })?;
 
         self.finish_steer(task_id, corrected_directive, false)
     }

@@ -1,3 +1,4 @@
+use crate::SingleTurnOptionsInput;
 use crate::{write_file_atomic, KernelError, KernelRuntime};
 use ha_operators::codex_oauth_op::{
     create_codex_pkce_flow, discover_codex_oauth_models, discover_http_models,
@@ -874,16 +875,16 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .unwrap_or(&kind_raw);
         let probe_res = self
-            .invoke_model_single_turn_with_options(
-                &probe_req,
-                probe_provider_id,
-                "provider_probe",
-                true,
-                None,
-                false,
-                None,
-                &mut |_| {},
-            )
+            .invoke_model_single_turn_with_options(SingleTurnOptionsInput {
+                req: &probe_req,
+                provider_id: probe_provider_id,
+                purpose: "provider_probe",
+                bypass_startup_gate: true,
+                budget_stage: None,
+                record_health: false,
+                retry_budget: None,
+                on_text_delta: &mut |_| {},
+            })
             .await;
 
         let latency_ms = started.elapsed().as_millis() as u64;

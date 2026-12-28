@@ -1,19 +1,22 @@
+use super::api::compact_projected_task;
 use super::{api_error, error_json};
 use crate::AppState;
-use ha_runtime::CreateTrustLevel;
+use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Deserialize;
-use serde_json::{json, Value};
-use super::api::compact_projected_task;
-use axum::body::Body;
 use bytes::Bytes;
 use futures_util::stream::{self};
 use futures_util::StreamExt as FuturesStreamExt;
-use ha_operators::projection_op::{compact_checkpoint, compact_debug_request, truncate_chars, truncate_json_strings};
+use ha_operators::projection_op::{
+    compact_checkpoint, compact_debug_request, truncate_chars, truncate_json_strings,
+};
+use ha_runtime::CreateTrustLevel;
+use ha_runtime::EffectivePermissionInput;
 use ha_types::{ImageAttachment, KernelError};
+use serde::Deserialize;
+use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::sync::Arc;
 use tokio_stream::wrappers::BroadcastStream;
@@ -650,26 +653,38 @@ pub async fn get_agent_state(
     let include_closed_tickets = q.include_closed_tickets;
     let payload = tokio::task::spawn_blocking(move || {
         let proj_id = ha_types::project_id_from_agent_key(&key);
-        let pid_opt = if proj_id.is_empty() { None } else { Some(proj_id) };
+        let pid_opt = if proj_id.is_empty() {
+            None
+        } else {
+            Some(proj_id)
+        };
         let unified = rt.unified_state_snapshot_opts(&key, pid_opt, include_tickets);
         let (sliced_tasks, completed_total, has_more_completed) =
             rt.list_tasks_for_agent_sliced(Some(&key), false, completed_limit, None);
-        let tasks: Vec<Value> = sliced_tasks.into_iter().map(compact_projected_task).collect();
+        let tasks: Vec<Value> = sliced_tasks
+            .into_iter()
+            .map(compact_projected_task)
+            .collect();
         let approvals: Vec<Value> = rt
             .list_pending_approvals_for_agent(Some(&key))
             .into_iter()
             .map(compact_projected_task)
             .collect();
-        let perm_view = rt.resolve_effective_permission_view(
-            Some(&key),
-            None,
-            None,
-            None,
-            false,
-            &[],
-            &[],
-        );
-        let (tickets_out, total_tickets, closed_total, tickets_has_more): (Vec<Value>, usize, usize, bool) = if include_tickets {
+        let perm_view = rt.resolve_effective_permission_view(EffectivePermissionInput {
+            agent_key: Some(&key),
+            project_id: None,
+            workspace_cwd_override: None,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            approved_extra_paths: &[],
+        });
+        let (tickets_out, total_tickets, closed_total, tickets_has_more): (
+            Vec<Value>,
+            usize,
+            usize,
+            bool,
+        ) = if include_tickets {
             let all_tickets = unified
                 .get("tickets")
                 .and_then(Value::as_array)

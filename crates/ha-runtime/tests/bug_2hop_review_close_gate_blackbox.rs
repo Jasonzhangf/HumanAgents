@@ -1,5 +1,6 @@
 //! Regression tests for 2-hop independent-review Bug closeout (`BUG-global-0009`)
 //! and root explicit closeout blocking while verified child Bug deliveries remain open.
+use ha_runtime::{BugCreateChipInput, UpdateBugChipInput};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -261,35 +262,14 @@ async fn whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_wor
     let (rt, pid, explicit, implicit) = setup_runtime(&tmp);
 
     let bug = rt
-        .create_bug(
-            Some(&pid),
-            BugKind::Bug,
-            "P4-0 nn-code 拒绝优先",
-            "fix normalize priority",
-            Some("p2"),
-            Some("agent"),
-            vec![],
-            vec![],
-            &explicit,
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Bug, title: "P4-0 nn-code 拒绝优先", description: "fix normalize priority", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
         .expect("create bug");
 
     let (parent, _worker, reviewer) =
         seed_2hop_parent_and_children(&rt, &pid, &explicit, &implicit, &bug.bug_id);
 
     // Softened close policy: resolving a Bug does not hard-block on missing parent review receipt.
-    let resolved_without_review = ha_runtime::bugs::update_bug_via_chip(
-        &rt,
-        &bug.bug_id,
-        Some(BugStatus::Resolved),
-        Some("no review yet"),
-        None,
-        Some("attempt before review"),
-        None,
-        false,
-        None,
-        &explicit,
-    )
+    let resolved_without_review = ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug.bug_id, status: Some(BugStatus::Resolved), note: Some("no review yet"), evidence: None, resolution: Some("attempt before review"), linked_ticket_id: None, discard: false, actor_task_id: None, updated_by: &explicit })
     .expect("softened policy must allow resolving Bug without hard HA-ERR-GATE-006 block");
     assert_eq!(resolved_without_review.status, BugStatus::Resolved);
 
@@ -300,18 +280,7 @@ async fn whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_wor
     let _reopened_mid = rt
         .reopen_bug(&bug.bug_id, "re-verify with receipt", None, Some("auditor"), &explicit)
         .expect("reopen bug");
-    let resolved = ha_runtime::bugs::update_bug_via_chip(
-        &rt,
-        &bug.bug_id,
-        Some(BugStatus::Resolved),
-        Some("PR merged and independently reviewed"),
-        None,
-        Some("PR merged and independently reviewed"),
-        None,
-        false,
-        None,
-        &explicit,
-    )
+    let resolved = ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug.bug_id, status: Some(BugStatus::Resolved), note: Some("PR merged and independently reviewed"), evidence: None, resolution: Some("PR merged and independently reviewed"), linked_ticket_id: None, discard: false, actor_task_id: None, updated_by: &explicit })
     .expect("2-hop worker backed by valid parent review receipt must resolve Bug");
     assert_eq!(resolved.status, BugStatus::Resolved);
 
@@ -319,18 +288,7 @@ async fn whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_wor
     let _reopened = rt
         .reopen_bug(&bug.bug_id, "regression found", None, Some("auditor"), &explicit)
         .expect("reopen bug");
-    let re_resolved = ha_runtime::bugs::update_bug_via_chip(
-        &rt,
-        &bug.bug_id,
-        Some(BugStatus::Resolved),
-        Some("resolved after reopen under softened policy"),
-        None,
-        Some("resolved"),
-        None,
-        false,
-        None,
-        &explicit,
-    )
+    let re_resolved = ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput { rt: &rt, bug_id: &bug.bug_id, status: Some(BugStatus::Resolved), note: Some("resolved after reopen under softened policy"), evidence: None, resolution: Some("resolved"), linked_ticket_id: None, discard: false, actor_task_id: None, updated_by: &explicit })
     .expect("softened policy must allow re-resolving Bug without hard HA-ERR-GATE-006 block");
     assert_eq!(re_resolved.status, BugStatus::Resolved);
 }
@@ -341,31 +299,11 @@ async fn blackbox_parent_explicit_task_close_blocked_until_delivered_bug_resolve
     let (rt, pid, explicit, implicit) = setup_runtime(&tmp);
 
     let bug_delivered = rt
-        .create_bug(
-            Some(&pid),
-            BugKind::Bug,
-            "P4-0 已交付待关单",
-            "delivered by child worker",
-            Some("p2"),
-            Some("agent"),
-            vec![],
-            vec![],
-            &explicit,
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Bug, title: "P4-0 已交付待关单", description: "delivered by child worker", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
         .expect("create delivered bug");
 
     let feat_backlog = rt
-        .create_bug(
-            Some(&pid),
-            BugKind::Feature,
-            "P4-A 积压未派发特性",
-            "untouched backlog feature",
-            Some("p2"),
-            Some("agent"),
-            vec![],
-            vec![],
-            &explicit,
-        )
+        .create_bug(BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Feature, title: "P4-A 积压未派发特性", description: "untouched backlog feature", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
         .expect("create backlog feature");
 
     let (parent, _worker, reviewer) =

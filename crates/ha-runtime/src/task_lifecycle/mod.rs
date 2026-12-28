@@ -2266,3 +2266,5 @@ mod cas_retry_tests {
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
     }
 }
+
+pub(crate) use transitions::RecordTaskInput;

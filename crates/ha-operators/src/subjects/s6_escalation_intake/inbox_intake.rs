@@ -215,19 +215,19 @@ fn adjudicate_inbox_intake(
         },
     )?;
 
-    AdmittedInboxIntake::new(
-        &validated.target_agent_key,
-        validated.project,
-        validated.category,
-        validated.priority,
-        &validated.title,
-        &validated.summary,
-        &validated.source,
-        validated.dedupe_key.as_deref(),
-        validated.ref_task_id.as_deref(),
-        validated.ref_ticket_id.as_deref(),
+    AdmittedInboxIntake::new(ha_types::ontology::AdmittedInboxIntakeInput {
+        target_agent_key: &validated.target_agent_key,
+        project: validated.project,
+        category: validated.category,
+        priority: validated.priority,
+        title: &validated.title,
+        summary: &validated.summary,
+        source: &validated.source,
+        dedupe_key: validated.dedupe_key.as_deref(),
+        ref_task_id: validated.ref_task_id.as_deref(),
+        ref_ticket_id: validated.ref_ticket_id.as_deref(),
         action,
-    )
+    })
 }
 
 pub const CHIP_CHAIN_S6_INBOX_INTAKE: ChipChainSpec<2> = ChipChainSpec::new(

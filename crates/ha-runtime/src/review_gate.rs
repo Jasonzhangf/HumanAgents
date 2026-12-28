@@ -111,6 +111,18 @@ pub(crate) struct TerminalSummaryInput<'a> {
     pub file_changes: &'a [ha_types::FileChangeRecord],
 }
 
+/// Inputs for returning task ownership to the creator with a review report.
+pub struct ReviewReturnReportInput<'a> {
+    pub task_id: &'a str,
+    pub snap: &'a TaskSnapshot,
+    pub holder: &'a str,
+    pub outcome: &'a str,
+    pub explicit_verdict: Option<&'a str>,
+    pub summary_note: &'a str,
+    pub report_path: Option<&'a str>,
+    pub reviewed_delivery_version: Option<u64>,
+}
+
 impl KernelRuntime {
     pub(crate) fn ticket_delivery_outcome(
         &self,
@@ -1028,9 +1040,16 @@ impl KernelRuntime {
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.into()))
             .and_then(|snap| {
-                self.try_return_ownership_to_creator_with_report(
-                    task_id, &snap, holder, "failed", None, summary, None, None,
-                )
+                self.try_return_ownership_to_creator_with_report(ReviewReturnReportInput {
+                    task_id: task_id,
+                    snap: &snap,
+                    holder: holder,
+                    outcome: "failed",
+                    explicit_verdict: None,
+                    summary_note: summary,
+                    report_path: None,
+                    reviewed_delivery_version: None,
+                })
             });
         if let Err(err) = result {
             self.report_turn_failure(task_id, "ownership.return_failed", &err.to_string());
@@ -1151,18 +1170,20 @@ impl KernelRuntime {
         Ok(Some(target))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn try_return_ownership_to_creator_with_report(
         &self,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        outcome: &str,
-        explicit_verdict: Option<&str>,
-        summary_note: &str,
-        report_path: Option<&str>,
-        reviewed_delivery_version: Option<u64>,
+        input: ReviewReturnReportInput<'_>,
     ) -> Result<Option<String>, KernelError> {
+        let ReviewReturnReportInput {
+            task_id,
+            snap,
+            holder,
+            outcome,
+            explicit_verdict,
+            summary_note,
+            report_path,
+            reviewed_delivery_version,
+        } = input;
         if task_id == snap.task_id {
             if let Some(target) = self.resume_review_return(
                 snap,
