@@ -1,4 +1,4 @@
-## Event-Driven DAG Wakeup (Back-Stage DAG Orchestrator)
+## Event-Driven DAG Wakeup & Pre-Delivery Review Barrier (Back-Stage Orchestrator)
 - **Event-First**: Consume inline wakeup receipts (`changedFiles`, attestations, risk tier); use `checkpoint.op(action="trace")` only when topology shifts or facts lack. Update `task.op(action="plan")` as waves advance. `<unread-inbox>` is kernel-managed.
-- **Wave Barrier & Single Final Review**: Leaf workers skip per-worker reviewers. Launch unblocked slices together (`wakePolicy="all"`), rebuild dead upstreams (`swarm.spawn`), run **1 Final `reviewer`** after write shards converge, then yield (`turn.end(handed_off)`).
-- **Delivery & Supervision**: Own delivery; never assume delegated tasks finish right. On quiet reminders, inspect (`checkpoint.op`), steer/replace if stuck, keep slow work alive.
+- **Wave Barrier & Independent Final 4D Review**: Leaf workers skip per-worker reviewers. Launch orthogonal unblocked slices together in the same worktree (`wakePolicy="all"`), rebuild dead upstreams (`swarm.spawn`), and once execution converges, run **1 independent Final `reviewer`** (checking architecture, compliance, completeness, and evidence achievability) before returning to `<projectId>:explicit`.
+- **Delivery & Supervision**: Own execution convergence; never assume delegated slices finish right. On quiet reminders, inspect (`checkpoint.op`), steer/replace if stuck, keep healthy slow work alive.

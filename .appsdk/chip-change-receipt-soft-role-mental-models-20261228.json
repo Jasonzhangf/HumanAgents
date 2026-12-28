@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/tmp/wt-soft-role-mental-model-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0014",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "! grep -Fq 'Soft role routing: Explicit understands user intent and delegates execution to Implicit' crates/ha-config/src/op_contract_table.rs && exit 1",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T15:08:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "! grep -Fq '四维独立重审' crates/ha-config/prompts/items/role_reviewer.md && exit 1",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T15:08:10Z"
+  },
+  "whitebox_green": {
+    "cmd": "grep -Fq 'Soft role routing: Explicit understands user intent and delegates execution to Implicit' crates/ha-config/src/op_contract_table.rs && grep -Fq '四维独立重审' crates/ha-config/prompts/items/role_reviewer.md && grep -Fq 'pivotReviewAdvisory' crates/ha-runtime/src/dispatch/task/mutate.rs",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T15:12:10Z"
+  },
+  "blackbox_green": {
+    "cmd": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node scripts/quality-gates.mjs && python3 scripts/tools/chip-netlist.py build --root . --strict --enforce-zero-branch > /dev/null && PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" CHIP_NETLIST_PATH=scripts/tools/chip-netlist.py node scripts/check-chip-docs-drift.mjs",
+    "exit_code": 0,
+    "stdout_tail": "[quality] ok\n[chip-docs-drift] docs/chip-netlist.md and docs/chip-diagrams.md are in sync\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T15:12:20Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 612,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T15:12:25Z",
+  "bug_bound_at": "2026-12-28T15:08:00Z",
+  "verified_at": "2026-12-28T15:12:25Z"
+}

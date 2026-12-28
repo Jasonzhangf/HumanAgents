@@ -646,7 +646,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .map(|p| p.snapshot)
             .unwrap_or_else(|| ctx.snap.clone());
 
-        if mode == ha_types::GoalPatchMode::Replace && !confirm_full_pivot {
+        let pivot_review_advisory = if mode == ha_types::GoalPatchMode::Replace && !confirm_full_pivot {
             let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(&tid));
             let human_steerings =
                 ha_operators::goal_patch_op::extract_human_steering_trajectory(&entries);
@@ -655,13 +655,12 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 &target_snap.goal_patches,
                 &human_steerings,
             );
-            return err_outcome(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "拒绝未确认的 mode=\"replace\" 全目标覆写（缺少 confirmFullGoalPivot=true）。\n{trajectory}\n【三思校验要求】默认用户的追问 / Steering 只是在当前大目标下做局部微调或子分支纠偏，大目标未变时严禁覆盖或丢弃原始大目标！\n1. 若仅为原大目标下的局部修复/补充：无需改总目标（直接修复局部问题后继续推进原始大目标收口），或改用 mode=\"append\" 追加局部子约束（原主干目标与总标题保持不变）；\n2. 若已通盘复核上述【原始大目标锚点 -> 已生效目标补丁链 -> 历次用户 Steering 全路径 -> 本次最新输入】并确认用户确实推翻/切换了整个大目标（不确定时先调 ask.user 确认），请显式传 confirmFullGoalPivot=true 重新调用 mode=\"replace\"。"
-                ),
-            );
-        }
+            Some(format!(
+                "【软性三思核对提醒】本次 mode=\"replace\" 未显式传 confirmFullGoalPivot=true（已按软性管理放行，未做硬拦截）。请立即对照以下完整路径核实：\n{trajectory}\n若用户本次仅在原大目标下做局部微调或子分支纠偏，切勿遗漏上述原始大目标的未完主线工作（必要时将未完原始大目标重新合入目标继续推进）！"
+            ))
+        } else {
+            None
+        };
 
         let existing_title = target_snap.title.trim();
         let title_is_placeholder =
@@ -694,7 +693,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let (exec_jobs, browser_sessions) =
             ctx.rt.collect_project_active_resources(&inflight_ids, &tid);
 
-        ok_payload(ha_operators::fsm::build_goal_update_receipt(
+        let mut receipt = ha_operators::fsm::build_goal_update_receipt(
             &tid,
             mode.as_str(),
             updated.snapshot.active_goal_patch_seq,
@@ -702,7 +701,11 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             &inflight_tasks,
             &exec_jobs,
             &browser_sessions,
-        ))
+        );
+        if let (Some(advisory), Some(obj)) = (pivot_review_advisory, receipt.as_object_mut()) {
+            obj.insert("pivotReviewAdvisory".into(), Value::String(advisory));
+        }
+        ok_payload(receipt)
     })
 }
 

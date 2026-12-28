@@ -492,49 +492,7 @@ async fn steering_minor_tweak_protects_root_goal_blocks_unconfirmed_replace_and_
     let snap_with_steering = rt.store.rebuild_task_snapshot(&tid).expect("rebuild");
     rt.cache_task_snapshot(&tid, snap_with_steering.clone());
 
-    // 1. Unconfirmed `mode="replace"` (reacting hastily to latest minor steering) MUST fail closed
-    //    without mutating journal/patches/title, while returning the full Root Goal + steering trajectory.
-    let unconfirmed_replace = mk_call(
-        "c-ug-unconfirmed",
-        "task.op",
-        json!({
-            "action": "update_goal",
-            "mode": "replace",
-            "goal": "只修这一处告警日志",
-            "title": "修复告警日志"
-        }),
-    );
-    let lowered_unconfirmed =
-        ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&unconfirmed_replace)
-            .expect("lower unconfirmed replace");
-    let unconfirmed_res = rt
-        .handle_kernel_tool(&tid, &snap_with_steering, holder, &lowered_unconfirmed, &[])
-        .await
-        .expect("handle unconfirmed replace");
-    assert!(!unconfirmed_res.ok, "unconfirmed replace must be rejected");
-    assert!(
-        unconfirmed_res.output.contains("confirmFullGoalPivot=true"),
-        "rejection must explain confirmFullGoalPivot gate: {}",
-        unconfirmed_res.output
-    );
-    assert!(
-        unconfirmed_res.output.contains(root_goal),
-        "rejection must surface Root Goal: {}",
-        unconfirmed_res.output
-    );
-    assert!(
-        unconfirmed_res.output.contains("1. 先把 shared_chips 里的参数缩进调对齐")
-            && unconfirmed_res.output.contains("2. 顺便把这一处告警日志修掉"),
-        "rejection must surface full ordered steering path: {}",
-        unconfirmed_res.output
-    );
-
-    let snap_after_reject = rt.store.rebuild_task_snapshot(&tid).expect("rebuild after reject");
-    assert_eq!(snap_after_reject.title, root_title);
-    assert!(snap_after_reject.goal_patches.is_empty());
-    assert_eq!(snap_after_reject.directive, root_goal);
-
-    // 2. `mode="append"` records durable sub-constraint while protecting established Root Goal & root title.
+    // 1. `mode="append"` records durable sub-constraint while protecting established Root Goal & root title.
     let append_tweak = mk_call(
         "c-ug-append-tweak",
         "task.op",
@@ -549,7 +507,7 @@ async fn steering_minor_tweak_protects_root_goal_blocks_unconfirmed_replace_and_
         ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&append_tweak)
             .expect("lower append tweak");
     let append_res = rt
-        .handle_kernel_tool(&tid, &snap_after_reject, holder, &lowered_append, &[])
+        .handle_kernel_tool(&tid, &snap_with_steering, holder, &lowered_append, &[])
         .await
         .expect("handle append tweak");
     assert!(append_res.ok, "append tweak failed: {}", append_res.output);
@@ -582,6 +540,40 @@ async fn steering_minor_tweak_protects_root_goal_blocks_unconfirmed_replace_and_
     assert!(compaction_prompt.contains("告警日志统一按结构化字段输出"));
     assert!(compaction_prompt.contains("顺便把这一处告警日志修掉"));
     assert!(compaction_prompt.contains("严禁只保留局部小调整而丢弃原始大目标"));
+
+    // 4. Soft non-blocking management on `mode="replace"` without `confirmFullGoalPivot=true`:
+    //    succeeds without hard framework error while returning `pivotReviewAdvisory` with full trajectory.
+    let unconfirmed_replace = mk_call(
+        "c-ug-unconfirmed",
+        "task.op",
+        json!({
+            "action": "update_goal",
+            "mode": "replace",
+            "goal": "合并告警修复后继续完成全仓 7500 条存量治理"
+        }),
+    );
+    let lowered_unconfirmed =
+        ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&unconfirmed_replace)
+            .expect("lower unconfirmed replace");
+    let unconfirmed_res = rt
+        .handle_kernel_tool(&tid, &snap_after_append, holder, &lowered_unconfirmed, &[])
+        .await
+        .expect("handle unconfirmed replace");
+    assert!(
+        unconfirmed_res.ok,
+        "soft management must not hard-block replace: {}",
+        unconfirmed_res.output
+    );
+    let receipt_val: Value = serde_json::from_str(&unconfirmed_res.output).expect("receipt json");
+    let advisory = receipt_val["pivotReviewAdvisory"]
+        .as_str()
+        .expect("pivotReviewAdvisory emitted when confirmFullGoalPivot is omitted");
+    assert!(advisory.contains(root_goal), "advisory={advisory}");
+    assert!(
+        advisory.contains("1. 先把 shared_chips 里的参数缩进调对齐")
+            && advisory.contains("2. 顺便把这一处告警日志修掉"),
+        "advisory must surface full ordered steering path: {advisory}"
+    );
 
     drop(std::fs::remove_dir_all(&dir));
 }
