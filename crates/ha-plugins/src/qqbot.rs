@@ -556,7 +556,11 @@ fn next_msg_seq() -> u64 {
     ((ms % 100_000_000) ^ (uuid::Uuid::new_v4().as_u128() as u64 & 0xffff)) % 65536
 }
 
-#[allow(clippy::too_many_arguments)]
+struct QqTextSendMeta<'a> {
+    reply_msg_id: Option<&'a str>,
+    sender_meta: Option<&'a QqbotOutboundSenderMeta>,
+}
+
 async fn native_send_text(
     client: &reqwest::Client,
     creds: &QqCredentials,
@@ -564,8 +568,7 @@ async fn native_send_text(
     scope: &str,
     target_id: &str,
     text: &str,
-    reply_msg_id: Option<&str>,
-    sender_meta: Option<&QqbotOutboundSenderMeta>,
+    meta: QqTextSendMeta<'_>,
 ) -> Result<Value, String> {
     if text.trim().is_empty() {
         return Err("text content is empty".to_string());
@@ -573,9 +576,9 @@ async fn native_send_text(
     let mut body = json!({
         "content": text,
         "msg_type": 0,
-        "msg_seq": if reply_msg_id.is_some() { next_msg_seq() } else { 1 },
+        "msg_seq": if meta.reply_msg_id.is_some() { next_msg_seq() } else { 1 },
     });
-    if let Some(mid) = reply_msg_id {
+    if let Some(mid) = meta.reply_msg_id {
         body["msg_id"] = Value::String(mid.to_string());
     }
     let receipt = api_request(
@@ -621,7 +624,7 @@ async fn native_send_text(
             "bytes": text.len(),
         }),
     );
-    record_ref_index(state_dir, ref_idx.as_deref(), message_id.as_deref(), text, sender_meta);
+    record_ref_index(state_dir, ref_idx.as_deref(), message_id.as_deref(), text, meta.sender_meta);
     Ok(out)
 }
 
@@ -1188,8 +1191,10 @@ async fn handle_slash_command(
         "c2c",
         sender_id,
         &reply,
-        Some(msg_id),
-        None,
+        QqTextSendMeta {
+            reply_msg_id: Some(msg_id),
+            sender_meta: None,
+        },
     )
     .await
     {
@@ -1811,7 +1816,7 @@ impl QqbotHostExt for KernelRuntime {
                                                                 eprintln!("[qqbot-rust] write target.json failed: {e}");
                                                             }
                                                             remove_file_if_exists(&state_dir_clone.join("pairing.json"));
-                                                            if let Err(e) = native_send_text(rt_clone.http_client(), &creds, &state_dir_clone, "c2c", &sender_id, ack_text, Some(&msg_id), None).await {
+                                                            if let Err(e) = native_send_text(rt_clone.http_client(), &creds, &state_dir_clone, "c2c", &sender_id, ack_text, QqTextSendMeta { reply_msg_id: Some(&msg_id), sender_meta: None }).await {
                                                                 eprintln!("[qqbot-rust] send pairing ack failed: {e}");
                                                             }
                                                             continue;
@@ -2174,8 +2179,10 @@ impl QqbotHostExt for KernelRuntime {
                     &target.scope,
                     &target.target_id,
                     content,
-                    None,
-                    sender_meta,
+                    QqTextSendMeta {
+                        reply_msg_id: None,
+                        sender_meta,
+                    },
                 )
                 .await
             }
