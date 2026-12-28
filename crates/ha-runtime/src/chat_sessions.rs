@@ -1535,10 +1535,10 @@ mod tests {
         assert_eq!(search["hits"][0]["sessionId"], "s-arch");
         assert_eq!(search["hits"][0]["archived"], true);
 
-        // Restore brings it back without hijacking external ingress from s-keep
+        // Restore brings it back without changing the unique main external ingress.
         let restored = rt.restore_chat_session(ak, "s-arch").unwrap();
         assert_eq!(restored["restoredSessionId"], "s-arch");
-        assert_eq!(rt.resolve_external_ingress_session_id(ak), "s-keep");
+        assert_eq!(rt.resolve_external_ingress_session_id(ak), "main");
         let after_restore_ids: Vec<String> = rt
             .list_sessions_for_agent(ak, false, Some(20))
             .into_iter()
