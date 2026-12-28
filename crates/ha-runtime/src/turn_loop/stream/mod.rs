@@ -516,6 +516,7 @@ impl KernelRuntime {
             inbox: Some(layout.inbox),
             holder: holder.clone(),
             role,
+            interactive_mode: snap.interactive_mode,
             workspace_cwd: snap.workspace_cwd.clone(),
             checkpoint_count: layout.checkpoint_count,
             seen_journal_len: layout.journal_len,
