@@ -153,6 +153,7 @@ pub struct ComposerDockViewModel<'a> {
     pub composer_more_open: bool,
     pub composer_plus_open: bool,
     pub composer_effort_open: bool,
+    pub composer_mode_open: bool,
     pub new_session_dialog_open: bool,
     pub is_self_source_project: bool,
     pub self_source_project_id: String,
@@ -363,6 +364,7 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         composer_more_open: store.folds.is_open("composer_more"),
         composer_plus_open: store.composer_plus_open,
         composer_effort_open: store.composer_effort_open,
+        composer_mode_open: store.composer_mode_open,
         new_session_dialog_open: store.new_session_dialog_open,
         is_self_source_project,
         self_source_project_id,
@@ -516,18 +518,23 @@ fn emit_composer_quick_toolbar(
         vm.can_toggle_tech_master_mode,
         (),
         |_| {
-            let next_mode = mux::mux2(vm.active_tech_master_mode, "normal", "tech_master");
+            let mode_open_cls = mux::mux2(vm.composer_mode_open, " is-open", "");
+            let mode_aria = mux::mux2(vm.composer_mode_open, "true", "false");
             let active_cls = mux::mux2(vm.active_tech_master_mode, " is-active", "");
-            let pressed = mux::mux2(vm.active_tech_master_mode, "true", "false");
-            let lbl = mux::mux2(vm.active_tech_master_mode, "技术大师", "切技术大师");
+            let lbl = mux::mux2(vm.active_tech_master_mode, "技术大师", "交互 Agent");
             let title = mux::mux2(
                 vm.active_tech_master_mode,
-                "当前为技术大师模式，点击切回交互 Agent",
-                "点击切换到技术大师模式",
+                "当前模式：技术大师（点击切换）",
+                "当前模式：交互 Agent（点击切换）",
             );
-            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
+            let mode_ic = mux::mux2_lazy(
+                vm.active_tech_master_mode,
+                (),
+                |_| render_icon_svg(IconId::AgentTechMaster, 14, DotSemantic::None),
+                |_| render_icon_svg(IconId::AgentExplicit, 14, DotSemantic::None),
+            );
             format!(
-                r#"<button type="button" class="composer-select composer-mode-toggle{active_cls}" data-set-agent-mode="{next_mode}" aria-pressed="{pressed}" title="{title}">{tm_ic}<span>{lbl}</span></button>"#
+                r#"<button type="button" class="composer-select composer-mode-toggle{active_cls}{mode_open_cls}" id="btn-composer-mode" data-ui-act="toggle-composer-mode" aria-haspopup="menu" aria-expanded="{mode_aria}" aria-controls="ha-composer-mode-pop" title="{title}">{mode_ic}<span>{lbl}</span><span class="composer-mode-caret" aria-hidden="true">▾</span></button>"#
             )
         },
         |_| String::new(),
@@ -615,6 +622,22 @@ fn emit_composer_effort_popover(vm: &ComposerDockViewModel<'_>) -> String {
         r#"<div class="popover composer-effort-pop is-open" id="ha-composer-effort-pop" role="menu" aria-label="选择思考深度"><div class="pop-title composer-effort-pop-head"><span>编排者思考深度 · {}</span><span class="v2-pick-meta">{}</span></div><div class="composer-effort-pills">{pills}</div><div class="v2-prov-effort-divider"><div class="pop-title composer-effort-pop-head"><span>Spawn Worker 思考深度</span><span class="v2-pick-meta">默认中 · medium</span></div><div class="composer-effort-pills">{worker_pills}</div></div></div>"#,
         escape_html(profile.label),
         escape_html(&model_lbl),
+    )
+}
+
+fn emit_composer_mode_popover(vm: &ComposerDockViewModel<'_>) -> String {
+    let normal_active = !vm.active_tech_master_mode;
+    let tm_active = vm.active_tech_master_mode;
+    let normal_cls = mux::mux2(normal_active, " is-active", "");
+    let tm_cls = mux::mux2(tm_active, " is-active", "");
+    let normal_checked = mux::mux2(normal_active, "true", "false");
+    let tm_checked = mux::mux2(tm_active, "true", "false");
+    let normal_check = mux::mux2(normal_active, "✓", "");
+    let tm_check = mux::mux2(tm_active, "✓", "");
+    let explicit_ic = render_icon_svg(IconId::AgentExplicit, 15, DotSemantic::None);
+    let tm_ic = render_icon_svg(IconId::AgentTechMaster, 15, DotSemantic::None);
+    format!(
+        r#"<div class="popover composer-mode-pop is-open" id="ha-composer-mode-pop" role="menu" aria-label="选择对话模式"><div class="pop-title composer-mode-pop-head"><span>对话模式</span></div><button type="button" class="composer-mode-option{normal_cls}" role="menuitemradio" aria-checked="{normal_checked}" data-set-agent-mode="normal"><span class="composer-mode-option-ic">{explicit_ic}</span><span class="composer-mode-option-body"><span class="composer-mode-option-title">交互 Agent</span><span class="composer-mode-option-sub">日常对话与任务编排</span></span><span class="composer-mode-check" aria-hidden="true">{normal_check}</span></button><button type="button" class="composer-mode-option{tm_cls}" role="menuitemradio" aria-checked="{tm_checked}" data-set-agent-mode="tech_master"><span class="composer-mode-option-ic">{tm_ic}</span><span class="composer-mode-option-body"><span class="composer-mode-option-title">技术大师</span><span class="composer-mode-option-sub">架构诊断与自演进模式</span></span><span class="composer-mode-check" aria-hidden="true">{tm_check}</span></button></div>"#
     )
 }
 
@@ -845,6 +868,13 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         vm.composer_effort_open,
         &vm,
         emit_composer_effort_popover,
+        |_| String::new(),
+    ));
+
+    out.push_str(&mux::mux2_lazy(
+        vm.can_toggle_tech_master_mode && vm.composer_mode_open,
+        &vm,
+        emit_composer_mode_popover,
         |_| String::new(),
     ));
 

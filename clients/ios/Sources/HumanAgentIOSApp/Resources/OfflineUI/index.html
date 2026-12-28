@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="fde426f3ed69fb16" />
+  <meta name="ha-ui-build-id" content="5b5a05a04f119b52" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -331,6 +331,7 @@
       { menu: '#ha-scope-menu', trigger: '#btn-scope-trigger' },
       { menu: '#ha-composer-plus-pop', trigger: '#btn-composer-plus' },
       { menu: '#ha-composer-effort-pop', trigger: '#btn-composer-effort' },
+      { menu: '#ha-composer-mode-pop', trigger: '#btn-composer-mode' },
       { menu: '.slash-popup', trigger: '#ha-composer-input' },
       { menu: '.new-session-dialog', trigger: '#ha-composer-input' },
       { menu: '.composer-advanced', trigger: '[data-toggle-fold="composer_more"]' },
@@ -1585,6 +1586,18 @@
                   domTouched = true;
                 } else if (curEff && nxtEff && curEff.innerHTML !== nxtEff.innerHTML) {
                   morphInto(curEff, nxtEff);
+                  domTouched = true;
+                }
+                const curMode = curDock.querySelector('#ha-composer-mode-pop');
+                const nxtMode = nxtDock.querySelector('#ha-composer-mode-pop');
+                if (!curMode && nxtMode) {
+                  curDock.insertBefore(nxtMode, curDock.firstChild);
+                  domTouched = true;
+                } else if (curMode && !nxtMode) {
+                  curMode.remove();
+                  domTouched = true;
+                } else if (curMode && nxtMode && curMode.innerHTML !== nxtMode.innerHTML) {
+                  morphInto(curMode, nxtMode);
                   domTouched = true;
                 }
               }
@@ -3634,6 +3647,9 @@
         }
         if (ds.uiAct === 'toggle-composer-effort') {
           return void dispatchAction({ act: 'toggle_composer_effort' }, true);
+        }
+        if (ds.uiAct === 'toggle-composer-mode') {
+          return void dispatchAction({ act: 'toggle_composer_mode' }, true);
         }
         if (ds.uiAct === 'toggle-project-history') {
           const pid = ds.projectId || '';
