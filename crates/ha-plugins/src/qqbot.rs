@@ -12,17 +12,17 @@ use chrono::Utc;
 use ha_operators::qqbot_op::{
     build_qq_scope_endpoint, classify_qq_dispatch_event, classify_qq_gateway_opcode,
     classify_ws_frame_opcode, decide_qq_outbound_delivery_plan, decide_ws_close_recovery,
-    evaluate_qq_pairing_bind_decision, format_qq_targets_reply, lookup_qq_media_upload_kind,
-    parse_qq_leading_bracket_header, parse_qq_slash_command, qq_reconnect_delay_ms,
-    qqbot_slash_command_for_kind,
-    resolve_qq_attachment_ext, sanitize_qq_path_segment, QqDispatchEventKind, QqGatewayOpcodeKind,
-    QqOutboundDeliveryPlan, QqPairingBindAction, QqResolvedRoute,
-    QqWorkspaceRouteView, QqWsFrameKind, QQ_FULL_INTENTS, QQ_HELP_TEXT, QQ_OP_HEARTBEAT,
-    QQ_OP_IDENTIFY, QQ_OP_RESUME,
+    evaluate_qq_pairing_bind_decision, extract_qq_legacy_project_from_preview,
+    extract_qq_task_id_from_text, format_qq_targets_reply, is_qq_non_address_badge,
+    lookup_qq_media_upload_kind, parse_qq_leading_bracket_header, parse_qq_slash_command,
+    qq_reconnect_delay_ms, qqbot_slash_command_for_kind, resolve_qq_attachment_ext,
+    sanitize_qq_path_segment, QqDispatchEventKind, QqGatewayOpcodeKind, QqOutboundDeliveryPlan,
+    QqPairingBindAction, QqResolvedRoute, QqWorkspaceRouteView, QqWsFrameKind, QQ_FULL_INTENTS,
+    QQ_HELP_TEXT, QQ_OP_HEARTBEAT, QQ_OP_IDENTIFY, QQ_OP_RESUME,
 };
 use ha_types::{
-    base64_encode as encode_base64, ClusterTransportPlan, ImageAttachment, KernelError,
-    QqbotDispatchRoute, QqbotSlashCommand, DEFAULT_CEO_AGENT_KEY,
+    ClusterTransportPlan, QqbotDispatchRoute, QqbotOutboundSenderMeta, QqbotSlashCommand,
+    DEFAULT_CEO_AGENT_KEY, KernelError, base64_encode as encode_base64,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -309,7 +309,13 @@ fn parse_leading_header(text: &str) -> Option<(String, String)> {
     })
 }
 
-fn record_ref_index(state_dir: &Path, ref_idx: Option<&str>, message_id: Option<&str>, text: &str) {
+fn record_ref_index(
+    state_dir: &Path,
+    ref_idx: Option<&str>,
+    message_id: Option<&str>,
+    text: &str,
+    sender_meta: Option<&QqbotOutboundSenderMeta>,
+) {
     let keys: Vec<String> = [ref_idx, message_id]
         .into_iter()
         .flatten()
@@ -320,8 +326,33 @@ fn record_ref_index(state_dir: &Path, ref_idx: Option<&str>, message_id: Option<
     if keys.is_empty() {
         return;
     }
-    let (address, header) =
-        parse_leading_header(text).unwrap_or_else(|| ("ceo".to_string(), "[CEO]".to_string()));
+    let meta_addr = sender_meta
+        .and_then(|m| m.address.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_qq_non_address_badge(s))
+        .map(ToString::to_string);
+    let header_addr = parse_leading_header(text)
+        .map(|(a, _)| a)
+        .filter(|a| !is_qq_non_address_badge(a));
+    let legacy_pid = extract_qq_legacy_project_from_preview(text);
+    let address = meta_addr.or(header_addr).or(legacy_pid);
+    let header = address.as_deref().map(|a| format!("[{a}]"));
+    let task_id = sender_meta
+        .and_then(|m| m.task_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| extract_qq_task_id_from_text(text));
+    let agent_key = sender_meta
+        .and_then(|m| m.agent_key.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let project_id = sender_meta
+        .and_then(|m| m.project_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let file = state_dir.join("ref-index.json");
     let mut map = read_json_safe(&file)
         .and_then(|v| v.as_object().cloned())
@@ -330,16 +361,30 @@ fn record_ref_index(state_dir: &Path, ref_idx: Option<&str>, message_id: Option<
     let entry = json!({
         "address": address,
         "header": header,
+        "agentKey": agent_key,
+        "projectId": project_id,
+        "taskId": task_id,
         "preview": preview,
         "sentAt": now_iso(),
     });
     for k in keys {
         map.insert(k, entry.clone());
     }
-    if map.len() > 500 {
-        let drop_n = map.len() - 500;
-        let old_keys: Vec<String> = map.keys().take(drop_n).cloned().collect();
-        for k in old_keys {
+    if map.len() > 2000 {
+        let mut by_age: Vec<(String, String)> = map
+            .iter()
+            .map(|(k, v)| {
+                let ts = v
+                    .get("sentAt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                (k.clone(), ts)
+            })
+            .collect();
+        by_age.sort_by(|a, b| a.1.cmp(&b.1));
+        let drop_n = map.len() - 2000;
+        for (k, _) in by_age.into_iter().take(drop_n) {
             map.remove(&k);
         }
     }
@@ -511,6 +556,7 @@ fn next_msg_seq() -> u64 {
     ((ms % 100_000_000) ^ (uuid::Uuid::new_v4().as_u128() as u64 & 0xffff)) % 65536
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn native_send_text(
     client: &reqwest::Client,
     creds: &QqCredentials,
@@ -519,6 +565,7 @@ async fn native_send_text(
     target_id: &str,
     text: &str,
     reply_msg_id: Option<&str>,
+    sender_meta: Option<&QqbotOutboundSenderMeta>,
 ) -> Result<Value, String> {
     if text.trim().is_empty() {
         return Err("text content is empty".to_string());
@@ -574,7 +621,7 @@ async fn native_send_text(
             "bytes": text.len(),
         }),
     );
-    record_ref_index(state_dir, ref_idx.as_deref(), message_id.as_deref(), text);
+    record_ref_index(state_dir, ref_idx.as_deref(), message_id.as_deref(), text, sender_meta);
     Ok(out)
 }
 
@@ -589,6 +636,7 @@ async fn native_send_media(
     file_path: &str,
     file_name: Option<&str>,
     caption: Option<&str>,
+    sender_meta: Option<&QqbotOutboundSenderMeta>,
 ) -> Result<Value, String> {
     let p = Path::new(file_path);
     if !p.is_absolute() {
@@ -662,6 +710,11 @@ async fn native_send_media(
         .get("timestamp")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
+    let ref_idx = msg
+        .get("ext_info")
+        .and_then(|e| e.get("ref_idx"))
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
     let out = json!({
         "ok": true,
         "kind": kind,
@@ -670,6 +723,7 @@ async fn native_send_media(
         "messageId": message_id,
         "timestamp": timestamp,
         "fileUuid": file_uuid,
+        "refIdx": ref_idx,
     });
     append_jsonl_0600(
         &state_dir.join("send-receipts.jsonl"),
@@ -684,14 +738,16 @@ async fn native_send_media(
             "messageId": message_id,
             "timestamp": timestamp,
             "fileUuid": file_uuid,
+            "refIdx": ref_idx,
             "bytes": meta.len(),
         }),
     );
     record_ref_index(
         state_dir,
-        None,
+        ref_idx.as_deref(),
         message_id.as_deref(),
         caption.filter(|s| !s.trim().is_empty()).unwrap_or(&fname),
+        sender_meta,
     );
     Ok(out)
 }
@@ -1034,7 +1090,16 @@ async fn download_inbound_attachment(
     })
 }
 
-fn extract_quote_info(state_dir: &Path, msg: &Value) -> (bool, Option<String>, String) {
+struct ExtractedQuoteInfo {
+    is_quote: bool,
+    address: Option<String>,
+    agent_key: Option<String>,
+    project_id: Option<String>,
+    task_id: Option<String>,
+    preview: String,
+}
+
+fn extract_quote_info(state_dir: &Path, msg: &Value) -> ExtractedQuoteInfo {
     let mut ref_idx = msg
         .get("ref_msg_idx")
         .and_then(Value::as_str)
@@ -1064,7 +1129,14 @@ fn extract_quote_info(state_dir: &Path, msg: &Value) -> (bool, Option<String>, S
         .unwrap_or("")
         .to_string();
     if ref_idx.is_empty() && ref_id.is_empty() {
-        return (false, None, String::new());
+        return ExtractedQuoteInfo {
+            is_quote: false,
+            address: None,
+            agent_key: None,
+            project_id: None,
+            task_id: None,
+            preview: String::new(),
+        };
     }
     let map = read_json_safe(&state_dir.join("ref-index.json"))
         .and_then(|v| v.as_object().cloned())
@@ -1073,16 +1145,27 @@ fn extract_quote_info(state_dir: &Path, msg: &Value) -> (bool, Option<String>, S
         .then(|| map.get(&ref_idx))
         .flatten()
         .or_else(|| (!ref_id.is_empty()).then(|| map.get(&ref_id)).flatten());
-    let addr = hit
-        .and_then(|h| h.get("address"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-    let preview = hit
-        .and_then(|h| h.get("preview"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    (true, addr, preview)
+    let opt_str = |field: &str| {
+        hit.and_then(|h| h.get(field))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    let preview = opt_str("preview").unwrap_or_default();
+    let address = opt_str("address");
+    let agent_key = opt_str("agentKey");
+    let project_id = opt_str("projectId")
+        .or_else(|| extract_qq_legacy_project_from_preview(&preview));
+    let task_id = opt_str("taskId").or_else(|| extract_qq_task_id_from_text(&preview));
+    ExtractedQuoteInfo {
+        is_quote: true,
+        address,
+        agent_key,
+        project_id,
+        task_id,
+        preview,
+    }
 }
 
 async fn handle_slash_command(
@@ -1098,7 +1181,18 @@ async fn handle_slash_command(
     };
     let cmd = qqbot_slash_command_for_kind(kind);
     let reply = rt.format_qqbot_slash_reply(cmd).await;
-    if let Err(e) = native_send_text(rt.http_client(), creds, state_dir, "c2c", sender_id, &reply, Some(msg_id)).await {
+    if let Err(e) = native_send_text(
+        rt.http_client(),
+        creds,
+        state_dir,
+        "c2c",
+        sender_id,
+        &reply,
+        Some(msg_id),
+        None,
+    )
+    .await
+    {
         eprintln!("[qqbot-rust] slash reply send failed: {e}");
     }
     true
@@ -1121,6 +1215,7 @@ pub(crate) trait QqbotHostExt {
         image_path: Option<&str>,
         file_path: Option<&str>,
         file_name: Option<&str>,
+        sender_meta: Option<&QqbotOutboundSenderMeta>,
     ) -> Result<Value, String>;
     fn qqbot_list_targets(&self) -> Value;
     fn qqbot_route_views(&self) -> (String, Vec<QqWorkspaceRouteView>, Vec<String>);
@@ -1389,9 +1484,12 @@ impl QqbotHostExt for KernelRuntime {
                                     newly_bound: b.newly_bound,
                                     is_quote_reply: false,
                                     quoted_address: None,
+                                    quoted_agent_key: None,
+                                    quoted_project_id: None,
+                                    quoted_task_id: None,
                                     quoted_text: None,
                                 };
-                                if let Err(e) = rt_flusher.plugin_qqbot_receive_inbound(payload).await {
+                                if let Err(e) = rt_flusher.qqbot_receive_inbound(payload).await {
                                     eprintln!("[qqbot-rust] batch flush inbound failed: {e}");
                                 }
                             }
@@ -1713,7 +1811,7 @@ impl QqbotHostExt for KernelRuntime {
                                                                 eprintln!("[qqbot-rust] write target.json failed: {e}");
                                                             }
                                                             remove_file_if_exists(&state_dir_clone.join("pairing.json"));
-                                                            if let Err(e) = native_send_text(rt_clone.http_client(), &creds, &state_dir_clone, "c2c", &sender_id, ack_text, Some(&msg_id)).await {
+                                                            if let Err(e) = native_send_text(rt_clone.http_client(), &creds, &state_dir_clone, "c2c", &sender_id, ack_text, Some(&msg_id), None).await {
                                                                 eprintln!("[qqbot-rust] send pairing ack failed: {e}");
                                                             }
                                                             continue;
@@ -1749,7 +1847,7 @@ impl QqbotHostExt for KernelRuntime {
                                                             }
                                                         }
                                                     }
-                                                    let (is_quote, quoted_addr, quoted_text) = extract_quote_info(&state_dir_clone, &d);
+                                                    let quote = extract_quote_info(&state_dir_clone, &d);
                                                     append_jsonl_0600(&state_dir_clone.join("inbox.jsonl"), &json!({
                                                         "receivedAt": now_iso(),
                                                         "messageId": msg_id,
@@ -1757,11 +1855,14 @@ impl QqbotHostExt for KernelRuntime {
                                                         "content": content,
                                                         "attachments": saved_atts,
                                                         "failedAttachments": failed_atts,
-                                                        "isQuoteReply": is_quote,
-                                                        "quotedAddress": quoted_addr,
+                                                        "isQuoteReply": quote.is_quote,
+                                                        "quotedAddress": quote.address,
+                                                        "quotedAgentKey": quote.agent_key,
+                                                        "quotedProjectId": quote.project_id,
+                                                        "quotedTaskId": quote.task_id,
                                                     }));
 
-                                                    if is_quote {
+                                                    if quote.is_quote {
                                                         let payload = QqbotInboundPayload {
                                                             batch_id: Some(format!("ha-qq-quote-{}", Utc::now().timestamp_millis())),
                                                             sender_id: sender_id.clone(),
@@ -1773,12 +1874,15 @@ impl QqbotHostExt for KernelRuntime {
                                                             message_ids: vec![msg_id],
                                                             newly_bound,
                                                             is_quote_reply: true,
-                                                            quoted_address: quoted_addr,
-                                                            quoted_text: if quoted_text.is_empty() { None } else { Some(quoted_text) },
+                                                            quoted_address: quote.address,
+                                                            quoted_agent_key: quote.agent_key,
+                                                            quoted_project_id: quote.project_id,
+                                                            quoted_task_id: quote.task_id,
+                                                            quoted_text: if quote.preview.is_empty() { None } else { Some(quote.preview) },
                                                         };
                                                         let rt_in = Arc::clone(&rt_clone);
                                                         tokio::spawn(async move {
-                                                            if let Err(e) = rt_in.plugin_qqbot_receive_inbound(payload).await {
+                                                            if let Err(e) = rt_in.qqbot_receive_inbound(payload).await {
                                                                 eprintln!("[qqbot-rust] quote inbound failed: {e}");
                                                             }
                                                         });
@@ -1954,6 +2058,7 @@ impl QqbotHostExt for KernelRuntime {
         image_path: Option<&str>,
         file_path: Option<&str>,
         file_name: Option<&str>,
+        sender_meta: Option<&QqbotOutboundSenderMeta>,
     ) -> Result<Value, String> {
         let state_dir = self.qqbot_state_dir();
         let has_local_creds = state_dir.join("credentials.json").is_file();
@@ -1987,6 +2092,7 @@ impl QqbotHostExt for KernelRuntime {
                 "imagePath": image_path,
                 "filePath": file_path,
                 "fileName": file_name,
+                "senderMeta": sender_meta,
             });
             if let Some(base_url) = ceo_http {
                 let url = format!("{base_url}/api/op/qqbot/global");
@@ -1996,6 +2102,7 @@ impl QqbotHostExt for KernelRuntime {
                     "imagePath": image_path,
                     "filePath": file_path,
                     "fileName": file_name,
+                    "senderMeta": sender_meta,
                 });
                 if let Ok(resp) = self
                     .http_client()
@@ -2039,6 +2146,7 @@ impl QqbotHostExt for KernelRuntime {
                     clean_img.unwrap_or(""),
                     file_name,
                     text,
+                    sender_meta,
                 )
                 .await
             }
@@ -2053,6 +2161,7 @@ impl QqbotHostExt for KernelRuntime {
                     clean_fp.unwrap_or(""),
                     file_name,
                     text,
+                    sender_meta,
                 )
                 .await
             }
@@ -2066,6 +2175,7 @@ impl QqbotHostExt for KernelRuntime {
                     &target.target_id,
                     content,
                     None,
+                    sender_meta,
                 )
                 .await
             }
@@ -2192,7 +2302,7 @@ impl QqbotHostExt for KernelRuntime {
         match admitted.route {
             QqbotDispatchRoute::SlashCommand { command, .. } => {
                 let reply = self.format_qqbot_slash_reply(command).await;
-                if let Err(e) = self.plugin_qqbot_send(Some(&reply), None, None, None).await {
+                if let Err(e) = self.plugin_qqbot_send(Some(&reply), None, None, None, None).await {
                     eprintln!("[qqbot-rust] slash reply qqbot_send failed: {e}");
                 }
                 self.broadcast_update(
@@ -2213,7 +2323,10 @@ impl QqbotHostExt for KernelRuntime {
                 requested,
                 reply_text,
             } => {
-                if let Err(e) = self.plugin_qqbot_send(Some(&reply_text), None, None, None).await {
+                if let Err(e) = self
+                    .plugin_qqbot_send(Some(&reply_text), None, None, None, None)
+                    .await
+                {
                     eprintln!("[qqbot-rust] reject reply qqbot_send failed: {e}");
                 }
                 Ok(json!({
@@ -2224,6 +2337,7 @@ impl QqbotHostExt for KernelRuntime {
             }
             QqbotDispatchRoute::RemoteNodeForward {
                 machine_id,
+                project_address,
                 sender_header,
                 forwarded_text,
                 ..
@@ -2232,6 +2346,9 @@ impl QqbotHostExt for KernelRuntime {
                     self.admit_cluster_route(&machine_id, "qqbot.inbound", false)?;
                 let mut fwd = payload.clone();
                 fwd.text = forwarded_text;
+                if fwd.is_quote_reply {
+                    fwd.quoted_address = Some(project_address);
+                }
 
                 let mut relayed_http = false;
                 let zterm_mode = match &cluster_route.transport {
@@ -2287,32 +2404,7 @@ impl QqbotHostExt for KernelRuntime {
                 assembled_prompt,
                 ..
             } => {
-                let mut local_images: Vec<ImageAttachment> = Vec::new();
-                for att in &payload.attachments {
-                    if !att.path.is_empty()
-                        && att.content_type.to_lowercase().starts_with("image/")
-                        && att.size <= 4 * 1024 * 1024
-                    {
-                        if let Ok(bytes) = std::fs::read(&att.path) {
-                            let b64 = encode_base64(&bytes);
-                            let mime = att
-                                .content_type
-                                .split(';')
-                                .next()
-                                .unwrap_or("image/jpeg")
-                                .trim()
-                                .to_string();
-                            local_images.push(ImageAttachment {
-                                id: Some(format!("qq-img-{}", local_images.len() + 1)),
-                                name: Some(att.filename.clone()),
-                                mime_type: mime.clone(),
-                                data_url: format!("data:{mime};base64,{b64}"),
-                                local_path: None,
-                                size_bytes: Some(bytes.len() as u64),
-                            });
-                        }
-                    }
-                }
+                let local_images = ha_runtime::plugins::load_qqbot_image_attachments(&payload.attachments);
                 let res = self
                     .receive_chat(&assembled_prompt, Some(&agent_key), None, local_images)
                     .await?;
@@ -2377,6 +2469,8 @@ impl QqbotHostExt for KernelRuntime {
             failed_attachments: &failed_attachments,
             is_quote_reply: payload.is_quote_reply,
             quoted_address: payload.quoted_address.as_deref(),
+            quoted_agent_key: payload.quoted_agent_key.as_deref(),
+            quoted_project_id: payload.quoted_project_id.as_deref(),
             quoted_text: payload.quoted_text.as_deref(),
         };
         let res = s9_qqbot_inbound()
@@ -2459,7 +2553,19 @@ impl ha_runtime::plugins::EdgeGatewayPlugin for QqbotEdgeGatewayPlugin {
         file_path: Option<&'a str>,
         file_name: Option<&'a str>,
     ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, String>> {
-        Box::pin(rt.plugin_qqbot_send(text, image_path, file_path, file_name))
+        Box::pin(rt.plugin_qqbot_send(text, image_path, file_path, file_name, None))
+    }
+
+    fn send_with_meta<'a>(
+        &'a self,
+        rt: &'a KernelRuntime,
+        text: Option<&'a str>,
+        image_path: Option<&'a str>,
+        file_path: Option<&'a str>,
+        file_name: Option<&'a str>,
+        sender_meta: Option<&'a QqbotOutboundSenderMeta>,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, String>> {
+        Box::pin(rt.plugin_qqbot_send(text, image_path, file_path, file_name, sender_meta))
     }
 
     fn receive_inbound<'a>(
