@@ -81,6 +81,54 @@ impl KernelRuntime {
         .unwrap_or_default()
     }
 
+    /// Returns sorted `bug_id`s that were delivered (`VerifiedDelivered`) by direct non-reviewer
+    /// children of `parent_task_id` yet remain non-closed in `bugs.jsonl`.
+    pub(crate) fn find_open_bugs_with_verified_child_delivery(
+        &self,
+        parent_task_id: &str,
+        project_id: Option<&str>,
+    ) -> Vec<String> {
+        let mut delivered_bugs: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        {
+            let st = self.read_scheduler();
+            for t in st.tasks.values() {
+                if t.archived || t.parent_task_id.as_deref() != Some(parent_task_id) {
+                    continue;
+                }
+                if matches!(
+                    t.subagent_role,
+                    Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+                ) {
+                    continue;
+                }
+                if t.delivery_outcome == Some(ha_types::DeliveryOutcome::VerifiedDelivered) {
+                    for bid in &t.bug_ids {
+                        let clean = bid.trim();
+                        if !clean.is_empty() {
+                            delivered_bugs.insert(clean.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        if delivered_bugs.is_empty() {
+            return Vec::new();
+        }
+        let mut open_ids: Vec<String> = self
+            .list_bugs_raw(project_id, None, true)
+            .into_iter()
+            .filter(|b| {
+                !b.status.is_closed_like()
+                    && delivered_bugs.contains(&b.bug_id.to_ascii_lowercase())
+            })
+            .map(|b| b.bug_id)
+            .collect();
+        open_ids.sort();
+        open_ids.dedup();
+        open_ids
+    }
+
     pub(crate) fn list_bugs_raw(
         &self,
         project_id: Option<&str>,
@@ -1188,8 +1236,9 @@ mod s2_archive_bridge {
     use super::*;
     use crate::CreateTrustLevel;
     use ha_operators::fsm::bug_fsm_op::{
-        classify_bug_task_delivery_evidence, is_bug_op_enabled,
-        is_non_resolving_bug_delivery_outcome, is_task_eligible_for_bug_delivery_evidence,
+        classify_bug_task_delivery_evidence, is_bug_child_delivery_backed_by_parent_review,
+        is_bug_op_enabled, is_non_resolving_bug_delivery_outcome,
+        is_task_eligible_for_bug_delivery_evidence, BugChildParentReviewFacts,
         BugDispatchReuseAction, BugOp, BugTaskDeliveryEvidenceFacts, BugTaskDeliveryEvidenceKind,
     };
     use ha_operators::fsm::{format_agent_error, AgentErrorCode};
@@ -1406,24 +1455,57 @@ fn update_bug_with_existing_and_ref(
                 && s.bug_ids
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(bug_ref.bug_id()));
-            let eligible_for_reopen_evidence = task_matches_bug_and_active_archive
-                && is_task_eligible_for_bug_delivery_evidence(
+            let direct_eligible = is_task_eligible_for_bug_delivery_evidence(
+                s,
+                bug_ref.bug_id(),
+                existing.reopened_at.as_deref(),
+            );
+            let is_review_or_audit_role = matches!(
+                s.subagent_role,
+                Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+            );
+            let closed_after_reopen = existing.reopened_at.as_deref().is_none_or(|reopened| {
+                s.closed_at
+                    .as_deref()
+                    .unwrap_or(s.updated_at.as_str())
+                    > reopened
+            });
+            let parent_has_review = task_matches_bug_and_active_archive
+                && !is_review_or_audit_role
+                && closed_after_reopen
+                && s.delivery_outcome
+                    .is_some_and(|outcome| outcome.resolves_business_archive())
+                && rt.parent_has_verified_review_for_bug_child(
                     s,
                     bug_ref.bug_id(),
                     existing.reopened_at.as_deref(),
                 );
+            let parent_review_eligible = is_bug_child_delivery_backed_by_parent_review(
+                BugChildParentReviewFacts {
+                    is_active_bug_child: task_matches_bug_and_active_archive
+                        && s.parent_task_id
+                            .as_deref()
+                            .is_some_and(|p| !p.trim().is_empty()),
+                    is_review_or_audit_role,
+                    closed_after_reopen,
+                    parent_has_valid_independent_review: parent_has_review,
+                },
+            );
+            let eligible_for_reopen_evidence =
+                task_matches_bug_and_active_archive && (direct_eligible || parent_review_eligible);
             let outcome_resolves_archive = eligible_for_reopen_evidence
                 && s.delivery_outcome
                     .is_some_and(|outcome| outcome.resolves_business_archive());
             let acceptance_allowed = outcome_resolves_archive
-                && s.delivery_outcome.is_some_and(|outcome| {
-                    rt.evaluate_task_delivery_acceptance(
-                        &s.task_id,
-                        AcceptanceConsumer::TaskCloseSucceeded,
-                        Some(outcome),
-                    )
-                    .is_allowed()
-                });
+                && (parent_review_eligible
+                    || s.delivery_outcome.is_some_and(|outcome| {
+                        rt.evaluate_task_delivery_acceptance(
+                            &s.task_id,
+                            AcceptanceConsumer::TaskCloseSucceeded,
+                            Some(outcome),
+                        )
+                        .is_allowed()
+                    }));
             let has_file_changes_or_non_resolving_outcome = task_matches_bug_and_active_archive
                 && (snapshot_has_file_changes_pure(s)
                     || is_non_resolving_bug_delivery_outcome(s.delivery_outcome));

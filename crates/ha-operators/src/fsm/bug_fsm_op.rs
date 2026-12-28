@@ -901,3 +901,215 @@ pub fn project_bug_with_ops(bug: &BugRecord) -> serde_json::Value {
     val
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugChildParentReviewFacts {
+    pub is_active_bug_child: bool,
+    pub is_review_or_audit_role: bool,
+    pub closed_after_reopen: bool,
+    pub parent_has_valid_independent_review: bool,
+}
+
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct BugChildParentReviewRule {
+        pub is_active_bug_child: Option<bool>,
+        pub is_review_or_audit_role: Option<bool>,
+        pub closed_after_reopen: Option<bool>,
+        pub parent_has_valid_independent_review: Option<bool>,
+        pub eligible: bool = false,
+    }
+}
+
+// @table:decisions object=BugChildParentReviewEligibility module=bug-lifecycle
+pub const BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE: &[BugChildParentReviewRule] = &[
+    BugChildParentReviewRule {
+        is_active_bug_child: Some(false),
+        eligible: false,
+        ..BugChildParentReviewRule::dflt()
+    },
+    BugChildParentReviewRule {
+        is_active_bug_child: Some(true),
+        is_review_or_audit_role: Some(true),
+        eligible: false,
+        ..BugChildParentReviewRule::dflt()
+    },
+    BugChildParentReviewRule {
+        is_active_bug_child: Some(true),
+        is_review_or_audit_role: Some(false),
+        closed_after_reopen: Some(false),
+        eligible: false,
+        ..BugChildParentReviewRule::dflt()
+    },
+    BugChildParentReviewRule {
+        is_active_bug_child: Some(true),
+        is_review_or_audit_role: Some(false),
+        closed_after_reopen: Some(true),
+        parent_has_valid_independent_review: Some(false),
+        eligible: false,
+        ..BugChildParentReviewRule::dflt()
+    },
+    BugChildParentReviewRule {
+        is_active_bug_child: Some(true),
+        is_review_or_audit_role: Some(false),
+        closed_after_reopen: Some(true),
+        parent_has_valid_independent_review: Some(true),
+        eligible: true,
+        ..BugChildParentReviewRule::dflt()
+    },
+];
+
+pub fn is_bug_child_delivery_backed_by_parent_review(facts: BugChildParentReviewFacts) -> bool {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE, |r| {
+        m(r.is_active_bug_child, facts.is_active_bug_child)
+            && m(r.is_review_or_audit_role, facts.is_review_or_audit_role)
+            && m(r.closed_after_reopen, facts.closed_after_reopen)
+            && m(
+                r.parent_has_valid_independent_review,
+                facts.parent_has_valid_independent_review,
+            )
+    })
+    .expect("BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE must be unique")
+    .expect("BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE must be complete")
+    .eligible
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParentCloseOpenVerifiedBugAction {
+    Allow,
+    DenyOpenVerifiedBugs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentCloseOpenVerifiedBugFacts {
+    pub is_self_close: bool,
+    pub outcome_is_succeeded: bool,
+    pub is_user_facing_root: bool,
+    pub has_open_verified_child_bugs: bool,
+}
+
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ParentCloseOpenVerifiedBugRule {
+        pub is_self_close: Option<bool>,
+        pub outcome_is_succeeded: Option<bool>,
+        pub is_user_facing_root: Option<bool>,
+        pub has_open_verified_child_bugs: Option<bool>,
+        pub action: ParentCloseOpenVerifiedBugAction = ParentCloseOpenVerifiedBugAction::Allow,
+    }
+}
+
+// @table:decisions object=ParentCloseOpenVerifiedBugGate module=bug-lifecycle
+pub const PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE: &[ParentCloseOpenVerifiedBugRule] = &[
+    ParentCloseOpenVerifiedBugRule {
+        is_self_close: Some(false),
+        action: ParentCloseOpenVerifiedBugAction::Allow,
+        ..ParentCloseOpenVerifiedBugRule::dflt()
+    },
+    ParentCloseOpenVerifiedBugRule {
+        is_self_close: Some(true),
+        outcome_is_succeeded: Some(false),
+        action: ParentCloseOpenVerifiedBugAction::Allow,
+        ..ParentCloseOpenVerifiedBugRule::dflt()
+    },
+    ParentCloseOpenVerifiedBugRule {
+        is_self_close: Some(true),
+        outcome_is_succeeded: Some(true),
+        is_user_facing_root: Some(false),
+        action: ParentCloseOpenVerifiedBugAction::Allow,
+        ..ParentCloseOpenVerifiedBugRule::dflt()
+    },
+    ParentCloseOpenVerifiedBugRule {
+        is_self_close: Some(true),
+        outcome_is_succeeded: Some(true),
+        is_user_facing_root: Some(true),
+        has_open_verified_child_bugs: Some(false),
+        action: ParentCloseOpenVerifiedBugAction::Allow,
+        ..ParentCloseOpenVerifiedBugRule::dflt()
+    },
+    ParentCloseOpenVerifiedBugRule {
+        is_self_close: Some(true),
+        outcome_is_succeeded: Some(true),
+        is_user_facing_root: Some(true),
+        has_open_verified_child_bugs: Some(true),
+        action: ParentCloseOpenVerifiedBugAction::DenyOpenVerifiedBugs,
+        ..ParentCloseOpenVerifiedBugRule::dflt()
+    },
+];
+
+pub fn evaluate_parent_close_open_verified_bug_gate(
+    facts: ParentCloseOpenVerifiedBugFacts,
+) -> ParentCloseOpenVerifiedBugAction {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE, |r| {
+        m(r.is_self_close, facts.is_self_close)
+            && m(r.outcome_is_succeeded, facts.outcome_is_succeeded)
+            && m(r.is_user_facing_root, facts.is_user_facing_root)
+            && m(
+                r.has_open_verified_child_bugs,
+                facts.has_open_verified_child_bugs,
+            )
+    })
+    .expect("PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE must be unique")
+    .expect("PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE must be complete")
+    .action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bug_2hop_whitebox_worker_parent_review_and_parent_close_gate_tables() {
+        for is_active_bug_child in [false, true] {
+            for is_review_or_audit_role in [false, true] {
+                for closed_after_reopen in [false, true] {
+                    for parent_has_valid_independent_review in [false, true] {
+                        let expected = is_active_bug_child
+                            && !is_review_or_audit_role
+                            && closed_after_reopen
+                            && parent_has_valid_independent_review;
+                        let actual = is_bug_child_delivery_backed_by_parent_review(
+                            BugChildParentReviewFacts {
+                                is_active_bug_child,
+                                is_review_or_audit_role,
+                                closed_after_reopen,
+                                parent_has_valid_independent_review,
+                            },
+                        );
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+
+        for is_self_close in [false, true] {
+            for outcome_is_succeeded in [false, true] {
+                for is_user_facing_root in [false, true] {
+                    for has_open_verified_child_bugs in [false, true] {
+                        let expected = if is_self_close
+                            && outcome_is_succeeded
+                            && is_user_facing_root
+                            && has_open_verified_child_bugs
+                        {
+                            ParentCloseOpenVerifiedBugAction::DenyOpenVerifiedBugs
+                        } else {
+                            ParentCloseOpenVerifiedBugAction::Allow
+                        };
+                        let actual = evaluate_parent_close_open_verified_bug_gate(
+                            ParentCloseOpenVerifiedBugFacts {
+                                is_self_close,
+                                outcome_is_succeeded,
+                                is_user_facing_root,
+                                has_open_verified_child_bugs,
+                            },
+                        );
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+    }
+}
+

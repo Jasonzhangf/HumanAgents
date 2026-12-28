@@ -166,6 +166,53 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         }
         msg
     })?;
+    let is_self_close = tid == ctx.task_id && !ctx.call.call_id.is_empty();
+    let outcome_is_succeeded = admitted.outcome.eq_ignore_ascii_case("succeeded");
+    let is_user_facing_root = ctx.snap.subagent_role.is_none()
+        && ctx
+            .snap
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        && !ctx.snap.is_internal_ticket_task()
+        && !ctx.snap.is_design_member()
+        && !ctx.snap.is_memory_background()
+        && !ctx.snap.is_system_diagnostic()
+        && matches!(
+            ha_types::ConsoleAgentRole::from_agent_key(
+                ctx.snap.agent_key.as_deref().unwrap_or(ctx.holder)
+            ),
+            ha_types::ConsoleAgentRole::Explicit
+                | ha_types::ConsoleAgentRole::Ceo
+                | ha_types::ConsoleAgentRole::TechMaster
+        );
+    let open_verified_bugs = if is_self_close && outcome_is_succeeded && is_user_facing_root {
+        ctx.rt
+            .find_open_bugs_with_verified_child_delivery(ctx.task_id, ctx.snap.project_id.as_deref())
+    } else {
+        Vec::new()
+    };
+    let parent_bug_gate = ha_operators::fsm::bug_fsm_op::evaluate_parent_close_open_verified_bug_gate(
+        ha_operators::fsm::bug_fsm_op::ParentCloseOpenVerifiedBugFacts {
+            is_self_close,
+            outcome_is_succeeded,
+            is_user_facing_root,
+            has_open_verified_child_bugs: !open_verified_bugs.is_empty(),
+        },
+    );
+    if parent_bug_gate
+        == ha_operators::fsm::bug_fsm_op::ParentCloseOpenVerifiedBugAction::DenyOpenVerifiedBugs
+    {
+        return Err(err_text(
+            AgentErrorCode::ErpReviewReceiptMissing,
+            &format!(
+                "拒绝以 succeeded 正式结案：本任务派发的实施子任务已完成验证交付，但以下关联 Bug/Feature 仍未收口（{}）。请先调用 bug.update(bugId=\"...\", status=\"resolved\", resolution=\"...\") 关闭已验收单据后再调用 task.close；若确需暂停请改用 outcome=\"stopped\"。",
+                open_verified_bugs.join(", ")
+            ),
+        ));
+    }
     maybe_nudge_pre_close_checklist(
         ctx,
         "task.close",

@@ -547,6 +547,75 @@ impl KernelRuntime {
         snapshot_has_file_changes_pure(snap)
     }
 
+    /// Checks whether a 2-hop child delivery is backed by a valid, fresh, independent
+    /// `ReviewReceipt` attached to its non-leaf parent coordinator task.
+    ///
+    /// Clones candidate metadata under a short read lock and performs report-file disk probes
+    /// lock-free so scheduler locks are never held across IO.
+    pub(crate) fn parent_has_verified_review_for_bug_child(
+        &self,
+        child: &TaskSnapshot,
+        bug_id: &str,
+        reopened_at: Option<&str>,
+    ) -> bool {
+        let Some(parent_tid) = child
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        let candidates: Vec<(ha_types::ReviewReceipt, String, u64)> = {
+            let st = self.read_scheduler();
+            let Some(parent) = st.tasks.get(parent_tid) else {
+                return false;
+            };
+            if parent.subagent_role.is_some() {
+                return false;
+            }
+            parent
+                .review_receipts
+                .iter()
+                .rev()
+                .filter(|r| {
+                    let reviewer_tid = r.reviewer_task_id.trim();
+                    if reviewer_tid == child.task_id.as_str() {
+                        return false;
+                    }
+                    if reopened_at.is_some_and(|reopened| r.issued_at.as_str() <= reopened) {
+                        return false;
+                    }
+                    let reviewer_scope_ok = st
+                        .tasks
+                        .get(reviewer_tid)
+                        .map(|rev| {
+                            rev.bug_ids.is_empty()
+                                || rev.bug_ids.iter().any(|b| b.eq_ignore_ascii_case(bug_id))
+                        })
+                        .unwrap_or(true);
+                    if !reviewer_scope_ok {
+                        return false;
+                    }
+                    let eval = ha_operators::shared_chips::shared_evaluate_review_receipt_with_policy(
+                        r,
+                        &parent.task_id,
+                        parent.delivery_version,
+                        ha_operators::shared_chips::SharedReviewVersionPolicy::CloseoutAllowPriorOk,
+                    );
+                    !eval.is_self_signed
+                        && eval.target_matches
+                        && eval.is_approved_verdict
+                        && !eval.is_stale_version
+                })
+                .map(|r| (r.clone(), parent.task_id.clone(), parent.delivery_version))
+                .collect()
+        };
+        candidates
+            .into_iter()
+            .any(|(r, _, _)| probe_review_report_file(r.report_path.as_deref()).is_valid())
+    }
+
     pub fn evaluate_task_delivery_acceptance(
         &self,
         tid: &str,
