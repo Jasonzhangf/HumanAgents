@@ -3964,7 +3964,16 @@ impl UiV2AppStore {
     }
 
     pub fn synthesized_and_inbox_approvals(&self) -> Vec<ApprovalInboxItem> {
-        let mut out: Vec<ApprovalInboxItem> = self.approval_items.clone();
+        let mut out: Vec<ApprovalInboxItem> = self
+            .approval_items
+            .iter()
+            .filter(|it| {
+                self.sse_store
+                    .get_task(&it.id)
+                    .is_none_or(crate::ops::is_human_decision_required)
+            })
+            .cloned()
+            .collect();
         for item in &mut out {
             if item.options.is_empty() {
                 if let Some(pa) = self
@@ -4238,6 +4247,8 @@ impl UiV2AppStore {
                     None => format!("{clean_id}:explicit"),
                 };
                 self.active_project_id = clean_id.to_string();
+                self.remote_flags.status_error_notice = None;
+                self.remote_flags.status_notice = None;
                 self.collapse_live_folds();
                 self.folds.open(format!("space_proj:{clean_id}"));
                 if self.active_agent_key != explicit_ak {
@@ -4278,6 +4289,8 @@ impl UiV2AppStore {
                     self.pending_submission = None;
                 }
                 self.active_agent_key = clean_ak.to_string();
+                self.remote_flags.status_error_notice = None;
+                self.remote_flags.status_notice = None;
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
                 self.mark_session_seen(clean_ak, &self.active_session_id.clone());
                 self.close_transient_popovers();
@@ -4323,6 +4336,8 @@ impl UiV2AppStore {
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
                 self.active_agent_key = clean_ak.clone();
+                self.remote_flags.status_error_notice = None;
+                self.remote_flags.status_notice = None;
                 self.active_session_id = sid.clone();
                 self.mark_session_seen(&clean_ak, &sid);
                 self.close_transient_popovers();
@@ -4664,12 +4679,16 @@ impl UiV2AppStore {
             UiV2Action::DismissDanger => {
                 self.auth_issue = None;
                 self.system_danger_message = None;
+                self.remote_flags.status_error_notice = None;
+                self.remote_flags.status_notice = None;
             }
             UiV2Action::DrillTask { task_id } => {
                 let clean_tid = task_id.trim().to_string();
                 if clean_tid.is_empty() {
                     return Err("task_id 不能为空".to_string());
                 }
+                self.remote_flags.status_error_notice = None;
+                self.remote_flags.status_notice = None;
                 self.close_transient_popovers();
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
@@ -4684,6 +4703,8 @@ impl UiV2AppStore {
                 }
             }
             UiV2Action::ExitDrill => {
+                self.remote_flags.status_error_notice = None;
+                self.remote_flags.status_notice = None;
                 self.close_transient_popovers();
                 self.active_center_tab = "session".to_string();
                 self.session_subview = "interactive".to_string();
