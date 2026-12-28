@@ -3,7 +3,7 @@
   "kind": "bugfix",
   "repo_root": "/Volumes/extension/playground/humanagent/audit-arch-20261228",
   "phase": "verified_green",
-  "bug_id": "BUG-HA-ARCH-COMPLIANCE-20261228",
+  "bug_id": "BUG-proj-787818a8-0180",
   "root_cause_layer": "chip_operator",
   "covered_files": [
     "crates/ha-config/src/op_contract_table.rs",
