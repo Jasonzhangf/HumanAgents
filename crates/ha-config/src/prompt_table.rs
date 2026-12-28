@@ -207,7 +207,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "ceo",
         title: "Top-Level Governance Supervisor (CEO)",
         compiled_filename: "ceo.md",
-        max_compiled_bytes: 16_200,
+        max_compiled_bytes: 16_500,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::HumanChannel,
@@ -231,7 +231,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "explicit",
         title: "Front-Stage Interaction Coordinator",
         compiled_filename: "explicit.md",
-        max_compiled_bytes: 17_400,
+        max_compiled_bytes: 17_900,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -257,7 +257,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Back-Stage DAG Orchestrator",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 11_400,
+        max_compiled_bytes: 11_700,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,

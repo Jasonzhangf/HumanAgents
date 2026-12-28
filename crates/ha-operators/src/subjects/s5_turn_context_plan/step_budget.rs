@@ -374,7 +374,12 @@ fn slice_rotation_candidate(
         role: MessageRole::User,
         content: format!(
             "{}\n\n[强制约束] 本次请求仅用于轮内压缩摘要，严禁调用任何工具（即使工具列表存在，也必须保持 tool_calls 为空），只输出纯文本压缩交接内容。",
-            build_live_turn_compaction_instruction(
+            build_live_turn_compaction_instruction_with_root_goal(
+                &crate::goal_patch_op::format_folded_directive(
+                    &ctx.snap.directive,
+                    &ctx.snap.goal_patches,
+                    ctx.snap.active_goal_patch_seq,
+                ),
                 &ctx.initial_layout.latest_instruction,
                 &ctx.snap.checkpoints,
             )

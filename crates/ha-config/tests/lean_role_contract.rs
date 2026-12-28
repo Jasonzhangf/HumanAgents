@@ -852,6 +852,19 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
             "tech_master prompt must enforce principled non-sycophancy marker `{required}`"
         );
     }
+    for (label, prompt) in [
+        ("ceo", &ceo_prompt),
+        ("explicit", &explicit_prompt),
+        ("tech_master", &tech_master_prompt),
+        ("implicit", &implicit_prompt),
+    ] {
+        for required in ["三思护大目标", "confirmFullGoalPivot=true"] {
+            assert!(
+                prompt.contains(required),
+                "{label} prompt must enforce root-goal & steering-trajectory marker `{required}`"
+            );
+        }
+    }
     for required in [
         "后台攻坚总指挥",
         "Accountable Swarm Lead",
