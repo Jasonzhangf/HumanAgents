@@ -344,10 +344,13 @@ impl KernelRuntime {
                                     .tasks
                                     .get(task_id)
                                     .is_some_and(|s| s.status == TaskStatus::Waiting);
+                                let awaits_human = fresh_after_input.pending_approval.is_some()
+                                    || fresh_after_input.stage == Some(TaskStage::WaitingUser);
                                 st.tasks.insert(task_id.to_string(), Arc::new(fresh_after_input));
-                                if now_active
-                                    || (action == ManagedExecDeliveryAction::DeliverMidturnInput
-                                        && prev_waiting)
+                                if !awaits_human
+                                    && (now_active
+                                        || (action == ManagedExecDeliveryAction::DeliverMidturnInput
+                                            && prev_waiting))
                                 {
                                     st.pending_requeue.insert(task_id.to_string());
                                 }

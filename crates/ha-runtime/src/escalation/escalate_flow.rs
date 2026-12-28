@@ -404,6 +404,14 @@ impl KernelRuntime {
                 eprintln!("[ha-runtime][escalation] send_agent_comm failed for {task_id}: {err}");
             }
         }
+        if admitted.requires_human {
+            self.append_human_ask_chat_deduped(
+                task_id,
+                &snap,
+                &admitted.approval,
+                &admitted.normalized_options,
+            );
+        }
         self.broadcast_update(
             "task.escalation",
             json!({
@@ -418,6 +426,59 @@ impl KernelRuntime {
         }
         self.get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
+    }
+
+    fn append_human_ask_chat_deduped(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        approval: &ha_types::PendingApproval,
+        options: &[String],
+    ) {
+        let target_agent = snap
+            .agent_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty() && !matches!(k.trim(), "user" | "human"))
+            .or_else(|| {
+                (!matches!(approval.requested_by.trim(), "" | "user" | "human"))
+                    .then_some(approval.requested_by.as_str())
+            })
+            .unwrap_or(DEFAULT_CEO_AGENT_KEY);
+        let delivery_event_id = format!("ask_user:{}:{}", task_id, approval.approval_id);
+        let sid = self.resolve_task_session_id(Some(task_id));
+        let recent = self.read_chat_history_for_session(Some(target_agent), sid.as_deref());
+        let question = approval.reason.trim();
+        let already = recent.iter().rev().take(12).any(|m| {
+            m.data.get("deliveryEventId").and_then(Value::as_str)
+                == Some(delivery_event_id.as_str())
+                || (m.data.get("role").and_then(Value::as_str) == Some("assistant")
+                    && m.data.get("taskId").and_then(Value::as_str) == Some(task_id)
+                    && m.data
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|c| !question.is_empty() && c.contains(question)))
+        });
+        if already {
+            return;
+        }
+        let mut msg = format!("需要你确认：{question}");
+        if !options.is_empty() {
+            msg.push_str(&format!("\n选项：{}", options.join(" / ")));
+        }
+        if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
+            crate::projection::ChatAppendInSession {
+                role: "assistant",
+                content: &msg,
+                agent_key: Some(target_agent),
+                task_id: Some(task_id),
+                images: &[],
+                delivery_event_id: Some(&delivery_event_id),
+                provider_id: None,
+                session_id: sid.as_deref(),
+            },
+        ) {
+            eprintln!("[ha-runtime][escalation] append_human_ask_chat failed for {task_id}: {err}");
+        }
     }
 
     pub(crate) fn wake_manager_for_approval_triage(

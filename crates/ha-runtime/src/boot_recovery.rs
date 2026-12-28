@@ -248,25 +248,44 @@ impl KernelRuntime {
         }
         if let Some(mtid) = main_task {
             let has_event_id = clean_event_id.is_some();
-            let req = crate::task_lifecycle::SessionDeliveryRequest {
-                task_id: &mtid,
-                title: "派发任务结果通知",
-                directive: wakeup_msg,
-                formatted_text: (!has_event_id).then_some(wakeup_msg),
-                raw_user_text: has_event_id.then_some(wakeup_msg),
-                ticket_id: None,
-                images: &[],
-                banner_tag: "派发结果回传",
-                reopen_reason: if has_event_id { "派发结果回传" } else { reason },
-                input_source: "ticket_wakeup",
-                delivery_event_id: clean_event_id,
-                wake_mode: crate::task_lifecycle::SessionDeliveryWakeMode::Enqueue {
-                    drain_immediately: has_event_id,
-                    park_on_approval_wait,
+            let context = clean_event_id
+                .map(|event_id| format!("ticket_holder_delivery({event_id})"))
+                .unwrap_or_else(|| format!("ticket_holder_delivery({reason})"));
+            return match crate::task_lifecycle::run_delivery_cas_retry(
+                self,
+                &mut (),
+                &mtid,
+                &context,
+                |_, _| {
+                    let req = crate::task_lifecycle::SessionDeliveryRequest {
+                        task_id: &mtid,
+                        title: "派发任务结果通知",
+                        directive: wakeup_msg,
+                        formatted_text: (!has_event_id).then_some(wakeup_msg),
+                        raw_user_text: has_event_id.then_some(wakeup_msg),
+                        ticket_id: None,
+                        images: &[],
+                        banner_tag: "派发结果回传",
+                        reopen_reason: if has_event_id { "派发结果回传" } else { reason },
+                        input_source: "ticket_wakeup",
+                        delivery_event_id: clean_event_id,
+                        wake_mode: crate::task_lifecycle::SessionDeliveryWakeMode::Enqueue {
+                            drain_immediately: has_event_id,
+                            park_on_approval_wait,
+                        },
+                    };
+                    self.deliver_and_wake_task(req)
                 },
-            };
-            return match self.deliver_and_wake_task(req) {
+                |_| {
+                    if let Some(fresh) = self.store.rebuild_task_snapshot(&mtid) {
+                        self.write_scheduler()
+                            .tasks
+                            .insert(mtid.clone(), Arc::new(fresh));
+                    }
+                },
+            ) {
                 Ok(res) => has_event_id || res.woke,
+                Err(KernelError::CasConflict { .. }) => false,
                 Err(error) => {
                     if let Some(event_id) = clean_event_id {
                         eprintln!(

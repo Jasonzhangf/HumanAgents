@@ -424,6 +424,24 @@ impl KernelRuntime {
                     .max(0) as u64;
                 let wait_counts =
                     Self::inflight_wait_counts_in_state(&st, &exec_pool, &ticket_idx, &snap.task_id);
+                let is_human_wait = ha_operators::fsm::deadline_guard_op::has_human_wait_artifact(
+                    approval_opt.is_some_and(|a| a.requires_human),
+                    snap.pending_ask.is_some(),
+                    snap.waiting_question.is_some(),
+                );
+                let corrupted_waiting_user =
+                    ha_operators::fsm::deadline_guard_op::is_corrupted_waiting_user(
+                        snap.status == TaskStatus::Waiting,
+                        snap.stage == Some(TaskStage::WaitingUser),
+                        is_human_wait,
+                        approval_opt.is_some(),
+                    );
+                let is_interactive_root = snap.status == TaskStatus::Waiting
+                    && snap.parent_task_id.is_none()
+                    && snap
+                        .agent_key
+                        .as_deref()
+                        .is_some_and(ha_types::is_user_facing_agent_key);
                 let facts = UnresolvedWaitFacts {
                     is_waiting_or_blocked: matches!(
                         snap.status,
@@ -438,15 +456,8 @@ impl KernelRuntime {
                         || snap.is_design_member()
                         || snap.stage == Some(TaskStage::Closed)
                         || Self::is_task_inference_paused_in_state(&st, snap),
-                    is_human_wait: approval_opt.is_some_and(|a| a.requires_human)
-                        || snap.stage == Some(TaskStage::WaitingUser)
-                        || snap.pending_ask.is_some(),
-                    is_interactive_user_session: snap.status == TaskStatus::Waiting
-                        && snap.parent_task_id.is_none()
-                        && snap
-                            .agent_key
-                            .as_deref()
-                            .is_some_and(ha_types::is_user_facing_agent_key),
+                    is_human_wait,
+                    is_interactive_user_session: is_interactive_root && !corrupted_waiting_user,
                     has_internal_approval: approval_opt.is_some(),
                     is_user_root: snap.parent_task_id.is_none()
                         && snap.creator_id.as_deref() == Some("user"),
@@ -669,8 +680,8 @@ impl KernelRuntime {
                     .pending_approval
                     .as_ref()
                     .filter(|a| a.requires_human);
-                let waiting_user = snap.stage == Some(TaskStage::WaitingUser)
-                    || snap.pending_ask.is_some();
+                let waiting_user = snap.pending_ask.is_some()
+                    || snap.waiting_question.is_some();
                 if approval_opt.is_none() && !waiting_user {
                     continue;
                 }
