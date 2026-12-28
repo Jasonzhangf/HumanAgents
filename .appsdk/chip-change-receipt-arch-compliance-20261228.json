@@ -1,0 +1,47 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/audit-arch-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-HA-ARCH-COMPLIANCE-20261228",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/fsm/error_fsm_op.rs",
+    "crates/ha-operators/src/qqbot_op.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "node scripts/quality-gates.mjs",
+    "exit_code": 1,
+    "stdout_tail": "[quality] FAILED with 3 violation(s):\n  - swallow: crates/ha-operators/src/qqbot_op.rs has 1 (baseline 0) — new violation, not a silent exception\n  - swallow: crates/ha-ui/src/chips/borderless_stream_chip.rs has 1 (baseline 0) — new violation, not a silent exception\n  - allows: crates/ha-plugins/src/qqbot.rs has 2 (baseline 1) — new violation, not a silent exception\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T09:09:44Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-server --test ui_schema_fixture",
+    "exit_code": 101,
+    "stdout_tail": "running 1 test\ntest ui_schema_fixture_matches_backend_projection ... FAILED\n\nthread 'ui_schema_fixture_matches_backend_projection' panicked at crates/ha-server/tests/ui_schema_fixture.rs:37:5:\nassertion `left == right` failed: tests/fixtures/ui-schema.json drifted from backend `GET /api/system/ui-schema`; regenerate with HA_UPDATE_UI_SCHEMA_FIXTURE=1 cargo test -p ha-server --test ui_schema_fixture and re-run UI tests\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T08:56:38Z"
+  },
+  "whitebox_green": {
+    "cmd": "node scripts/quality-gates.mjs",
+    "exit_code": 0,
+    "stdout_tail": "[quality] inventory\n  swallow: 75 sites across 23 files\n  panics: 11 sites across 11 files\n  allows: 102 sites across 54 files\n  fsEffects: 79 sites across 17 files\n  gitDeps: 0 problem(s)\n[quality] ok — no new silent-swallow / panic / allow / fs-effector / git-dependency / slow-bedrock violations\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T09:24:10Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-server --test ui_schema_fixture",
+    "exit_code": 0,
+    "stdout_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/audit-arch-20261228/crates/ha-operators)\n   Compiling ha-plugins v0.1.0 (/Volumes/extension/playground/humanagent/audit-arch-20261228/crates/ha-plugins)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/audit-arch-20261228/crates/ha-runtime)\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\n   Compiling ha-server v0.1.0 (/Volumes/extension/playground/humanagent/audit-arch-20261228/crates/ha-server)\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.80s\n     Running tests/ui_schema_fixture.rs (/Volumes/extension/code/humanagent/target/debug/deps/ui_schema_fixture-b2392441c2715d42)\n\nrunning 1 test\ntest ui_schema_fixture_matches_backend_projection ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T09:24:10Z"
+  },
+  "netlist_summary": null,
+  "updated_at": "2026-12-28T09:24:10Z",
+  "bug_bound_at": "2026-12-28T09:09:44Z",
+  "verified_at": "2026-12-28T09:24:10Z"
+}
