@@ -45,6 +45,9 @@ fn base_payload(sender_id: &str, text: &str) -> QqbotInboundPayload {
         newly_bound: false,
         is_quote_reply: false,
         quoted_address: None,
+        quoted_agent_key: None,
+        quoted_project_id: None,
+        quoted_task_id: None,
         quoted_text: None,
     }
 }
@@ -422,4 +425,200 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
         unknown_err.to_string().contains("unknown cluster target node"),
         "{unknown_err}"
     );
+}
+
+#[tokio::test]
+async fn qqbot_quote_reply_to_project_approval_routes_directly_and_clears_approval_inbox() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-s9-approval-quote-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("ficlash");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let _cleanup = RemoveOnDrop(dir.clone());
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    ha_plugins::install_default_plugins(&rt);
+
+    let ws = rt.create_workspace_with_machine("FIClash", ws_dir.to_str().unwrap(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+
+    let task = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "鸿蒙与 Android 接入 OTA 发布".into(),
+                directive: "检查模拟器协议".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = task.snapshot.task_id;
+    rt.escalate_task_blocked(
+        &tid,
+        ha_types::ApprovalKind::Feedback,
+        "请在本机终端运行 Emulator -license",
+        &explicit_key,
+    )
+    .unwrap();
+
+    assert!(rt.get_task(&tid).unwrap().snapshot.pending_approval.is_some());
+    assert!(
+        rt.list_pending_approvals_for_agent(Some(&explicit_key))
+            .iter()
+            .any(|t| t.snapshot.task_id == tid),
+        "task must start pending in approval list"
+    );
+
+    let mut payload = base_payload(
+        "qq-u1",
+        "你自己点击，帮我通过这个认证就好了，我授权你去接受这个协议",
+    );
+    payload.is_quote_reply = true;
+    payload.quoted_address = Some("需要你审批".into());
+    payload.quoted_text = Some(format!(
+        "[需要你审批] {proj_id} · 「鸿蒙与 Android 接入 OTA 发布」\n问题：请在本机终端运行 Emulator -license\n回复：批准 {tid} 或 拒绝 {tid}"
+    ));
+
+    let res = rt.qqbot_receive_inbound(payload).await.unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(
+        res["targetAgent"],
+        Value::String(explicit_key.clone()),
+        "legacy approval quote-reply must route directly to owning explicit agent, not CEO: {res}"
+    );
+    assert!(
+        rt.get_task(&tid).unwrap().snapshot.pending_approval.is_none(),
+        "approval must be cleared after QQ quote-reply"
+    );
+    assert!(
+        !rt.list_pending_approvals_for_agent(Some(&explicit_key))
+            .iter()
+            .any(|t| t.snapshot.task_id == tid),
+        "task must leave approval inbox after QQ quote-reply"
+    );
+    assert!(
+        rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).is_empty(),
+        "CEO must never receive project approval quote-reply"
+    );
+    assert!(
+        rt.read_chat_history(Some(&explicit_key)).iter().any(|entry| {
+            serde_json::to_string(&entry.data)
+                .unwrap_or_default()
+                .contains("我授权你去接受这个协议")
+        }),
+        "owning explicit agent chat must receive the user's QQ reply"
+    );
+}
+
+#[tokio::test]
+async fn qqbot_quote_reply_to_unresolved_target_fails_closed_without_ceo() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-s9-quote-unresolved-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _cleanup = RemoveOnDrop(dir.clone());
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    ha_plugins::install_default_plugins(&rt);
+
+    let mut missing_addr = base_payload("qq-u1", "继续");
+    missing_addr.is_quote_reply = true;
+    missing_addr.quoted_address = None;
+    let res1 = rt.qqbot_receive_inbound(missing_addr).await.unwrap();
+    assert_eq!(res1["ok"], false, "unindexed quote-reply must fail closed: {res1}");
+    assert_eq!(res1["error"], "target_not_found");
+
+    let mut stale_addr = base_payload("qq-u1", "继续");
+    stale_addr.is_quote_reply = true;
+    stale_addr.quoted_address = Some("stale-deleted-proj".into());
+    let res2 = rt.qqbot_receive_inbound(stale_addr).await.unwrap();
+    assert_eq!(res2["ok"], false, "stale quote-reply must fail closed: {res2}");
+    assert_eq!(res2["error"], "target_not_found");
+
+    assert!(
+        rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).is_empty(),
+        "CEO must never receive unresolved quote-replies"
+    );
+}
+
+#[tokio::test]
+async fn qqbot_quote_reply_permission_approval_requires_explicit_verb_and_clears_inbox_on_approve() {
+    let dir = std::env::temp_dir().join(format!(
+        "ha-s9-perm-quote-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("ficlash");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let _cleanup = RemoveOnDrop(dir.clone());
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    ha_plugins::install_default_plugins(&rt);
+
+    let ws = rt.create_workspace_with_machine("FIClash", ws_dir.to_str().unwrap(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+
+    let task = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "执行权限审批".into(),
+                directive: "需要授权".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = task.snapshot.task_id;
+    rt.escalate_task_blocked(
+        &tid,
+        ha_types::ApprovalKind::Permission,
+        "申请写入外部路径",
+        &explicit_key,
+    )
+    .unwrap();
+
+    // Free text must NOT grant permission approval and must NOT go to CEO
+    let mut free_text = base_payload("qq-u1", "好的你看着办吧");
+    free_text.is_quote_reply = true;
+    free_text.quoted_address = Some("FIClash".into());
+    free_text.quoted_text = Some(format!("[FIClash] 需要你审批\n回复：批准 {tid} 或 拒绝 {tid}"));
+    let free_res = rt.qqbot_receive_inbound(free_text).await.unwrap();
+    assert_eq!(free_res["ok"], false, "free text must fail closed on permission approval: {free_res}");
+    assert!(rt.get_task(&tid).unwrap().snapshot.pending_approval.is_some());
+    assert!(rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).is_empty());
+
+    // Explicit verb without repeating task-id clears permission approval directly
+    let mut approve = base_payload("qq-u1", "批准");
+    approve.is_quote_reply = true;
+    approve.quoted_address = Some("FIClash".into());
+    approve.quoted_text = Some(format!("[FIClash] 需要你审批\n回复：批准 {tid} 或 拒绝 {tid}"));
+    let ok_res = rt.qqbot_receive_inbound(approve).await.unwrap();
+    assert_eq!(ok_res["ok"], true, "explicit quoted approve must succeed: {ok_res}");
+    assert!(rt.get_task(&tid).unwrap().snapshot.pending_approval.is_none());
+    assert!(rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).is_empty());
 }

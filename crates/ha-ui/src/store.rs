@@ -4730,6 +4730,15 @@ impl UiV2AppStore {
                     }
                 } else if fold_key.starts_with("live_plan:") {
                     self.folds.toggle_or(&fold_key, true);
+                } else if let Some(tid) = fold_key.strip_prefix("live_tile:") {
+                    let was_open = self.folds.is_open(&fold_key)
+                        || self.folds.is_open(&format!("live_stream:{tid}"));
+                    if was_open {
+                        self.folds.close(&fold_key);
+                        self.folds.close(&format!("live_stream:{tid}"));
+                    } else {
+                        self.folds.open(fold_key);
+                    }
                 } else if fold_key.starts_with("live_stream:") {
                     self.folds.toggle_or(&fold_key, false);
                 } else if fold_key.starts_with("live_thinking:") {

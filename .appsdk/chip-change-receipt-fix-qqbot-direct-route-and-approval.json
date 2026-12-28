@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0007",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/subjects/s9_edge_channels.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --lib quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest qqbot_op::tests::quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address ... FAILED\n\nfailures:\n\n---- qqbot_op::tests::quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address stdout ----\n\nthread 'qqbot_op::tests::quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address' (201345139) panicked at crates/ha-operators/src/qqbot_op.rs:850:9:\nstale/unresolved quoted address must fail closed with NotFound instead of falling back to CEO, got: LocalAgent { agent_key: \"global:ceo\", sender_header: \"[CEO]\", body: \"你自己点击，帮我通过这个认证就好了\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    qqbot_op::tests::quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 149 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-types)\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-store)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-config)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5m 49s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_operators-6789c5008be28a7d)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-28T07:25:13Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-plugins --test s9_edge_channels_blackbox qqbot_quote_reply_to_project_approval_routes_directly_and_clears_approval_inbox",
+    "exit_code": 101,
+    "stdout_tail": "nagerId\":\"global:ceo\",\"milestone\":{\"hasFullResult\":false,\"headline\":\"执行中\",\"kind\":\"active\",\"priority\":1,\"summary\":\"执行中\",\"updatedAt\":\"2026-12-28T07:29:11.146Z\"},\"output\":\"\",\"ownerEpoch\":1,\"projectId\":\"global\",\"requiresCreatorClose\":false,\"requiresManagerAcceptance\":false,\"retryCount\":0,\"runningManagedExecCount\":0,\"runtimeStatus\":\"busy\",\"semanticStage\":\"执行中\",\"sessionId\":\"main\",\"stage\":\"dispatching\",\"status\":\"running\",\"taskId\":\"task-33ffdfb8\",\"title\":\"[QQBot 用户来信 · 等价用户输入通道 · 哪里入哪里出：必须使用 qqbot.send 原路回复，正文第一行必须\",\"treeDescendantCount\":0,\"treeEffectiveStatus\":\"running\",\"treeLiveDescendantCount\":0,\"turnCount\":0,\"updatedAt\":\"2026-12-28T07:29:11.146Z\",\"waitingOnManagedExec\":false,\"waitingOnTimer\":false,\"workspaceCwd\":\"/Volumes/Intel/tmp/ha-s9-approval-quote-53545af67e1045109853c8ce68817836\"}},\"ok\":true,\"senderHeader\":\"[CEO]\",\"targetAgent\":\"global:ceo\"}\n  left: String(\"global:ceo\")\n right: String(\"proj-b65b564d:explicit\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    qqbot_quote_reply_to_project_approval_routes_directly_and_clears_approval_inbox\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.15s\n\n",
+    "stderr_tail": "a-config v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-config)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-types)\n   Compiling reqwest v0.12.28\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-store)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-operators)\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 03s\n     Running tests/s9_edge_channels_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/s9_edge_channels_blackbox-7619797ba8f60a51)\nerror: test failed, to rerun pass `-p ha-plugins --test s9_edge_channels_blackbox`\n",
+    "ran_at": "2026-12-28T07:29:11Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-qqbot-lockfix cargo test -p ha-operators --lib quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest qqbot_op::tests::quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "tps://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n   Compiling zerovec v0.11.9\n   Compiling zerotrie v0.2.5\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-config)\n   Compiling hyper v1.13.0\n   Compiling tower v0.5.3\n   Compiling tokio-util v0.7.20\n   Compiling appsdk-chip-compiler v0.1.0 (https://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n   Compiling tinystr v0.8.5\n   Compiling potential_utf v0.1.6\n   Compiling hyper-util v0.1.21\n   Compiling icu_collections v2.4.0\n   Compiling icu_locale_core v2.4.0\n   Compiling icu_provider v2.4.0\n   Compiling tokio-rustls v0.26.6\n   Compiling icu_normalizer v2.4.0\n   Compiling icu_properties v2.4.0\n   Compiling hyper-rustls v0.27.10\n   Compiling idna_adapter v1.2.2\n   Compiling idna v1.1.0\n   Compiling url v2.5.9\n   Compiling tower-http v0.6.11\n   Compiling reqwest v0.12.28\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.63s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-qqbot-lockfix/debug/deps/ha_operators-6789c5008be28a7d)\n",
+    "ran_at": "2026-12-28T08:20:58Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-qqbot-lockfix cargo test -p ha-plugins --test s9_edge_channels_blackbox qqbot_quote_reply_to_project_approval_routes_directly_and_clears_approval_inbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest qqbot_quote_reply_to_project_approval_routes_directly_and_clears_approval_inbox ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.17s\n\n",
+    "stderr_tail": "appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n   Compiling wat v1.264.0\n   Compiling hyper v1.13.0\n   Compiling tower v0.5.3\n   Compiling tokio-rustls v0.26.6\n   Compiling tokio-util v0.7.20\n   Compiling tower-http v0.6.11\n   Compiling hyper-util v0.1.21\n   Compiling hyper-rustls v0.27.10\n   Compiling reqwest v0.12.28\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-store)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/fix-qqbot-direct-route-and-approval-20261227/crates/ha-operators)\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 01s\n     Running tests/s9_edge_channels_blackbox.rs (/Volumes/extension/tmp/humanagent/target-qqbot-lockfix/debug/deps/s9_edge_channels_blackbox-7619797ba8f60a51)\n",
+    "ran_at": "2026-12-28T08:22:01Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 609,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T08:22:05Z",
+  "bug_bound_at": "2026-12-28T07:29:11Z",
+  "verified_at": "2026-12-28T08:22:05Z"
+}

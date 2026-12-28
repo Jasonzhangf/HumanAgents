@@ -10,14 +10,14 @@ pub mod wasm_abi;
 
 pub use chips::borderless_stream_chip::{
     resolve_compact_card_child_badge, resolve_compact_card_scroll_class,
-    resolve_compact_card_status_visual,
+    resolve_compact_card_status_visual, resolve_live_task_presentation,
     resolve_v2_message_interaction, resolve_v2_message_transition,
-    CompactCardChildBadgeRule,
-    CompactCardStatusVisualRule, CompactChildBadgeKind,
+    CompactCardChildBadgeRule, CompactCardStatusVisualRule, CompactChildBadgeKind,
+    LiveTaskPresentation, LiveTaskPresentationRule,
     V2MessageInteractionRule, V2MessageInteractionState, V2MessageTransitionEvent,
     COMPACT_CARD_CHILD_BADGE_TABLE,
     COMPACT_CARD_SCROLL_CLASS_TABLE, COMPACT_CARD_SCROLL_MIN_CHARS,
-    COMPACT_CARD_STATUS_VISUAL_TABLE,
+    COMPACT_CARD_STATUS_VISUAL_TABLE, LIVE_TASK_PRESENTATION_TABLE,
     V2_MESSAGE_INTERACTION_TABLE, V2_MESSAGE_TRANSITION_TABLE,
 };
 pub use chips::composer_inject_chip::{

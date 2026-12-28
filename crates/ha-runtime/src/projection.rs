@@ -560,7 +560,8 @@ impl KernelRuntime {
             .expect("project_tasks_batch preserves input length")
     }
 
-    /// Single-pass $O(N)$ batch task projection: acquires `task_live_stats` + `state` read locks,
+    /// Single-pass $O(N)$ batch task projection: acquires locks in canonical order
+    /// (`workspaces -> scheduler -> exec_pool -> provider -> task_live_stats`),
     /// loads `TicketLedgerIndex` ONCE, and memoizes descendant tree aggregations in $O(N)$ across
     /// the entire batch without per-task BFS allocations.
     pub(crate) fn project_tasks_batch(&self, snaps: Vec<TaskSnapshot>) -> Vec<ProjectedTask> {
@@ -1006,14 +1007,14 @@ impl KernelRuntime {
         threshold_secs: u64,
         now: chrono::DateTime<chrono::Utc>,
     ) -> (String, Option<CallChainStallDiagnosis>) {
-        let stats_map = self
-            .task_live_stats
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
         let ws_st = self.read_workspaces();
         let st = self.read_scheduler();
         let exec_pool = self.read_exec_pool();
         let prov = self.read_provider();
+        let stats_map = self
+            .task_live_stats
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         let mut timer_task_ids: HashSet<&str> = exec_pool
             .pending_timers
             .values()
@@ -2418,5 +2419,95 @@ mod plan_compaction_tests {
             .all(|s| s.status != ha_types::PlanStepStatus::Removed));
         assert_eq!(pt.snapshot.plan_steps[0].id, "cur-0");
         assert_eq!(pt.snapshot.plan_steps[9].id, "cur-9");
+    }
+
+    #[tokio::test]
+    async fn projection_lock_order_has_no_task_live_stats_scheduler_deadlock() {
+        let base = if std::path::Path::new("/Volumes/extension/tmp/humanagent").exists() {
+            std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = base.join(format!(
+            "ha-proj-lock-order-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = std::sync::Arc::new(KernelRuntime::new(cfg, false));
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "lock-order check".into(),
+                    directive: "noop".into(),
+                    project_id: Some("global".into()),
+                    creator_id: Some("global:ceo".into()),
+                    agent_key: Some("global:ceo".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let snap = created.snapshot;
+        let tid = snap.task_id.clone();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let mut handles = Vec::new();
+        for role in 0..4 {
+            let rt_t = std::sync::Arc::clone(&rt);
+            let snap_t = snap.clone();
+            let tid_t = tid.clone();
+            let tx = done_tx.clone();
+            handles.push(std::thread::spawn(move || {
+                let now = chrono::Utc::now();
+                let ts = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                for _ in 0..200 {
+                    match role {
+                        0 => {
+                            let _ = rt_t.project_tasks_batch(vec![snap_t.clone()]);
+                        }
+                        1 => {
+                            let _ = rt_t.compute_callchain_activity_and_stall_at(
+                                &snap_t, false, 60, now,
+                            );
+                        }
+                        2 => {
+                            let _ = rt_t.record_task_real_progress(
+                                &tid_t,
+                                "tool.result",
+                                Some(true),
+                                &ts,
+                                Some("step"),
+                            );
+                        }
+                        _ => {
+                            let mut st = rt_t.write_scheduler();
+                            if let Some(s) = st.tasks.get_mut(&tid_t) {
+                                let s = std::sync::Arc::make_mut(s);
+                                s.last_board_seq = Some(s.last_board_seq.unwrap_or(0) + 1);
+                            }
+                        }
+                    }
+                }
+                let _ = tx.send(role);
+            }));
+        }
+        drop(done_tx);
+
+        for _ in 0..4 {
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("4-thread projection/scheduler/task_live_stats lock cycle must not deadlock");
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

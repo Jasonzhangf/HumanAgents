@@ -1797,10 +1797,20 @@ fn zterm_on_qqbot_send(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
     let image_path = zterm_str(body, "imagePath").map(ToString::to_string);
     let file_path = zterm_str(body, "filePath").map(ToString::to_string);
     let file_name = zterm_str(body, "fileName").map(ToString::to_string);
+    let sender_meta = body
+        .get("senderMeta")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<ha_types::QqbotOutboundSenderMeta>(v).ok());
     let rt_clone = Arc::clone(rt);
     tokio::spawn(async move {
         if let Err(err) = rt_clone
-            .qqbot_send(text.as_deref(), image_path.as_deref(), file_path.as_deref(), file_name.as_deref())
+            .qqbot_send_with_meta(
+                text.as_deref(),
+                image_path.as_deref(),
+                file_path.as_deref(),
+                file_name.as_deref(),
+                sender_meta.as_ref(),
+            )
             .await
         {
             eprintln!("[ha-runtime][zterm_bridge] qqbot_send failed: {err}");

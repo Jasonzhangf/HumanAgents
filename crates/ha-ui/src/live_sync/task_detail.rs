@@ -1354,6 +1354,51 @@ pub(crate) fn hydrate_chat_history(
             });
         }); });
 
+    let prev_had_unanswered_user = store
+        .session_turns
+        .get(&slot_key)
+        .and_then(|existing| existing.last())
+        .is_some_and(|t| {
+            t.turn_id.starts_with("turn-user-")
+                && !t.user_prompt.trim().is_empty()
+                && t.assistant_markdown.trim().is_empty()
+                && t.conclusion_outcome.is_none()
+        })
+        || store
+            .pending_submission
+            .as_ref()
+            .is_some_and(|p| p.agent_key == agent_key);
+    let next_ends_answered = turns.last().is_some_and(|t| {
+        !t.assistant_markdown.trim().is_empty() || t.conclusion_outcome.is_some()
+    });
+    when(prev_had_unanswered_user && next_ends_answered, || {
+        when(
+            store
+                .pending_submission
+                .as_ref()
+                .is_some_and(|p| p.agent_key == agent_key),
+            || {
+                store.pending_submission = None;
+            },
+        );
+        when(store.live_sync_enabled, || {
+            push_get_effect(
+                store,
+                "state_snapshot",
+                "api/state/snapshot?activeLimit=150",
+            );
+            push_get_effect(
+                store,
+                "runtime_status",
+                "api/runtime/status?includeTasks=true&limit=150",
+            );
+            queue_active_session_live_journal(store);
+        });
+        when(!store.scroll_anchor.reading_locked, || {
+            let _decision = store.scroll_anchor.jump_to_bottom();
+        });
+    });
+
     store
         .session_turns
         .insert(slot_key, turns.clone());
