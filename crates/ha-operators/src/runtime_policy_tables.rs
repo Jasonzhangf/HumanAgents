@@ -390,20 +390,8 @@ pub fn is_placeholder_chat_session_title(title: &str) -> bool {
 // Swarm board member role tag table.
 // ---------------------------------------------------------------------------
 
-// @table:decisions object=SwarmMemberRoleTag module=swarm_board
-const SWARM_MEMBER_ROLE_TAG_TABLE: &[(Option<SubagentRole>, &str)] = &[
-    (Some(SubagentRole::Worker), "worker"),
-    (Some(SubagentRole::Reviewer), "reviewer"),
-    (Some(SubagentRole::Auditor), "auditor"),
-    (Some(SubagentRole::TechMaster), "tech_master"),
-    (None, "lead"),
-];
-
 pub fn swarm_member_role_tag(subagent_role: Option<SubagentRole>) -> &'static str {
-    find_rule(SWARM_MEMBER_ROLE_TAG_TABLE, |(role, _)| *role == subagent_role)
-        .expect("SWARM_MEMBER_ROLE_TAG_TABLE must be conflict-free")
-        .expect("SWARM_MEMBER_ROLE_TAG_TABLE covers every subagent role")
-        .1
+    crate::subjects::s4_swarm_spawn::swarm_role_label_for(subagent_role)
 }
 
 // ---------------------------------------------------------------------------

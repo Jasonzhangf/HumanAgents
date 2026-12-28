@@ -74,18 +74,6 @@ pub const V2_PROVIDER_ROLE_TABLE: &[V2ProviderRoleRule] = &[
     V2ProviderRoleRule { key: "image_gen", label: "生图", is_primary: false, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
 ];
 
-// @table:decisions object=UiV2ProviderEffort kind=provider_effort_option module=dual_layer_settings_chip
-pub const V2_PROVIDER_EFFORT_TABLE: &[(&'static str, &'static str)] = &[
-    ("", "默认"),
-    ("off", "off"),
-    ("minimal", "minimal"),
-    ("low", "low"),
-    ("medium", "medium"),
-    ("high", "high"),
-    ("xhigh", "xhigh"),
-    ("max", "max"),
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V2FallbackDisplayKind {
     Disabled,
@@ -790,13 +778,17 @@ fn render_effort_picker_html(
     cur_effort: &str,
 ) -> String {
     let mut pills = String::new();
-    for er in V2_PROVIDER_EFFORT_TABLE {
-        let act = mux::mux2(cur_effort == er.0, " is-active", "");
+    let mut push_effort = |key: &str, label: &str| {
+        let act = mux::mux2(cur_effort == key, " is-active", "");
         pills.push_str(&format!(
             r#"<button type="button" class="v2-scope-pill{act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="effort" data-bop-arg3="{}">{}</button>"#,
-            escape_html(er.0),
-            escape_html(er.1),
+            escape_html(key),
+            escape_html(label),
         ));
+    };
+    push_effort("", "默认");
+    for effort in ha_types::THINKING_EFFORT_CANONICAL_VALUES {
+        push_effort(effort, effort);
     }
     format!(
         r#"<div class="v2-prov-effort-row">{pills}<button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">收起</button></div>"#
