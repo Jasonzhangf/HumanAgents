@@ -247,6 +247,7 @@ pub const LIVE_JOURNAL_TRANSIENT_STEP_TABLE: &[LiveJournalTransientStepRule] = &
     LiveJournalTransientStepRule { kind: "task.error",                action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "推理执行失败" },
     LiveJournalTransientStepRule { kind: "task.failed",               action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "执行失败" },
     LiveJournalTransientStepRule { kind: "task.auto_recovery",        action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "自动恢复核查" },
+    LiveJournalTransientStepRule { kind: "task.manager_supervision",  action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "Manager 异常巡检处置" },
     LiveJournalTransientStepRule { kind: "task.waiting",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "等待外部回复" },
     LiveJournalTransientStepRule { kind: "turn.started",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "开始新一轮推理" },
     LiveJournalTransientStepRule { kind: "tool.call",                 action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
@@ -278,6 +279,7 @@ pub const NON_HUMAN_TASK_INPUT_SOURCES_TABLE: &[&str] = &[
     "task_outcome",
     "ticket_wakeup",
     "auto_recovery",
+    "manager_supervision",
 ];
 
 pub fn is_human_origin_task_input(explicit_human: Option<bool>, source: &str) -> bool {
@@ -337,12 +339,20 @@ pub const TASK_ANOMALY_EVENT_TABLE: &[TaskAnomalyFallbackRule] = &[
     TaskAnomalyFallbackRule { kind: "task.error",         fallback_message: "推理执行失败",     clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: true  },
     TaskAnomalyFallbackRule { kind: "task.stalled",       fallback_message: "任务长时间无进展", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: true  },
     TaskAnomalyFallbackRule { kind: "task.failed",        fallback_message: "执行失败",         clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
-    TaskAnomalyFallbackRule { kind: "task.auto_recovery", fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
-    TaskAnomalyFallbackRule { kind: "task.stopped",       fallback_message: "",                 clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
-    TaskAnomalyFallbackRule { kind: "task.started",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
-    TaskAnomalyFallbackRule { kind: "task.succeeded",     fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: true,  is_anomaly: false },
-    TaskAnomalyFallbackRule { kind: "task.completed",     fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: true,  is_anomaly: false },
-    TaskAnomalyFallbackRule { kind: "task.closed",        fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.auto_recovery",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.manager_supervision", fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.stopped",             fallback_message: "",                 clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.started",             fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.queued",              fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.reopened",            fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.resumed",             fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "model.text",               fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "model.reasoning",          fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "tool.call",                fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "tool.result",              fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.succeeded",           fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.completed",           fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.closed",              fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
 ];
 
 pub fn resolve_task_anomaly_event(kind: &str) -> Option<&'static TaskAnomalyFallbackRule> {
@@ -1090,7 +1100,7 @@ mod tests {
 
     #[test]
     fn live_journal_transient_step_and_head_visual_tables_are_exhaustive() {
-        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 16);
+        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 17);
         assert_eq!(
             resolve_inline_error_card_mode(true, true, Some("recoverable_infra")),
             InlineErrorCardMode::SubduedChildNote
@@ -1132,12 +1142,29 @@ mod tests {
         assert!(!is_human_origin_task_input(None, "managed_exec"));
         assert!(!is_human_origin_task_input(None, "task_outcome"));
         assert!(!is_human_origin_task_input(None, "ticket_wakeup"));
+        assert!(!is_human_origin_task_input(None, "manager_supervision"));
         assert!(!is_human_origin_task_input(Some(false), "chat"));
         assert!(is_human_origin_task_input(Some(true), "managed_exec"));
         assert!(is_human_origin_task_input(None, "chat"));
         assert_eq!(resolve_live_journal_transient_step("task.unknown_event"), None);
+        assert_eq!(resolve_live_journal_transient_step("task.manager_supervision").unwrap().action, LiveJournalStepAction::ClearTransientError);
         assert_eq!(resolve_task_anomaly_event("task.error").unwrap().clears_reasoning_stream, true);
         assert_eq!(resolve_task_anomaly_event("task.started").unwrap().clears_anomaly, true);
+        for kind in [
+            "model.text",
+            "model.reasoning",
+            "tool.call",
+            "tool.result",
+            "task.queued",
+            "task.reopened",
+            "task.resumed",
+            "task.manager_supervision",
+        ] {
+            assert!(
+                resolve_task_anomaly_event(kind).is_some_and(|r| r.clears_anomaly && !r.is_anomaly),
+                "{kind} must clear stale task anomalies"
+            );
+        }
         assert!(task_status_allows_transient_error("running"));
         assert!(task_status_allows_transient_error("queued"));
         assert!(task_status_allows_transient_error("created"));

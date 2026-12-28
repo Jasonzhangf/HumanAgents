@@ -1843,6 +1843,9 @@ pub fn ingest_sse_event(
         when(clears_anomaly, || {
             on_some(ev_tid_owned.as_deref(), |tid| {
                 store.task_anomalies.remove(tid);
+                on_some(store.task_details.get_mut(tid), |detail| {
+                    detail.live_steps.retain(|s| s.status != "transient_error");
+                });
             });
         });
         when(kind == "zterm.auth_changed", || {
