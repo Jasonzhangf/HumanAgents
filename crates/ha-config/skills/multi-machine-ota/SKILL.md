@@ -18,9 +18,9 @@ user-invocable: true
 | 查所有机器、在线状态、IP、集群节点与密码库状态 | `remote.machines()` | 1 次返回已登录 ZTerm 账号下全部在线/离线 daemon 设备（含仅 ZTerm 可远程执行与已接入 HumanAgent 的节点）+ 集群 Peer + Vault 脱敏状态 |
 | 在远端机器执行命令、建目录、查网络/日志 | `remote.exec(device, command, session?, cwd?, ttl?, useSudo?, timeoutSec?, purpose?)` | 支持持久 `session` / `cwd` / `ttl`，自动适配 POSIX 与 Windows PowerShell 以及多行/`#` 注释命令包装；合并为 1 条命令执行 |
 | 在远端机器创建并注册项目工作区 | `workspace.create(cwd, name?, projectName?, machineId, machineName?)` | 自动创建项目并生成 `<projectId>:explicit` 交互 Agent |
-| 配置全局双轨聚合巡检（脚本异常才唤醒 `global:patrol`） | `patrol.create(title, description, checkPrompt, scheduleKind, intervalMinutes?, timeOfDay?, targetProjectIds?, scriptCommand?, deliverToAgentKey?)` | CEO 专用；常规用 `scriptCommand` 零 Token 直跑，异常才投递；单项目普通定时任务改用 `timer.schedule` |
+| 配置全局双轨聚合巡检（脚本异常才唤醒 `global:patrol`） | `schedule.op(action="patrol_create", ...)` | CEO 专用；常规用 `scriptCommand` 零 Token 直跑，异常才投递；单项目普通定时任务改用 `schedule.op(action="timer", ...)` |
 | 单节点或全集群静默升级 | `node.upgrade(nodeId="<peer|all>", onlySilentPlatforms=true, force=true)` | Linux/OpenWrt 自动静默升级并支持失败回滚 |
-| 远端/本机浏览器自动化与人工接管 | `browser.nodes()` / `browser.op(...)` / `browser.takeover(...)` | 经 ZTerm 统一调用本机或远端浏览器 |
+| 远端/本机浏览器自动化与人工接管 | `exec.op(action="run"|"remote_run", ...)` 调用 `nn browser` / `ego-browser` | 统一走独立隔离档案或 `ego-browser` 接管 |
 
 ## 1. 标准速通流程：在远端机器建项目 + 纳入全局双轨聚合巡检
 
@@ -28,7 +28,7 @@ user-invocable: true
 1. `remote.machines()`：确认目标机器 `deviceId`（如 `homewrt`、`coder2`、`hk-vps`）在线。
 2. `remote.exec(device="<deviceId>", command="mkdir -p <cwd> && uname -a")`：1 次完成远端建目录与基础环境确认。
 3. `workspace.create(cwd="<cwd>", name="<工作区名>", projectName="<项目名>", machineId="<deviceId>", machineName="<deviceId>")`：直接注册远端项目并拿到 `projectId`。
-4. 由 `global:ceo` 纳入全局聚合巡检（`patrol.create` 或 `patrol.update` 合并到既有全局巡检任务，`targetProjectIds` 加入 `<projectId>`，优先配置聚合检查脚本 `scriptCommand` 实现零 Token 例行探活、失败才投递 `global:patrol` → `<projectId>:explicit`）。若仅为该项目自身的周期业务动作，则在该项目内使用 `timer.schedule(scheduleKind="interval"|"daily", ...)`。
+4. 由 `global:ceo` 纳入全局聚合巡检（`schedule.op(action="patrol_create"|"patrol_update", ...)` 合并到既有全局巡检任务，`targetProjectIds` 加入 `<projectId>`，优先配置聚合检查脚本 `scriptCommand` 实现零 Token 例行探活、失败才投递 `global:patrol` → `<projectId>:explicit`）。若仅为该项目自身的周期业务动作，则在该项目内使用 `schedule.op(action="timer", subAction="schedule", scheduleKind="interval"|"daily", ...)`。
 
 如需远端本机脚本（如 OpenWrt `crontab`）零 token 空转、仅失败时触发，可直接在远端调用 `humanagent-rs send --project <projectId> --stdin`（见 `humanagent-cli` Skill）。
 

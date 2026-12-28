@@ -3,7 +3,7 @@
 use crate::JsonlStore;
 use ha_types::{
     ApprovalResolution, CheckpointData, DeliveryOutcome, ImageAttachment, JournalEntry,
-    SubagentRole, TaskAuthorityRole, TaskErrorInfo, TaskJournalStatusFacts,
+    PlanStep, PlanStepStatus, SubagentRole, TaskAuthorityRole, TaskErrorInfo, TaskJournalStatusFacts,
     TaskJournalStatusTrigger, TaskParticipant, TaskSnapshot, TaskStage, TaskStatus,
 };
 use serde::Deserialize;
@@ -1233,6 +1233,61 @@ fn reduce_failed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .or_else(|| d.get("recovery_class"))
             .and_then(ha_types::parse_error_recovery_class),
     });
+    reconcile_snapshot_plan_steps_on_terminal(&mut s.plan_steps, false);
+}
+
+#[derive(Clone, Copy)]
+struct TerminalPlanStepReconcileRule {
+    current: PlanStepStatus,
+    task_succeeded: bool,
+    next: PlanStepStatus,
+}
+
+// @table:decisions object=TerminalPlanStepReconcile module=snapshot
+const TERMINAL_PLAN_STEP_RECONCILE_TABLE: &[TerminalPlanStepReconcileRule] = &[
+    TerminalPlanStepReconcileRule {
+        current: PlanStepStatus::Pending,
+        task_succeeded: true,
+        next: PlanStepStatus::Done,
+    },
+    TerminalPlanStepReconcileRule {
+        current: PlanStepStatus::InProgress,
+        task_succeeded: true,
+        next: PlanStepStatus::Done,
+    },
+    TerminalPlanStepReconcileRule {
+        current: PlanStepStatus::Edited,
+        task_succeeded: true,
+        next: PlanStepStatus::Done,
+    },
+    TerminalPlanStepReconcileRule {
+        current: PlanStepStatus::Pending,
+        task_succeeded: false,
+        next: PlanStepStatus::Skipped,
+    },
+    TerminalPlanStepReconcileRule {
+        current: PlanStepStatus::InProgress,
+        task_succeeded: false,
+        next: PlanStepStatus::Skipped,
+    },
+    TerminalPlanStepReconcileRule {
+        current: PlanStepStatus::Edited,
+        task_succeeded: false,
+        next: PlanStepStatus::Skipped,
+    },
+];
+
+fn reconcile_snapshot_plan_steps_on_terminal(steps: &mut [PlanStep], task_succeeded: bool) {
+    for step in steps {
+        on_some(
+            appsdk_table_engine::find_rule(TERMINAL_PLAN_STEP_RECONCILE_TABLE, |r| {
+                r.current == step.status && r.task_succeeded == task_succeeded
+            })
+            .expect("unique terminal plan step rule")
+            .map(|r| r.next),
+            |next| step.status = next,
+        );
+    }
 }
 
 // A checkpoint may yield a live lease, but cannot replace a lifecycle result.
@@ -1484,6 +1539,12 @@ fn reduce_checkpoint_from_map(
         when(status == TaskStatus::ReadyForReview, || {
             s.stage = Some(TaskStage::ReadyForReview)
         });
+    });
+    when(s.status.is_terminal(), || {
+        reconcile_snapshot_plan_steps_on_terminal(
+            &mut s.plan_steps,
+            s.status == TaskStatus::Succeeded,
+        );
     });
     // The policy version travels with the checkpoint that produced the bytes, so replay
     // never guesses which verification rule applied to this entry.
@@ -1745,6 +1806,7 @@ fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     s.proxy_agent = None;
     s.waiting_question = None;
     s.pending_ask = None;
+    reconcile_snapshot_plan_steps_on_terminal(&mut s.plan_steps, s.status == TaskStatus::Succeeded);
 }
 
 fn reduce_review_receipt(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1936,6 +1998,7 @@ fn reduce_manager_accepted(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     s.proxy_agent = None;
     s.waiting_question = None;
     s.pending_ask = None;
+    reconcile_snapshot_plan_steps_on_terminal(&mut s.plan_steps, s.status == TaskStatus::Succeeded);
 }
 
 fn reduce_manager_rejected(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1957,6 +2020,7 @@ fn reduce_manager_rejected(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     s.proxy_agent = None;
     s.waiting_question = None;
     s.pending_ask = None;
+    reconcile_snapshot_plan_steps_on_terminal(&mut s.plan_steps, s.status == TaskStatus::Succeeded);
 }
 
 impl JsonlStore {
@@ -2572,5 +2636,70 @@ mod tests {
         assert!(snap.pending_ask.is_none());
         assert!(snap.waiting_question.is_none());
         assert_eq!(snap.current_owner.as_deref(), Some("proj-a:implicit"));
+    }
+
+    #[test]
+    fn replay_auto_closes_open_plan_steps_on_terminal_closed_and_failed_events() {
+        let mk_entry = |seq: u64, kind: &str, data: serde_json::Value| JournalEntry {
+            seq,
+            ts: format!("2026-12-27T00:00:0{seq}Z"),
+            kind: kind.into(),
+            data: data
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        let plan_data = serde_json::json!({
+            "steps": [
+                { "id": "s1", "title": "A", "status": "done" },
+                { "id": "s2", "title": "B", "status": "in_progress" },
+                { "id": "s3", "title": "C", "status": "pending" },
+                { "id": "s4", "title": "D", "status": "edited" },
+                { "id": "s5", "title": "E", "status": "removed" }
+            ]
+        });
+        let succeeded_snap = JsonlStore::task_snapshot_from_entries(
+            "task-plan-ok",
+            &[
+                mk_entry(1, "task.created", serde_json::json!({ "title": "T" })),
+                mk_entry(2, "task.plan_updated", plan_data.clone()),
+                mk_entry(3, "task.closed", serde_json::json!({ "outcome": "succeeded" })),
+            ],
+        )
+        .expect("fold succeeded");
+        let statuses_ok: Vec<_> = succeeded_snap.plan_steps.iter().map(|s| s.status).collect();
+        assert_eq!(
+            statuses_ok,
+            vec![
+                PlanStepStatus::Done,
+                PlanStepStatus::Done,
+                PlanStepStatus::Done,
+                PlanStepStatus::Done,
+                PlanStepStatus::Removed,
+            ]
+        );
+
+        let failed_snap = JsonlStore::task_snapshot_from_entries(
+            "task-plan-fail",
+            &[
+                mk_entry(1, "task.created", serde_json::json!({ "title": "T" })),
+                mk_entry(2, "task.plan_updated", plan_data),
+                mk_entry(3, "task.failed", serde_json::json!({ "code": "err", "message": "boom" })),
+            ],
+        )
+        .expect("fold failed");
+        let statuses_fail: Vec<_> = failed_snap.plan_steps.iter().map(|s| s.status).collect();
+        assert_eq!(
+            statuses_fail,
+            vec![
+                PlanStepStatus::Done,
+                PlanStepStatus::Skipped,
+                PlanStepStatus::Skipped,
+                PlanStepStatus::Skipped,
+                PlanStepStatus::Removed,
+            ]
+        );
     }
 }

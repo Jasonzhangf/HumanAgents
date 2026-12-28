@@ -60,7 +60,7 @@ user-invocable: true
 一旦提及、要求或由退化遥测触发任何 Skill / Tool / Prompt 改进，潜意识默认进入以下闭环迭代，而不是只跑一轮或发现 `dry_run` 失败就停下汇报：
 
 - **审慎升级准入与优先级**：严格遵循 `工具脚本 > Skill > 系统提示词`（系统提示词为最后手段，严禁将局部脚本/按需 Skill 可解决的问题写入系统提示词）。每次升级必须绑定轨迹中真实复现的具体失败模式，有清晰针对性与预期净收益；`kind="prompt"` 覆盖作用域 **仅限 `tech_master`**，严禁修改其他角色的系统提示词。
-- **内建工具源码升级协同**：当根因在某项目或内核内建工具源码（无法仅靠 Skill 根治）时，先用可回退的热工具覆盖止血，再通过 `session.list` 找到对应 workspace 的 `<projectId>:explicit` 负责人，用 `comm.send` 发送复现步骤、实测对比数据与 `export_graduation` diff 请求正式升级。
+- **内建工具源码升级协同**：当根因在某项目或内核内建工具源码（无法仅靠 Skill 根治）时，先用可回退的热工具覆盖止血，再经 `escalate.op(action="ask_agent", ...)` 向对应 workspace 的 `<projectId>:explicit` 负责人发送复现步骤、实测对比数据与 `export_graduation` diff 请求正式升级。
 
 1. **诊断抽取与里程碑定义（Diagnose & Define Milestone）**：
    - `tech_master.override_telemetry(action="audit_watched", sinceHours=24)` 查看关注对象（默认含 `web-search`）的成功率、p50/p95 延迟与建议动作。

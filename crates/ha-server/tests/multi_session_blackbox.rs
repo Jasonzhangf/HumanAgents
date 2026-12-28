@@ -146,59 +146,48 @@ async fn ceo_keeps_unique_main_supports_side_subsessions_and_new_resets_current(
 }
 
 #[tokio::test]
-async fn explicit_and_tech_master_support_multi_session_retention_and_last_active_default() {
+async fn explicit_and_tech_master_keep_unique_main_support_side_subsessions_and_new_resets_main() {
     let (base, _rt, dir, srv) = spawn_test_server().await;
     let client = reqwest::Client::new();
 
     for agent_key in ["proj-ms:explicit", "proj-ms:tech_master"] {
-        // Legacy/initial message lands in "main"
+        // Default entry is always the unique main session.
         let m1: Value = client
             .post(format!("{base}/api/chat"))
-            .json(&json!({ "agentKey": agent_key, "input": "旧会话内容" }))
+            .json(&json!({ "agentKey": agent_key, "input": "旧主会话内容" }))
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        let s1 = m1["sessionId"].as_str().unwrap().to_string();
+        assert_eq!(m1["sessionId"].as_str(), Some("main"));
 
-        let t1_id = m1["task"]["taskId"].as_str().map(str::to_string);
-
-        // /new opens a brand new session while preserving old session
-        let new_res: Value = client
+        // /side creates a sub-session; the main session stays the default.
+        let side_res: Value = client
             .post(format!("{base}/api/chat"))
-            .json(&json!({ "agentKey": agent_key, "sessionId": s1, "input": "/new 新话题" }))
+            .json(&json!({ "agentKey": agent_key, "input": "/side 旁路子会话" }))
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        let s2 = new_res["decision"]["sessionId"]
+        let sub_id = side_res["decision"]["sessionId"]
             .as_str()
-            .expect("/new must return new sessionId")
+            .expect("/side must return sub sessionId")
             .to_string();
-        assert_ne!(s1, s2);
+        assert_ne!(sub_id, "main");
 
-        let m2: Value = client
+        client
             .post(format!("{base}/api/chat"))
-            .json(&json!({ "agentKey": agent_key, "sessionId": s2, "input": "新会话内容" }))
+            .json(&json!({ "agentKey": agent_key, "sessionId": sub_id, "input": "旁路内容" }))
             .send()
             .await
             .unwrap()
             .error_for_status()
-            .unwrap()
-            .json()
-            .await
             .unwrap();
-        let t2_id = m2["task"]["taskId"].as_str().map(str::to_string);
-        if let (Some(a), Some(b)) = (&t1_id, &t2_id) {
-            assert_ne!(a, b, "session s2 must NOT reuse session s1's task");
-        }
-        assert_eq!(m2["sessionId"].as_str(), Some(s2.as_str()));
 
-        // Default open (omitting sessionId) returns last active session (s2)
         let def_hist: Value = client
             .get(format!("{base}/api/chat/history?agentKey={agent_key}"))
             .send()
@@ -207,53 +196,60 @@ async fn explicit_and_tech_master_support_multi_session_retention_and_last_activ
             .json()
             .await
             .unwrap();
-        assert_eq!(def_hist["sessionId"].as_str(), Some(s2.as_str()));
-
-        // Both s1 and s2 remain listed
+        assert_eq!(
+            def_hist["sessionId"].as_str(),
+            Some("main"),
+            "omitting sessionId must always focus the unique main session"
+        );
         let sessions = def_hist["sessions"].as_array().expect("sessions array");
-        assert!(sessions.iter().any(|s| s["sessionId"] == s1));
-        assert!(sessions.iter().any(|s| s["sessionId"] == s2));
+        assert!(sessions.iter().any(|s| s["sessionId"] == "main" && s["isMain"] == true));
+        assert!(sessions.iter().any(|s| s["sessionId"] == sub_id && s["isSubSession"] == true));
 
-        // Selecting s1 updates default last active back to s1 and preserves old messages
-        client
+        // The unique main session cannot be archived.
+        let arch_main = client
             .post(format!("{base}/api/op/agent/{agent_key}"))
-            .json(&json!({ "op": "session_revive", "sessionId": s1, "confirmTransferIngress": true }))
+            .json(&json!({ "op": "session_archive", "sessionId": "main" }))
             .send()
             .await
-            .unwrap()
-            .error_for_status()
             .unwrap();
-        let reopened: Value = client
-            .get(format!("{base}/api/chat/history?agentKey={agent_key}"))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(reopened["sessionId"].as_str(), Some(s1.as_str()));
-        let joined = reopened["messages"].to_string();
-        assert!(joined.contains("旧会话内容"));
-        assert!(!joined.contains("新会话内容"));
+        assert!(!arch_main.status().is_success(), "archiving main must fail");
 
-        // /clear only clears s1, not s2
-        client
+        // /new from a side session resets the main session in place (no new session created).
+        let new_res: Value = client
             .post(format!("{base}/api/chat"))
-            .json(&json!({ "agentKey": agent_key, "sessionId": s1, "input": "/clear" }))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let s2_hist: Value = client
-            .get(format!("{base}/api/chat/history?agentKey={agent_key}&sessionId={s2}"))
+            .json(&json!({ "agentKey": agent_key, "sessionId": sub_id, "input": "/new" }))
             .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        assert!(s2_hist["messages"].to_string().contains("新会话内容"));
+        assert_eq!(new_res["decision"]["command"].as_str(), Some("new"));
+        assert_eq!(new_res["sessionId"].as_str(), Some("main"));
+        let sessions_after_new: Value = client
+            .get(format!("{base}/api/query/agent/sessions?agentKey={agent_key}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            sessions_after_new["sessions"].as_array().unwrap().len(),
+            sessions.len(),
+            "/new resets the unique main session instead of adding another session"
+        );
+
+        // The side session is untouched by main reset.
+        let sub_hist: Value = client
+            .get(format!("{base}/api/chat/history?agentKey={agent_key}&sessionId={sub_id}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(sub_hist["messages"].to_string().contains("旁路内容"));
     }
 
     srv.abort();

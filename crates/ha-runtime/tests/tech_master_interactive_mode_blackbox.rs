@@ -838,3 +838,92 @@ async fn unconfigured_self_source_falls_back_to_humanagent_checkout_and_explicit
     assert!(!p_ha2.is_self_source);
     assert!(p_other2.is_self_source);
 }
+
+#[tokio::test]
+async fn shared_session_explicit_tech_master_mode_gates_upgrade_authority_by_self_source() {
+    let guard = TempDirGuard::new("ha-tm-shared-upgrade-auth");
+    let self_repo = guard.0.join("self-repo");
+    let other_repo = guard.0.join("ntework-repo");
+    std::fs::create_dir_all(&self_repo).unwrap();
+    std::fs::create_dir_all(&other_repo).unwrap();
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(guard.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = std::sync::Arc::new(ha_runtime::KernelRuntime::new(cfg, true));
+    let ws_self = rt.create_workspace_with_machine("SelfRepo", &self_repo.display().to_string(), None, None);
+    let ws_other = rt.create_workspace_with_machine("ntework", &other_repo.display().to_string(), None, None);
+    let pid_self = ws_self.projects[0].id.clone();
+    let pid_other = ws_other.projects[0].id.clone();
+    rt.set_self_source_repo_path(Some(&self_repo.display().to_string()))
+        .unwrap();
+
+    let (req, _) = rt
+        .upgrade_inbox
+        .submit_request(
+            "ha-ui",
+            "low_risk_plugin",
+            "ui polish",
+            "self:explicit",
+            &["ev-1".to_string()],
+            None,
+        )
+        .expect("submit upgrade request");
+
+    let mk_task = |pid: &str, mode: Option<InteractiveMode>| {
+        let ak = format!("{pid}:explicit");
+        rt.create_task(
+            TaskCreateInput {
+                title: "Shared session task".into(),
+                directive: "Triage upgrade".into(),
+                project_id: Some(pid.into()),
+                agent_key: Some(ak.clone()),
+                initial_owner: Some(ak),
+                creator_id: Some("user".into()),
+                interactive_mode: mode,
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap()
+    };
+    let triage_call = ha_types::ToolCall {
+        call_id: "upg-triage-1".into(),
+        name: "upgrade.triage".into(),
+        arguments: [
+            ("requestId".into(), serde_json::json!(req.request_id)),
+            ("triageSummary".into(), serde_json::json!("checked")),
+        ]
+        .into_iter()
+        .collect(),
+    };
+
+    // 1. Self-source :explicit in TechMaster mode PASSES upgrade.triage.
+    let self_tm = mk_task(&pid_self, Some(InteractiveMode::TechMaster));
+    let self_ak = format!("{pid_self}:explicit");
+    let ok_res = rt
+        .handle_kernel_tool(&self_tm.snapshot.task_id, &self_tm.snapshot, &self_ak, &triage_call, &[])
+        .await
+        .expect("self-source explicit TM triage");
+    assert!(ok_res.ok, "expected self-source explicit TM mode allowed: {}", ok_res.output);
+
+    // 2. Self-source :explicit in normal mode is Fail-Closed DENIED.
+    let self_normal = mk_task(&pid_self, None);
+    let deny_normal = rt
+        .handle_kernel_tool(&self_normal.snapshot.task_id, &self_normal.snapshot, &self_ak, &triage_call, &[])
+        .await
+        .expect("self-source explicit normal triage call");
+    assert!(!deny_normal.ok && deny_normal.output.contains("UPGRADE_AUTHORITY_DENIED"), "{}", deny_normal.output);
+
+    // 3. Non-self-source workspace (ntework) :explicit in TechMaster mode is Fail-Closed DENIED.
+    let other_tm = mk_task(&pid_other, Some(InteractiveMode::TechMaster));
+    let other_ak = format!("{pid_other}:explicit");
+    let deny_other = rt
+        .handle_kernel_tool(&other_tm.snapshot.task_id, &other_tm.snapshot, &other_ak, &triage_call, &[])
+        .await
+        .expect("non-self-source explicit TM triage call");
+    assert!(!deny_other.ok && deny_other.output.contains("UPGRADE_AUTHORITY_DENIED"), "{}", deny_other.output);
+}

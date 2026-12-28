@@ -544,7 +544,7 @@ mod tests {
         }))
         .unwrap();
         let r_html = render_task_action_card(&reviewer);
-        assert!(r_html.contains("审阅"));
+        assert!(r_html.contains("Worker"));
         assert!(!r_html.contains("[Reviewer]"));
         assert!(r_html.contains("待验收"));
         assert!(r_html.contains(r#"data-task-act="accept_close""#));

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="d7fd3f14a4ff3ca7" />
+  <meta name="ha-ui-build-id" content="c9d1f45e4e173e0f" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -332,11 +332,12 @@
       { menu: '#ha-composer-plus-pop', trigger: '#btn-composer-plus' },
       { menu: '#ha-composer-effort-pop', trigger: '#btn-composer-effort' },
       { menu: '.slash-popup', trigger: '#ha-composer-input' },
+      { menu: '.new-session-dialog', trigger: '#ha-composer-input' },
       { menu: '.composer-advanced', trigger: '[data-toggle-fold="composer_more"]' },
       { menu: '.proj-action-menu', trigger: '[data-sidebar-project-menu]' },
       { menu: '.v2-prov-popover-row', trigger: '.v2-prov-cell-btn, [data-bop*="provider_cell"]' },
     ];
-    const POPOVER_INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, label, [data-route], [data-action], [data-select-project], [data-select-session], [data-select-chat-session], [data-archive-chat-session], [data-delete-chat-session], [data-restore-chat-session], [data-ui-act], [data-open-drawer], [data-goto-panel], [data-drill-task], [data-toggle-fold], [data-bop], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh]';
+    const POPOVER_INTERACTIVE_SELECTOR = 'button, a, input, textarea, select, label, [data-route], [data-action], [data-select-project], [data-select-session], [data-select-chat-session], [data-confirm-new-main-session], [data-archive-chat-session], [data-delete-chat-session], [data-restore-chat-session], [data-set-agent-mode], [data-ui-act], [data-open-drawer], [data-goto-panel], [data-drill-task], [data-toggle-fold], [data-bop], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh]';
 
     function isPopoverVisible(el) {
       return Boolean(el && !el.hasAttribute('hidden') && el.getClientRects && el.getClientRects().length > 0);
@@ -857,7 +858,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
     let globalSearchDebounceTimer = 0;
     const localSearchDebounceTimers = new Map();
     function inferShellTier(widthPx) {
@@ -1280,7 +1281,6 @@
             curPopup.innerHTML = nxtPopup.innerHTML;
           }
         }
-        ensureTechMasterToggle();
       }
 
       const curDrawer = document.getElementById('ha-active-drawer');
@@ -1682,7 +1682,6 @@
       }
 
       if (deferredAny) scheduleDeferredShellFlush();
-      if (composerTouched) ensureTechMasterToggle();
       if (domTouched) {
         bindStreamScrollListener();
         bindStreamFeedResizeFollower();
@@ -2184,9 +2183,6 @@
       ) {
         techMasterModeByAgent.set(currentActiveAgentKey, res.payload.activeTechMasterMode);
       }
-      if (uiUpdated || agentChanged) {
-        ensureTechMasterToggle();
-      }
       const allowHistoryPush = pendingHistoryPush && isUserAction;
       pendingHistoryPush = false;
       syncHistoryFromWasmResponse(res, allowHistoryPush);
@@ -2213,39 +2209,6 @@
 
     function techMasterModeSubmitFields() {
       return techMasterModeCheckedForActiveAgent() ? { agent_mode: 'tech_master' } : {};
-    }
-
-    function ensureTechMasterToggle() {
-      const bar = rootEl.querySelector('.composer-advanced') || rootEl.querySelector('.composer-pill-bar');
-      if (!bar) return;
-      const existing = rootEl.querySelector('#ha-tech-master-toggle');
-      if (!isInteractiveAgentKeyForMode(currentActiveAgentKey)) {
-        if (existing) existing.remove();
-        return;
-      }
-      if (existing) {
-        const cb = existing.querySelector('input');
-        if (cb) cb.checked = Boolean(techMasterModeByAgent.get(currentActiveAgentKey));
-        return;
-      }
-      const alt = rootEl.querySelector('.composer .composer-alt-mode-btn');
-      if (!alt || !alt.parentElement) return;
-      const label = document.createElement('label');
-      label.id = 'ha-tech-master-toggle';
-      label.title = '新建任务以 TechMaster 模式运行（不改变 Agent 身份）';
-      label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;color:var(--text-2);font-size:12px;white-space:nowrap;cursor:pointer;padding:0 4px;';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = Boolean(techMasterModeByAgent.get(currentActiveAgentKey));
-      cb.addEventListener('change', () => {
-        techMasterModeByAgent.set(currentActiveAgentKey, cb.checked);
-        dispatchAction({ act: 'set_tech_master_mode', enabled: cb.checked }, true);
-      });
-      const text = document.createElement('span');
-      text.textContent = '技术大师';
-      label.appendChild(cb);
-      label.appendChild(text);
-      alt.parentElement.insertBefore(label, alt);
     }
 
     function dispatchAction(action, includeShell = true) {
@@ -3033,6 +2996,13 @@
           session_id: ds.selectChatSession,
         });
       }
+      if (ds.confirmNewMainSession) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'confirm_new_main_session',
+          agent_key: ds.confirmNewMainSession,
+        });
+      }
       if (ds.createChatSession) {
         blurDrawerInputOnUserCommit();
         return void dispatchAction({
@@ -3086,6 +3056,12 @@
           session_id: ds.reviveChatSession,
           confirm_transfer: false,
         });
+      }
+      if (ds.setAgentMode) {
+        blurDrawerInputOnUserCommit();
+        const enabled = ds.setAgentMode === 'tech_master';
+        if (currentActiveAgentKey) techMasterModeByAgent.set(currentActiveAgentKey, enabled);
+        return void dispatchAction({ act: 'set_tech_master_mode', enabled }, true);
       }
       if (ds.sessionSubview) {
         blurDrawerInputOnUserCommit();
@@ -3721,6 +3697,7 @@
           'toggle-project-override': { act: 'toggle_project_override' },
           'toggle-turbo': { act: 'toggle_turbo' },
           'clear-target-ref': { act: 'clear_target_task_ref' },
+          'cancel-new-session': { act: 'cancel_new_session_dialog' },
           'merge-steer-queue': { act: 'merge_steer_queue' },
           'merge-steer': { act: 'merge_steer_queue' },
           'jump-bottom': { act: 'jump_to_bottom' },

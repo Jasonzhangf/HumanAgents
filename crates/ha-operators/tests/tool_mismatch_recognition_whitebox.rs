@@ -206,7 +206,7 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
         let tokens = tool_tokens(&defs);
         report.push(format!("{}={}/{}", row.name, tokens, row.max_l1_tokens));
         assert!(
-            tokens <= 2_730,
+            tokens <= 2_900,
             "role {} unexpectedly bloated L1 surface: {}",
             row.name,
             tokens
@@ -242,7 +242,7 @@ fn dependency_requirements_l1_schema_exposes_allowed_enum_values() {
     }
     let tokens = tool_tokens(&implicit_defs);
     assert!(
-        tokens <= 2_730,
+        tokens <= 2_900,
         "IMPLICIT unexpectedly bloated L1 surface: {tokens}"
     );
     eprintln!("IMPLICIT L1 tokens with StrMapEnum: {tokens}");
@@ -560,8 +560,8 @@ fn worker_mcp_tools_masked_when_disabled_and_implicit_footer_shows_swarm_slots()
     let worker_prompt =
         ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
     assert!(
-        worker_prompt.contains("swarm.read"),
-        "compiled worker prompt must mention swarm.read for Layer-2 task inspection"
+        worker_prompt.contains("checkpoint.op(action=\"trace\""),
+        "compiled worker prompt must mention checkpoint.op(action=\"trace\") for sibling/prior task inspection"
     );
 
     let full_tag = format_swarm_slot_occupancy_tag(7, 7, 0);

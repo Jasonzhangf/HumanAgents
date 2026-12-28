@@ -187,6 +187,7 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
                 )
                 .map_err(|e| e.to_string())?;
             ctx.rt.cache_task_snapshot(tid, updated);
+            ctx.rt.reconcile_plan_steps_on_terminal(tid, "succeeded");
             ctx.rt
                 .wake_dependency_dependents(tid)
                 .map_err(|e| e.to_string())?;

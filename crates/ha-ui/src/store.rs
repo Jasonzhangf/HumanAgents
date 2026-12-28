@@ -1102,6 +1102,10 @@ pub enum UiV2Action {
         agent_key: String,
         kind: String,
     },
+    ConfirmNewMainSession {
+        agent_key: String,
+    },
+    CancelNewSessionDialog,
     ArchiveChatSession {
         agent_key: String,
         session_id: String,
@@ -1390,6 +1394,10 @@ impl UiV2Action {
                 agent_key: str_field("agent_key"),
                 kind: str_field("kind"),
             }),
+            "confirm_new_main_session" => Ok(Self::ConfirmNewMainSession {
+                agent_key: str_field("agent_key"),
+            }),
+            "cancel_new_session_dialog" | "close_new_session_dialog" => Ok(Self::CancelNewSessionDialog),
             "archive_chat_session" => Ok(Self::ArchiveChatSession {
                 agent_key: str_field("agent_key"),
                 session_id: str_field("session_id"),
@@ -1729,6 +1737,7 @@ pub struct UiV2AppStore {
     pub scope_menu_open: bool,
     pub composer_plus_open: bool,
     pub composer_effort_open: bool,
+    pub new_session_dialog_open: bool,
     pub active_drill_task_id: Option<String>,
     pub session_subview: String,
     pub active_worker_focus: String,
@@ -1920,6 +1929,7 @@ impl UiV2AppStore {
             scope_menu_open: false,
             composer_plus_open: false,
             composer_effort_open: false,
+            new_session_dialog_open: false,
             active_drill_task_id: None,
             session_subview: "interactive".to_string(),
             active_worker_focus: String::new(),
@@ -2409,6 +2419,7 @@ impl UiV2AppStore {
             scope_menu_open: false,
             composer_plus_open: false,
             composer_effort_open: false,
+            new_session_dialog_open: false,
             active_drill_task_id: None,
             session_subview: "interactive".to_string(),
             active_worker_focus: String::new(),
@@ -3743,15 +3754,8 @@ impl UiV2AppStore {
         matches!(role_seg.as_str(), "explicit" | "interaction" | "tech_master")
     }
 
-    pub fn default_session_id_for_agent(&self, agent_key: &str) -> String {
-        if self.is_ceo_agent_key(agent_key) {
-            return ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
-        }
-        self.active_session_by_agent
-            .get(agent_key)
-            .cloned()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| ha_types::DEFAULT_MAIN_SESSION_ID.to_string())
+    pub fn default_session_id_for_agent(&self, _agent_key: &str) -> String {
+        ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
     }
 
     pub fn sessions_for_agent(&self, agent_key: &str) -> Vec<ChatSessionSummary> {
@@ -4106,6 +4110,7 @@ impl UiV2AppStore {
         self.scope_menu_open = false;
         self.composer_plus_open = false;
         self.composer_effort_open = false;
+        self.new_session_dialog_open = false;
         self.slash_menu_open = false;
         self.skill_menu_open = false;
         self.freshness_open = false;
@@ -4357,6 +4362,37 @@ impl UiV2AppStore {
                 };
                 live_sync::on_chat_session_created(self, &clean_ak, &kind);
             }
+            UiV2Action::CancelNewSessionDialog => {
+                self.new_session_dialog_open = false;
+            }
+            UiV2Action::ConfirmNewMainSession { agent_key } => {
+                self.new_session_dialog_open = false;
+                let target_ak = if agent_key.trim().is_empty() {
+                    self.active_agent_key.clone()
+                } else {
+                    agent_key.trim().to_string()
+                };
+                if target_ak != self.active_agent_key {
+                    let mut select_patches =
+                        self.apply_action(UiV2Action::SelectSession { agent_key: target_ak.clone() })?;
+                    patches.append(&mut select_patches);
+                }
+                self.active_session_id = ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
+                self.active_session_by_agent
+                    .insert(target_ak.clone(), ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                let slot_key = self.active_session_slot_key();
+                self.session_turns.insert(slot_key, Vec::new());
+                if self.is_ceo_agent_key(&target_ak) {
+                    self.ceo_turns.clear();
+                }
+                self.close_transient_popovers();
+                if self.live_sync_enabled {
+                    live_sync::on_prompt_submitted(self, "/new", None, &[], "steer", None);
+                } else {
+                    self.remote_flags.status_notice =
+                        Some("已新建主会话；旧主会话已归档为历史".to_string());
+                }
+            }
             UiV2Action::ArchiveChatSession {
                 agent_key,
                 session_id,
@@ -4367,9 +4403,8 @@ impl UiV2AppStore {
                     agent_key.trim().to_string()
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
-                let protected_ceo_main =
-                    self.is_ceo_agent_key(&clean_ak) && ha_types::is_main_session_id(&sid);
-                if !protected_ceo_main {
+                let protected_main = ha_types::is_main_session_id(&sid);
+                if !protected_main {
                     if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
                         for s in list.iter_mut() {
                             if s.session_id == sid {
@@ -4410,9 +4445,8 @@ impl UiV2AppStore {
                     agent_key.trim().to_string()
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
-                let protected_ceo_main =
-                    self.is_ceo_agent_key(&clean_ak) && ha_types::is_main_session_id(&sid);
-                if !protected_ceo_main {
+                let protected_main = ha_types::is_main_session_id(&sid);
+                if !protected_main {
                     if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
                         list.retain(|s| s.session_id != sid);
                     }
@@ -5085,19 +5119,9 @@ impl UiV2AppStore {
                         }
                     }
                     "/new" => {
-                        let ak = self.active_agent_key.clone();
-                        let slot_key = self.active_session_slot_key();
-                        if self.is_ceo_agent_key(&ak) {
-                            self.session_turns.insert(slot_key, Vec::new());
-                            if ha_types::is_main_session_id(&self.active_session_id) {
-                                self.ceo_turns.clear();
-                            }
-                        } else if !self.is_multi_session_agent_key(&ak) {
-                            self.session_turns.insert(slot_key, Vec::new());
-                        }
-                        if self.live_sync_enabled {
-                            live_sync::on_prompt_submitted(self, "/new", None, &[], "steer", None);
-                        }
+                        self.new_session_dialog_open = true;
+                        self.composer_plus_open = false;
+                        self.composer_effort_open = false;
                     }
                     "/side" => {
                         if self.live_sync_enabled {
@@ -5110,6 +5134,18 @@ impl UiV2AppStore {
                         self.selected_mcp_servers.clear();
                         self.target_task_ref = None;
                         self.pending_images.clear();
+                        let slot_key = self.active_session_slot_key();
+                        self.session_turns.insert(slot_key, Vec::new());
+                        if self.is_ceo_agent_key(&self.active_agent_key)
+                            && ha_types::is_main_session_id(&self.active_session_id)
+                        {
+                            self.ceo_turns.clear();
+                        }
+                        if self.live_sync_enabled {
+                            live_sync::on_prompt_submitted(self, "/clear", None, &[], "steer", None);
+                            self.remote_flags.status_notice =
+                                Some("已清空当前会话上下文与输入区状态".to_string());
+                        }
                     }
                     other => return Err(format!("未知 Slash 指令 `{other}`")),
                 }
@@ -6005,7 +6041,7 @@ mod tests {
         assert_eq!(store.session_display_label("global:ceo"), "CEO 全局总控");
         assert_eq!(
             store.session_display_label("humanagent:explicit"),
-            "HumanAgent · 交互 Agent"
+            "HumanAgent · 交互"
         );
         let sample_task = build_seed_snapshot(
             "t-proj",

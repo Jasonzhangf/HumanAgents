@@ -314,6 +314,22 @@ impl AgyHostExt for KernelRuntime {
                                                     "tool.completed",
                                                     json!({ "taskId": task_id, "name": tool_ev.tool_name }),
                                                 );
+                                                if ok {
+                                                    if let Some(steps) =
+                                                        ha_operators::stream_fold_op::extract_agy_plan_steps(
+                                                            &tool_ev.tool_name,
+                                                            &tool_ev.parameters,
+                                                        )
+                                                    {
+                                                        if let Err(err) =
+                                                            self.update_task_plan_steps(task_id, steps)
+                                                        {
+                                                            eprintln!(
+                                                                "[ha-runtime][agy] failed to sync update_steps plan for {task_id}: {err}"
+                                                            );
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         if let Some(delta) = su.get("text_delta").and_then(|x| x.as_str()) {

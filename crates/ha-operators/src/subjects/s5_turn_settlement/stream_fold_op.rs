@@ -2,7 +2,7 @@
 
 use crate::cli_backend_op::{classify_cli_error_message, parse_cli_endpoint_marker};
 use crate::retry_op::RetryError;
-use ha_types::SubagentRole;
+use ha_types::{PlanStep, PlanStepStatus, SubagentRole};
 use serde_json::{json, Value};
 use pipeline_runtime::operators::{lut, parse_gate};
 
@@ -236,7 +236,7 @@ pub fn build_agy_prompt_payload(
             "[HumanAgent 只读角色交付合同]\n你正在作为 HumanAgent 的托管执行单元处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。\n- 严格只读：严禁修改文件或执行命令。\n- 单轮直出：完成后直接输出清晰的 Markdown 总结（包含目标、依据、结论与下一步建议）。\n\n任务目标与上下文：\n{user_context_prompt}"
         ),
         AgyPromptTemplateKind::NativeOrchestratorWithKernelBridge => format!(
-            "[HumanAgent 内置编排与上下文工具桥接]\n你正在作为 HumanAgent 的托管执行单元处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。你可以使用你自身的默认系统提示词与原生工具完成工作；如需调用 HumanAgent 的内置编排或上下文管理工具（`scope.status`、`task.create`、`ticket.create`、`checkpoint.read`、`board.read`、`ask.agent`、`memory.propose_approval`），请直接通过本地 HTTP POST 调用：\n`curl -sS -X POST http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool -H 'content-type: application/json' -d '{{\"tool\":\"<工具名>\",\"arguments\":{{...}}}}'`\n\n任务目标与上下文：\n{user_context_prompt}\n\n完成后请给出清晰的 Markdown 总结（包含目标、过程、结果与下一步建议）。"
+            "[HumanAgent 内置编排与上下文工具桥接]\n你正在作为 HumanAgent 的托管执行单元处理任务 `{task_id}`（当前角色：`{holder}`，工作目录：`{cwd_display}`）。你可以使用你自身的默认系统提示词与原生工具完成工作；如需调用 HumanAgent 的内置编排或上下文管理工具（`swarm.spawn`、`swarm.send`、`swarm.stop`、`task.op`、`turn.end`、`escalate.op`、`checkpoint.op`、`ledger.op`、`schedule.op`、`user.reply`、`ask.user`、`tool.call`），请直接通过本地 HTTP POST 调用：\n`curl -sS -X POST http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool -H 'content-type: application/json' -d '{{\"tool\":\"<工具名>\",\"arguments\":{{...}}}}'`\n\n[结案与交回契约]\n- 若全部目标已完成且已验证（涉及代码/文件改动须先有独立 Reviewer `ReviewReceipt` 或已验收子任务交付）：结束前调用 `/kernel-tool` 提交 `task.op`（`{{\"tool\":\"task.op\",\"arguments\":{{\"action\":\"close\",\"taskId\":\"\",\"outcome\":\"succeeded\",\"deliveryOutcome\":\"verified_delivered\"|\"investigated_only\"|\"plan_proposed\",\"summary\":\"...\",\"userReply\":\"...\"}}}}`）。\n- 若已派发在途子任务或已注册持久化定时器等待回调：严禁调用 `task.op(action=\"close\")`，直接结束本轮，内核会自动将任务置为 `Waiting` 并在回调到来时唤醒。\n\n任务目标与上下文：\n{user_context_prompt}\n\n完成后请给出清晰的 Markdown 总结（包含目标、过程、结果与下一步建议）。"
         ),
     }
 }
@@ -355,6 +355,46 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
         error_message,
         file_change_path,
     })
+}
+
+// @table:protocols object=AgyPlanStepStatusMap module=stream_fold_op protocol=agy_update_steps dir=in
+pub const AGY_PLAN_STEP_STATUS_TABLE: &[(&str, PlanStepStatus)] = &[
+    ("pending", PlanStepStatus::Pending),
+    ("in_progress", PlanStepStatus::InProgress),
+    ("done", PlanStepStatus::Done),
+    ("skipped", PlanStepStatus::Skipped),
+    ("failed", PlanStepStatus::Failed),
+];
+
+/// Parses AGY native `update_steps` tool parameters into HumanAgent `PlanStep` items.
+pub fn extract_agy_plan_steps(tool_name: &str, parameters: &Value) -> Option<Vec<PlanStep>> {
+    if tool_name.trim() != "update_steps" {
+        return None;
+    }
+    let arr = parameters.get("steps")?.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let status_raw = item
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("pending")
+            .trim()
+            .to_ascii_lowercase();
+        let status = lut::lookup_value(AGY_PLAN_STEP_STATUS_TABLE, &status_raw.as_str())
+            .expect("unique table rule")
+            .unwrap_or(PlanStepStatus::Pending);
+        out.push(PlanStep {
+            id: format!("step-{}", idx + 1),
+            title: title.to_string(),
+            status,
+            previous_title: None,
+        });
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 // @table:decisions object=AgyErrorMarker module=stream_fold_op
@@ -569,4 +609,50 @@ pub fn parse_explicit_delegated_review_verdict(text: &str) -> Option<(&'static s
         return None;
     }
     Some((verdict, body))
+}
+
+#[cfg(test)]
+mod agy_prompt_and_plan_tests {
+    use super::*;
+
+    #[test]
+    fn agy_orchestrator_bridge_prompt_exposes_only_current_twenty_tool_primitives() {
+        let prompt = build_agy_prompt_payload(
+            "native",
+            None,
+            false,
+            "task-123",
+            "proj-a:explicit",
+            "/ws",
+            10086,
+            "",
+            "Do work",
+        );
+        for required in ["swarm.spawn", "task.op", "tool.call", "schedule.op", "escalate.op", "checkpoint.op", "ledger.op"] {
+            assert!(prompt.contains(required), "missing {required}: {prompt}");
+        }
+        for stale in ["scope.status", "checkpoint.read", "board.read", "ask.agent", "ticket.create", "memory.propose_approval"] {
+            assert!(!prompt.contains(stale), "stale tool {stale} leaked into AGY bridge prompt: {prompt}");
+        }
+    }
+
+    #[test]
+    fn extract_agy_plan_steps_maps_statuses_via_table() {
+        let params = json!({
+            "steps": [
+                { "title": "Inspect code", "status": "done" },
+                { "title": "Patch bug", "status": "in_progress" },
+                { "title": "Verify", "status": "pending" },
+                { "title": "Ignored", "status": "skipped" }
+            ]
+        });
+        let steps = extract_agy_plan_steps("update_steps", &params).expect("steps parsed");
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0].status, PlanStepStatus::Done);
+        assert_eq!(steps[1].status, PlanStepStatus::InProgress);
+        assert_eq!(steps[2].status, PlanStepStatus::Pending);
+        assert_eq!(steps[3].status, PlanStepStatus::Skipped);
+        assert_eq!(steps[0].id, "step-1");
+        assert!(extract_agy_plan_steps("run_command", &params).is_none());
+    }
 }

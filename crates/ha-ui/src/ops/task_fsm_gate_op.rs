@@ -917,14 +917,14 @@ mod tests {
 
     #[test]
     fn resolves_role_display_table_buckets_edges_and_cycle_safe_task_tree() {
-        assert_eq!(resolve_role_display_label("global:ceo"), "CEO 全局总控");
+        assert_eq!(resolve_role_display_label("global:ceo"), "交互 · CEO");
         assert_eq!(
             resolve_role_display_label("proj-43ed7fd5:explicit"),
-            "交互 Agent"
+            "交互"
         );
-        assert_eq!(resolve_role_display_label("tech_master"), "技术大师");
+        assert_eq!(resolve_role_display_label("tech_master"), "交互 · 技术大师");
         assert_eq!(resolve_role_display_label("proj-1:implicit"), "后台编排");
-        assert_eq!(resolve_role_display_label("sub:reviewer"), "独立 Reviewer");
+        assert_eq!(resolve_role_display_label("sub:reviewer"), "后台编排 · Worker");
         assert!(is_role_always_visible("ceo"));
         assert!(is_role_always_visible("explicit"));
         assert!(is_role_always_visible("tech_master"));
@@ -994,7 +994,7 @@ mod tests {
         assert_eq!(task_effective_edge_css_class(&queued, None), "edge-wait");
         assert_eq!(task_dot_css_class(&queued), "wait");
         assert_eq!(task_status_short_label(&queued), "排队中");
-        assert_eq!(resolve_task_role_badge(&queued).1, "审阅");
+        assert_eq!(resolve_task_role_badge(&queued).1, "Worker");
 
         assert_eq!(
             classify_task_timeline_bucket(&orphan),
@@ -1009,7 +1009,7 @@ mod tests {
         tm_mode_task.task_id = "t-tm-mode".into();
         tm_mode_task.agent_key = Some("proj-787818a8:explicit".into());
         tm_mode_task.interactive_mode = Some(ha_types::InteractiveMode::TechMaster);
-        assert_eq!(resolve_task_role_badge(&tm_mode_task).1, "技术大师");
+        assert_eq!(resolve_task_role_badge(&tm_mode_task).1, "交互");
 
         let forest = build_task_tree_nodes(&[&orphan, &run_old, &queued, &run_new, &ask]);
         let root_ids: Vec<&str> = forest.iter().map(|n| n.task.task_id.as_str()).collect();

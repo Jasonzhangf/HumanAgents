@@ -153,25 +153,22 @@ fn require_plugin_rsi_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
 }
 
 /// Fail-Closed write gate: mutating `plugin.*` calls and `upgrade.triage` / `upgrade.inbox_list`
-/// are restricted strictly to `<self_source_project>:tech_master` via `UPGRADE_AUTHORITY_DECISION_TABLE`.
-pub(crate) fn ensure_self_source_tech_master(
-    rt: &KernelRuntime,
-    caller_agent_key: &str,
-) -> Result<(), String> {
-    let expected = rt.self_source_tech_master_agent_key();
-    let is_self_source_tm = expected
-        .as_deref()
-        .is_some_and(|key| key == caller_agent_key.trim());
-    let verdict = ha_operators::fsm::evaluate_upgrade_authority(is_self_source_tm, false);
-    if !verdict.plugin_write {
-        return Err(err_text(
-            AgentErrorCode::RoleToolNotAllowed,
-            &format!(
-                "UPGRADE_AUTHORITY_DENIED: caller '{caller_agent_key}' is not the exclusive self-source TechMaster ({expected:?})"
-            ),
-        ));
+/// are restricted strictly to `<self_source_project>:tech_master` or `<self_source_project>:explicit`
+/// running in `InteractiveMode::TechMaster` via `UPGRADE_AUTHORITY_DECISION_TABLE`.
+fn is_self_source_tech_master_ctx(ctx: &KernelToolCtx<'_>) -> bool {
+    if ctx.snap.subagent_role.is_some() {
+        return false;
     }
-    Ok(())
+    let Some(expected) = ctx.rt.self_source_tech_master_agent_key() else {
+        return false;
+    };
+    let caller = ctx.holder.trim();
+    if caller == expected {
+        return true;
+    }
+    expected
+        .strip_suffix(":tech_master")
+        .is_some_and(|pid| caller == format!("{pid}:explicit") && ctx.snap.is_tech_master_mode())
 }
 
 fn ensure_self_source_tech_master_ctx(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
@@ -184,7 +181,19 @@ fn ensure_self_source_tech_master_ctx(ctx: &KernelToolCtx<'_>) -> Result<(), Str
             ),
         ));
     }
-    ensure_self_source_tech_master(ctx.rt, ctx.holder)
+    let is_self_source_tm = is_self_source_tech_master_ctx(ctx);
+    let verdict = ha_operators::fsm::evaluate_upgrade_authority(is_self_source_tm, false);
+    if !verdict.plugin_write {
+        let expected = ctx.rt.self_source_tech_master_agent_key();
+        return Err(err_text(
+            AgentErrorCode::RoleToolNotAllowed,
+            &format!(
+                "UPGRADE_AUTHORITY_DENIED: caller '{}' is not the exclusive self-source TechMaster ({expected:?})",
+                ctx.holder
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn op_plugin_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
@@ -520,9 +529,7 @@ pub(crate) fn op_upgrade_triage(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
         ));
     }
     let expected = ctx.rt.self_source_tech_master_agent_key();
-    let is_self_source_tm = expected
-        .as_deref()
-        .is_some_and(|key| key == ctx.holder.trim());
+    let is_self_source_tm = is_self_source_tech_master_ctx(ctx);
     let verdict = ha_operators::fsm::evaluate_upgrade_authority(is_self_source_tm, false);
     if !verdict.upgrade_triage {
         return Err(err_text(

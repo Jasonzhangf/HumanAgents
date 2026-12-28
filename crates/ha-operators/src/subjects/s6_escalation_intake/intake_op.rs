@@ -775,21 +775,21 @@ pub const SESSION_SLASH_COMMAND_TABLE: &[SessionSlashCommandRule] = &[
         command: "clear",
         kind: SessionSlashCommandKind::Clear,
         chat_kind: ChatSlashCommandKind::Clear,
-        description: "清空当前会话显示与活跃上下文",
+        description: "清空当前会话上下文与输入区状态",
     },
     SessionSlashCommandRule {
         literal: "/new",
         command: "new",
         kind: SessionSlashCommandKind::New,
         chat_kind: ChatSlashCommandKind::New,
-        description: "开启新会话（项目角色保留旧会话；CEO 归档并重置当前会话）",
+        description: "新建主会话（旧主会话归档为历史）",
     },
     SessionSlashCommandRule {
         literal: "/side",
         command: "side",
         kind: SessionSlashCommandKind::Side,
         chat_kind: ChatSlashCommandKind::Side,
-        description: "在 CEO 下开启独立子会话（主会话保留不变）",
+        description: "开启旁路子会话（主会话保留不变）",
     },
 ];
 

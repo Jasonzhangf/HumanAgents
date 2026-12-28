@@ -45,6 +45,10 @@ impl Drop for Fixture {
     }
 }
 
+fn real_nn_code_available() -> bool {
+    with_nn_code_bin(None, || nncode::resolve_binary().is_ok())
+}
+
 fn with_nn_code_bin<T>(value: Option<&Path>, f: impl FnOnce() -> T) -> T {
     let _guard = ENV_LOCK.lock().unwrap();
     let previous = std::env::var_os("NN_CODE_BIN");
@@ -252,6 +256,10 @@ fn status_wins_over_rc() {
 
 #[test]
 fn real_binary_end_to_end_search_restores_paths() {
+    if !real_nn_code_available() {
+        eprintln!("skipping real nn-code integration test: nn-code binary not installed");
+        return;
+    }
     let fixture = Fixture::new("nncode-real");
     let logs_root = fixture.root.join("logs");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -364,6 +372,10 @@ fn readonly_sandbox() -> ha_types::SandboxConfig {
 
 #[test]
 fn humanagent_code_tool_entry_pipeline_runs_real_nncode_all_subcommands_under_readonly_sandbox() {
+    if !real_nn_code_available() {
+        eprintln!("skipping real nn-code integration test: nn-code binary not installed");
+        return;
+    }
     let fixture = Fixture::new("nncode-entry-e2e");
     let logs_root = fixture.root.join("logs");
     let repo = repo_root_path();

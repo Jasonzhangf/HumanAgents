@@ -40,11 +40,11 @@ curl -fsSL --max-time 15 "https://r.jina.ai/https://example.com/docs"
 
 | 探测策略 (`strategy`) | 本机就绪组件 | 标准执行方式 |
 |---|---|---|
-| `nn_browser_over_ego` | `nn-browser` + `ego-browser` | 首选 `nn-browser` 配合隔离档案 `iso-search` 执行搜索与视口提取；如需登录/验证码可切 `ego-browser` 或 `browser.takeover` |
+| `nn_browser_over_ego` | `nn-browser` + `ego-browser` | 首选 `nn-browser` 配合隔离档案 `iso-search` 执行搜索与视口提取；如需登录/验证码可切 `ego-browser` 人工接管 |
 | `nn_browser_over_system_chrome` | `nn-browser` + 系统 Chrome | 优先走 `nn-browser`，必要时用系统 Chrome 无头模式 |
 | `nn_browser_missing_backend` | 仅 `nn-browser` | 通过 `remote.exec` 调度有浏览器的远端节点 |
 | `ego_browser_direct` | 仅 `ego-browser` | 通过 `exec_command` 跑 `ego-browser nodejs`（`createTaskSpace` -> `page.goto` -> `page.snapshot()` / `page.evaluate()` -> `task.finish({ keep: [] })`） |
-| `system_chrome_or_bridge` | 仅系统 Chrome | 使用系统 Chrome 或 `browser.op` |
+| `system_chrome_or_bridge` | 仅系统 Chrome | 使用系统 Chrome 或 `ego-browser` |
 | `no_local_browser_fallback` | 无本机浏览器 | 优先通过 `remote.exec` 调远端有浏览器节点，或走 Tier 1/Tier 2 |
 
 ```sh

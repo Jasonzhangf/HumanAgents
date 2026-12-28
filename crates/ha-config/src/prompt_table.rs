@@ -148,7 +148,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_implicit",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_implicit.md",
-        summary: "Back-Stage DAG Orchestrator：最小必要并发（默认单 Worker、高净收益低浪费才扇出）、在途重布线与版本绑定核验",
+        summary: "Back-Stage DAG Orchestrator：效率优先分流与最小依赖宽 DAG 编排（Wave 0 并发最大化、共享 Worktree 零冲突协同、版本绑定核验）",
     },
     PromptItemDef {
         id: "role_memory",
@@ -257,7 +257,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Back-Stage DAG Orchestrator",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 10_400,
+        max_compiled_bytes: 9_600,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -378,7 +378,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "tech_master",
         title: "Autonomous Specialist Mode (TechMaster)",
         compiled_filename: "tech_master.md",
-        max_compiled_bytes: 12_200,
+        max_compiled_bytes: 11_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,

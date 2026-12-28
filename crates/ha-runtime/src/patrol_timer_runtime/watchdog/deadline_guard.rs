@@ -192,6 +192,7 @@ impl KernelRuntime {
                     if let Some(tx) = abort_tx {
                         if let Err(_closed) = tx.send(true) {}
                     }
+                    self.reconcile_plan_steps_on_terminal(&tid, "failed");
                     self.broadcast_update(
                         "task.updated",
                         json!({

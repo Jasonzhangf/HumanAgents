@@ -4316,7 +4316,7 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Structured handoff & trace: save() writes verified facts, lookup history & query-back guide; trace/read inspect detail; rollback/load/tree/search.",
+          "description": "Structured handoff, read, trace, rollback & search.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -7190,7 +7190,7 @@
         "id": "ledger.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Bug, ticket & memory ledger.",
+          "description": "Ledger ops.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -7213,13 +7213,25 @@
               "bugId": {
                 "type": "string"
               },
+              "bugIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "kind": {
                 "type": "string"
               },
               "params": {
                 "type": "object"
               },
+              "projectId": {
+                "type": "string"
+              },
               "query": {
+                "type": "string"
+              },
+              "severity": {
                 "type": "string"
               },
               "summary": {
@@ -10380,7 +10392,7 @@
         "id": "schedule.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Timers & patrol.",
+          "description": "Timer & patrol.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -10961,45 +10973,22 @@
                 "type": "string"
               },
               "shards": {
-                "description": "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.",
+                "description": "Optional wide-DAG parallel shards (>=2 independent read-only tracks or disjoint writeScope slices).",
                 "items": {
                   "properties": {
-                    "bugIds": {
-                      "description": "Optional Bug/Feature IDs for this shard.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
                     "dependsOn": {
-                      "description": "Optional upstream taskIds gating this shard.",
                       "items": {
                         "type": "string"
                       },
                       "type": "array"
                     },
                     "directive": {
-                      "description": "Shard-specific objective, files, and acceptance criteria.",
-                      "type": "string"
-                    },
-                    "modelOverride": {
-                      "description": "Optional model override for this shard.",
-                      "type": "string"
-                    },
-                    "providerId": {
-                      "description": "Optional providerId override for this shard.",
                       "type": "string"
                     },
                     "title": {
-                      "description": "Shard task title.",
-                      "type": "string"
-                    },
-                    "workspaceCwd": {
-                      "description": "Shared root task worktree for this shard. Inherit it when already bound.",
                       "type": "string"
                     },
                     "writeScope": {
-                      "description": "Optional suggested file/directory paths owned by this shard.",
                       "items": {
                         "type": "string"
                       },
@@ -11421,45 +11410,21 @@
                 "type": "string"
               },
               "shards": {
-                "description": "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.",
                 "items": {
                   "properties": {
-                    "bugIds": {
-                      "description": "Optional Bug/Feature IDs for this shard.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
                     "dependsOn": {
-                      "description": "Optional upstream taskIds gating this shard.",
                       "items": {
                         "type": "string"
                       },
                       "type": "array"
                     },
                     "directive": {
-                      "description": "Shard-specific objective, files, and acceptance criteria.",
-                      "type": "string"
-                    },
-                    "modelOverride": {
-                      "description": "Optional model override for this shard.",
-                      "type": "string"
-                    },
-                    "providerId": {
-                      "description": "Optional providerId override for this shard.",
                       "type": "string"
                     },
                     "title": {
-                      "description": "Shard task title.",
-                      "type": "string"
-                    },
-                    "workspaceCwd": {
-                      "description": "Shared root task worktree for this shard. Inherit it when already bound.",
                       "type": "string"
                     },
                     "writeScope": {
-                      "description": "Optional suggested file/directory paths owned by this shard.",
                       "items": {
                         "type": "string"
                       },
@@ -11555,7 +11520,7 @@
         "id": "swarm.stop",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Stop an obsolete child task (last resort after steer/rewire).",
+          "description": "Stop an obsolete child task (last resort after steering).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -11569,7 +11534,7 @@
                 "type": "string"
               },
               "taskId": {
-                "description": "Target child taskId to stop (last resort after evaluating steer/rewire).",
+                "description": "Target child taskId to stop (last resort after evaluating swarm.send steering).",
                 "type": "string"
               }
             },
@@ -11586,7 +11551,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 15,
+          "roleMask": 79,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -11938,7 +11903,7 @@
           "backend": "kernel_runtime",
           "description": "Close task.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "closeoutChecklist": {
@@ -12092,7 +12057,7 @@
         "id": "task.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Task, plan, review & close.",
+          "description": "Task & close.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -12110,6 +12075,9 @@
                 "type": "string"
               },
               "content": {
+                "type": "string"
+              },
+              "deliveryOutcome": {
                 "type": "string"
               },
               "focus": {
@@ -13482,7 +13450,7 @@
           "backend": "kernel_runtime",
           "description": "Call cold tool.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "arguments": {
@@ -17943,15 +17911,15 @@
       "transferableSingleIngress": false
     },
     "explicit": {
-      "allowArchiveMain": true,
-      "allowCreateNew": true,
-      "allowCreateSub": false,
-      "defaultEntry": "last_active_or_main",
-      "mode": "multi_session",
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": true,
+      "defaultEntry": "always_main",
+      "mode": "single_main_with_subs",
       "role": "explicit",
       "roleSegment": "explicit",
-      "slashNew": "create_new_session",
-      "transferableSingleIngress": true
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     },
     "implicit": {
       "allowArchiveMain": false,
@@ -17987,15 +17955,15 @@
       "transferableSingleIngress": false
     },
     "tech_master": {
-      "allowArchiveMain": true,
-      "allowCreateNew": true,
-      "allowCreateSub": false,
-      "defaultEntry": "last_active_or_main",
-      "mode": "multi_session",
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": true,
+      "defaultEntry": "always_main",
+      "mode": "single_main_with_subs",
       "role": "tech_master",
       "roleSegment": "tech_master",
-      "slashNew": "create_new_session",
-      "transferableSingleIngress": true
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     }
   },
   "shellGrammar": {

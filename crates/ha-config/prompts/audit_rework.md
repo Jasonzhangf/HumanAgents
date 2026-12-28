@@ -9,5 +9,5 @@
 
 ## 整改要求
 1. 作为项目负责人，请立即逐条核查上述审计发现；
-2. 携带有效 `bugIds` 调用 `task.create(taskKind="debug"|"dev", bugIds=[...])` 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；
+2. 携带有效 `bugIds` 调用 `swarm.spawn(taskKind="debug"|"dev", bugIds=[...])` 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；
 3. 通过独立复核并按项目标准流程完成 commit / push 后，再回报用户并关闭本整改任务。
