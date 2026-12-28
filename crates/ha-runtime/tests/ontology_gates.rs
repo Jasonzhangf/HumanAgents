@@ -1916,10 +1916,11 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         ha_types::ConsoleAgentRole::Implicit, None); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
         ha_types::ConsoleAgentRole::Implicit, None)) };
     for required in [
-        "Parallel Fan-Out When Useful",
-        "disjoint-`writeScope`",
+        "Three-Tier Efficiency Routing & Minimum-Dependency Wide DAG",
+        "disjoint `writeScope`",
         "swarm.spawn(role=\"worker\"",
-        "same Git worktree",
+        "shared worktree",
+        "Wave 0 (dependsOn=[])",
         "Mid-Flight Change Ladder",
         "swarm.send(deliveryMode=\"steer\"|\"queue\")",
         "swarm.stop",
@@ -1947,8 +1948,9 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         ha_types::ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Worker)); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
         ha_types::ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Worker))) };
     for required in [
-        "Sibling workers may run concurrently in the same Git worktree",
+        "Sibling workers may share the same Git worktree",
         "NEVER touch, revert, stash, or stage them",
+        "NEVER run `git checkout`",
     ] {
         assert!(worker_assembled.contains(required), "Worker role assembly lost {required}");
     }
@@ -2730,7 +2732,7 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
     assert!(
         imp_prompt.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\"")
             && imp_prompt.contains("verified_delivered")
-            && imp_prompt.contains("Never force a replacement root task"),
+            && imp_prompt.contains("Shared Worktree Discipline"),
         "implicit.md must return task ownership with the actual delivery outcome"
     );
 }

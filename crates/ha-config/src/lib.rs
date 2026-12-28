@@ -1039,7 +1039,7 @@ model = "claude-sonnet-4-6"
             }
         }
         assert!(
-            tm.contains("ALWAYS call `task.close(taskId=\"\", ...)`")
+            tm.contains("ALWAYS call `task.op(action=\"close\", taskId=\"\", ...)`")
                 && tm.contains("NEVER pass your own agent key (e.g. `<projectId>:explicit` or `global:ceo`) as `taskId`"),
             "tech_master prompt must enforce taskId=\"\" self-close contract"
         );
@@ -1351,8 +1351,8 @@ max_concurrency = 6
             "swarm.send",
             "swarm.spawn",
             "swarm.stop",
-            "task.close",
             "task.op",
+            "tool.call",
             "turn.end",
             "user.present",
             "user.reply",

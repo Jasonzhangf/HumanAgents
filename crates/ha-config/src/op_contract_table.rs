@@ -794,14 +794,10 @@ pub fn allowed_swarm_roles_for_mask(mask: RoleSurfaceMask) -> &'static [&'static
         .unwrap_or(SWARM_ROLES)
 }
 const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
-    req("title", Str, "Shard task title."),
-    req("directive", Str, "Shard-specific objective, files, and acceptance criteria."),
-    opt("writeScope", StrArray, "Optional suggested file/directory paths owned by this shard."),
-    opt("dependsOn", StrArray, "Optional upstream taskIds gating this shard."),
-    opt("bugIds", StrArray, "Optional Bug/Feature IDs for this shard."),
-    opt("providerId", Str, "Optional providerId override for this shard."),
-    opt("modelOverride", Str, "Optional model override for this shard."),
-    opt("workspaceCwd", Str, "Shared root task worktree for this shard. Inherit it when already bound."),
+    req("title", Str, ""),
+    req("directive", Str, ""),
+    opt("writeScope", StrArray, ""),
+    opt("dependsOn", StrArray, ""),
 ];
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, ""),
@@ -825,7 +821,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("providerId", Str, ""),
     opt("wakePolicy", StrEnum(&["each", "all"]), ""),
     opt_for("forkFromTaskId", Str, "", R::IMPLICIT),
-    opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.", R::IMPLICIT),
+    opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "", R::ORCH.or(R::TECH_MASTER)),
 ];
 
 // @table:config object=OperationContract module=op_contract_table
@@ -839,8 +835,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_mut("tool.call", R::ALL, perm("all_agents", "meta_tool_unwrap", SRC),
         "Call cold tool.",
         &[req("name", Str, ""), opt("arguments", AnyObj, "")])
-        .with_group(G::Core)
-        .with_l2("Retired from model surface in tool-schema-v2."),
+        .with_group(G::Core).expose(R::ALL)
+        .with_l2("Controlled bridge for authorized Layer-2 cold tools (still enforced by each role's PDP mask). Common names: read_image, image.generate, workspace.create, node.upgrade, plugin.stage, plugin.rehearse, plugin.promote, plugin.rollback, upgrade.inbox_list, upgrade.triage, tech_master.evolution_inspect, mcp.list_servers, mcp.list_tools, cua.op, cua.batch, cua.reset, comm.send, swarm.rewire, user.habits_save. Example: tool.call(name=\"read_image\", arguments={\"path\":\"shot.png\"})."),
 
     // 1. Workspace & Code Intelligence Operators (10)
     ws_ro("read_file", R::ALL, perm("all_agents", "sandbox_read", SRC),
@@ -899,7 +895,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Spawn task.",
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
-        .with_l2("Alias: task.create. Explicit may spawn Worker(s) (or Reviewer only for L2/explicit review) or omit role to delegate to Implicit Leader. Direct TechMaster dispatches workers (inheriting TechMaster's own provider/model; role=\"lead\" also spawns a worker). Use shards=[...] in one turn for >=2 independent read-only tracks or disjoint writeScope edits (same Git worktree is fine; avoid splitting simple/coupled work; use wakePolicy=\"any\" if early results unlock next steps). Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
+        .with_l2("Alias: task.create. Explicit may spawn Worker(s) (or Reviewer only for L2/explicit review) or omit role to delegate large multi-subgraph DAGs to Implicit Leader. Direct TechMaster dispatches workers (inheriting TechMaster's own provider/model; role=\"lead\" also spawns a worker). Use shards=[...] in one turn for >=2 independent read-only tracks or disjoint writeScope slices (same Git worktree is fine; avoid splitting simple/coupled chains; wakePolicy=\"each\" wakes per shard and \"all\" waits for the full wave barrier). Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
     kr_mut("swarm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer task.",
         &[req("targetTaskId", Str, ""), req("message", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "")])
@@ -940,10 +936,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("taskId", Str, "Target non-terminal taskId."), opt("dependsOn", StrArray, "Replace full dependsOn list."), opt("addDependsOn", StrArray, "Upstream taskIds to add."), opt("removeDependsOn", StrArray, "Upstream taskIds to remove."), opt("dependencyRequirements", StrMapEnum(DEP_REQ_ENUM), "Optional taskId -> submitted|accepted|verified map."), opt("directive", Str, "Updated objective/strategy for queued/waiting task."), opt("title", Str, "Updated short title."), opt("reason", Str, "Why the task graph changed.")])
         .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Tier-2 mid-flight DAG mutation: rewire queued/waiting/blocked edges without stopping. For running tasks use swarm.send(deliveryMode=\"steer\")."),
-    kr_mut("swarm.stop", R::ORCH, perm("explicit", "live_task_only", SRC),
+    kr_mut("swarm.stop", R::ORCH.or(R::TECH_MASTER), perm("explicit", "live_task_only", SRC),
         "Stop an obsolete child task (last resort after steering).",
         &[req("taskId", Str, "Target child taskId to stop (last resort after evaluating swarm.send steering)."), req("reason", Str, "Why steering cannot salvage this task."), opt("cascadeQueuedDependents", Bool, "Also stop queued downstream tasks depending on this task (default false).")])
-        .with_group(G::Swarm).expose(R::ORCH)
+        .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
         .with_l2("Tier-3 last-resort mid-flight stop: only when steering (swarm.send) cannot salvage the branch."),
 
     // 3. Inbox & Task Lifecycle (12)
@@ -1056,7 +1052,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Close task.",
         &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt_for("userReply", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING)])
-        .with_group(G::Task).expose(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH))
+        .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Closing your own root Explicit/CEO/TechMaster task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes require userReply. Optional learned/note persist in checkpoint; pass closeoutChecklist: {goalsDone, verified, resourcesCleaned} (booleans) on succeeded closeout after write/exec tools. Synonymous outcomes (completed/done/ok/cancelled/blocked) are normalized automatically. If waiting on a human choice, call ask.user instead."),
 
     // 5. Escalation & Single-Hop Approval (7)
@@ -1661,12 +1657,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("dependsOn", StrArray, ""),
             opt("writeScope", StrArray, ""),
             opt("workspaceCwd", Str, ""),
-            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.", R::IMPLICIT.or(R::TECH_MASTER)),
+            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional wide-DAG parallel shards (>=2 independent read-only tracks or disjoint writeScope slices).", R::ORCH.or(R::TECH_MASTER)),
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Swarm),
     kr_mut("task.op", R::ALL, perm("all_agents", "live_task_only", SRC),
-        "Task, plan, review & close.",
+        "Task & close.",
         &[
             req("action", StrEnum(&["set_title", "update_goal", "plan", "accept", "reject", "write_review", "close"]), ""),
             opt("taskId", Str, ""),
@@ -1675,6 +1671,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("goal", Str, ""),
             opt("summary", Str, ""),
             opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
+            opt("deliveryOutcome", Str, ""),
             opt_for("userReply", Str, "", R::USER_FACING),
             opt_for("needsUserCorrection", Bool, "On user-facing close: true (1) if user expressed anger, dissatisfaction, correction, or praise; else false (0).", R::USER_FACING),
             opt_for("content", Str, "", R::SUB_REVIEWER),
@@ -1707,7 +1704,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
     kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Structured handoff & trace: save() writes verified facts, lookup history & query-back guide; trace/read inspect detail; rollback/load/tree/search.",
+        "Structured handoff, read, trace, rollback & search.",
         &[
             req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=handoff; trace=journal"),
             opt("taskId", Str, "TaskId to trace (defaults to current)"),
@@ -1732,11 +1729,14 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
         .with_l2("Proactively save a structured handoff with action='save' (title, conclusion, verifiedFacts, optional artifacts/nextGoal) when a work phase settles or footer context >=45%: automatically captures seq-indexed file/code/command lookup history, embeds query-back commands, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads; pass taskId='task-...' for sibling/prior tasks instead of scraping ~/.humanagent/tasks/). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),
     kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
-        "Bug, ticket & memory ledger.",
+        "Ledger ops.",
         &[
             req("action", StrEnum(&["bug_search", "bug_create", "bug_reopen", "bug_update", "ticket_create", "ticket_update", "ticket_resolve", "ticket_reject", "memory_commit", "memory_propose"]), ""),
             opt("bugId", Str, ""),
+            opt("bugIds", StrArray, ""),
             opt("ticketId", Str, ""),
+            opt("projectId", Str, ""),
+            opt("severity", Str, ""),
             opt("kind", Str, ""),
             opt("title", Str, ""),
             opt("summary", Str, ""),
@@ -1745,7 +1745,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::BugTicket).expose(R::ORCH.or(R::MEMORY).or(R::VERIFIER)),
     kr_mut("schedule.op", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "bounded_timer", SRC),
-        "Timers & patrol.",
+        "Timer & patrol.",
         &[
             req("action", StrEnum(&["timer", "patrol_status", "patrol_subscribe", "patrol_unsubscribe", "patrol_create", "patrol_list", "patrol_update", "patrol_silence", "patrol_delete", "patrol_trigger"]), ""),
             opt("subAction", StrEnum(&["schedule", "list", "cancel"]), ""),

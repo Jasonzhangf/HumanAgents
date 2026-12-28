@@ -7,7 +7,7 @@ user-invocable: true
 
 # HumanAgent Durable Runtime Tools Guide
 
-已有内置工具时优先直接调用，不改用 `shell` 探测 `~/.humanagent/*.json` 或 `~/.agents/skills/`。动作空间遵循 `tool-schema-v2` 精确 20 个通用直调原语（`read_file`、`write_file`、`edit_file`、`code.op`、`exec.op`、`user.reply`、`user.present`、`ask.user`、`task.close`、`task.op`、`turn.end`、`checkpoint.op`、`swarm.spawn`、`swarm.send`、`swarm.stop`、`escalate.op`、`ledger.op`、`schedule.op`、`mcp.call`、`qqbot.send`；独立读查直接走原生并行工具调用，不再经 `tool_help`、`plan.update` 或 micro-DAG 包装）与 `Invalid Action Masking`（采样前按角色掩码物理屏蔽越权动作）。
+已有内置工具时优先直接调用，不改用 `shell` 探测 `~/.humanagent/*.json` 或 `~/.agents/skills/`。动作空间遵循 `tool-schema-v2` 精确 20 个通用直调原语（`read_file`、`write_file`、`edit_file`、`code.op`、`exec.op`、`user.reply`、`user.present`、`ask.user`、`task.op`、`turn.end`、`checkpoint.op`、`swarm.spawn`、`swarm.send`、`swarm.stop`、`escalate.op`、`ledger.op`、`schedule.op`、`mcp.call`、`qqbot.send`、`tool.call`；独立读查直接走原生并行工具调用，受控冷工具统一经 `tool.call(name="...", arguments={...})` 桥接）与 `Invalid Action Masking`（采样前按角色掩码物理屏蔽越权动作）。
 
 ## 1. 文件、代码检索与异步卸载（`Sync-to-Async Job Offloading`）
 - `read_file` / `write_file` / `edit_file` & `code.op(action="search"|"symbols"|"calls"|"value_flow"|"query")`
@@ -31,7 +31,7 @@ user-invocable: true
 
 ## 4. 租约任务、跨项目 SLA Ticket、定时器与结构化 HITL 中断
 - `checkpoint.op(action="read"|"trace", taskId="...")` 与 `escalate.op(action="inbox"|"comm_inbox", ...)`（批量直读与防溢写分页；禁 shell 手翻 `agent-inbox.json` 或 `.ha-tmp/spills/`）
-- `swarm.spawn(...)` / `swarm.send(deliveryMode="steer"|"queue")` / `swarm.stop` / `task.op(action="set_title"|"update_goal"|"plan"|"accept"|"reject"|"write_review"|"close")` / `task.close`
+- `swarm.spawn(...)` / `swarm.send(deliveryMode="steer"|"queue")` / `swarm.stop` / `task.op(action="set_title"|"update_goal"|"plan"|"accept"|"reject"|"write_review"|"close")` / `tool.call(name="swarm.rewire", ...)`
 - `ledger.op(action="ticket_create"|"ticket_update"|"ticket_resolve"|"ticket_reject")`
 - `task.op(action="write_review", content="...")`（仅独立只读 Reviewer 签发版本绑定 `.md` 报告）
 - `ledger.op(action="bug_search"|"bug_create"|"bug_reopen"|"bug_update")`

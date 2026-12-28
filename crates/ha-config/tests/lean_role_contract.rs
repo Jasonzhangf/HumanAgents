@@ -229,9 +229,10 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
     assert!(implicit_prompt.contains(".ha-tmp/spills/*.json"));
     assert!(implicit_prompt.contains("Transient Swarm Cap"));
     assert!(implicit_prompt.contains("schedule.op"));
-    assert!(implicit_prompt.contains("Cohesive Slices & Self-Contained Handoffs"));
-    assert!(implicit_prompt.contains("Handoff Pre-Check"));
-    assert!(implicit_prompt.contains("沿用 task-xxx 原指令"));
+    assert!(implicit_prompt.contains("Shared Worktree Discipline"));
+    assert!(implicit_prompt.contains("Three-Tier Efficiency Routing"));
+    assert!(implicit_prompt.contains("Wave 0"));
+    assert!(implicit_prompt.contains("wakePolicy=\"all\"|\"each\""));
     let worker_prompt =
         ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
     assert!(worker_prompt.contains("do NOT call `checkpoint.op(action=\"trace\")` on self or parent on turn 1"));
@@ -505,8 +506,8 @@ fn parallel_fanout_and_shared_worktree_worker_contract() {
             "{label} prompt must guide parallel shards=[...]"
         );
         assert!(
-            prompt.contains("same Git worktree"),
-            "{label} prompt must clarify same Git worktree sharing"
+            prompt.contains("same Git worktree") || prompt.contains("shared worktree"),
+            "{label} prompt must clarify shared worktree collaboration"
         );
         assert!(
             !prompt.contains("ONLY when all hold"),
@@ -543,7 +544,7 @@ fn parallel_fanout_and_shared_worktree_worker_contract() {
 
 #[test]
 fn compiled_role_prompts_only_reference_role_exposed_tools() {
-    use ha_config::{lookup_op_contract, RoleSurfaceMask, OPERATION_CONTRACT_TABLE};
+    use ha_config::{RoleSurfaceMask, OPERATION_CONTRACT_TABLE};
     use ha_types::{ConsoleAgentRole, SubagentRole};
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -590,7 +591,11 @@ fn compiled_role_prompts_only_reference_role_exposed_tools() {
                         let is_retired_or_alias = op.hot_roles.0 == 0 || op.name != tok;
                         let is_exposed_to_role =
                             op.name == tok && (op.hot_roles.0 & mask.0) != 0;
-                        // 1. Retired or non-canonical alias tools must NEVER appear anywhere.
+                        let is_cold_bridge_call =
+                            line.contains("tool.call(name=") && (op.roles.0 & mask.0) != 0;
+                        let is_cold_catalog_note =
+                            line.contains("Cold Bridge") && tok != "tool.call";
+                        // 1. Retired or non-canonical alias tools must only appear via authorized `tool.call(name=...)` bridge.
                         // 2. Unmasked live tools must not appear outside explicit prohibition clauses
                         //    or shared cross-role headers (`core_identity` / `tools_intel_read`).
                         let shared_header = matches!(
@@ -610,18 +615,16 @@ fn compiled_role_prompts_only_reference_role_exposed_tools() {
                             || (tok == "escalate.op"
                                 && (line.contains("(non-auditor)")
                                     || line.contains("when exposed")));
-                        if is_retired_or_alias
-                            || (!is_exposed_to_role
-                                && !is_prohibition
-                                && !shared_header
-                                && !is_scoped_qualifier)
-                        {
-                            if seen.insert(tok.to_string()) {
-                                violations.push(format!(
-                                    "{label}: `{tok}` (canonical={}, hot_roles={:#x})",
-                                    op.name, op.hot_roles.0
-                                ));
-                            }
+                        let allowed = is_exposed_to_role
+                            || is_cold_bridge_call
+                            || is_cold_catalog_note
+                            || (!is_retired_or_alias
+                                && (is_prohibition || shared_header || is_scoped_qualifier));
+                        if !allowed && seen.insert(tok.to_string()) {
+                            violations.push(format!(
+                                "{label}: `{tok}` (canonical={}, hot_roles={:#x}, roles={:#x})",
+                                op.name, op.hot_roles.0, op.roles.0
+                            ));
                         }
                     }
                 };
@@ -644,4 +647,68 @@ fn compiled_role_prompts_only_reference_role_exposed_tools() {
         "Compiled role prompts reference unexposed/retired tools:\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn p0_contracts_no_wake_policy_any_shards_visible_and_wide_dag_protocol() {
+    use ha_config::{compile_param_schema_l1_for_mask, lookup_op_contract, RoleSurfaceMask};
+    use ha_types::{ConsoleAgentRole, SubagentRole};
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    // 1. Zero wakePolicy="any" in prompts or op_contract_table.rs.
+    let oct = std::fs::read_to_string(manifest_dir.join("src/op_contract_table.rs"))
+        .expect("read op_contract_table.rs");
+    assert!(
+        !oct.contains("wakePolicy=\\\"any\\\"") && !oct.contains("wakePolicy=\"any\""),
+        "op_contract_table.rs must not reference invalid wakePolicy=\"any\""
+    );
+    let items_dir = manifest_dir.join("prompts/items");
+    for entry in std::fs::read_dir(&items_dir).expect("read prompts/items") {
+        let p = entry.expect("dir entry").path();
+        if p.extension().and_then(|s| s.to_str()) == Some("md") {
+            let content = std::fs::read_to_string(&p).expect("read prompt item");
+            assert!(
+                !content.contains("wakePolicy=\"any\""),
+                "{} must not reference invalid wakePolicy=\"any\"",
+                p.display()
+            );
+        }
+    }
+
+    // 2. swarm.spawn exposes `shards` for every orchestrator role + TechMaster.
+    let spawn = lookup_op_contract("swarm.spawn").expect("swarm.spawn");
+    for (label, mask) in [
+        ("CEO", RoleSurfaceMask::CEO),
+        ("Explicit", RoleSurfaceMask::EXPLICIT),
+        ("Patrol", RoleSurfaceMask::PATROL),
+        ("Implicit", RoleSurfaceMask::IMPLICIT),
+        ("TechMaster", RoleSurfaceMask::TECH_MASTER),
+    ] {
+        let schema = compile_param_schema_l1_for_mask(spawn.params, mask);
+        let props = schema["properties"].as_object().expect("schema properties");
+        assert!(
+            props.contains_key("shards"),
+            "{label} swarm.spawn L1 schema must expose `shards`"
+        );
+    }
+
+    // 3. swarm.stop is exposed to TechMaster.
+    let stop = lookup_op_contract("swarm.stop").expect("swarm.stop");
+    assert!(
+        (stop.hot_roles.0 & RoleSurfaceMask::TECH_MASTER.0) != 0,
+        "swarm.stop must be exposed to TECH_MASTER"
+    );
+
+    // 4. Shared worktree safety & wide-DAG protocol checks.
+    let worker = ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
+    for banned in ["git checkout", "git reset", "git clean", "git commit", "git stash", "wt-ship", "wt-clean"] {
+        assert!(
+            worker.contains(banned),
+            "worker prompt must explicitly forbid `{banned}` in shared parent worktree"
+        );
+    }
+    let explicit = ha_config::prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
+    assert!(explicit.contains("Three-Tier Efficiency Routing Gate"));
+    assert!(explicit.contains("Wave 0"));
+    assert!(explicit.contains("double-hop tax"));
 }

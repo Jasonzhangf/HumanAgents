@@ -38,8 +38,8 @@ test('model-exposed tool surface converges to 20 universal direct primitives wit
     'swarm.send',
     'swarm.spawn',
     'swarm.stop',
-    'task.close',
     'task.op',
+    'tool.call',
     'turn.end',
     'user.present',
     'user.reply',
@@ -61,7 +61,7 @@ test('model-exposed tool surface converges to 20 universal direct primitives wit
     );
   }
 
-  for (const compatId of ['fs.op', 'swarm.op', 'user.op', 'tool.help', 'tool.call']) {
+  for (const compatId of ['fs.op', 'swarm.op', 'user.op', 'tool.help', 'task.close']) {
     const entry = operations.find((op) => op.id === compatId);
     assert.ok(entry && entry.modelTool, `compat op ${compatId} must remain registered`);
     assert.strictEqual(
