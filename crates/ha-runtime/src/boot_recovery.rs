@@ -635,6 +635,7 @@ impl KernelRuntime {
                                 code: "poison_pill_quarantined".into(),
                                 message: reason.clone(),
                                 retryable: false,
+                                recovery_class: Some(ha_types::ErrorRecoveryClass::TerminalLogic),
                             });
                             shared_main_with_unfinished_turn.remove(&item.tid);
                             self.broadcast_update(

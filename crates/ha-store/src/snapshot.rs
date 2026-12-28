@@ -1047,6 +1047,7 @@ fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                 .or_else(|| str_field(d, "reason"))
                 .unwrap_or_else(|| "审批被明确拒绝，任务已失败并关闭".to_string()),
             retryable: false,
+            recovery_class: Some(ha_types::ErrorRecoveryClass::RequiresUserDecision),
         });
     });
     when(approved, || {
@@ -1227,6 +1228,10 @@ fn reduce_failed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .or_else(|| str_field(d, "error"))
             .unwrap_or_else(|| "unknown error".to_string()),
         retryable: d.get("retryable").and_then(Value::as_bool).unwrap_or(false),
+        recovery_class: d
+            .get("recoveryClass")
+            .or_else(|| d.get("recovery_class"))
+            .and_then(ha_types::parse_error_recovery_class),
     });
 }
 

@@ -111,7 +111,9 @@ impl KernelRuntime {
             // automatic recovery prompts are scheduled here.
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-                drop(rt.enforce_deterministic_deadlines_at(chrono::Utc::now()));
+                let now = chrono::Utc::now();
+                drop(rt.enforce_deterministic_deadlines_at(now));
+                drop(rt.detect_stalled_active_tasks_at(crate::DEFAULT_STALL_SUSPECT_SECS, now));
             }
         });
     }
