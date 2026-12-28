@@ -505,12 +505,45 @@ pub struct JournalEntry {
     pub data: BTreeMap<String, Value>,
 }
 
+/// Structured classification describing how a failed task can be recovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorRecoveryClass {
+    RecoverableInfra,
+    RecoverableWithProviderSwitch,
+    RequiresUserDecision,
+    TerminalLogic,
+}
+
+impl ErrorRecoveryClass {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RecoverableInfra => "recoverable_infra",
+            Self::RecoverableWithProviderSwitch => "recoverable_with_provider_switch",
+            Self::RequiresUserDecision => "requires_user_decision",
+            Self::TerminalLogic => "terminal_logic",
+        }
+    }
+}
+
+/// Parses an optional JSON value (from WAL/SSE payloads) into `ErrorRecoveryClass`.
+/// Unknown strings or non-string values return `None` for backwards compatibility.
+pub fn parse_error_recovery_class(v: &Value) -> Option<ErrorRecoveryClass> {
+    let s = v.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    serde_json::from_value(Value::String(s.to_ascii_lowercase())).ok()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskErrorInfo {
     pub code: String,
     pub message: String,
     pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_class: Option<ErrorRecoveryClass>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1341,6 +1374,51 @@ mod checkpoint_version_tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn task_error_info_recovery_class_is_backwards_compatible() {
+        let legacy: TaskErrorInfo =
+            serde_json::from_str(r#"{"code":"provider.500","message":"boom","retryable":true}"#)
+                .expect("legacy TaskErrorInfo without recoveryClass must deserialize");
+        assert_eq!(legacy.recovery_class, None);
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json.get("recoveryClass").is_none());
+
+        let modern = TaskErrorInfo {
+            code: "provider.network".into(),
+            message: "connection refused".into(),
+            retryable: false,
+            recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
+        };
+        let modern_json = serde_json::to_value(&modern).unwrap();
+        assert_eq!(
+            modern_json.get("recoveryClass").and_then(Value::as_str),
+            Some("recoverable_infra")
+        );
+        let roundtrip: TaskErrorInfo = serde_json::from_value(modern_json).unwrap();
+        assert_eq!(
+            roundtrip.recovery_class,
+            Some(ErrorRecoveryClass::RecoverableInfra)
+        );
+
+        assert_eq!(
+            parse_error_recovery_class(&Value::String("recoverable_with_provider_switch".into())),
+            Some(ErrorRecoveryClass::RecoverableWithProviderSwitch)
+        );
+        assert_eq!(
+            parse_error_recovery_class(&Value::String("REQUIRES_USER_DECISION".into())),
+            Some(ErrorRecoveryClass::RequiresUserDecision)
+        );
+        assert_eq!(
+            parse_error_recovery_class(&Value::String("terminal_logic".into())),
+            Some(ErrorRecoveryClass::TerminalLogic)
+        );
+        assert_eq!(
+            parse_error_recovery_class(&Value::String("unknown".into())),
+            None
+        );
+        assert_eq!(parse_error_recovery_class(&Value::Null), None);
     }
 }
 
