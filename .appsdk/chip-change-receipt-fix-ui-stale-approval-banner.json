@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-ui-stale-approval-banner-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0008",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/ceo_pulse_ckpt_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/generic_ops.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ui-stale-approval cargo test -p ha-ui --lib stale_approval_whitebox_",
+    "exit_code": 101,
+    "stdout_tail": "hitebox_error_notice_clears_on_dismiss_project_switch_and_subsequent_success' (204062243) panicked at crates/ha-ui/src/live_sync/tests.rs:1194:9:\nstatus_error_notice must not leak raw internal tag: 远端接口 `op:task.stop:task-xyz` 返回 HTTP 500：内部调度异常\n\n---- live_sync::tests::stale_approval_whitebox_sse_task_updated_decision_clears_local_approval_and_refreshes_inbox stdout ----\n\nthread 'live_sync::tests::stale_approval_whitebox_sse_task_updated_decision_clears_local_approval_and_refreshes_inbox' (204062244) panicked at crates/ha-ui/src/live_sync/tests.rs:1059:9:\nSSE task.updated with decision must prune resolved task from approval_items\n\n\nfailures:\n    live_sync::tests::stale_approval_whitebox_error_notice_clears_on_dismiss_project_switch_and_subsequent_success\n    live_sync::tests::stale_approval_whitebox_sse_task_updated_decision_clears_local_approval_and_refreshes_inbox\n    live_sync::tests::stale_approval_whitebox_stale_approve_http_400_clears_local_state_and_reconciles\n    live_sync::tests::stale_approval_whitebox_synthesized_approvals_suppresses_items_no_longer_waiting_in_sse_store\n\ntest result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 133 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "/humanagent/fix-ui-stale-approval-banner-20261228/crates/ha-ui)\nwarning: function `render_providers_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1521:4\n     |\n1521 | fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `render_server_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:2306:4\n     |\n2306 | fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_mobile_capabilities_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:3085:4\n     |\n3085 | fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 3 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.08s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-ui-stale-approval/debug/deps/ha_ui-b73888d58e25537b)\nerror: test failed, to rerun pass `-p ha-ui --lib`\n",
+    "ran_at": "2026-12-28T09:19:34Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ui-stale-approval cargo test -p ha-ui --test stale_approval_banner_reconcile_whitebox blackbox_",
+    "exit_code": 101,
+    "stdout_tail": "><div class=\"session-subview-title\">Workers 总览</div></div><span class=\"session-subview-live\"><span class=\"dot live\" aria-hidden=\"true\"></span>0 个 Worker 正在工作</span></div><div class=\"session-stat-summary\" role=\"status\"><span class=\"session-stat-pill\"><span class=\"dot live\" aria-hidden=\"true\"></span>运行中 <strong>0</strong></span><span class=\"session-stat-sep\">·</span><span class=\"session-stat-pill\"><span class=\"dot wait\" aria-hidden=\"true\"></span>等待 <strong>0</strong></span><span class=\"session-stat-sep\">·</span><span class=\"session-stat-pill\"><span class=\"dot done\" aria-hidden=\"true\"></span>已完成 <strong>0</strong></span></div><div class=\"session-worker-tabs\" role=\"tablist\" aria-label=\"Worker 切换\"><button type=\"button\" class=\"session-worker-tab is-active\" data-session-subview=\"workers\"><span class=\"dot live\" aria-hidden=\"true\"></span>概览</button></div><div class=\"session-empty-overview\">当前没有派出的 Worker</div></div></div></div></div></div>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_stale_approve_400_and_error_banner_ux_over_wasm_abi\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "b_strip.rs:137:8\n    |\n137 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:152:4\n    |\n152 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:111:9\n    |\n110 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n111 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 14 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.37s\n     Running tests/stale_approval_banner_reconcile_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ui-stale-approval/debug/deps/stale_approval_banner_reconcile_whitebox-8b3b948cdcd87a32)\nerror: test failed, to rerun pass `-p ha-ui --test stale_approval_banner_reconcile_whitebox`\n",
+    "ran_at": "2026-12-28T09:19:36Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ui-stale-approval cargo test -p ha-ui --lib stale_approval_whitebox_",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest live_sync::tests::stale_approval_whitebox_synthesized_approvals_suppresses_items_no_longer_waiting_in_sse_store ... ok\ntest live_sync::tests::stale_approval_whitebox_sse_task_updated_decision_clears_local_approval_and_refreshes_inbox ... ok\ntest live_sync::tests::stale_approval_whitebox_stale_approve_http_400_clears_local_state_and_reconciles ... ok\ntest live_sync::tests::stale_approval_whitebox_error_notice_clears_on_dismiss_project_switch_and_subsequent_success ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 134 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "warning: function `render_providers_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1521:4\n     |\n1521 | fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `render_server_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:2306:4\n     |\n2306 | fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_mobile_capabilities_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:3085:4\n     |\n3085 | fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 3 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-ui-stale-approval/debug/deps/ha_ui-b73888d58e25537b)\n",
+    "ran_at": "2026-12-28T09:24:42Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ui-stale-approval cargo test -p ha-ui --test stale_approval_banner_reconcile_whitebox blackbox_",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_stale_approve_400_and_error_banner_ux_over_wasm_abi ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "g: function `render_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:137:8\n    |\n137 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:152:4\n    |\n152 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:111:9\n    |\n110 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n111 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 14 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running tests/stale_approval_banner_reconcile_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ui-stale-approval/debug/deps/stale_approval_banner_reconcile_whitebox-8b3b948cdcd87a32)\n",
+    "ran_at": "2026-12-28T09:24:42Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 609,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T09:24:46Z",
+  "bug_bound_at": "2026-12-28T09:19:36Z",
+  "verified_at": "2026-12-28T09:24:46Z"
+}
