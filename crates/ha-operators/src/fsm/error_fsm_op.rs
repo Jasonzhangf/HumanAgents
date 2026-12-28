@@ -249,6 +249,8 @@ pub const ERROR_RECOVERY_CLASS_TABLE: &[(ErrorRecoveryMatch, ErrorRecoveryClass)
     (ErrorRecoveryMatch::MsgContains("缺少凭据"), ErrorRecoveryClass::RequiresUserDecision),
     (ErrorRecoveryMatch::MsgContains("需要权限"), ErrorRecoveryClass::RequiresUserDecision),
     // 2. Terminal logic / safety breakers
+    (ErrorRecoveryMatch::CodeContains("dependency_failed"), ErrorRecoveryClass::TerminalLogic),
+    (ErrorRecoveryMatch::MsgContains("上游依赖任务已失败或停止"), ErrorRecoveryClass::TerminalLogic),
     (ErrorRecoveryMatch::CodeContains("anti_spin"), ErrorRecoveryClass::TerminalLogic),
     (ErrorRecoveryMatch::CodeContains("anti-spin"), ErrorRecoveryClass::TerminalLogic),
     (ErrorRecoveryMatch::CodeContains("circuit_breaker"), ErrorRecoveryClass::TerminalLogic),
@@ -363,6 +365,203 @@ pub fn classify_error_recovery_class(
     .next()
     .expect("ERROR_RECOVERY_CLASS_TABLE must contain a default row")
     .1
+}
+
+pub const MAX_AUTO_RECOVERY_WAVES: u32 = 3;
+
+// @table:decisions object=AutoRecoveryWaveCooldown module=error_fsm_op
+pub const AUTO_RECOVERY_WAVE_COOLDOWN_SECS: &[(u32, u64)] = &[
+    (0, 0),
+    (1, 60),
+    (2, 180),
+    (3, 600),
+];
+
+pub fn auto_recovery_cooldown_secs(completed_waves: u32) -> u64 {
+    let clamped = completed_waves.min(MAX_AUTO_RECOVERY_WAVES);
+    lut::lookup_value(AUTO_RECOVERY_WAVE_COOLDOWN_SECS, &clamped)
+        .expect("unique AUTO_RECOVERY_WAVE_COOLDOWN_SECS")
+        .unwrap_or(600)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoRecoveryAdmissionFacts {
+    pub is_archived: bool,
+    pub is_failed_status: bool,
+    pub is_recoverable_class: bool,
+    pub is_paused_or_frozen: bool,
+    pub is_internal_isolated_role: bool,
+    pub project_provider_available: bool,
+    pub within_wave_budget: bool,
+    pub cooldown_elapsed: bool,
+    pub is_child: bool,
+    pub parent_proved_healthy: bool,
+    pub branch_epoch_matches: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoRecoveryDecision {
+    AdmitRootRecovery,
+    AdmitChildCascadeRecovery,
+    DeferWaitingProvider,
+    DeferCooldown,
+    DenyNotEligible,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoRecoveryAdmissionRule {
+    /// Field order matches `AutoRecoveryAdmissionFacts`:
+    /// [is_archived, is_failed_status, is_recoverable_class, is_paused_or_frozen,
+    ///  is_internal_isolated_role, project_provider_available, within_wave_budget,
+    ///  cooldown_elapsed, is_child, parent_proved_healthy, branch_epoch_matches]
+    pub guard: [Option<bool>; 11],
+    pub decision: AutoRecoveryDecision,
+    pub reason_code: &'static str,
+}
+
+// @table:decisions object=AutoRecoveryAdmission module=error_fsm_op
+pub const AUTO_RECOVERY_ADMISSION_TABLE: &[AutoRecoveryAdmissionRule] = &[
+    AutoRecoveryAdmissionRule {
+        guard: [Some(true), None, None, None, None, None, None, None, None, None, None],
+        decision: AutoRecoveryDecision::DenyNotEligible,
+        reason_code: "archived",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, Some(false), None, None, None, None, None, None, None, None, None],
+        decision: AutoRecoveryDecision::DenyNotEligible,
+        reason_code: "not_failed",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, None, Some(false), None, None, None, None, None, None, None, None],
+        decision: AutoRecoveryDecision::DenyNotEligible,
+        reason_code: "not_recoverable_class",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, None, None, Some(true), None, None, None, None, None, None, None],
+        decision: AutoRecoveryDecision::DenyNotEligible,
+        reason_code: "paused_or_frozen",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, None, None, None, Some(true), None, None, None, None, None, None],
+        decision: AutoRecoveryDecision::DenyNotEligible,
+        reason_code: "internal_isolated_role",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, None, None, None, None, None, None, None, Some(true), None, Some(false)],
+        decision: AutoRecoveryDecision::DenyNotEligible,
+        reason_code: "branch_epoch_mismatch",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, None, None, None, None, None, Some(false), None, None, None, None],
+        decision: AutoRecoveryDecision::DenyNotEligible,
+        reason_code: "wave_budget_exhausted",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, None, None, None, None, None, None, None, Some(true), Some(false), None],
+        decision: AutoRecoveryDecision::DeferWaitingProvider,
+        reason_code: "waiting_parent_healthy",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, None, None, None, None, Some(false), None, None, None, None, None],
+        decision: AutoRecoveryDecision::DeferWaitingProvider,
+        reason_code: "waiting_project_provider",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None, None, None, None, None, None, None, Some(false), None, None, None],
+        decision: AutoRecoveryDecision::DeferCooldown,
+        reason_code: "cooldown_pending",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [Some(false), Some(true), Some(true), Some(false), Some(false), Some(true), Some(true), Some(true), Some(false), None, None],
+        decision: AutoRecoveryDecision::AdmitRootRecovery,
+        reason_code: "admit_root",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [Some(false), Some(true), Some(true), Some(false), Some(false), Some(true), Some(true), Some(true), Some(true), Some(true), Some(true)],
+        decision: AutoRecoveryDecision::AdmitChildCascadeRecovery,
+        reason_code: "admit_child_cascade",
+    },
+    AutoRecoveryAdmissionRule {
+        guard: [None; 11],
+        decision: AutoRecoveryDecision::DenyNotEligible,
+        reason_code: "default_deny",
+    },
+];
+
+pub fn evaluate_auto_recovery_admission(facts: AutoRecoveryAdmissionFacts) -> AutoRecoveryDecision {
+    let fields = [
+        facts.is_archived,
+        facts.is_failed_status,
+        facts.is_recoverable_class,
+        facts.is_paused_or_frozen,
+        facts.is_internal_isolated_role,
+        facts.project_provider_available,
+        facts.within_wave_budget,
+        facts.cooldown_elapsed,
+        facts.is_child,
+        facts.parent_proved_healthy,
+        facts.branch_epoch_matches,
+    ];
+    appsdk_table_engine::decide(
+        AUTO_RECOVERY_ADMISSION_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |rule| {
+            rule.guard
+                .iter()
+                .zip(fields.iter())
+                .all(|(expected, actual)| expected.is_none_or(|e| e == *actual))
+        },
+        |rule| Ok(rule.decision),
+    )
+    .expect("AUTO_RECOVERY_ADMISSION_TABLE must be valid")
+    .into_iter()
+    .next()
+    .expect("AUTO_RECOVERY_ADMISSION_TABLE must contain a default row")
+}
+
+pub fn format_root_auto_recovery_prompt(
+    task_title: &str,
+    err_summary: &str,
+    recovery_class: ErrorRecoveryClass,
+    child_status_lines: &[String],
+) -> String {
+    let pres = lookup_error_recovery_presentation(recovery_class);
+    let mut lines = vec![
+        "【系统自动恢复通知】项目已有可用 Provider，本主任务已从先前失败中自动恢复执行。".to_string(),
+        format!("- 任务：{task_title}"),
+        format!("- 上次失败摘要：{err_summary}"),
+        format!("- 恢复分类：{}（{}）", pres.label_zh, recovery_class.as_str()),
+        "- 直接子任务当前状态：".to_string(),
+    ];
+    if child_status_lines.is_empty() {
+        lines.push("  （无直接子任务）".to_string());
+    } else {
+        for line in child_status_lines {
+            lines.push(format!("  - {line}"));
+        }
+    }
+    lines.push(
+        "请先核查当前工作区状态、已完成产物及上述子任务状态，确认断点与依赖是否仍有效后再继续推进；切勿盲目重复已完成步骤。对依赖失败（dependency_failed）或人工停止的子任务，请由主任务评估是否重新派发或收口。".to_string(),
+    );
+    lines.join("\n")
+}
+
+pub fn format_child_auto_recovery_prompt(
+    task_title: &str,
+    parent_task_id: &str,
+    err_summary: &str,
+    recovery_class: ErrorRecoveryClass,
+) -> String {
+    let pres = lookup_error_recovery_presentation(recovery_class);
+    [
+        format!("【子任务自动重试通知】主任务（{parent_task_id}）已恢复正常推理，框架已自动重试本子任务。"),
+        format!("- 子任务：{task_title}"),
+        format!("- 上次失败摘要：{err_summary}"),
+        format!("- 恢复分类：{}（{}）", pres.label_zh, recovery_class.as_str()),
+        "请先核查当前工作区与断点产物状态，从中断处继续执行并避免重复已完成工作；完成后将结果回传主任务。".to_string(),
+    ]
+    .join("\n")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

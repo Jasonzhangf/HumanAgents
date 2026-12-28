@@ -318,16 +318,25 @@ pub fn on_task_op_dispatched(store: &mut UiV2AppStore, task_id: &str, op: &str) 
         );
     });
     when(simple, || {
+        let effective_op = mux::mux2_lazy(
+            op == "resume",
+            (),
+            |_| {
+                let status = store.sse_store.get_task(task_id).map(|t| t.status);
+                crate::ops::resolve_ui_resume_http_op(status)
+            },
+            |_| op,
+        );
         push_op_json(
             store,
-            &format!("op:task.{op}:{task_id}"),
+            &format!("op:task.{effective_op}:{task_id}"),
             "task",
             task_id,
-            op,
+            effective_op,
             "",
         );
         store.remote_flags.status_notice =
-            Some(format!("已对任务 `{task_id}` 执行 `{op}`"));
+            Some(format!("已对任务 `{task_id}` 执行 `{effective_op}`"));
     });
     when(inspect_stall, || {
         push_op_json(
@@ -2001,7 +2010,8 @@ pub fn ingest_sse_event(
                 || kind.starts_with("model.")
                 || kind.starts_with("turn.")
                 || kind.starts_with("journal.")
-                || kind.starts_with("checkpoint."));
+                || kind.starts_with("checkpoint.")
+                || kind == "task.auto_recovery");
         when(is_activity, || {
             let ev_tid = inline_task_id
                 .as_deref()

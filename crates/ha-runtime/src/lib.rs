@@ -433,6 +433,7 @@ pub struct KernelRuntime {
     pub(crate) skip_recovery: bool,
     pub(crate) patrol_jobs_started: std::sync::atomic::AtomicBool,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
+    pub(crate) provider_recovery_notify: Arc<tokio::sync::Notify>,
     pub(crate) prefix_warmup_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
 }
@@ -707,6 +708,7 @@ impl KernelRuntime {
             skip_recovery,
             patrol_jobs_started: std::sync::atomic::AtomicBool::new(false),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
+            provider_recovery_notify: Arc::new(tokio::sync::Notify::new()),
             prefix_warmup_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
         });

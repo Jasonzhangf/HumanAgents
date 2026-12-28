@@ -1447,6 +1447,14 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
             ..TaskInputSourceSpec::dflt()
         },
     TaskInputSourceSpec {
+        source: "auto_recovery",
+        live_delivery: true,
+        coalesce_notification: true,
+        model_tag_zh: "故障恢复核查",
+        ui_tag_label: "自动恢复核查",
+            ..TaskInputSourceSpec::dflt()
+        },
+    TaskInputSourceSpec {
         source: "ticket_wakeup",
         coalesce_notification: true,
         model_tag_zh: "持票唤醒",

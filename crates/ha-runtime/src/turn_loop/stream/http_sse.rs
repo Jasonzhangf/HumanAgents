@@ -833,6 +833,7 @@ impl KernelRuntime {
             self.clear_task_error_backoff(task_id);
             self.record_provider_congestion_success(resolved_provider_id);
             self.record_provider_outcome(resolved_provider_id, true, call_latency_ms, Some(&endpoint.model), None);
+            drop(self.cascade_auto_retry_recoverable_children_on_parent_healthy(task_id));
         }
         let mut usage_record = out_plan.usage_record;
         usage_record.cache_slot = cache_key.map(ToString::to_string);

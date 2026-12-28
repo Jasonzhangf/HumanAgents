@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use super::*;
 
+mod auto_recovery;
 mod deadline_guard;
 mod stall_detect;
 
@@ -110,10 +111,14 @@ impl KernelRuntime {
             // stall guessing, orphan claiming, child-wave prompting, or
             // automatic recovery prompts are scheduled here.
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
+                    _ = rt.provider_recovery_notify.notified() => {}
+                }
                 let now = chrono::Utc::now();
                 drop(rt.enforce_deterministic_deadlines_at(now));
                 drop(rt.detect_stalled_active_tasks_at(crate::DEFAULT_STALL_SUSPECT_SECS, now));
+                drop(rt.reconcile_provider_available_auto_recovery_at(now));
             }
         });
     }
