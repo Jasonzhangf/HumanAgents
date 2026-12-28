@@ -622,6 +622,44 @@ impl KernelRuntime {
 
     /// Single-owner Task creation persistence helper called by `task_lifecycle` after
     /// `S4_TASK_CREATE_ADMISSION` admits and normalizes the request.
+    /// Synchronizes an interactive task's `interactiveMode` (`None` = normal interactive,
+    /// `Some(TechMaster)` = TechMaster mode) when a subsequent user turn switches modes on the
+    /// same reused session, and invalidates its cached live prompt context so the next turn
+    /// rebuilds system prompt and tools for the requested mode.
+    pub(crate) fn sync_task_interactive_mode(
+        &self,
+        task_id: &str,
+        target_mode: Option<ha_types::InteractiveMode>,
+    ) -> Result<(), KernelError> {
+        let should_update = {
+            let st = self.read_scheduler();
+            let Some(snap) = st.tasks.get(task_id) else {
+                return Ok(());
+            };
+            let is_interactive = snap.agent_key.as_deref().is_some_and(|ak| {
+                matches!(
+                    ha_types::ConsoleAgentRole::from_agent_key(ak),
+                    ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
+                )
+            });
+            is_interactive && snap.interactive_mode != target_mode
+        };
+        if !should_update {
+            return Ok(());
+        }
+        let mut update = BTreeMap::new();
+        update.insert(
+            "interactiveMode".into(),
+            match target_mode {
+                Some(m) => serde_json::to_value(m).unwrap_or(Value::Null),
+                None => Value::Null,
+            },
+        );
+        self.persist_task_update(task_id, update)?;
+        self.clear_live_turn_context(task_id);
+        Ok(())
+    }
+
     pub(crate) fn persist_admitted_task_create(
         self: &Arc<Self>,
         mut input: TaskCreateInput,
@@ -635,18 +673,21 @@ impl KernelRuntime {
                 reuse_source,
                 delivery_event_id,
                 banner_tag,
-            } => self.reuse_or_reopen_session_with_delivery_id(
-                target.task_id(),
-                *existing_status,
-                *existing_closed,
-                &input.title,
-                &input.directive,
-                input.ticket_id.as_deref(),
-                &input.images,
-                banner_tag,
-                reuse_source,
-                delivery_event_id.as_deref(),
-            ),
+            } => {
+                self.sync_task_interactive_mode(target.task_id(), input.interactive_mode)?;
+                self.reuse_or_reopen_session_with_delivery_id(
+                    target.task_id(),
+                    *existing_status,
+                    *existing_closed,
+                    &input.title,
+                    &input.directive,
+                    input.ticket_id.as_deref(),
+                    &input.images,
+                    banner_tag,
+                    reuse_source,
+                    delivery_event_id.as_deref(),
+                )
+            }
             ha_types::TaskCreateRoute::ReplayExisting { target } => self
                 .get_task(target.task_id())
                 .ok_or_else(|| KernelError::UnknownTask(target.task_id().to_string())),

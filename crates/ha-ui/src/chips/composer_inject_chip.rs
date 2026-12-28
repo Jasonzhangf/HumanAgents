@@ -6,7 +6,7 @@
 
 // @chip:circuit-pure
 
-use crate::icons::{DotSemantic, IconId};
+use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_bento_grid, render_chip_btn, render_dot_label, render_effort_pills_html,
     render_effort_pills_html_for_op, render_mcp_picker_chip, render_planar_group_box,
@@ -158,6 +158,8 @@ pub struct ComposerDockViewModel<'a> {
     pub self_source_project_id: String,
     pub is_android_bridge: bool,
     pub is_remote_ui_only: bool,
+    pub active_tech_master_mode: bool,
+    pub can_toggle_tech_master_mode: bool,
 }
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
@@ -366,6 +368,11 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         self_source_project_id,
         is_android_bridge: is_storage_bridge_client(&store.bootstrap),
         is_remote_ui_only: is_remote_ui_only_client(&store.bootstrap),
+        active_tech_master_mode: store.is_tech_master_mode_active(),
+        can_toggle_tech_master_mode: ak == store.ceo_agent_key
+            || ak.eq_ignore_ascii_case("global:ceo")
+            || ak.ends_with(":explicit")
+            || ak.ends_with(":tech_master"),
     })
 }
 
@@ -505,8 +512,28 @@ fn emit_composer_quick_toolbar(
     let eff_tooltip = escape_html(&eff_tooltip_raw);
     let eff_open_cls = mux::mux2(vm.composer_effort_open, " is-open", "");
     let eff_aria = mux::mux2(vm.composer_effort_open, "true", "false");
+    let mode_toggle_html = mux::mux2_lazy(
+        vm.can_toggle_tech_master_mode,
+        (),
+        |_| {
+            let next_mode = mux::mux2(vm.active_tech_master_mode, "normal", "tech_master");
+            let active_cls = mux::mux2(vm.active_tech_master_mode, " is-active", "");
+            let pressed = mux::mux2(vm.active_tech_master_mode, "true", "false");
+            let lbl = mux::mux2(vm.active_tech_master_mode, "技术大师", "切技术大师");
+            let title = mux::mux2(
+                vm.active_tech_master_mode,
+                "当前为技术大师模式，点击切回交互 Agent",
+                "点击切换到技术大师模式",
+            );
+            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
+            format!(
+                r#"<button type="button" class="composer-select composer-mode-toggle{active_cls}" data-set-agent-mode="{next_mode}" aria-pressed="{pressed}" title="{title}">{tm_ic}<span>{lbl}</span></button>"#
+            )
+        },
+        |_| String::new(),
+    );
     format!(
-        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_tooltip}" aria-label="当前模型：{model_tooltip}">{model_label}</button><button type="button" class="composer-select composer-effort-btn{eff_open_cls}" id="btn-composer-effort" data-ui-act="toggle-composer-effort" aria-expanded="{eff_aria}" aria-controls="ha-composer-effort-pop" title="{eff_tooltip}" aria-label="{eff_tooltip}">{eff_btn_label}</button>{context_ring}{speed_pill}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
+        r#"<button type="button" class="composer-icon-btn comp-plus{plus_cls}" id="btn-composer-plus" data-ui-act="toggle-composer-plus" aria-expanded="{plus_aria}" aria-controls="ha-composer-plus-pop" title="工具与能力扩展" aria-label="工具与能力">＋</button>{mode_toggle_html}<button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="{model_tooltip}" aria-label="当前模型：{model_tooltip}">{model_label}</button><button type="button" class="composer-select composer-effort-btn{eff_open_cls}" id="btn-composer-effort" data-ui-act="toggle-composer-effort" aria-expanded="{eff_aria}" aria-controls="ha-composer-effort-pop" title="{eff_tooltip}" aria-label="{eff_tooltip}">{eff_btn_label}</button>{context_ring}{speed_pill}<button type="button" class="composer-ctx-pill composer-more-btn{more_cls}" data-toggle-fold="composer_more" aria-expanded="{more_aria}" title="展开或收起设置">{more_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
     )
 }
 

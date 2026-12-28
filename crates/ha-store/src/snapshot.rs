@@ -630,6 +630,12 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()),
         |v| s.leader_agent_key = Some(v),
     );
+    when(d.contains_key("interactiveMode"), || {
+        s.interactive_mode = d
+            .get("interactiveMode")
+            .and_then(Value::as_str)
+            .and_then(ha_types::InteractiveMode::parse_loose);
+    });
     on_some(
         str_field(d, "stage")
             .and_then(|x| parse_stage(&x))
@@ -2701,5 +2707,39 @@ mod tests {
                 PlanStepStatus::Removed,
             ]
         );
+    }
+
+    #[test]
+    fn reduce_updated_sets_and_clears_interactive_mode() {
+        let mk_entry = |seq: u64, kind: &str, data: serde_json::Value| JournalEntry {
+            seq,
+            ts: format!("2026-12-27T00:00:0{seq}Z"),
+            kind: kind.into(),
+            data: data
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        let snap = JsonlStore::task_snapshot_from_entries(
+            "task-tm-mode",
+            &[
+                mk_entry(1, "task.created", serde_json::json!({ "title": "T" })),
+                mk_entry(2, "task.updated", serde_json::json!({ "interactiveMode": "tech_master" })),
+            ],
+        )
+        .expect("fold set interactiveMode");
+        assert_eq!(snap.interactive_mode, Some(ha_types::InteractiveMode::TechMaster));
+
+        let cleared = JsonlStore::task_snapshot_from_entries(
+            "task-tm-mode",
+            &[
+                mk_entry(1, "task.created", serde_json::json!({ "title": "T", "interactiveMode": "tech_master" })),
+                mk_entry(2, "task.updated", serde_json::json!({ "interactiveMode": serde_json::Value::Null })),
+            ],
+        )
+        .expect("fold clear interactiveMode");
+        assert_eq!(cleared.interactive_mode, None);
     }
 }

@@ -197,6 +197,14 @@ pub fn android_local_workspace_prompt() -> &'static str {
     ANDROID_LOCAL_WORKSPACE_PROMPT
 }
 
+/// L1-A Global Base Collaboration Charter template shared across `global:ceo` and all project Managers.
+pub const DEFAULT_BASE_CHARTER_MD: &str =
+    include_str!("../prompts/base_charter.md");
+
+pub fn default_base_charter_md() -> &'static str {
+    DEFAULT_BASE_CHARTER_MD
+}
+
 const COMPILED_PROMPT_CEO: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/ceo.md"));
 const COMPILED_PROMPT_EXPLICIT: &str =

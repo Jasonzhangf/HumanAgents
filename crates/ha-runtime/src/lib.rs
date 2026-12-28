@@ -138,6 +138,8 @@ pub struct LiveTurnContext {
     pub(crate) inbox: Option<inbox::InboxNotices>,
     pub holder: String,
     pub role: ConsoleAgentRole,
+    #[serde(default)]
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub workspace_cwd: Option<String>,
     pub checkpoint_count: usize,
     pub seen_journal_len: usize,
@@ -159,6 +161,7 @@ impl LiveTurnContext {
             inbox: None,
             holder: holder.to_string(),
             role: ConsoleAgentRole::Explicit,
+            interactive_mode: None,
             workspace_cwd: None,
             checkpoint_count,
             seen_journal_len: 1,

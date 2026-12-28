@@ -490,6 +490,7 @@ fn reconcile_cached_live_resume_prefix(
             let valid = logic::all(&[
                 cmp::eq(cached.holder.as_str(), ctx.holder),
                 cmp::eq(cached.role, ctx.role),
+                cmp::eq(cached.interactive_mode, ctx.snap.interactive_mode),
                 cmp::eq(&cached.workspace_cwd, &ctx.snap.workspace_cwd),
                 logic::not(cached.messages.is_empty()),
                 seen_in_bounds,

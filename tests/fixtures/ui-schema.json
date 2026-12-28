@@ -974,12 +974,12 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 82,
+      "events": 84,
       "httpUiOps": 144,
-      "modelTools": 141,
-      "operations": 277,
-      "permissions": 225,
-      "toolDisplay": 129
+      "modelTools": 143,
+      "operations": 279,
+      "permissions": 226,
+      "toolDisplay": 131
     },
     "events": [
       {
@@ -1186,6 +1186,32 @@
         "onFailure": "sse_reconnect",
         "producer": "TurnStream",
         "source": "crates/ha-runtime/src/turn_loop/stream/http_sse.rs",
+        "targetOp": "PatchTask",
+        "uiDeltaAction": "patch_task",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": true,
+        "coalesce": "tasks_version",
+        "consumer": "WebUI",
+        "event": "task.error",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "TurnStream",
+        "source": "crates/ha-runtime/src/provider_router.rs",
+        "targetOp": "PatchTask",
+        "uiDeltaAction": "patch_task",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": true,
+        "coalesce": "tasks_version",
+        "consumer": "WebUI",
+        "event": "task.auto_recovery",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "AutoRecovery",
+        "source": "crates/ha-runtime/src/patrol_timer_runtime/watchdog/auto_recovery.rs",
         "targetOp": "PatchTask",
         "uiDeltaAction": "patch_task",
         "uiWindowEvent": null
@@ -4113,6 +4139,185 @@
         "surfaces": [
           "model",
           "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "charter.read",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Read L1 Global Base Charter, cross-project L1 Sovereign Card directory, or a project's full L1+L2 CHARTER.md.",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "projectId": {
+                "description": "Target projectId when scope=project (defaults to caller project).",
+                "type": "string"
+              },
+              "scope": {
+                "description": "Read scope: project (default), directory (all L1 cards), or base (L1-A global base charter).",
+                "enum": [
+                  "project",
+                  "directory",
+                  "base"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5119,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "charter.update",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Update L1 Global Base Charter (CEO only) or a project's L1 Sovereign Card, autonomy switches, and L2 rules (CEO or owning project Explicit).",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "autoDiscoverBugs": {
+                "description": "SSOT toggle synced with ProjectNode.auto_audit_enabled.",
+                "type": "boolean"
+              },
+              "autoHealBugs": {
+                "description": "SSOT toggle synced with ProjectNode.auto_dispatch_bugs_enabled.",
+                "type": "boolean"
+              },
+              "body": {
+                "description": "Full L2 project-specific Markdown rules body (Delta-Only over L1 base).",
+                "type": "string"
+              },
+              "charterStatus": {
+                "description": "Charter lifecycle state.",
+                "enum": [
+                  "template_default",
+                  "customized",
+                  "muted"
+                ],
+                "type": "string"
+              },
+              "crossProjectSync": {
+                "description": "Cross-project spontaneous ticket/regression mode.",
+                "enum": [
+                  "manual_confirm",
+                  "auto_ticket_and_regression"
+                ],
+                "type": "string"
+              },
+              "deliveryStop": {
+                "description": "Autonomous delivery stop boundary.",
+                "enum": [
+                  "candidate_branch_or_pr",
+                  "auto_close_when_gates_green"
+                ],
+                "type": "string"
+              },
+              "downstreams": {
+                "description": "Downstream consumer projects.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "exports": {
+                "description": "Exported public contracts (APIs/CLIs/crates/schemas).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "humanApproved": {
+                "description": "True only after explicit human approval via ask.user for redline relaxation.",
+                "type": "boolean"
+              },
+              "inboundGate": {
+                "description": "Concise inbound ticket acceptance prerequisite.",
+                "type": "string"
+              },
+              "mutationKind": {
+                "description": "Set weaken_redline when relaxing existing architecture/test redlines (requires humanApproved=true for project Explicit).",
+                "enum": [
+                  "refine_or_sync",
+                  "weaken_redline"
+                ],
+                "type": "string"
+              },
+              "nonGoals": {
+                "description": "Explicit project Non-Goals.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "projectId": {
+                "description": "Target projectId (Explicit may only update own project; CEO may update any project).",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Concise audit rationale for this charter update.",
+                "type": "string"
+              },
+              "recordExplorePrompt": {
+                "description": "Stamp 24h exploration prompt cooldown without mutating rules.",
+                "type": "boolean"
+              },
+              "scope": {
+                "description": "Target scope: project (default) or base (CEO only).",
+                "enum": [
+                  "project",
+                  "base"
+                ],
+                "type": "string"
+              },
+              "summary": {
+                "description": "One-line Bounded Context summary.",
+                "type": "string"
+              },
+              "upstreams": {
+                "description": "Upstream project dependencies.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "dual_authority_charter_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 3,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
         ]
       },
       {
@@ -15531,6 +15736,13 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
+        "target": "charter.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
         "target": "checkpoint.*"
       },
       {
@@ -17361,6 +17573,18 @@
         "fileIoKind": "",
         "label": "保存用户习惯",
         "name": "user.habits_save",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "read",
+        "label": "读取协作宪章",
+        "name": "charter.read",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "edit",
+        "label": "更新协作宪章",
+        "name": "charter.update",
         "summaryKind": ""
       },
       {

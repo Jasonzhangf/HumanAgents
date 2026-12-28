@@ -1646,6 +1646,12 @@ impl KernelRuntime {
                     }
                     return Err(err);
                 }
+                if let Err(err) = self.sync_task_interactive_mode(&waiting_tid, interactive_mode) {
+                    if let Some(g) = guard.take() {
+                        g.fail(&err.to_string());
+                    }
+                    return Err(err);
+                }
                 let resume_snap = self.get_task(&waiting_tid).map(|t| t.snapshot);
                 let resume_text = match resume_snap.as_ref().and_then(|s| {
                     let holder = s.agent_key.as_deref().unwrap_or(eff_agent);

@@ -784,3 +784,272 @@ pub(crate) fn try_save_queued_prompts(
         )))
     })
 }
+
+
+impl KernelRuntime {
+    pub fn base_charter_md_path(&self) -> std::path::PathBuf {
+        self.config.data_root.join("charters").join("base_charter.md")
+    }
+
+    pub fn ensure_or_read_base_charter_md(&self) -> (std::path::PathBuf, String) {
+        let path = self.base_charter_md_path();
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            if !existing.trim().is_empty() {
+                return (path, existing);
+            }
+        }
+        let default_md = ha_config::default_base_charter_md().to_string();
+        if let Err(err) = ha_store::write_file_atomic(&path, &default_md) {
+            eprintln!(
+                "[ha-runtime][charter] failed to initialize base_charter.md at {}: {err}",
+                path.display()
+            );
+        }
+        (path, default_md)
+    }
+
+    pub fn update_base_charter_md(&self, body: &str) -> Result<std::path::PathBuf, String> {
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return Err("charter.update(scope=\"base\") body 不能为空".to_string());
+        }
+        let path = self.base_charter_md_path();
+        let normalized = format!("{trimmed}\n");
+        ha_store::write_file_atomic(&path, &normalized)
+            .map_err(|e| format!("无法写入全局基础宪章 {}: {e}", path.display()))?;
+        Ok(path)
+    }
+
+    pub fn find_registered_project_node(&self, project_id: &str) -> Option<crate::ProjectNode> {
+        let target_trim = project_id.trim();
+        if target_trim.is_empty() || ha_types::is_global_project(target_trim) {
+            return None;
+        }
+        let target_canon = ha_types::canonical_project_id(target_trim);
+        let ws_st = self.read_workspaces();
+        ws_st
+            .workspaces
+            .global_projects
+            .iter()
+            .chain(ws_st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            .find(|p| {
+                !ha_types::is_global_project(&p.id)
+                    && (p.id == target_trim
+                        || ha_types::canonical_project_id(&p.id) == target_canon)
+            })
+            .cloned()
+    }
+
+    pub fn ensure_or_load_project_charter(
+        &self,
+        project_id: &str,
+    ) -> Option<(std::path::PathBuf, ha_operators::charter_op::ProjectCharterDoc)> {
+        let node = self.find_registered_project_node(project_id)?;
+        let cwd_trimmed = node.cwd.trim();
+        if cwd_trimmed.is_empty() {
+            return None;
+        }
+        let cwd_dir = std::path::Path::new(cwd_trimmed);
+        if !cwd_dir.is_dir() {
+            return None;
+        }
+        let charter_path = cwd_dir.join(".agents").join("CHARTER.md");
+        if charter_path.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&charter_path) {
+                let mut doc = ha_operators::charter_op::parse_project_charter_md(
+                    &raw,
+                    &node.id,
+                    &node.name,
+                    node.auto_audit_enabled,
+                    node.auto_dispatch_bugs_enabled,
+                );
+                // SSOT sync: runtime ProjectNode automation flags remain authoritative on load.
+                doc.card.autonomy.auto_discover_bugs = node.auto_audit_enabled;
+                doc.card.autonomy.auto_heal_bugs = node.auto_dispatch_bugs_enabled;
+                return Some((charter_path, doc));
+            }
+        }
+        // Zero-block silent default template materialization when .agents/CHARTER.md is absent.
+        let doc = ha_operators::charter_op::build_default_project_charter(
+            &node.id,
+            &node.name,
+            node.auto_audit_enabled,
+            node.auto_dispatch_bugs_enabled,
+        );
+        let serialized = ha_operators::charter_op::serialize_project_charter_md(&doc);
+        if let Err(err) = ha_store::write_file_atomic(&charter_path, &serialized) {
+            eprintln!(
+                "[ha-runtime][charter] failed to materialize default CHARTER.md at {}: {err}",
+                charter_path.display()
+            );
+        }
+        Some((charter_path, doc))
+    }
+
+    pub fn collect_all_project_charter_cards(
+        &self,
+    ) -> Vec<ha_operators::charter_op::ProjectCharterCard> {
+        let nodes: Vec<crate::ProjectNode> = {
+            let ws_st = self.read_workspaces();
+            ws_st
+                .workspaces
+                .global_projects
+                .iter()
+                .chain(ws_st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+                .filter(|p| !ha_types::is_global_project(&p.id))
+                .cloned()
+                .collect()
+        };
+        let mut cards: Vec<ha_operators::charter_op::ProjectCharterCard> = nodes
+            .into_iter()
+            .map(|node| {
+                if let Some((_, doc)) = self.ensure_or_load_project_charter(&node.id) {
+                    doc.card
+                } else {
+                    ha_operators::charter_op::build_default_project_charter(
+                        &node.id,
+                        &node.name,
+                        node.auto_audit_enabled,
+                        node.auto_dispatch_bugs_enabled,
+                    )
+                    .card
+                }
+            })
+            .collect();
+        cards.sort_by(|a, b| a.project_id.cmp(&b.project_id));
+        cards.dedup_by(|a, b| a.project_id == b.project_id);
+        cards
+    }
+
+    pub fn apply_project_charter_update(
+        &self,
+        project_id: &str,
+        patch: ha_operators::charter_op::CharterPatchInput,
+    ) -> Result<(std::path::PathBuf, ha_operators::charter_op::ProjectCharterDoc), String> {
+        let node = self
+            .find_registered_project_node(project_id)
+            .ok_or_else(|| format!("未找到已注册项目 `{project_id}`"))?;
+        let (charter_path, mut doc) = self
+            .ensure_or_load_project_charter(&node.id)
+            .ok_or_else(|| format!("项目 `{}` 工作目录不存在或不可写，无法落盘 .agents/CHARTER.md", node.id))?;
+        let next_auto_discover = patch.auto_discover_bugs;
+        let next_auto_heal = patch.auto_heal_bugs;
+        ha_operators::charter_op::apply_charter_patch(&mut doc, patch);
+        if next_auto_discover.is_some() || next_auto_heal.is_some() {
+            let updated_node = self
+                .update_project_with_automation(
+                    &node.id,
+                    None,
+                    None,
+                    next_auto_discover,
+                    None,
+                    next_auto_heal,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .map_err(|e| format!("同步项目内核自治开关失败：{e}"))?;
+            doc.card.autonomy.auto_discover_bugs = updated_node.auto_audit_enabled;
+            doc.card.autonomy.auto_heal_bugs = updated_node.auto_dispatch_bugs_enabled;
+        }
+        let serialized = ha_operators::charter_op::serialize_project_charter_md(&doc);
+        ha_store::write_file_atomic(&charter_path, &serialized)
+            .map_err(|e| format!("写入项目协作宪章 {} 失败：{e}", charter_path.display()))?;
+        Ok((charter_path, doc))
+    }
+
+    pub(crate) fn maybe_stamp_charter_explore_prompt_on_ask(
+        &self,
+        caller_role: ha_types::ConsoleAgentRole,
+        project_id: &str,
+        question_text: &str,
+    ) {
+        if caller_role != ha_types::ConsoleAgentRole::Explicit
+            || ha_types::is_global_project(project_id)
+        {
+            return;
+        }
+        let lower = question_text.to_ascii_lowercase();
+        let is_charter_question = lower.contains("charter")
+            || question_text.contains("宪章")
+            || question_text.contains("协作规则")
+            || question_text.contains("项目规则");
+        if !is_charter_question {
+            return;
+        }
+        let Some((_, doc)) = self.ensure_or_load_project_charter(project_id) else {
+            return;
+        };
+        if doc.card.charter_status != ha_operators::charter_op::CharterStatus::TemplateDefault {
+            return;
+        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Err(err) = self.apply_project_charter_update(
+            project_id,
+            ha_operators::charter_op::CharterPatchInput {
+                stamp_explore_prompt_at_ms: Some(now_ms),
+                ..Default::default()
+            },
+        ) {
+            eprintln!(
+                "[ha-runtime][charter] failed to stamp 24h explore prompt cooldown for {project_id}: {err}"
+            );
+        }
+    }
+
+    pub fn build_charter_governance_prompt(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+        project_id: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        let vis = ha_operators::charter_op::lookup_charter_context_visibility(role);
+        if !vis.include_l1_base && !vis.include_l1_cards_directory && !vis.include_own_l2_body {
+            return None;
+        }
+        let concrete_pid = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !ha_types::is_global_project(s));
+        let own_loaded = concrete_pid.and_then(|pid| self.ensure_or_load_project_charter(pid));
+        let all_cards = if vis.include_l1_cards_directory {
+            self.collect_all_project_charter_cards()
+        } else {
+            Vec::new()
+        };
+        // For non-CEO roles on synthetic/unregistered project scopes with zero registered projects,
+        // skip emitting standalone boilerplate so isolated memory unit tests remain clean.
+        if role != ha_types::ConsoleAgentRole::Ceo && own_loaded.is_none() && all_cards.is_empty() {
+            return None;
+        }
+        let (base_path, base_md) = if vis.include_l1_base {
+            let (p, md) = self.ensure_or_read_base_charter_md();
+            (p.display().to_string(), md)
+        } else {
+            (String::new(), String::new())
+        };
+        let emit_nudge = own_loaded.as_ref().is_some_and(|(_, doc)| {
+            ha_operators::charter_op::should_emit_charter_explore_nudge(
+                role,
+                true,
+                doc.card.charter_status,
+                doc.card.last_explore_prompt_at_ms,
+                now_ms,
+            )
+        });
+        let own_path_owned = own_loaded.as_ref().map(|(p, _)| p.display().to_string());
+        let own_ref_clean = own_loaded
+            .as_ref()
+            .zip(own_path_owned.as_deref())
+            .map(|((_, doc), path_str)| (path_str, doc));
+        ha_operators::charter_op::render_charter_context_section(
+            role,
+            &base_path,
+            &base_md,
+            &all_cards,
+            own_ref_clean,
+            emit_nudge,
+        )
+    }
+}
