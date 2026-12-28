@@ -264,6 +264,12 @@ fn build_live_task_tree_level(
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                snap.error
+                    .as_ref()
+                    .map(|e| e.message.trim())
+                    .filter(|s| !s.is_empty())
             });
         let subline_html = mux::mux2_lazy(
             !compact,

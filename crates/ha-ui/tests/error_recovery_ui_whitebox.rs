@@ -1,0 +1,585 @@
+use ha_ui::dispatch_ui_command_json;
+use serde_json::{json, Value};
+
+fn dispatch(v: Value) -> Value {
+    let raw = dispatch_ui_command_json(&v.to_string());
+    serde_json::from_str(&raw).expect("valid wasm json response")
+}
+
+fn boot_project_fi() {
+    let boot = dispatch(json!({"cmd": "boot", "viewport_width_px": 1440, "live_sync": true}));
+    assert_eq!(boot["ok"], true);
+    let ws = json!({
+        "globalProjects": [{"id": "global", "name": "全局总控", "agents": [{"key": "global:ceo", "role": "ceo", "name": "CEO"}]}],
+        "workspaces": [{
+            "id": "ws-fi",
+            "name": "FIClash",
+            "cwd": "/srv/FIClash",
+            "projects": [{
+                "id": "proj-fi",
+                "name": "FIClash",
+                "cwd": "/srv/FIClash",
+                "agents": [
+                    {"key": "proj-fi:explicit", "role": "explicit", "name": "交互"},
+                    {"key": "proj-fi:implicit", "role": "implicit", "name": "后台编排"}
+                ]
+            }]
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": ws.to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-fi" }
+    }));
+}
+
+fn render_c3() -> String {
+    dispatch(json!({
+        "cmd": "render_surface",
+        "surface": "c3"
+    }))["payload"]["html"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
+}
+
+#[test]
+fn task_error_table_and_inline_recovery_card_render_in_main_stream() {
+    boot_project_fi();
+
+    let tasks = json!({
+        "tasks": [{
+            "taskId": "task-err-1",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "currentOwner": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "修复 provider 流式中断",
+            "status": "failed",
+            "stage": "blocked_escalated",
+            "error": {
+                "code": "agy.non_retryable",
+                "message": "上游配额已耗尽，请切换模型",
+                "retryable": false
+            },
+            "createdAt": "2026-12-27T01:00:00Z",
+            "updatedAt": "2026-12-27T01:05:00Z"
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    let detail = json!({
+        "task": {
+            "taskId": "task-err-1",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "currentOwner": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "修复 provider 流式中断",
+            "status": "failed",
+            "stage": "blocked_escalated",
+            "createdAt": "2026-12-27T01:00:00Z",
+            "updatedAt": "2026-12-27T01:05:00Z"
+        },
+        "journal": [
+            {
+                "kind": "task.error",
+                "ts": "2026-12-27T01:05:00Z",
+                "data": {
+                    "code": "agy.non_retryable",
+                    "message": "上游配额已耗尽，请切换模型",
+                    "recoveryClass": "recoverable_with_provider_switch"
+                }
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "task_detail:task-err-1",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": detail.to_string()
+        }
+    }));
+
+    let c3 = render_c3();
+    let interactive_pane = c3.split(r#"data-session-pane="orchestrator""#).next().unwrap_or(&c3);
+    assert!(
+        interactive_pane.contains(r#"data-inline-error-task="task-err-1""#),
+        "failed task must stay visible inline with error card: {interactive_pane}"
+    );
+    assert!(
+        interactive_pane.contains("上游配额已耗尽，请切换模型"),
+        "inline error card must display error message: {interactive_pane}"
+    );
+    assert!(
+        interactive_pane.contains("建议切换模型"),
+        "inline error card must surface recovery hint from JSON recoveryClass: {interactive_pane}"
+    );
+    assert!(
+        interactive_pane.contains(r#"data-task-act="resume" data-tid="task-err-1""#),
+        "inline error card must provide direct resume button: {interactive_pane}"
+    );
+    assert!(
+        interactive_pane.contains(r#"data-drill-task="task-err-1""#),
+        "inline error card must provide trace drill button: {interactive_pane}"
+    );
+    assert!(
+        !interactive_pane.contains(r#"data-task-act="stop" data-tid="task-err-1""#),
+        "failed task must not render a stop button: {interactive_pane}"
+    );
+}
+
+#[test]
+fn closed_historical_failure_without_error_stays_hidden_from_inline_stream() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [
+            {
+                "taskId": "rc-old-fail-1",
+                "title": "历史失败任务 PR883",
+                "status": "failed",
+                "stage": "closed",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:implicit",
+                "updatedAt": "2026-12-21T08:04:43Z"
+            },
+            {
+                "taskId": "rc-live-1",
+                "title": "当前活跃运行任务",
+                "status": "running",
+                "stage": "executing",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:implicit",
+                "updatedAt": "2026-12-23T09:44:35Z"
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    let c3 = render_c3();
+    let interactive_pane = c3.split(r#"data-session-pane="orchestrator""#).next().unwrap_or(&c3);
+    assert!(interactive_pane.contains("rc-live-1"));
+    assert!(
+        !interactive_pane.contains("rc-old-fail-1"),
+        "closed historical failed task without error/anomaly must stay out of interactive pane: {interactive_pane}"
+    );
+}
+
+#[test]
+fn disconnected_running_task_freezes_indicator_and_omits_ticking_timer() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [{
+            "taskId": "task-disc-1",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "长程推理任务",
+            "status": "running",
+            "stage": "executing",
+            "createdAt": "2026-12-27T02:00:00Z",
+            "updatedAt": "2026-12-27T02:05:00Z"
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "note_live_connection", "ok": false }
+    }));
+
+    let c3 = render_c3();
+    let interactive_pane = c3.split(r#"data-session-pane="orchestrator""#).next().unwrap_or(&c3);
+    assert!(
+        interactive_pane.contains("连接已断开 · 状态待同步"),
+        "disconnected running task must show disconnect banner: {interactive_pane}"
+    );
+    assert!(
+        !interactive_pane.contains(r#"data-live-started-at="2026-12-27T02:00:00Z""#),
+        "disconnected running task must not emit ticking data-live-started-at: {interactive_pane}"
+    );
+    assert!(
+        !interactive_pane.contains("v2-live-step-svg is-spinning"),
+        "disconnected running task must not spin: {interactive_pane}"
+    );
+}
+
+#[test]
+fn task_detail_ignores_non_human_input_for_open_ask_user_and_falls_back_error_text() {
+    boot_project_fi();
+    let task_meta = json!({
+        "tasks": [{
+            "taskId": "task-ask-guard",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "等待人工拍板",
+            "status": "waiting",
+            "stage": "waiting_user",
+            "createdAt": "2026-12-27T03:00:00Z",
+            "updatedAt": "2026-12-27T03:00:01Z"
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": task_meta.to_string()
+        }
+    }));
+    let payload = json!({
+        "task": {
+            "taskId": "task-ask-guard",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "等待人工拍板",
+            "status": "waiting"
+        },
+        "journal": [
+            {
+                "kind": "tool.call",
+                "ts": "2026-12-27T03:00:00Z",
+                "data": {
+                    "name": "ask.user",
+                    "arguments": {
+                        "question": "是否执行数据库迁移？",
+                        "options": ["执行", "取消"]
+                    }
+                }
+            },
+            {
+                "kind": "tool.result",
+                "ts": "2026-12-27T03:00:01Z",
+                "data": { "name": "ask.user", "ok": true, "output": "{\"question\":\"是否执行数据库迁移？\"}" }
+            },
+            {
+                "kind": "task.input",
+                "ts": "2026-12-27T03:00:05Z",
+                "data": { "source": "managed_exec", "input": "exec timeout after 30s" }
+            },
+            {
+                "kind": "task.input",
+                "ts": "2026-12-27T03:00:06Z",
+                "data": { "source": "task_outcome", "input": "subtask finished" }
+            },
+            {
+                "kind": "task.input",
+                "ts": "2026-12-27T03:00:07Z",
+                "data": { "source": "ticket_wakeup", "input": "ticket ping" }
+            },
+            {
+                "kind": "task.input",
+                "ts": "2026-12-27T03:00:08Z",
+                "data": { "source": "user", "isHumanOrigin": false, "input": "system note" }
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "task_detail:task-ask-guard",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": payload.to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "live_stream:task-ask-guard" }
+    }));
+    let c3 = render_c3();
+    assert!(c3.contains("等待您的回复"), "non-human inputs must leave ask_user waiting: {c3}");
+    assert!(!c3.contains("已收到您的回复"), "non-human inputs must NOT mark ask_user answered: {c3}");
+    assert!(!c3.contains("exec timeout after 30s"), "non-human input text must not appear as answer: {c3}");
+    assert!(!c3.contains("subtask finished"), "task_outcome input must not appear as answer: {c3}");
+    assert!(!c3.contains("ticket ping"), "ticket_wakeup input must not appear as answer: {c3}");
+
+    // Now simulate a genuine human reply and a terminal task.error without snap.error.
+    let mut payload2 = payload.clone();
+    payload2["journal"].as_array_mut().unwrap().push(json!({
+        "kind": "task.input",
+        "ts": "2026-12-27T03:01:00Z",
+        "data": { "source": "chat", "isHumanOrigin": true, "input": "取消迁移" }
+    }));
+    payload2["journal"].as_array_mut().unwrap().push(json!({
+        "kind": "task.error",
+        "ts": "2026-12-27T03:01:10Z",
+        "data": { "message": "模型请求被拒绝", "recoveryClass": "requires_user_decision" }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "task_detail:task-ask-guard",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": payload2.to_string()
+        }
+    }));
+    let c3_after = render_c3();
+    assert!(c3_after.contains("已收到您的回复"), "human input must resolve ask_user: {c3_after}");
+    assert!(c3_after.contains("取消迁移"), "human answer text must appear: {c3_after}");
+    assert!(c3_after.contains("模型请求被拒绝"), "task.error journal fallback must populate error_text: {c3_after}");
+    assert!(c3_after.contains("需要凭证或人工确认"), "journal recoveryClass must drive hint: {c3_after}");
+}
+
+#[test]
+fn sse_error_stalled_and_anomaly_populate_and_clear_store_and_trigger_refreshes() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [
+            {
+                "taskId": "task-sse-err",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "sessionId": "main",
+                "title": "SSE 错误任务",
+                "status": "running",
+                "stage": "executing",
+                "createdAt": "2026-12-27T03:00:00Z",
+                "updatedAt": "2026-12-27T03:00:01Z"
+            },
+            {
+                "taskId": "task-stalled-1",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "sessionId": "main",
+                "title": "停滞检测任务",
+                "status": "running",
+                "stage": "executing",
+                "createdAt": "2026-12-27T03:00:00Z",
+                "updatedAt": "2026-12-27T03:00:02Z"
+            },
+            {
+                "taskId": "task-anom-1",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "sessionId": "main",
+                "title": "状态异常任务",
+                "status": "running",
+                "stage": "executing",
+                "createdAt": "2026-12-27T03:00:00Z",
+                "updatedAt": "2026-12-27T03:00:03Z"
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+
+    // Seed reasoning stream buffer, then verify task.error clears it and triggers refreshes.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 9,
+            "data_json": json!({
+                "seq": 9,
+                "kind": "model.text",
+                "data": { "taskId": "task-sse-err", "reasoningDelta": "暂态思考片段" }
+            }).to_string()
+        }
+    }));
+    let err_res = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 10,
+            "data_json": json!({
+                "seq": 10,
+                "kind": "task.error",
+                "data": {
+                    "taskId": "task-sse-err",
+                    "message": "远端连接超时",
+                    "recoveryClass": "recoverable_infra"
+                }
+            }).to_string()
+        }
+    }));
+    let tags: Vec<&str> = err_res["payload"]["httpEffects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["tag"].as_str())
+        .collect();
+    assert!(tags.contains(&"state_snapshot"), "expected state_snapshot refresh: {tags:?}");
+    assert!(tags.contains(&"live_journal:task-sse-err"), "expected task detail refresh: {tags:?}");
+    assert!(tags.iter().any(|t| t.starts_with("chat:")), "expected chat refresh: {tags:?}");
+
+    let c3 = render_c3();
+    assert!(c3.contains("远端连接超时"), "task.error SSE must surface immediately in c3: {c3}");
+    assert!(!c3.contains("暂态思考片段"), "task.error must clear task_live_reasoning_stream: {c3}");
+
+    // task.started clears anomaly
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 11,
+            "data_json": json!({ "seq": 11, "kind": "task.started", "data": { "taskId": "task-sse-err" } }).to_string()
+        }
+    }));
+    assert!(!render_c3().contains("远端连接超时"));
+
+    // task.stalled & task.state_anomaly populate, task.succeeded / task.closed clear
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 12,
+            "data_json": json!({ "seq": 12, "kind": "task.stalled", "data": { "taskId": "task-stalled-1" } }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 13,
+            "data_json": json!({
+                "seq": 13,
+                "kind": "task.state_anomaly",
+                "data": { "taskId": "task-anom-1", "reason": "delivery_cas_exhausted" }
+            }).to_string()
+        }
+    }));
+    let c3_anom = render_c3();
+    assert!(c3_anom.contains("任务长时间无进展"), "{c3_anom}");
+    assert!(c3_anom.contains("delivery_cas_exhausted"), "{c3_anom}");
+
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 14,
+            "data_json": json!({ "seq": 14, "kind": "task.succeeded", "data": { "taskId": "task-stalled-1" } }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 15,
+            "data_json": json!({ "seq": 15, "kind": "task.closed", "data": { "taskId": "task-anom-1" } }).to_string()
+        }
+    }));
+    let c3_cleared = render_c3();
+    assert!(!c3_cleared.contains("任务长时间无进展"), "{c3_cleared}");
+    assert!(!c3_cleared.contains("delivery_cas_exhausted"), "{c3_cleared}");
+}
+
+#[test]
+fn stalled_journal_step_renders_error_head_and_reason() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [{
+            "taskId": "task-stall-ui",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "慢查询分析",
+            "status": "running",
+            "stage": "executing",
+            "createdAt": "2026-12-27T04:00:00Z",
+            "updatedAt": "2026-12-27T04:10:00Z"
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    let detail = json!({
+        "task": {
+            "taskId": "task-stall-ui",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "慢查询分析",
+            "status": "running",
+            "stage": "executing",
+            "createdAt": "2026-12-27T04:00:00Z",
+            "updatedAt": "2026-12-27T04:10:00Z"
+        },
+        "journal": [
+            {
+                "kind": "task.stalled",
+                "ts": "2026-12-27T04:10:00Z",
+                "data": { "reason": "超过 10 分钟无新进展" }
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "task_detail:task-stall-ui",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": detail.to_string()
+        }
+    }));
+    let c3 = render_c3();
+    assert!(c3.contains(r#"class="v2-live-stream-head is-error""#), "{c3}");
+    assert!(c3.contains("超过 10 分钟无新进展"), "{c3}");
+    assert!(!c3.contains("v2-live-step-svg is-spinning"), "{c3}");
+}
