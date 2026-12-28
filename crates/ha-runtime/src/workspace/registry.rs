@@ -866,6 +866,7 @@ impl KernelRuntime {
                 // SSOT sync: runtime ProjectNode automation flags remain authoritative on load.
                 doc.card.autonomy.auto_discover_bugs = node.auto_audit_enabled;
                 doc.card.autonomy.auto_heal_bugs = node.auto_dispatch_bugs_enabled;
+                Self::reconcile_git_exclude_for_charter_status(cwd_dir, doc.card.charter_status);
                 return Some((charter_path, doc));
             }
         }
@@ -882,8 +883,107 @@ impl KernelRuntime {
                 "[ha-runtime][charter] failed to materialize default CHARTER.md at {}: {err}",
                 charter_path.display()
             );
+        } else {
+            Self::reconcile_git_exclude_for_charter_status(cwd_dir, doc.card.charter_status);
         }
         Some((charter_path, doc))
+    }
+
+    pub(crate) fn resolve_git_common_dir(cwd_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        let dot_git = cwd_dir.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            dot_git
+        } else if dot_git.is_file() {
+            let raw = std::fs::read_to_string(&dot_git).ok()?;
+            let rel = raw.trim().strip_prefix("gitdir:")?.trim();
+            let p = std::path::Path::new(rel);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd_dir.join(p)
+            }
+        } else {
+            return None;
+        };
+        let commondir_file = git_dir.join("commondir");
+        if commondir_file.is_file() {
+            if let Ok(raw_common) = std::fs::read_to_string(&commondir_file) {
+                let trimmed = raw_common.trim();
+                if !trimmed.is_empty() {
+                    let cp = std::path::Path::new(trimmed);
+                    return Some(if cp.is_absolute() {
+                        cp.to_path_buf()
+                    } else {
+                        git_dir.join(cp)
+                    });
+                }
+            }
+        }
+        Some(git_dir)
+    }
+
+    pub(crate) fn reconcile_git_exclude_for_charter_status(
+        cwd_dir: &std::path::Path,
+        status: ha_operators::charter_op::CharterStatus,
+    ) {
+        const MARKER: &str = "# humanagent-template-charter";
+        const ENTRY: &str = "/.agents/CHARTER.md";
+        let Some(common_dir) = Self::resolve_git_common_dir(cwd_dir) else {
+            return;
+        };
+        let exclude_path = common_dir.join("info").join("exclude");
+        let existing = std::fs::read_to_string(&exclude_path).unwrap_or_default();
+        match status {
+            ha_operators::charter_op::CharterStatus::TemplateDefault
+            | ha_operators::charter_op::CharterStatus::Muted => {
+                if existing.lines().any(|l| l.trim() == ENTRY || l.trim() == ".agents/CHARTER.md") {
+                    return;
+                }
+                let mut next = existing;
+                if !next.is_empty() && !next.ends_with('\n') {
+                    next.push('\n');
+                }
+                next.push_str(MARKER);
+                next.push('\n');
+                next.push_str(ENTRY);
+                next.push('\n');
+                if let Err(err) = ha_store::write_file_atomic(&exclude_path, &next) {
+                    eprintln!(
+                        "[ha-runtime][charter] failed to update git exclude {}: {err}",
+                        exclude_path.display()
+                    );
+                }
+            }
+            ha_operators::charter_op::CharterStatus::Customized => {
+                if !existing.contains(MARKER) {
+                    return;
+                }
+                let mut kept = Vec::new();
+                let mut skip_next_entry = false;
+                for line in existing.lines() {
+                    if line.trim() == MARKER {
+                        skip_next_entry = true;
+                        continue;
+                    }
+                    if skip_next_entry && line.trim() == ENTRY {
+                        skip_next_entry = false;
+                        continue;
+                    }
+                    skip_next_entry = false;
+                    kept.push(line);
+                }
+                let mut next = kept.join("\n");
+                if !next.is_empty() {
+                    next.push('\n');
+                }
+                if let Err(err) = ha_store::write_file_atomic(&exclude_path, &next) {
+                    eprintln!(
+                        "[ha-runtime][charter] failed to clean git exclude {}: {err}",
+                        exclude_path.display()
+                    );
+                }
+            }
+        }
     }
 
     pub fn collect_all_project_charter_cards(
@@ -957,26 +1057,26 @@ impl KernelRuntime {
         let serialized = ha_operators::charter_op::serialize_project_charter_md(&doc);
         ha_store::write_file_atomic(&charter_path, &serialized)
             .map_err(|e| format!("写入项目协作宪章 {} 失败：{e}", charter_path.display()))?;
+        Self::reconcile_git_exclude_for_charter_status(
+            std::path::Path::new(node.cwd.trim()),
+            doc.card.charter_status,
+        );
         Ok((charter_path, doc))
     }
 
-    pub(crate) fn maybe_stamp_charter_explore_prompt_on_ask(
+    pub(crate) fn maybe_stamp_charter_explore_on_user_output(
         &self,
         caller_role: ha_types::ConsoleAgentRole,
+        is_subagent_or_tech_master: bool,
         project_id: &str,
-        question_text: &str,
+        user_text: &str,
+        is_terminal_close_or_yield: bool,
     ) {
-        if caller_role != ha_types::ConsoleAgentRole::Explicit
+        if is_subagent_or_tech_master
+            || caller_role != ha_types::ConsoleAgentRole::Explicit
             || ha_types::is_global_project(project_id)
+            || user_text.trim().is_empty()
         {
-            return;
-        }
-        let lower = question_text.to_ascii_lowercase();
-        let is_charter_question = lower.contains("charter")
-            || question_text.contains("宪章")
-            || question_text.contains("协作规则")
-            || question_text.contains("项目规则");
-        if !is_charter_question {
             return;
         }
         let Some((_, doc)) = self.ensure_or_load_project_charter(project_id) else {
@@ -986,6 +1086,18 @@ impl KernelRuntime {
             return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let matches_charter_topic = ha_operators::charter_op::is_charter_explore_text(user_text);
+        let nudge_was_active_on_terminal_turn = is_terminal_close_or_yield
+            && ha_operators::charter_op::should_emit_charter_explore_nudge(
+                caller_role,
+                true,
+                doc.card.charter_status,
+                doc.card.last_explore_prompt_at_ms,
+                now_ms,
+            );
+        if !matches_charter_topic && !nudge_was_active_on_terminal_turn {
+            return;
+        }
         if let Err(err) = self.apply_project_charter_update(
             project_id,
             ha_operators::charter_op::CharterPatchInput {

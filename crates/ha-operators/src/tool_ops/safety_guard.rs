@@ -263,6 +263,35 @@ pub fn detect_dangerous_file_write_with_workspace(
     detect_dangerous_file_write_inner(path, Some(workspace_root), cfg)
 }
 
+/// Checks whether a path targets a protected collaboration charter file (`.agents/CHARTER.md`
+/// or `charters/base_charter.md`) that must be mutated exclusively via `charter.update`.
+pub fn is_protected_charter_file_path(path: &Path) -> bool {
+    let mut prev: Option<&str> = None;
+    let mut last: Option<&str> = None;
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp {
+            if let Some(s) = os.to_str() {
+                prev = last;
+                last = Some(s);
+            }
+        }
+    }
+    match (prev, last) {
+        (Some(dir), Some(file))
+            if dir.eq_ignore_ascii_case(".agents") && file.eq_ignore_ascii_case("CHARTER.md") =>
+        {
+            true
+        }
+        (Some(dir), Some(file))
+            if dir.eq_ignore_ascii_case("charters")
+                && file.eq_ignore_ascii_case("base_charter.md") =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
 fn detect_dangerous_file_write_inner(
     path: &Path,
     workspace_root: Option<&Path>,
@@ -272,6 +301,12 @@ fn detect_dangerous_file_write_inner(
         return None;
     }
     let target = canonicalize_or_normalize(path);
+    if is_protected_charter_file_path(&target) || is_protected_charter_file_path(path) {
+        return Some(
+            r#"禁止通过普通文件写工具直接修改协作宪章（.agents/CHARTER.md 或 base_charter.md）；请调用 tool.call(name="charter.update", arguments={...}) 以经过双主权鉴权与内核自治开关同步。"#
+                .to_string(),
+        );
+    }
     let workspace = workspace_root.map(canonicalize_or_normalize);
     let temp_root = workspace_root.map(|_| canonicalize_or_normalize(&std::env::temp_dir()));
     for raw_dir in &cfg.write_locked_dirs {

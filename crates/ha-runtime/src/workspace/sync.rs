@@ -390,6 +390,33 @@ impl KernelRuntime {
             .map_err(|e| KernelError::Io(std::io::Error::other(e)))?;
         }
         self.broadcast_update("workspaces.updated", serde_json::json!({ "projectId": proj_id }));
+        if (auto_audit_enabled.is_some() || auto_dispatch_bugs_enabled.is_some())
+            && !updated.cwd.trim().is_empty()
+        {
+            let charter_path = std::path::Path::new(updated.cwd.trim())
+                .join(".agents")
+                .join("CHARTER.md");
+            if charter_path.is_file() {
+                if let Ok(raw_md) = std::fs::read_to_string(&charter_path) {
+                    let mut doc = ha_operators::charter_op::parse_project_charter_md(
+                        &raw_md,
+                        &updated.id,
+                        &updated.name,
+                        updated.auto_audit_enabled,
+                        updated.auto_dispatch_bugs_enabled,
+                    );
+                    doc.card.autonomy.auto_discover_bugs = updated.auto_audit_enabled;
+                    doc.card.autonomy.auto_heal_bugs = updated.auto_dispatch_bugs_enabled;
+                    let serialized = ha_operators::charter_op::serialize_project_charter_md(&doc);
+                    if let Err(err) = ha_store::write_file_atomic(&charter_path, &serialized) {
+                        eprintln!(
+                            "[workspace][charter] failed to sync automation flags to {}: {err}",
+                            charter_path.display()
+                        );
+                    }
+                }
+            }
+        }
         if cwd.is_some() {
             if let Err(err) = self.rebind_project_session_task_cwds(&updated.id, &updated.cwd) {
                 eprintln!("[workspace] rebind session tasks for {} failed: {err}", updated.id);

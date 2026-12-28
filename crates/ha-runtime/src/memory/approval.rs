@@ -1144,7 +1144,7 @@ impl KernelRuntime {
                 let truncated = raw_core.trim().chars().count() > core_max_chars;
                 let core_path_str = core_path.display().to_string();
                 let mut block = format!(
-                    "# 全局核心常驻记忆 (memory.md)\n路径：`{core_path_str}`（固定常驻文件，仅存最高优先级跨会话规则；可用 `user.habits_save(target=\"memory\", ...)` 更新）\n\n{clipped}"
+                    "# 全局核心常驻记忆 (memory.md)\n路径：`{core_path_str}`（固定常驻文件，仅存最高优先级跨会话规则；CEO/Explicit 可用 `tool.call(name=\"user.habits_save\", arguments={{\"target\":\"memory\", ...}})` 更新）\n\n{clipped}"
                 );
                 if truncated {
                     block.push_str(&format!(

@@ -11,7 +11,7 @@ user-invocable: false
 
 ## 1. 统一目录结构（`~/.humanagent/`）
 - `~/.humanagent/memory/` 分两层：
-  - 常驻自动创建文件（仅存最高优先级精简规则，可用 `user.habits_save(target="memory"|"user", ...)` 更新）：`memory.md`（全局核心不变量）、`USER.md`（用户习惯与审批红线）。
+  - 常驻自动创建文件（仅存最高优先级精简规则，CEO/Explicit 可用 `tool.call(name="user.habits_save", arguments={"target":"memory"|"user", ...})` 更新）：`memory.md`（全局核心不变量）、`USER.md`（用户习惯与审批红线）。
   - 按需目录索引文件（与 Skills 一样仅注入目录索引与行号，正文通过 `read_file` 按需展开）：`global-memory.md`、`user-preferences.md`、`projects/*.md`；另含 `pending.jsonl`、`stream/`。
 - `~/.humanagent/ontology/` 与 `~/.humanagent/sessions/` 与 `memory/` 平行；`~/.humanagent/backups/daily/YYYY-MM-DD/` 保留 30 天快照。
 

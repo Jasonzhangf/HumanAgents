@@ -329,6 +329,15 @@ fn close_task(
                 raw_summary,
                 effective_user_delivery,
             );
+            if tid == ctx.task_id {
+                ctx.rt.maybe_stamp_charter_explore_on_user_output(
+                    ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+                    s.subagent_role.is_some() || s.is_tech_master_mode(),
+                    ctx.caller_project_id(),
+                    effective_user_delivery,
+                    true,
+                );
+            }
             ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
             ctx.rt.record_dispatch_event(
                 tid, None, None, ctx.holder, None, None, None, "task.close", outcome,
@@ -599,6 +608,13 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         TurnEndUserDeliveryMode::PlainStandbyNote => {
             ctx.rt
                 .append_chat("assistant", &admitted.user_summary, Some(ctx.holder), Some(ctx.task_id), &[]);
+            ctx.rt.maybe_stamp_charter_explore_on_user_output(
+                ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+                committed.subagent_role.is_some() || committed.is_tech_master_mode(),
+                ctx.caller_project_id(),
+                &admitted.user_summary,
+                !ctx.rt.has_inflight_delegations(ctx.task_id),
+            );
         }
         TurnEndUserDeliveryMode::StructuredConclusionCard => {
             if let Some(ref conclusion_body) = post_plan.conclusion_body {
@@ -607,6 +623,13 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     &admitted.outcome,
                     &admitted.summary,
                     conclusion_body,
+                );
+                ctx.rt.maybe_stamp_charter_explore_on_user_output(
+                    ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+                    committed.subagent_role.is_some() || committed.is_tech_master_mode(),
+                    ctx.caller_project_id(),
+                    conclusion_body,
+                    !ctx.rt.has_inflight_delegations(ctx.task_id),
                 );
             }
         }
