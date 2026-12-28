@@ -5237,7 +5237,15 @@ impl UiV2AppStore {
                     } else {
                         self.tech_master_mode_agents.remove(&ak);
                     }
+                    self.session_subview = "interactive".to_string();
                     self.sync_active_provider_model_from_scope();
+                } else if ak.ends_with(":tech_master") && !enabled {
+                    let explicit_ak =
+                        format!("{}:explicit", ak.trim_end_matches(":tech_master"));
+                    self.tech_master_mode_agents.remove(&explicit_ak);
+                    return self.apply_action(UiV2Action::SelectSession {
+                        agent_key: explicit_ak,
+                    });
                 }
             }
             UiV2Action::SubmitPrompt { text, mode, agent_mode } => {

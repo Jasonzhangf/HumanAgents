@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="51197a4b6287eaa4" />
+  <meta name="ha-ui-build-id" content="e96838aa004bb174" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -3047,7 +3047,9 @@
       if (ds.setAgentMode) {
         blurDrawerInputOnUserCommit();
         const enabled = ds.setAgentMode === 'tech_master';
-        if (currentActiveAgentKey) techMasterModeByAgent.set(currentActiveAgentKey, enabled);
+        if (currentActiveAgentKey && isInteractiveAgentKeyForMode(currentActiveAgentKey)) {
+          techMasterModeByAgent.set(currentActiveAgentKey, enabled);
+        }
         return void dispatchAction({ act: 'set_tech_master_mode', enabled }, true);
       }
       if (ds.sessionSubview) {

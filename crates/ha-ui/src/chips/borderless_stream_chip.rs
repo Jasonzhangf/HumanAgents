@@ -2831,7 +2831,8 @@ fn render_stream_head_ceo(vm: &StreamCanvasViewModel<'_>) -> String {
 
 fn render_stream_head_project(vm: &StreamCanvasViewModel<'_>) -> String {
     let role_strip_html = mux::mux2_lazy(
-        vm.active_agent_key.ends_with(":explicit"),
+        vm.active_agent_key.ends_with(":explicit")
+            || vm.active_agent_key.ends_with(":tech_master"),
         (),
         |_| render_interactive_mode_role_strip(vm, "交互 Agent"),
         |_| {
@@ -3560,6 +3561,25 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
             r#"<button type="button" class="{cls}" data-session-subview="{key}" role="tab" aria-selected="{aria}">{dot}<span>{label}</span>{num}</button>"#
         ));
     }
+    let can_toggle_mode = vm.active_agent_key == "global:ceo"
+        || vm.active_agent_key.ends_with(":explicit")
+        || vm.active_agent_key.ends_with(":tech_master");
+    out.push_str(&mux::mux2_lazy(
+        can_toggle_mode,
+        (),
+        |_| {
+            let normal_active = !vm.active_tech_master_mode;
+            let normal_cls = mux::mux2(normal_active, " is-active", "");
+            let tm_cls = mux::mux2(vm.active_tech_master_mode, " is-active", "");
+            let normal_aria = mux::mux2(normal_active, "true", "false");
+            let tm_aria = mux::mux2(vm.active_tech_master_mode, "true", "false");
+            let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
+            format!(
+                r#"<div class="v2-mode-switch" role="tablist" aria-label="对话角色模式" style="margin-left:auto;"><button type="button" class="v2-mode-pill{normal_cls}" data-set-agent-mode="normal" role="tab" aria-selected="{normal_aria}">交互</button><button type="button" class="v2-mode-pill{tm_cls}" data-set-agent-mode="tech_master" role="tab" aria-selected="{tm_aria}">{tm_ic}<span>技术大师</span></button></div>"#
+            )
+        },
+        |_| String::new(),
+    ));
     out.push_str("</div>");
     out
 }
