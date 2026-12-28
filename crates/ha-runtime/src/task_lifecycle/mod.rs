@@ -69,7 +69,9 @@ pub(crate) fn run_delivery_cas_retry<C, T>(
         }
     }
     Err(last_cas_err.unwrap_or_else(|| {
-        KernelError::Invalid(format!("{context} CAS retry loop exited unexpectedly for {task_id}"))
+        KernelError::Invalid(format!(
+            "{context} CAS retry loop exited unexpectedly for {task_id}"
+        ))
     }))
 }
 
@@ -78,84 +80,80 @@ fn commit_queue_transition(
     st: &mut TaskSchedulerState,
     id: &str,
 ) -> Result<bool, KernelError> {
-    let outcome = run_delivery_cas_retry(
-        rt,
-        st,
-        id,
-        "queue_transition",
-        |st, _| {
-            let cached = st.tasks.get(id).ok_or_else(|| KernelError::UnknownTask(id.into()))?;
-            let pending = st.pending_requeue.contains(id);
-            // Boot normalization and local pause/archival may already prohibit scheduling.
-            if !pending {
-                let ctx = TaskOpContext {
-                    is_paused: KernelRuntime::is_task_inference_paused_in_state(st, cached),
-                    ..Default::default()
-                };
-                if evaluate_task_transition(cached, TaskOp::Enqueue, &ctx).is_err() {
-                    return Ok(QueueCommitOutcome::Unchanged);
+    let cached = st
+        .tasks
+        .get(id)
+        .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+    let pending = st.pending_requeue.contains(id);
+    // Boot normalization and local pause/archival may already prohibit scheduling.
+    if !pending {
+        let ctx = TaskOpContext {
+            is_paused: KernelRuntime::is_task_inference_paused_in_state(st, cached),
+            ..Default::default()
+        };
+        if evaluate_task_transition(cached, TaskOp::Enqueue, &ctx).is_err() {
+            return Ok(false);
+        }
+    }
+    let outcome = rt.store.with_task_journal(id, |journal| {
+        let current = journal
+            .rebuild_task_snapshot(id)
+            .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+        let epoch_changed = current.owner_epoch != cached.owner_epoch;
+        if epoch_changed {
+            match ha_operators::fsm::evaluate_queue_epoch_mismatch(
+                current.current_owner == cached.current_owner,
+                current.owner_epoch > cached.owner_epoch,
+                current.status,
+                current.stage,
+            ) {
+                ha_operators::fsm::QueueEpochMismatchDisposition::RejectCasConflict => {
+                    return Err(KernelError::CasConflict {
+                        task_id: id.into(),
+                        expected: cached.owner_epoch,
+                        actual: current.owner_epoch,
+                    });
                 }
+                ha_operators::fsm::QueueEpochMismatchDisposition::AbsorbAlreadyQueued => {
+                    return Ok(QueueCommitOutcome::Queued(current));
+                }
+                ha_operators::fsm::QueueEpochMismatchDisposition::ReconcileWithCurrent => {}
             }
-            rt.store.with_task_journal(id, |journal| {
-                let current = journal.rebuild_task_snapshot(id)
-                    .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
-                let epoch_changed = current.owner_epoch != cached.owner_epoch;
-                if epoch_changed {
-                    match ha_operators::fsm::evaluate_queue_epoch_mismatch(
-                        current.current_owner == cached.current_owner,
-                        current.owner_epoch > cached.owner_epoch,
-                        current.status,
-                        current.stage,
-                    ) {
-                        ha_operators::fsm::QueueEpochMismatchDisposition::RejectCasConflict => {
-                            return Err(KernelError::CasConflict {
-                                task_id: id.into(),
-                                expected: cached.owner_epoch,
-                                actual: current.owner_epoch,
-                            });
-                        }
-                        ha_operators::fsm::QueueEpochMismatchDisposition::AbsorbAlreadyQueued => {
-                            return Ok(QueueCommitOutcome::Queued(current));
-                        }
-                        ha_operators::fsm::QueueEpochMismatchDisposition::ReconcileWithCurrent => {}
-                    }
-                }
-                let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
-                let plan = if pending {
-                    let Some(plan) = pending_wake_plan(
-                        &current,
-                        KernelRuntime::is_shared_main_session_task(&current),
-                        rt.has_unconsumed_midturn_input(id),
-                        paused,
-                    ).map_err(KernelError::Invalid)? else {
-                        return Ok(if epoch_changed {
-                            QueueCommitOutcome::RefreshedNotQueueable(current)
-                        } else {
-                            QueueCommitOutcome::Unchanged
-                        });
-                    };
-                    plan
+        }
+        let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
+        let plan = if pending {
+            let Some(plan) = pending_wake_plan(
+                &current,
+                KernelRuntime::is_shared_main_session_task(&current),
+                rt.has_unconsumed_midturn_input(id),
+                paused,
+            )
+            .map_err(KernelError::Invalid)?
+            else {
+                return Ok(if epoch_changed {
+                    QueueCommitOutcome::RefreshedNotQueueable(current)
                 } else {
-                    let ctx = TaskOpContext { is_paused: paused, ..Default::default() };
-                    let Ok(plan) = evaluate_task_transition(&current, TaskOp::Enqueue, &ctx) else {
-                        return Ok(if epoch_changed {
-                            QueueCommitOutcome::RefreshedNotQueueable(current)
-                        } else {
-                            QueueCommitOutcome::Unchanged
-                        });
-                    };
-                    plan
-                };
-                append_queue_plan(journal, id, plan, "pending_requeue_after_turn")
-                    .map(QueueCommitOutcome::Queued)
-            })?
-        },
-        |st| {
-            if let Some(fresh) = rt.store.rebuild_task_snapshot(id) {
-                st.tasks.insert(id.into(), Arc::new(fresh));
-            }
-        },
-    )?;
+                    QueueCommitOutcome::Unchanged
+                });
+            };
+            plan
+        } else {
+            let ctx = TaskOpContext {
+                is_paused: paused,
+                ..Default::default()
+            };
+            let Ok(plan) = evaluate_task_transition(&current, TaskOp::Enqueue, &ctx) else {
+                return Ok(if epoch_changed {
+                    QueueCommitOutcome::RefreshedNotQueueable(current)
+                } else {
+                    QueueCommitOutcome::Unchanged
+                });
+            };
+            plan
+        };
+        append_queue_plan(journal, id, plan, "pending_requeue_after_turn")
+            .map(QueueCommitOutcome::Queued)
+    })??;
     st.pending_requeue.remove(id);
     match outcome {
         QueueCommitOutcome::Queued(queued) => {
@@ -177,17 +175,26 @@ pub(crate) fn append_queue_plan(
     reason: &str,
 ) -> Result<TaskSnapshot, KernelError> {
     let path = journal.journal_path(id);
-    let snapshot = || journal.rebuild_task_snapshot(id)
-        .ok_or_else(|| KernelError::UnknownTask(id.into()));
+    let snapshot = || {
+        journal
+            .rebuild_task_snapshot(id)
+            .ok_or_else(|| KernelError::UnknownTask(id.into()))
+    };
     if plan.op == TaskOp::Reopen {
-        journal.append(&path, plan.event_kind, BTreeMap::from([("reason".into(), json!(reason))]))?;
+        journal.append(
+            &path,
+            plan.event_kind,
+            BTreeMap::from([("reason".into(), json!(reason))]),
+        )?;
         plan = evaluate_task_transition(&snapshot()?, TaskOp::Enqueue, &TaskOpContext::default())
             .map_err(KernelError::Invalid)?;
     }
     journal.append(&path, plan.event_kind, BTreeMap::new())?;
     let queued = snapshot()?;
     if queued.status != plan.next_status {
-        return Err(KernelError::Invalid(format!("unconfirmed queue transition for {id}")));
+        return Err(KernelError::Invalid(format!(
+            "unconfirmed queue transition for {id}"
+        )));
     }
     Ok(queued)
 }
@@ -268,9 +275,7 @@ impl Drop for ActiveTaskGuard {
                         Some(0),
                         has_other_live_children,
                     ) {
-                        ha_operators::fsm::NotificationWakeDecision::CoalesceUntil {
-                            delay_ms,
-                        } => {
+                        ha_operators::fsm::NotificationWakeDecision::CoalesceUntil { delay_ms } => {
                             st.pending_requeue.remove(&self.task_id);
                             (false, Some(delay_ms))
                         }
@@ -490,9 +495,10 @@ impl KernelRuntime {
                 } else {
                     let is_busy_or_closed = st.active.contains(&tid)
                         || st.queue.iter().any(|q| q == &tid)
-                        || st.tasks.get(&tid).is_none_or(|t| {
-                            t.archived || t.stage == Some(TaskStage::Closed)
-                        });
+                        || st
+                            .tasks
+                            .get(&tid)
+                            .is_none_or(|t| t.archived || t.stage == Some(TaskStage::Closed));
                     if is_busy_or_closed {
                         false
                     } else {
@@ -532,14 +538,20 @@ impl KernelRuntime {
 }
 
 impl KernelRuntime {
-    pub(crate) fn reserve_direct_turn(self: &Arc<Self>, task_id: &str)
-        -> Result<(ActiveTaskGuard, u64, watch::Receiver<bool>), KernelError>
-    {
+    pub(crate) fn reserve_direct_turn(
+        self: &Arc<Self>,
+        task_id: &str,
+    ) -> Result<(ActiveTaskGuard, u64, watch::Receiver<bool>), KernelError> {
         let mut st = self.write_scheduler();
-        let epoch = st.tasks.get(task_id)
-            .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?.owner_epoch;
+        let epoch = st
+            .tasks
+            .get(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?
+            .owner_epoch;
         if st.done_notifies.contains_key(task_id) || !st.active.insert(task_id.into()) {
-            return Err(KernelError::Invalid(format!("task {task_id} already active")));
+            return Err(KernelError::Invalid(format!(
+                "task {task_id} already active"
+            )));
         }
         st.active_started_at
             .insert(task_id.to_string(), chrono::Utc::now());
@@ -550,7 +562,15 @@ impl KernelRuntime {
         let done = Arc::new(Notify::new());
         st.abort_txs.insert(task_id.into(), tx);
         st.done_notifies.insert(task_id.into(), done.clone());
-        Ok((ActiveTaskGuard { rt: self.clone(), task_id: task_id.into(), done }, epoch, rx))
+        Ok((
+            ActiveTaskGuard {
+                rt: self.clone(),
+                task_id: task_id.into(),
+                done,
+            },
+            epoch,
+            rx,
+        ))
     }
 
     /// DAG `depends_on` + `writeScope` mutex + bottleneck-first two-level concurrency scheduler.
@@ -559,15 +579,13 @@ impl KernelRuntime {
             return;
         }
         let mut dependency_write_failures = HashSet::new();
-        let startup_gate_paused = self
-            .read_scheduler()
-            .startup_inference_gate
-            .paused;
+        let startup_gate_paused = self.read_scheduler().startup_inference_gate.paused;
         loop {
             // Minimum worker concurrency floor is ALWAYS 2 (never 0 or 1), so nodes never deadlock.
             // Never auto-freeze or throttle inference based on provider health.
-            let effective_max =
-                ha_operators::fsm::evaluate_effective_worker_concurrency(self.effective_max_concurrency());
+            let effective_max = ha_operators::fsm::evaluate_effective_worker_concurrency(
+                self.effective_max_concurrency(),
+            );
             let (picked_with_abort, failed_dep_blocks, preempt_txs, backoff_wakes) = {
                 let cfg = self.read_config();
                 let mut st = self.write_scheduler();
@@ -609,7 +627,9 @@ impl KernelRuntime {
                             );
                             if slot_class != ha_operators::fsm::SchedulerSlotClass::ControlPlane {
                                 worker_active_count += 1;
-                                if slot_class == ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance {
+                                if slot_class
+                                    == ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance
+                                {
                                     bg_maintenance_active_count += 1;
                                 } else {
                                     fg_worker_active_count += 1;
@@ -632,12 +652,8 @@ impl KernelRuntime {
                 if st.queue.is_empty() {
                     (None, Vec::new(), Vec::new(), backoff_wakes)
                 } else {
-                    let mut failed_dep_blocks: Vec<(
-                        String,
-                        Vec<String>,
-                        bool,
-                        String,
-                    )> = Vec::new();
+                    let mut failed_dep_blocks: Vec<(String, Vec<String>, bool, String)> =
+                        Vec::new();
                     let mut preempt_bg_ids: Vec<String> = Vec::new();
                     let mut scored_candidates: Vec<(usize, usize)> = Vec::new();
                     for (idx, tid) in st.queue.iter().enumerate() {
@@ -669,7 +685,9 @@ impl KernelRuntime {
                         let is_direct_user_input = snap.last_input_is_human_origin;
                         let is_paused = ha_operators::fsm::queue_admission_op::evaluate_queue_pause(
                             ha_operators::fsm::queue_admission_op::QueuePauseFacts {
-                                task_inference_paused: Self::is_task_inference_paused_in_state(&st, snap),
+                                task_inference_paused: Self::is_task_inference_paused_in_state(
+                                    &st, snap,
+                                ),
                                 startup_gate_paused,
                                 is_control_plane,
                                 is_direct_user_input,
@@ -686,11 +704,12 @@ impl KernelRuntime {
                                 .copied()
                                 .unwrap_or_default();
                             let dep_opt = st.tasks.get(dep_id);
-                            let plan = ha_operators::dag_sched_op::evaluate_dependency_wait_edge_in_scope(
-                                dep_opt.map(|v| v.as_ref()),
-                                req,
-                                &st.tasks,
-                            );
+                            let plan =
+                                ha_operators::dag_sched_op::evaluate_dependency_wait_edge_in_scope(
+                                    dep_opt.map(|v| v.as_ref()),
+                                    req,
+                                    &st.tasks,
+                                );
                             match plan {
                                 Ok(edge_plan) => match edge_plan.readiness {
                                     ha_operators::dag_sched_op::DependencyReadiness::Satisfied => {}
@@ -761,19 +780,17 @@ impl KernelRuntime {
                                 .as_deref()
                                 .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
                         );
-                        let proj_cfg = self.resolve_project_concurrency_in_state(
-                            &cfg,
-                            snap.project_id.as_deref(),
-                        );
-                        let proj_cap = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
-                            &proj_cfg,
-                        )
-                        .effective_worker_queue_cap;
+                        let proj_cfg = self
+                            .resolve_project_concurrency_in_state(&cfg, snap.project_id.as_deref());
+                        let proj_cap =
+                            ha_operators::fsm::evaluate_project_swarm_concurrency_policy(&proj_cfg)
+                                .effective_worker_queue_cap;
                         let is_bg_maintenance = ha_operators::fsm::classify_scheduler_slot(
                             is_control_plane,
                             eff_policy.base_role,
                             snap.is_memory_background(),
-                        ) == ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance;
+                        )
+                            == ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance;
                         let is_urgent_p0 = is_bg_maintenance
                             && (snap.title.contains("P0") || snap.title.contains("· P0"));
                         let allowed_bg_slots = if is_bg_maintenance {
@@ -833,7 +850,9 @@ impl KernelRuntime {
                                     snap.current_owner
                                         .clone()
                                         .or_else(|| snap.agent_key.clone())
-                                        .unwrap_or_else(|| ha_types::DEFAULT_CEO_AGENT_KEY.to_string())
+                                        .unwrap_or_else(|| {
+                                            ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                                        })
                                 });
                                 failed_dep_blocks.push((
                                     tid.clone(),
@@ -853,7 +872,8 @@ impl KernelRuntime {
                             }
                             ha_operators::fsm::QueueAdmissionDecision::Run => {}
                         }
-                        let priority_rule = appsdk_table_engine::find_rule(ha_operators::fsm::EXPLICIT_PRIORITY_TABLE,
+                        let priority_rule = appsdk_table_engine::find_rule(
+                            ha_operators::fsm::EXPLICIT_PRIORITY_TABLE,
                             |rule| {
                                 rule.is_control_plane == is_control_plane
                                     && (!rule.is_control_plane
@@ -876,22 +896,28 @@ impl KernelRuntime {
                             preempt_txs.push(tx);
                         }
                     }
-                    let picked = if failed_dep_blocks.is_empty() { best } else { None }.and_then(|(i, _)| {
+                    let picked = if failed_dep_blocks.is_empty() {
+                        best
+                    } else {
+                        None
+                    }
+                    .and_then(|(i, _)| {
                         let tid = st.queue.remove(i)?;
                         let epoch = st.tasks.get(&tid)?.owner_epoch;
                         let (abort_tx, abort_rx) = watch::channel(false);
                         let done_notify = Arc::new(Notify::new());
                         st.active.insert(tid.clone());
-                        st.active_started_at
-                            .insert(tid.clone(), chrono::Utc::now());
+                        st.active_started_at.insert(tid.clone(), chrono::Utc::now());
                         st.abort_txs.insert(tid.clone(), abort_tx);
-                        st.done_notifies.insert(tid.clone(), Arc::clone(&done_notify));
+                        st.done_notifies
+                            .insert(tid.clone(), Arc::clone(&done_notify));
                         if let Some(ak) = st.tasks.get(&tid).and_then(|t| t.agent_key.clone()) {
                             Self::mark_agent_busy_in_state(&mut st, &ak);
                         }
                         Some((tid, epoch, abort_rx, done_notify))
                     });
-                    backoff_wakes.retain(|(wtid, _)| st.backoff_wake_scheduled.insert(wtid.clone()));
+                    backoff_wakes
+                        .retain(|(wtid, _)| st.backoff_wake_scheduled.insert(wtid.clone()));
                     (picked, failed_dep_blocks, preempt_txs, backoff_wakes)
                 }
             };
@@ -916,7 +942,9 @@ impl KernelRuntime {
                 if let Err(_closed) = tx.send(true) {}
             }
             let had_failed_dependency_blocks = !failed_dep_blocks.is_empty();
-            for (blocked_tid, failed_deps, has_dead_producer_dep, recovery_owner) in failed_dep_blocks {
+            for (blocked_tid, failed_deps, has_dead_producer_dep, recovery_owner) in
+                failed_dep_blocks
+            {
                 // Passive Framework Invariant: an upstream dependency failure (or terminal upstream
                 // with no future producer) is a real failure, NOT a synthetic human approval.
                 let (code, reason) =
@@ -954,7 +982,8 @@ impl KernelRuntime {
                         continue;
                     }
                 };
-                let failure_event_id = Some(format!("{blocked_tid}:task.failed:{}", fail_entry.seq));
+                let failure_event_id =
+                    Some(format!("{blocked_tid}:task.failed:{}", fail_entry.seq));
                 let mut rebuilt_failed: Option<TaskSnapshot> = None;
                 {
                     let mut st = self.write_scheduler();
@@ -992,8 +1021,7 @@ impl KernelRuntime {
                         );
                         if matches!(
                             ha_types::ConsoleAgentRole::from_agent_key(&recovery_owner),
-                            ha_types::ConsoleAgentRole::Explicit
-                                | ha_types::ConsoleAgentRole::Ceo
+                            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
                         ) {
                             if failed_snap.creator_id.as_deref().map(str::trim)
                                 != Some(recovery_owner.as_str())
@@ -1055,9 +1083,8 @@ impl KernelRuntime {
                                 })
                             };
                             if let Some(ref tid) = mgr_tid {
-                                let progress = format!(
-                                    "下游任务 {blocked_tid} 因死上游失败，等待恢复处理"
-                                );
+                                let progress =
+                                    format!("下游任务 {blocked_tid} 因死上游失败，等待恢复处理");
                                 if let Err(err) = self.wake_task_with_correlated_input(
                                     tid,
                                     &notice,
@@ -1088,7 +1115,9 @@ impl KernelRuntime {
                 // Failed writes are skipped for this drain call so independent ready work advances.
                 continue;
             }
-            let Some((tid, epoch, abort_rx, done_notify)) = picked_with_abort else { break };
+            let Some((tid, epoch, abort_rx, done_notify)) = picked_with_abort else {
+                break;
+            };
             let Ok(handle) = tokio::runtime::Handle::try_current() else {
                 let mut st = self.write_scheduler();
                 st.active.remove(&tid);
@@ -1200,568 +1229,493 @@ impl KernelRuntime {
     }
 }
 
-
-
-
-
 mod s4_execution_impl {
-//! S4 Execution runtime Subject (`S4_EXECUTION`, layer `L2Execution`).
-//!
-//! Orchestrates pure `ha_operators::subjects::s4_execution` chips (`S4_TASK_CREATE_ADMISSION`,
-//! `S4_TASK_WAKEUP`, `S4_TASK_MUTATION`) and delegates all Task journal/state writes to
-//! single-owner `task_lifecycle` helpers without bypassing storage invariants.
+    //! S4 Execution runtime Subject (`S4_EXECUTION`, layer `L2Execution`).
+    //!
+    //! Orchestrates pure `ha_operators::subjects::s4_execution` chips (`S4_TASK_CREATE_ADMISSION`,
+    //! `S4_TASK_WAKEUP`, `S4_TASK_MUTATION`) and delegates all Task journal/state writes to
+    //! single-owner `task_lifecycle` helpers without bypassing storage invariants.
 
-use crate::{CreateTrustLevel, KernelRuntime, ProjectedTask};
-use ha_operators::fsm::lookup_role_policy_for_key;
-use crate::review_gate::{probe_review_report_file, validate_review_report_file};
-use ha_operators::review_op::{
-    engineering_failure_kind_to_review_acceptance, evaluate_review_receipt_gate_scope,
-    has_valid_review_escalation_recipient, review_report_file_fact_to_close_turn,
-    summarize_valid_review_round, AcceptanceConsumer, EngineeringDeliveryAcceptanceVerdict,
-    ReviewReceiptGateScope, ReviewReceiptGateScopeFacts,
-};
-use ha_operators::subjects::s4_execution::{
-    s4_dead_upstream_audit_dispatch, s4_dead_upstream_cleanup_handoff, s4_task_close_turn,
-    s4_task_create_admission, s4_task_mutation, BoundTicketFacts,
-    TaskCreateAdmissionRequest, TaskMutationContext, TaskMutationRequest,
-};
-use ha_operators::task_ops::TaskCreateInput;
-use ha_types::{
-    AdmittedCloseTurn, AdmittedDeadUpstreamAuditDispatch, AdmittedDeadUpstreamCleanupHandoff,
-    AdmittedTaskCreate, CloseTurnContext, CloseTurnDelegatedChildrenFact, CloseTurnDeliveryFacts,
-    CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest, CloseTurnRequestBody, CloseTurnReviewReportEvent,
-    ConsoleAgentRole, DeadUpstreamAuditDispatchContext, DeadUpstreamAuditDispatchRequest,
-    DeadUpstreamCleanupHandoffContext, DeadUpstreamCleanupHandoffRequest, DeliveryOutcome,
-    KernelError, SubagentRole, TaskCreateTrust, TaskMutationMode,
-    TaskSnapshot, TaskStage, TaskStatus,
-};
-use pipeline_runtime::ontology::CompositeChip;
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
-
-/// Pure admission step for `S4_TASK_CREATE_ADMISSION` without persisting yet.
-///
-/// Used by `dispatch/task/create.rs` before minting a cross-project ticket so wait-graph
-/// cycle detection and trust/lineage checks execute ONCE via S4 before any ticket side effect.
-pub fn admit_task_create_via_chip(
-    rt: &Arc<KernelRuntime>,
-    input: &TaskCreateInput,
-    auto_dispatch: bool,
-    trust: CreateTrustLevel,
-    pending_cross_ticket: bool,
-) -> Result<AdmittedTaskCreate, KernelError> {
-    let trust_port = match trust {
-        CreateTrustLevel::External => TaskCreateTrust::External,
-        CreateTrustLevel::Internal => TaskCreateTrust::Internal,
+    use crate::review_gate::{probe_review_report_file, validate_review_report_file};
+    use crate::{CreateTrustLevel, KernelRuntime, ProjectedTask};
+    use ha_operators::fsm::lookup_role_policy_for_key;
+    use ha_operators::review_op::{
+        engineering_failure_kind_to_review_acceptance, evaluate_review_receipt_gate_scope,
+        has_valid_review_escalation_recipient, review_report_file_fact_to_close_turn,
+        summarize_valid_review_round, AcceptanceConsumer, EngineeringDeliveryAcceptanceVerdict,
+        ReviewReceiptGateScope, ReviewReceiptGateScopeFacts,
     };
-
-    let reviewer_parent_snapshot = if input.subagent_role == Some(SubagentRole::Reviewer) {
-        input
-            .parent_task_id
-            .as_deref()
-            .and_then(|pid| rt.store.rebuild_task_snapshot(pid))
-    } else {
-        None
+    use ha_operators::subjects::s4_execution::{
+        s4_dead_upstream_audit_dispatch, s4_dead_upstream_cleanup_handoff, s4_task_close_turn,
+        s4_task_create_admission, s4_task_mutation, BoundTicketFacts, TaskCreateAdmissionRequest,
+        TaskMutationContext, TaskMutationRequest,
     };
-
-    let bound_ticket = input
-        .ticket_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|tid| rt.get_structured_ticket(tid))
-        .map(|t| BoundTicketFacts {
-            ticket_id: t.ticket_id,
-            project_id: t.project_id,
-            kind: t.kind,
-            status: t.status,
-            has_bugs: !t.bug_ids.is_empty(),
-        });
-
-    let fallback_task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    let req = TaskCreateAdmissionRequest {
-        input: Box::new(input.clone()),
-        trust: trust_port,
-        auto_dispatch,
-        pending_cross_ticket,
-        fallback_task_id,
-        reviewer_parent_snapshot: reviewer_parent_snapshot.map(Box::new),
-        bound_ticket: bound_ticket.map(Box::new),
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{
+        AdmittedCloseTurn, AdmittedDeadUpstreamAuditDispatch, AdmittedDeadUpstreamCleanupHandoff,
+        AdmittedTaskCreate, CloseTurnContext, CloseTurnDelegatedChildrenFact,
+        CloseTurnDeliveryFacts, CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest,
+        CloseTurnRequestBody, CloseTurnReviewReportEvent, ConsoleAgentRole,
+        DeadUpstreamAuditDispatchContext, DeadUpstreamAuditDispatchRequest,
+        DeadUpstreamCleanupHandoffContext, DeadUpstreamCleanupHandoffRequest, DeliveryOutcome,
+        KernelError, SubagentRole, TaskCreateTrust, TaskMutationMode, TaskSnapshot, TaskStage,
+        TaskStatus,
     };
+    use pipeline_runtime::ontology::CompositeChip;
+    use serde_json::{json, Value};
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::Arc;
 
-    let st = rt.read_scheduler();
-    s4_task_create_admission()
-        .run(&st.tasks, req)
-        .map_err(KernelError::Invalid)?
-}
-
-/// Authoritative S4 runtime Task creation entrypoint backed by `S4_TASK_CREATE_ADMISSION`.
-pub fn create_task_via_chip(
-    rt: &Arc<KernelRuntime>,
-    input: TaskCreateInput,
-    auto_dispatch: bool,
-    trust: CreateTrustLevel,
-) -> Result<ProjectedTask, KernelError> {
-    let admitted = admit_task_create_via_chip(rt, &input, auto_dispatch, trust, false)?;
-    rt.persist_admitted_task_create(input, &admitted)
-}
-
-/// Authoritative S4 runtime Task mutation (`task.update`) entrypoint backed by `S4_TASK_MUTATION`.
-#[allow(clippy::too_many_arguments)]
-pub async fn mutate_task_via_chip(
-    rt: &Arc<KernelRuntime>,
-    target_task_id: &str,
-    caller_task_id: &str,
-    caller_agent_key: &str,
-    title: Option<&str>,
-    progress_note: Option<&str>,
-    directive: Option<&str>,
-    stage: Option<&str>,
-    delivery_mode: Option<&str>,
-) -> Result<Value, String> {
-    let target_snapshot = rt.get_task(target_task_id).map(|p| p.snapshot);
-    let origin_anchor = target_snapshot.as_ref().and_then(|task| {
-        if task.subagent_role.is_some() {
-            rt.origin_reference(target_task_id)
-        } else {
-            rt.resolve_origin_anchor_for_task(target_task_id)
-        }
-    });
-    let existing_queued_followup_id = target_snapshot.as_ref().and_then(|snap| {
-        let st = rt.read_scheduler();
-        st.tasks.values().find_map(|t| {
-            (!t.archived
-                && t.stage != Some(TaskStage::Closed)
-                && matches!(t.status, TaskStatus::Created | TaskStatus::Queued)
-                && t.parent_task_id == snap.parent_task_id
-                && t.depends_on.iter().any(|d| d == target_task_id)
-                && t.write_scope == snap.write_scope)
-                .then(|| t.task_id.clone())
-        })
-    });
-
-    let ctx = TaskMutationContext {
-        target_snapshot: target_snapshot.as_ref(),
-        target_task_id,
-        caller_task_id,
-        caller_agent_key,
-        origin_anchor: origin_anchor.as_deref(),
-        existing_queued_followup_id: existing_queued_followup_id.as_deref(),
-        delivery_mode,
-    };
-    let admitted = s4_task_mutation().run(
-        &ctx,
-        TaskMutationRequest {
-            title,
-            progress_note,
-            directive,
-            stage,
-        },
-    )?;
-
-    let task_ref = &admitted.task;
-    match admitted.mode {
-        TaskMutationMode::QueueFollowup => {
-            let dir_text = admitted
-                .aligned_directive
-                .as_deref()
-                .ok_or_else(|| "missing aligned directive for queue followup".to_string())?;
-            let follow_title = admitted
-                .followup_title
-                .as_deref()
-                .ok_or_else(|| "missing followup title".to_string())?
-                .to_string();
-            if let Some(ref dup_id) = admitted.dedupe_followup_task_id {
-                let mut um = BTreeMap::new();
-                um.insert("updatedBy".into(), Value::String(caller_agent_key.to_string()));
-                um.insert("title".into(), Value::String(follow_title));
-                um.insert("directive".into(), Value::String(dir_text.to_string()));
-                rt.persist_task_update_with_broadcast(
-                    dup_id,
-                    um,
-                    json!({ "taskId": dup_id, "dedupedQueuedFollowup": true }),
-                )
-                .map_err(|e| e.to_string())?;
-                return Ok(json!({
-                    "updated": true,
-                    "deduped": true,
-                    "deliveryMode": "queue",
-                    "queuedAfterTaskId": task_ref,
-                    "taskId": dup_id,
-                    "editableInQueue": true,
-                }));
-            }
-            let snap = target_snapshot.expect("target snapshot validated by S4_TASK_MUTATION");
-            let created = rt
-                .create_task(
-                    TaskCreateInput {
-                        title: follow_title,
-                        directive: dir_text.to_string(),
-                        project_id: snap.project_id,
-                        parent_task_id: snap.parent_task_id,
-                        ticket_id: snap.ticket_id,
-                        creator_id: Some(caller_agent_key.to_string()),
-                        initial_owner: snap.agent_key.clone(),
-                        agent_key: snap.agent_key,
-                        workspace_cwd: snap.workspace_cwd,
-                        subagent_role: snap.subagent_role,
-                        task_kind: snap.task_kind,
-                        depends_on: vec![task_ref.to_string()],
-                        write_scope: snap.write_scope,
-                        ..Default::default()
-                    },
-                    true,
-                    CreateTrustLevel::Internal,
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(json!({
-                "updated": true,
-                "deliveryMode": "queue",
-                "queuedAfterTaskId": task_ref,
-                "taskId": created.snapshot.task_id,
-                "editableInQueue": true,
-            }))
-        }
-        TaskMutationMode::SteerActive => {
-            let dir_text = admitted
-                .aligned_directive
-                .as_deref()
-                .ok_or_else(|| "missing aligned directive for steer".to_string())?;
-            let steered = rt
-                .steer_task(task_ref, dir_text, Vec::new())
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(json!({
-                "updated": true,
-                "steered": true,
-                "deliveryMode": "steer",
-                "taskId": task_ref,
-                "task": steered,
-            }))
-        }
-        TaskMutationMode::PatchInPlace => {
-            if admitted.unarchive_before_patch {
-                rt.set_task_archived(task_ref, false)
-                    .map_err(|e| e.to_string())?;
-            }
-            if admitted.reopen_before_patch {
-                rt.reopen_task_by_actor(task_ref, caller_agent_key)
-                    .map_err(|e| e.to_string())?;
-            }
-            let mut upd = BTreeMap::new();
-            if let Some(ref t) = admitted.title {
-                upd.insert("title".into(), Value::String(t.clone()));
-            }
-            if let Some(ref n) = admitted.progress_note {
-                upd.insert("progressNote".into(), Value::String(n.clone()));
-            }
-            if let Some(ref d) = admitted.aligned_directive {
-                upd.insert("directive".into(), Value::String(d.clone()));
-            }
-            if let Some(ref s) = admitted.patch_stage {
-                upd.insert("stage".into(), Value::String(s.clone()));
-            }
-            rt.persist_task_update(task_ref, upd)
-                .map_err(|e| e.to_string())?;
-            Ok(json!({
-                "updated": true,
-                "editedInQueue": admitted.edited_in_queue,
-                "taskId": task_ref,
-            }))
-        }
-    }
-}
-
-fn collect_close_turn_delivery_facts(
-    rt: &KernelRuntime,
-    target_snap: &TaskSnapshot,
-    pending_edits: bool,
-) -> Result<CloseTurnDeliveryFacts, String> {
-    let tid = target_snap.task_id.as_str();
-    let ticket_idx = rt.load_ticket_ledger_index();
-    let (
-        requires_engineering_review,
-        review_tier,
-        ticket_kind,
-        has_code_or_file_changes,
-        has_live_children_or_delegations,
-        latest_receipt,
-        delegated_children,
-    ) = {
-        let st = rt.read_scheduler();
-        let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
-        for c in st.tasks.values() {
-            if let Some(pid) = c.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
-                children_by_parent.entry(pid).or_default().push(c);
-            }
-        }
-        let direct_kids = children_by_parent.get(tid).map(Vec::as_slice).unwrap_or(&[]);
-        let requires_plan_and_review = KernelRuntime::requires_review_for_children(
-            target_snap,
-            pending_edits,
-            direct_kids.iter().copied(),
-        )?;
-
-        let mut has_live_kids = false;
-        let mut any_child_file_changes = false;
-        let mut direct_eng_children: Vec<(&TaskSnapshot, Option<DeliveryOutcome>)> = Vec::new();
-        for &c in direct_kids {
-            if c.archived {
-                continue;
-            }
-            let eff = KernelRuntime::effective_task_status_in_state(&st, c);
-            if c.stage != Some(TaskStage::Closed)
-                && eff.is_in_flight()
-                && eff != TaskStatus::ReadyForReview
-            {
-                has_live_kids = true;
-            }
-            let c_fc = KernelRuntime::snapshot_has_file_changes(c);
-            if c_fc {
-                any_child_file_changes = true;
-            }
-            if c.subagent_role.is_none()
-                && (c.task_kind.is_some_and(|k| k.requires_plan_and_review()) || c_fc)
-            {
-                direct_eng_children.push((c, c.delivery_outcome));
-            }
-        }
-        let parent_is_implicit = target_snap
-            .parent_task_id
-            .as_deref()
-            .and_then(|pid| st.tasks.get(pid))
-            .and_then(|p| p.agent_key.as_deref())
-            .is_some_and(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit);
-        let has_live_outgoing_tickets =
-            KernelRuntime::has_live_outgoing_tickets_in_state(&st, &ticket_idx, tid);
-        let has_live_children_or_delegations = has_live_kids || has_live_outgoing_tickets;
-
-        let scope = evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
-            requires_plan_and_review,
-            is_leaf_subagent: target_snap.subagent_role.is_some(),
-            parent_is_implicit_orchestrator: parent_is_implicit,
-        })?;
-
-        let delegated_children = if scope != ReviewReceiptGateScope::Exempt
-            && !has_live_children_or_delegations
-            && !pending_edits
-            && !ha_operators::subjects::s5_terminal_review_plan::has_own_edits_pure(target_snap)
-            && target_snap.review_receipts.is_empty()
-            && !direct_eng_children.is_empty()
-        {
-            let mut last_verified = None;
-            let mut failed = None;
-            for (child_snap, child_delivery_outcome) in &direct_eng_children {
-                match rt.evaluate_snapshot_delivery_indexed(
-                    &st,
-                    &children_by_parent,
-                    &ticket_idx,
-                    child_snap,
-                    AcceptanceConsumer::TaskCloseSucceeded,
-                    *child_delivery_outcome,
-                    false,
-                ) {
-                    EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } => {
-                        if verified_receipt.is_some() {
-                            last_verified = verified_receipt;
-                        }
-                    }
-                    EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } => {
-                        failed = Some((engineering_failure_kind_to_review_acceptance(kind), reason));
-                        break;
-                    }
-                }
-            }
-            match failed {
-                Some((kind, reason)) => CloseTurnDelegatedChildrenFact::Failed { kind, reason },
-                None => CloseTurnDelegatedChildrenFact::AllPassed {
-                    verified_receipt: last_verified,
-                },
-            }
-        } else {
-            CloseTurnDelegatedChildrenFact::NotApplicable
+    /// Pure admission step for `S4_TASK_CREATE_ADMISSION` without persisting yet.
+    ///
+    /// Used by `dispatch/task/create.rs` before minting a cross-project ticket so wait-graph
+    /// cycle detection and trust/lineage checks execute ONCE via S4 before any ticket side effect.
+    pub fn admit_task_create_via_chip(
+        rt: &Arc<KernelRuntime>,
+        input: &TaskCreateInput,
+        auto_dispatch: bool,
+        trust: CreateTrustLevel,
+        pending_cross_ticket: bool,
+    ) -> Result<AdmittedTaskCreate, KernelError> {
+        let trust_port = match trust {
+            CreateTrustLevel::External => TaskCreateTrust::External,
+            CreateTrustLevel::Internal => TaskCreateTrust::Internal,
         };
 
-        let ticket_kind = target_snap
+        let reviewer_parent_snapshot = if input.subagent_role == Some(SubagentRole::Reviewer) {
+            input
+                .parent_task_id
+                .as_deref()
+                .and_then(|pid| rt.store.rebuild_task_snapshot(pid))
+        } else {
+            None
+        };
+
+        let bound_ticket = input
             .ticket_id
             .as_deref()
-            .and_then(|tid_ref| ticket_idx.get(tid_ref))
-            .map(|t| t.kind.clone());
-        let has_code_or_file_changes =
-            pending_edits || KernelRuntime::snapshot_has_file_changes(target_snap) || any_child_file_changes;
-        let latest_receipt = target_snap
-            .review_receipts
-            .last()
-            .filter(|_| !pending_edits)
-            .cloned();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|tid| rt.get_structured_ticket(tid))
+            .map(|t| BoundTicketFacts {
+                ticket_id: t.ticket_id,
+                project_id: t.project_id,
+                kind: t.kind,
+                status: t.status,
+                has_bugs: !t.bug_ids.is_empty(),
+            });
 
-        let review_tier = if pending_edits {
-            ha_operators::review_op::ReviewTier::L1ConsolidatedRoot
-        } else {
-            rt.compute_task_review_tier_in_state(&children_by_parent, target_snap)
+        let fallback_task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let req = TaskCreateAdmissionRequest {
+            input: Box::new(input.clone()),
+            trust: trust_port,
+            auto_dispatch,
+            pending_cross_ticket,
+            fallback_task_id,
+            reviewer_parent_snapshot: reviewer_parent_snapshot.map(Box::new),
+            bound_ticket: bound_ticket.map(Box::new),
         };
 
-        (
-            scope != ReviewReceiptGateScope::Exempt,
+        let st = rt.read_scheduler();
+        s4_task_create_admission()
+            .run(&st.tasks, req)
+            .map_err(KernelError::Invalid)?
+    }
+
+    /// Authoritative S4 runtime Task creation entrypoint backed by `S4_TASK_CREATE_ADMISSION`.
+    pub fn create_task_via_chip(
+        rt: &Arc<KernelRuntime>,
+        input: TaskCreateInput,
+        auto_dispatch: bool,
+        trust: CreateTrustLevel,
+    ) -> Result<ProjectedTask, KernelError> {
+        let admitted = admit_task_create_via_chip(rt, &input, auto_dispatch, trust, false)?;
+        rt.persist_admitted_task_create(input, &admitted)
+    }
+
+    /// Authoritative S4 runtime Task mutation (`task.update`) entrypoint backed by `S4_TASK_MUTATION`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mutate_task_via_chip(
+        rt: &Arc<KernelRuntime>,
+        target_task_id: &str,
+        caller_task_id: &str,
+        caller_agent_key: &str,
+        title: Option<&str>,
+        progress_note: Option<&str>,
+        directive: Option<&str>,
+        stage: Option<&str>,
+        delivery_mode: Option<&str>,
+    ) -> Result<Value, String> {
+        let target_snapshot = rt.get_task(target_task_id).map(|p| p.snapshot);
+        let origin_anchor = target_snapshot.as_ref().and_then(|task| {
+            if task.subagent_role.is_some() {
+                rt.origin_reference(target_task_id)
+            } else {
+                rt.resolve_origin_anchor_for_task(target_task_id)
+            }
+        });
+        let existing_queued_followup_id = target_snapshot.as_ref().and_then(|snap| {
+            let st = rt.read_scheduler();
+            st.tasks.values().find_map(|t| {
+                (!t.archived
+                    && t.stage != Some(TaskStage::Closed)
+                    && matches!(t.status, TaskStatus::Created | TaskStatus::Queued)
+                    && t.parent_task_id == snap.parent_task_id
+                    && t.depends_on.iter().any(|d| d == target_task_id)
+                    && t.write_scope == snap.write_scope)
+                    .then(|| t.task_id.clone())
+            })
+        });
+
+        let ctx = TaskMutationContext {
+            target_snapshot: target_snapshot.as_ref(),
+            target_task_id,
+            caller_task_id,
+            caller_agent_key,
+            origin_anchor: origin_anchor.as_deref(),
+            existing_queued_followup_id: existing_queued_followup_id.as_deref(),
+            delivery_mode,
+        };
+        let admitted = s4_task_mutation().run(
+            &ctx,
+            TaskMutationRequest {
+                title,
+                progress_note,
+                directive,
+                stage,
+            },
+        )?;
+
+        let task_ref = &admitted.task;
+        match admitted.mode {
+            TaskMutationMode::QueueFollowup => {
+                let dir_text = admitted
+                    .aligned_directive
+                    .as_deref()
+                    .ok_or_else(|| "missing aligned directive for queue followup".to_string())?;
+                let follow_title = admitted
+                    .followup_title
+                    .as_deref()
+                    .ok_or_else(|| "missing followup title".to_string())?
+                    .to_string();
+                if let Some(ref dup_id) = admitted.dedupe_followup_task_id {
+                    let mut um = BTreeMap::new();
+                    um.insert(
+                        "updatedBy".into(),
+                        Value::String(caller_agent_key.to_string()),
+                    );
+                    um.insert("title".into(), Value::String(follow_title));
+                    um.insert("directive".into(), Value::String(dir_text.to_string()));
+                    rt.persist_task_update_with_broadcast(
+                        dup_id,
+                        um,
+                        json!({ "taskId": dup_id, "dedupedQueuedFollowup": true }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    return Ok(json!({
+                        "updated": true,
+                        "deduped": true,
+                        "deliveryMode": "queue",
+                        "queuedAfterTaskId": task_ref,
+                        "taskId": dup_id,
+                        "editableInQueue": true,
+                    }));
+                }
+                let snap = target_snapshot.expect("target snapshot validated by S4_TASK_MUTATION");
+                let created = rt
+                    .create_task(
+                        TaskCreateInput {
+                            title: follow_title,
+                            directive: dir_text.to_string(),
+                            project_id: snap.project_id,
+                            parent_task_id: snap.parent_task_id,
+                            ticket_id: snap.ticket_id,
+                            creator_id: Some(caller_agent_key.to_string()),
+                            initial_owner: snap.agent_key.clone(),
+                            agent_key: snap.agent_key,
+                            workspace_cwd: snap.workspace_cwd,
+                            subagent_role: snap.subagent_role,
+                            task_kind: snap.task_kind,
+                            depends_on: vec![task_ref.to_string()],
+                            write_scope: snap.write_scope,
+                            ..Default::default()
+                        },
+                        true,
+                        CreateTrustLevel::Internal,
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "updated": true,
+                    "deliveryMode": "queue",
+                    "queuedAfterTaskId": task_ref,
+                    "taskId": created.snapshot.task_id,
+                    "editableInQueue": true,
+                }))
+            }
+            TaskMutationMode::SteerActive => {
+                let dir_text = admitted
+                    .aligned_directive
+                    .as_deref()
+                    .ok_or_else(|| "missing aligned directive for steer".to_string())?;
+                let steered = rt
+                    .steer_task(task_ref, dir_text, Vec::new())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "updated": true,
+                    "steered": true,
+                    "deliveryMode": "steer",
+                    "taskId": task_ref,
+                    "task": steered,
+                }))
+            }
+            TaskMutationMode::PatchInPlace => {
+                if admitted.unarchive_before_patch {
+                    rt.set_task_archived(task_ref, false)
+                        .map_err(|e| e.to_string())?;
+                }
+                if admitted.reopen_before_patch {
+                    rt.reopen_task_by_actor(task_ref, caller_agent_key)
+                        .map_err(|e| e.to_string())?;
+                }
+                let mut upd = BTreeMap::new();
+                if let Some(ref t) = admitted.title {
+                    upd.insert("title".into(), Value::String(t.clone()));
+                }
+                if let Some(ref n) = admitted.progress_note {
+                    upd.insert("progressNote".into(), Value::String(n.clone()));
+                }
+                if let Some(ref d) = admitted.aligned_directive {
+                    upd.insert("directive".into(), Value::String(d.clone()));
+                }
+                if let Some(ref s) = admitted.patch_stage {
+                    upd.insert("stage".into(), Value::String(s.clone()));
+                }
+                rt.persist_task_update(task_ref, upd)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "updated": true,
+                    "editedInQueue": admitted.edited_in_queue,
+                    "taskId": task_ref,
+                }))
+            }
+        }
+    }
+
+    fn collect_close_turn_delivery_facts(
+        rt: &KernelRuntime,
+        target_snap: &TaskSnapshot,
+        pending_edits: bool,
+    ) -> Result<CloseTurnDeliveryFacts, String> {
+        let tid = target_snap.task_id.as_str();
+        let ticket_idx = rt.load_ticket_ledger_index();
+        let (
+            requires_engineering_review,
             review_tier,
             ticket_kind,
             has_code_or_file_changes,
             has_live_children_or_delegations,
             latest_receipt,
             delegated_children,
-        )
-    };
+        ) = {
+            let st = rt.read_scheduler();
+            let mut children_by_parent: HashMap<&str, Vec<&TaskSnapshot>> = HashMap::new();
+            for c in st.tasks.values() {
+                if let Some(pid) = c.parent_task_id.as_deref().filter(|s| !s.is_empty()) {
+                    children_by_parent.entry(pid).or_default().push(c);
+                }
+            }
+            let direct_kids = children_by_parent
+                .get(tid)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let requires_plan_and_review = KernelRuntime::requires_review_for_children(
+                target_snap,
+                pending_edits,
+                direct_kids.iter().copied(),
+            )?;
 
-    let latest_receipt_report_fact = match latest_receipt.as_ref() {
-        Some(r) => review_report_file_fact_to_close_turn(probe_review_report_file(r.report_path.as_deref())),
-        None => CloseTurnReportFileFact::MissingPath,
-    };
+            let mut has_live_kids = false;
+            let mut any_child_file_changes = false;
+            let mut direct_eng_children: Vec<(&TaskSnapshot, Option<DeliveryOutcome>)> = Vec::new();
+            for &c in direct_kids {
+                if c.archived {
+                    continue;
+                }
+                let eff = KernelRuntime::effective_task_status_in_state(&st, c);
+                if c.stage != Some(TaskStage::Closed)
+                    && eff.is_in_flight()
+                    && eff != TaskStatus::ReadyForReview
+                {
+                    has_live_kids = true;
+                }
+                let c_fc = KernelRuntime::snapshot_has_file_changes(c);
+                if c_fc {
+                    any_child_file_changes = true;
+                }
+                if c.subagent_role.is_none()
+                    && (c.task_kind.is_some_and(|k| k.requires_plan_and_review()) || c_fc)
+                {
+                    direct_eng_children.push((c, c.delivery_outcome));
+                }
+            }
+            let parent_is_implicit = target_snap
+                .parent_task_id
+                .as_deref()
+                .and_then(|pid| st.tasks.get(pid))
+                .and_then(|p| p.agent_key.as_deref())
+                .is_some_and(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Implicit);
+            let has_live_outgoing_tickets =
+                KernelRuntime::has_live_outgoing_tickets_in_state(&st, &ticket_idx, tid);
+            let has_live_children_or_delegations = has_live_kids || has_live_outgoing_tickets;
 
-    Ok(CloseTurnDeliveryFacts {
-        requires_engineering_review,
-        review_tier,
-        ticket_kind,
-        has_code_or_file_changes,
-        has_live_children_or_delegations,
-        latest_receipt,
-        latest_receipt_report_fact,
-        delegated_children,
-    })
-}
+            let scope = evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
+                requires_plan_and_review,
+                is_leaf_subagent: target_snap.subagent_role.is_some(),
+                parent_is_implicit_orchestrator: parent_is_implicit,
+            })?;
 
-fn collect_unsettled_inbound_ticket_id(
-    rt: &KernelRuntime,
-    target_snap: &TaskSnapshot,
-    closing_self: bool,
-    is_shared_main_session: bool,
-) -> Option<String> {
-    if !(closing_self && is_shared_main_session) {
-        return None;
-    }
-    let tid = target_snap.task_id.as_str();
-    target_snap
-        .ticket_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|btid| rt.get_structured_ticket(btid))
-        .filter(|t| {
-            !t.status.is_terminal()
-                && t.linked_task_id
-                    .as_deref()
-                    .map(|s| s.trim().is_empty() || s.trim() == tid)
-                    .unwrap_or(true)
-        })
-        .map(|t| t.ticket_id)
-}
-
-/// Authoritative S4 runtime close-admission entrypoint backed by `S4_TASK_CLOSE_TURN`
-/// (`AdmitClose` mode), used by `admit_task_close`, `close_turn_at_epoch`, and `backend_dispatch`.
-pub fn admit_task_close_via_chip(
-    rt: &KernelRuntime,
-    target_snap: &TaskSnapshot,
-    closing_self: bool,
-    outcome: &str,
-    delivery: Option<DeliveryOutcome>,
-    pending_edits: bool,
-) -> Result<AdmittedCloseTurn, KernelError> {
-    let tid = target_snap.task_id.as_str();
-    let is_shared_main_session = KernelRuntime::is_shared_main_session_task(target_snap);
-    let unsettled_inbound_ticket_id =
-        collect_unsettled_inbound_ticket_id(rt, target_snap, closing_self, is_shared_main_session);
-    let (live_child_ids, live_outgoing_ticket_ids, delivery_facts, delivery_facts_error) = {
-        let kids = rt.live_child_ids(tid);
-        if outcome == "succeeded" {
-            let tkts = rt.live_outgoing_ticket_ids(tid);
-            let (facts, ferr) = if kids.is_empty() && tkts.is_empty() {
-                match collect_close_turn_delivery_facts(rt, target_snap, pending_edits) {
-                    Ok(f) => (Some(f), None),
-                    Err(e) => (None, Some(e)),
+            let delegated_children = if scope != ReviewReceiptGateScope::Exempt
+                && !has_live_children_or_delegations
+                && !pending_edits
+                && !ha_operators::subjects::s5_terminal_review_plan::has_own_edits_pure(target_snap)
+                && target_snap.review_receipts.is_empty()
+                && !direct_eng_children.is_empty()
+            {
+                let mut last_verified = None;
+                let mut failed = None;
+                for (child_snap, child_delivery_outcome) in &direct_eng_children {
+                    match rt.evaluate_snapshot_delivery_indexed(
+                        &st,
+                        &children_by_parent,
+                        &ticket_idx,
+                        child_snap,
+                        AcceptanceConsumer::TaskCloseSucceeded,
+                        *child_delivery_outcome,
+                        false,
+                    ) {
+                        EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } => {
+                            if verified_receipt.is_some() {
+                                last_verified = verified_receipt;
+                            }
+                        }
+                        EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } => {
+                            failed =
+                                Some((engineering_failure_kind_to_review_acceptance(kind), reason));
+                            break;
+                        }
+                    }
+                }
+                match failed {
+                    Some((kind, reason)) => CloseTurnDelegatedChildrenFact::Failed { kind, reason },
+                    None => CloseTurnDelegatedChildrenFact::AllPassed {
+                        verified_receipt: last_verified,
+                    },
                 }
             } else {
-                (None, None)
+                CloseTurnDelegatedChildrenFact::NotApplicable
             };
-            (kids, tkts, facts, ferr)
-        } else {
-            (kids, Vec::new(), None, None)
+
+            let ticket_kind = target_snap
+                .ticket_id
+                .as_deref()
+                .and_then(|tid_ref| ticket_idx.get(tid_ref))
+                .map(|t| t.kind.clone());
+            let has_code_or_file_changes = pending_edits
+                || KernelRuntime::snapshot_has_file_changes(target_snap)
+                || any_child_file_changes;
+            let latest_receipt = target_snap
+                .review_receipts
+                .last()
+                .filter(|_| !pending_edits)
+                .cloned();
+
+            let review_tier = if pending_edits {
+                ha_operators::review_op::ReviewTier::L1ConsolidatedRoot
+            } else {
+                rt.compute_task_review_tier_in_state(&children_by_parent, target_snap)
+            };
+
+            (
+                scope != ReviewReceiptGateScope::Exempt,
+                review_tier,
+                ticket_kind,
+                has_code_or_file_changes,
+                has_live_children_or_delegations,
+                latest_receipt,
+                delegated_children,
+            )
+        };
+
+        let latest_receipt_report_fact = match latest_receipt.as_ref() {
+            Some(r) => review_report_file_fact_to_close_turn(probe_review_report_file(
+                r.report_path.as_deref(),
+            )),
+            None => CloseTurnReportFileFact::MissingPath,
+        };
+
+        Ok(CloseTurnDeliveryFacts {
+            requires_engineering_review,
+            review_tier,
+            ticket_kind,
+            has_code_or_file_changes,
+            has_live_children_or_delegations,
+            latest_receipt,
+            latest_receipt_report_fact,
+            delegated_children,
+        })
+    }
+
+    fn collect_unsettled_inbound_ticket_id(
+        rt: &KernelRuntime,
+        target_snap: &TaskSnapshot,
+        closing_self: bool,
+        is_shared_main_session: bool,
+    ) -> Option<String> {
+        if !(closing_self && is_shared_main_session) {
+            return None;
         }
-    };
+        let tid = target_snap.task_id.as_str();
+        target_snap
+            .ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|btid| rt.get_structured_ticket(btid))
+            .filter(|t| {
+                !t.status.is_terminal()
+                    && t.linked_task_id
+                        .as_deref()
+                        .map(|s| s.trim().is_empty() || s.trim() == tid)
+                        .unwrap_or(true)
+            })
+            .map(|t| t.ticket_id)
+    }
 
-    let ctx = CloseTurnContext {
-        target_task: Some(target_snap.clone()),
-        live_child_ids,
-        live_outgoing_ticket_ids,
-        is_shared_main_session,
-        unsettled_inbound_ticket_id,
-        delivery_facts,
-        delivery_facts_error,
-        ..Default::default()
-    };
-    let req = CloseTurnRequest::new(CloseTurnRequestBody {
-        mode: CloseTurnMode::AdmitClose,
-        target_task_id: tid,
-        caller_task_id: if closing_self { tid } else { "" },
-        holder: "",
-        outcome,
-        raw_summary: None,
-        user_reply: None,
-        raw_stop_reason: None,
-        raw_next_step: None,
-        raw_delivery_outcome: delivery.map(|d| d.as_str()),
-        checkpoint_title: None,
-        should_rollback: false,
-        explicit_verdict: None,
-        raw_report_path: None,
-        wait_since_board_seq: None,
-        raw_wake_on_board: None,
-    });
-
-    let res = s4_task_close_turn()
-        .run(&ctx, req)
-        .map_err(KernelError::Invalid)?;
-    res
-}
-
-/// Authoritative S4 runtime `task.close` tool entrypoint backed by `S4_TASK_CLOSE_TURN`.
-#[allow(clippy::too_many_arguments)]
-pub fn admit_task_close_tool_via_chip(
-    rt: &KernelRuntime,
-    target_task_id: &str,
-    caller_task_id: &str,
-    holder: &str,
-    outcome: &str,
-    raw_summary: Option<&str>,
-    user_reply: Option<&str>,
-    raw_stop_reason: Option<&str>,
-    raw_next_step: Option<&str>,
-    raw_delivery_outcome: Option<&str>,
-    pending_edits: bool,
-) -> Result<(TaskSnapshot, AdmittedCloseTurn), KernelError> {
-    let target_snap = rt.store.rebuild_task_snapshot(target_task_id);
-    let closing_self = target_task_id == caller_task_id;
-    let holder_proj = ha_types::project_id_from_agent_key(holder);
-    let target_belongs_to_holder_project = !holder_proj.is_empty()
-        && rt
-            .get_task(target_task_id)
-            .is_some_and(|t| rt.task_belongs_to_project(&t.snapshot, holder_proj));
-
-    let (
-        is_shared_main_session,
-        unsettled_inbound_ticket_id,
-        live_child_ids,
-        live_outgoing_ticket_ids,
-        delivery_facts,
-        delivery_facts_error,
-    ) = if let Some(ref snap) = target_snap {
-        let shared = KernelRuntime::is_shared_main_session_task(snap);
-        let unsettled = collect_unsettled_inbound_ticket_id(rt, snap, closing_self, shared);
-        let (kids, tkts, facts, ferr) = {
-            let kids = rt.live_child_ids(target_task_id);
+    /// Authoritative S4 runtime close-admission entrypoint backed by `S4_TASK_CLOSE_TURN`
+    /// (`AdmitClose` mode), used by `admit_task_close`, `close_turn_at_epoch`, and `backend_dispatch`.
+    pub fn admit_task_close_via_chip(
+        rt: &KernelRuntime,
+        target_snap: &TaskSnapshot,
+        closing_self: bool,
+        outcome: &str,
+        delivery: Option<DeliveryOutcome>,
+        pending_edits: bool,
+    ) -> Result<AdmittedCloseTurn, KernelError> {
+        let tid = target_snap.task_id.as_str();
+        let is_shared_main_session = KernelRuntime::is_shared_main_session_task(target_snap);
+        let unsettled_inbound_ticket_id = collect_unsettled_inbound_ticket_id(
+            rt,
+            target_snap,
+            closing_self,
+            is_shared_main_session,
+        );
+        let (live_child_ids, live_outgoing_ticket_ids, delivery_facts, delivery_facts_error) = {
+            let kids = rt.live_child_ids(tid);
             if outcome == "succeeded" {
-                let tkts = rt.live_outgoing_ticket_ids(target_task_id);
+                let tkts = rt.live_outgoing_ticket_ids(tid);
                 let (facts, ferr) = if kids.is_empty() && tkts.is_empty() {
-                    match collect_close_turn_delivery_facts(rt, snap, pending_edits) {
+                    match collect_close_turn_delivery_facts(rt, target_snap, pending_edits) {
                         Ok(f) => (Some(f), None),
                         Err(e) => (None, Some(e)),
                     }
@@ -1773,223 +1727,319 @@ pub fn admit_task_close_tool_via_chip(
                 (kids, Vec::new(), None, None)
             }
         };
-        (shared, unsettled, kids, tkts, facts, ferr)
-    } else {
-        (false, None, Vec::new(), Vec::new(), None, None)
-    };
 
-    let explicit_delivery_outcome = raw_delivery_outcome
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let effective_raw_delivery_outcome = explicit_delivery_outcome.or_else(|| {
-        (!closing_self)
-            .then(|| {
-                target_snap
-                    .as_ref()
-                    .and_then(|s| s.delivery_outcome)
-                    .map(|d| d.as_str())
-            })
-            .flatten()
-    });
-
-    let mut ctx = CloseTurnContext {
-        target_task: target_snap,
-        live_child_ids,
-        live_outgoing_ticket_ids,
-        is_shared_main_session,
-        target_belongs_to_holder_project,
-        unsettled_inbound_ticket_id,
-        delivery_facts,
-        delivery_facts_error,
-        ..Default::default()
-    };
-    let req = CloseTurnRequest::new(CloseTurnRequestBody {
-        mode: CloseTurnMode::TaskClose,
-        target_task_id,
-        caller_task_id,
-        holder,
-        outcome,
-        raw_summary,
-        user_reply,
-        raw_stop_reason,
-        raw_next_step,
-        raw_delivery_outcome: effective_raw_delivery_outcome,
-        checkpoint_title: None,
-        should_rollback: false,
-        explicit_verdict: None,
-        raw_report_path: None,
-        wait_since_board_seq: None,
-        raw_wake_on_board: None,
-    });
-
-    let admitted = s4_task_close_turn()
-        .run(&ctx, req)
-        .map_err(KernelError::Invalid)??;
-    let snap = ctx
-        .target_task
-        .take()
-        .expect("target_snap validated by S4_TASK_CLOSE_TURN");
-    Ok((snap, admitted))
-}
-
-/// Authoritative S4 runtime `turn.end` entrypoint backed by `S4_TASK_CLOSE_TURN`.
-#[allow(clippy::too_many_arguments)]
-pub fn admit_turn_end_via_chip(
-    rt: &KernelRuntime,
-    expected_snap: &TaskSnapshot,
-    caller_task_id: &str,
-    holder: &str,
-    outcome: &str,
-    raw_summary: Option<&str>,
-    user_summary: Option<&str>,
-    raw_delivery_outcome: Option<&str>,
-    checkpoint_title: Option<&str>,
-    should_rollback: bool,
-    explicit_verdict: Option<&str>,
-    raw_report_path: Option<&str>,
-    wait_since_board_seq: Option<u64>,
-    raw_wake_on_board: Option<&str>,
-) -> Result<AdmittedCloseTurn, KernelError> {
-    let tid = expected_snap.task_id.as_str();
-    let current_snap = rt.store.rebuild_task_snapshot(tid);
-    let is_reviewer_turn = expected_snap.subagent_role == Some(SubagentRole::Reviewer);
-    let current_snap_ref = current_snap.as_ref();
-    let journal_entries = rt.store.replay(&rt.store.journal_path(tid));
-    let has_committed_review_handoff = is_reviewer_turn
-        && caller_task_id == tid
-        && current_snap_ref.is_some_and(|cur| {
-            journal_entries
-                .iter()
-                .rev()
-                .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
-                .any(|e| {
-                    e.kind == "task.handoff"
-                        && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(cur.owner_epoch)
-                        && e.data.contains_key("reviewReceipt")
-                })
+        let ctx = CloseTurnContext {
+            target_task: Some(target_snap.clone()),
+            live_child_ids,
+            live_outgoing_ticket_ids,
+            is_shared_main_session,
+            unsettled_inbound_ticket_id,
+            delivery_facts,
+            delivery_facts_error,
+            ..Default::default()
+        };
+        let req = CloseTurnRequest::new(CloseTurnRequestBody {
+            mode: CloseTurnMode::AdmitClose,
+            target_task_id: tid,
+            caller_task_id: if closing_self { tid } else { "" },
+            holder: "",
+            outcome,
+            raw_summary: None,
+            user_reply: None,
+            raw_stop_reason: None,
+            raw_next_step: None,
+            raw_delivery_outcome: delivery.map(|d| d.as_str()),
+            checkpoint_title: None,
+            should_rollback: false,
+            explicit_verdict: None,
+            raw_report_path: None,
+            wait_since_board_seq: None,
+            raw_wake_on_board: None,
         });
-    let (report_event, probed_report_file) = if is_reviewer_turn && outcome == "succeeded" {
-        let ev = journal_entries
-            .iter()
-            .rev()
-            .find(|e| e.kind == "review.report_written")
-            .map(|e| CloseTurnReviewReportEvent {
-                report_path: e
-                    .data
-                    .get("reportPath")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                reviewed_task_id: e
-                    .data
-                    .get("reviewedTaskId")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                reviewed_delivery_version: e
-                    .data
-                    .get("reviewedDeliveryVersion")
-                    .and_then(Value::as_u64),
-            });
-        let probed = ev
-            .as_ref()
-            .and_then(|re| re.report_path.as_deref())
-            .map(validate_review_report_file);
-        (ev, probed)
-    } else {
-        (None, None)
-    };
 
-    let has_pending_exec = rt.has_pending_managed_exec(tid);
-    let has_unread_exec_input = ha_operators::fsm::has_unread_managed_exec_input(&journal_entries);
-    let exec_turn_end_gate = ha_operators::fsm::evaluate_turn_end_managed_exec_gate(
-        ha_operators::fsm::TurnEndManagedExecGateFacts {
-            outcome_is_succeeded: outcome == "succeeded",
-            has_pending_managed_exec: has_pending_exec,
-            has_unread_managed_exec_input: has_unread_exec_input,
-        },
-    )
-    .map_err(KernelError::Invalid)?;
-    if exec_turn_end_gate
-        == ha_operators::fsm::TurnEndManagedExecGateAction::RejectUnreadExecCompletion
-    {
-        let presented_seq = ha_types::committed_input_seq(&journal_entries);
-        let unread_texts: Vec<String> = journal_entries
-            .iter()
-            .filter(|e| {
-                e.seq > presented_seq
-                    && e.kind == "task.input"
-                    && e.data.get("source").and_then(Value::as_str) == Some("managed_exec")
-            })
-            .filter_map(|e| {
-                e.data
-                    .get("text")
-                    .or_else(|| e.data.get("directive"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
-            .collect();
-        let mut msg = "托管命令已在本轮推理期间完成并回投结果，你尚未读取该回投，禁止直接通过 turn.end 结束任务。请先阅读刚到达的托管命令输出并完成后续验证或落盘，再调用 turn.end。"
-            .to_string();
-        if !unread_texts.is_empty() {
-            let joined = unread_texts.join("\n---\n");
-            let snippet =
-                pipeline_runtime::operators::parse_gate::truncate_chars(&joined, 1_200, "…").0;
-            msg.push_str("\n\n[刚到达的托管命令回投摘要]\n");
-            msg.push_str(&snippet);
-        }
-        return Err(KernelError::Invalid(msg));
+        let res = s4_task_close_turn()
+            .run(&ctx, req)
+            .map_err(KernelError::Invalid)?;
+        res
     }
 
-    let explicit_non_handoff_delivery = raw_delivery_outcome
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|d| !d.eq_ignore_ascii_case("handed_off"));
-    let has_inflight_delegations =
-        if exec_turn_end_gate == ha_operators::fsm::TurnEndManagedExecGateAction::ForceWaitForRunningJob {
+    /// Authoritative S4 runtime `task.close` tool entrypoint backed by `S4_TASK_CLOSE_TURN`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_task_close_tool_via_chip(
+        rt: &KernelRuntime,
+        target_task_id: &str,
+        caller_task_id: &str,
+        holder: &str,
+        outcome: &str,
+        raw_summary: Option<&str>,
+        user_reply: Option<&str>,
+        raw_stop_reason: Option<&str>,
+        raw_next_step: Option<&str>,
+        raw_delivery_outcome: Option<&str>,
+        pending_edits: bool,
+    ) -> Result<(TaskSnapshot, AdmittedCloseTurn), KernelError> {
+        let target_snap = rt.store.rebuild_task_snapshot(target_task_id);
+        let closing_self = target_task_id == caller_task_id;
+        let holder_proj = ha_types::project_id_from_agent_key(holder);
+        let target_belongs_to_holder_project = !holder_proj.is_empty()
+            && rt
+                .get_task(target_task_id)
+                .is_some_and(|t| rt.task_belongs_to_project(&t.snapshot, holder_proj));
+
+        let (
+            is_shared_main_session,
+            unsettled_inbound_ticket_id,
+            live_child_ids,
+            live_outgoing_ticket_ids,
+            delivery_facts,
+            delivery_facts_error,
+        ) = if let Some(ref snap) = target_snap {
+            let shared = KernelRuntime::is_shared_main_session_task(snap);
+            let unsettled = collect_unsettled_inbound_ticket_id(rt, snap, closing_self, shared);
+            let (kids, tkts, facts, ferr) = {
+                let kids = rt.live_child_ids(target_task_id);
+                if outcome == "succeeded" {
+                    let tkts = rt.live_outgoing_ticket_ids(target_task_id);
+                    let (facts, ferr) = if kids.is_empty() && tkts.is_empty() {
+                        match collect_close_turn_delivery_facts(rt, snap, pending_edits) {
+                            Ok(f) => (Some(f), None),
+                            Err(e) => (None, Some(e)),
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    (kids, tkts, facts, ferr)
+                } else {
+                    (kids, Vec::new(), None, None)
+                }
+            };
+            (shared, unsettled, kids, tkts, facts, ferr)
+        } else {
+            (false, None, Vec::new(), Vec::new(), None, None)
+        };
+
+        let explicit_delivery_outcome = raw_delivery_outcome
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let effective_raw_delivery_outcome = explicit_delivery_outcome.or_else(|| {
+            (!closing_self)
+                .then(|| {
+                    target_snap
+                        .as_ref()
+                        .and_then(|s| s.delivery_outcome)
+                        .map(|d| d.as_str())
+                })
+                .flatten()
+        });
+
+        let mut ctx = CloseTurnContext {
+            target_task: target_snap,
+            live_child_ids,
+            live_outgoing_ticket_ids,
+            is_shared_main_session,
+            target_belongs_to_holder_project,
+            unsettled_inbound_ticket_id,
+            delivery_facts,
+            delivery_facts_error,
+            ..Default::default()
+        };
+        let req = CloseTurnRequest::new(CloseTurnRequestBody {
+            mode: CloseTurnMode::TaskClose,
+            target_task_id,
+            caller_task_id,
+            holder,
+            outcome,
+            raw_summary,
+            user_reply,
+            raw_stop_reason,
+            raw_next_step,
+            raw_delivery_outcome: effective_raw_delivery_outcome,
+            checkpoint_title: None,
+            should_rollback: false,
+            explicit_verdict: None,
+            raw_report_path: None,
+            wait_since_board_seq: None,
+            raw_wake_on_board: None,
+        });
+
+        let admitted = s4_task_close_turn()
+            .run(&ctx, req)
+            .map_err(KernelError::Invalid)??;
+        let snap = ctx
+            .target_task
+            .take()
+            .expect("target_snap validated by S4_TASK_CLOSE_TURN");
+        Ok((snap, admitted))
+    }
+
+    /// Authoritative S4 runtime `turn.end` entrypoint backed by `S4_TASK_CLOSE_TURN`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_turn_end_via_chip(
+        rt: &KernelRuntime,
+        expected_snap: &TaskSnapshot,
+        caller_task_id: &str,
+        holder: &str,
+        outcome: &str,
+        raw_summary: Option<&str>,
+        user_summary: Option<&str>,
+        raw_delivery_outcome: Option<&str>,
+        checkpoint_title: Option<&str>,
+        should_rollback: bool,
+        explicit_verdict: Option<&str>,
+        raw_report_path: Option<&str>,
+        wait_since_board_seq: Option<u64>,
+        raw_wake_on_board: Option<&str>,
+    ) -> Result<AdmittedCloseTurn, KernelError> {
+        let tid = expected_snap.task_id.as_str();
+        let current_snap = rt.store.rebuild_task_snapshot(tid);
+        let is_reviewer_turn = expected_snap.subagent_role == Some(SubagentRole::Reviewer);
+        let current_snap_ref = current_snap.as_ref();
+        let journal_entries = rt.store.replay(&rt.store.journal_path(tid));
+        let has_committed_review_handoff = is_reviewer_turn
+            && caller_task_id == tid
+            && current_snap_ref.is_some_and(|cur| {
+                journal_entries
+                    .iter()
+                    .rev()
+                    .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
+                    .any(|e| {
+                        e.kind == "task.handoff"
+                            && e.data.get("ownerEpoch").and_then(Value::as_u64)
+                                == Some(cur.owner_epoch)
+                            && e.data.contains_key("reviewReceipt")
+                    })
+            });
+        let (report_event, probed_report_file) = if is_reviewer_turn && outcome == "succeeded" {
+            let ev = journal_entries
+                .iter()
+                .rev()
+                .find(|e| e.kind == "review.report_written")
+                .map(|e| CloseTurnReviewReportEvent {
+                    report_path: e
+                        .data
+                        .get("reportPath")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    reviewed_task_id: e
+                        .data
+                        .get("reviewedTaskId")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    reviewed_delivery_version: e
+                        .data
+                        .get("reviewedDeliveryVersion")
+                        .and_then(Value::as_u64),
+                });
+            let probed = ev
+                .as_ref()
+                .and_then(|re| re.report_path.as_deref())
+                .map(validate_review_report_file);
+            (ev, probed)
+        } else {
+            (None, None)
+        };
+
+        let has_pending_exec = rt.has_pending_managed_exec(tid);
+        let has_unread_exec_input =
+            ha_operators::fsm::has_unread_managed_exec_input(&journal_entries);
+        let exec_turn_end_gate = ha_operators::fsm::evaluate_turn_end_managed_exec_gate(
+            ha_operators::fsm::TurnEndManagedExecGateFacts {
+                outcome_is_succeeded: outcome == "succeeded",
+                has_pending_managed_exec: has_pending_exec,
+                has_unread_managed_exec_input: has_unread_exec_input,
+            },
+        )
+        .map_err(KernelError::Invalid)?;
+        if exec_turn_end_gate
+            == ha_operators::fsm::TurnEndManagedExecGateAction::RejectUnreadExecCompletion
+        {
+            let presented_seq = ha_types::committed_input_seq(&journal_entries);
+            let unread_texts: Vec<String> = journal_entries
+                .iter()
+                .filter(|e| {
+                    e.seq > presented_seq
+                        && e.kind == "task.input"
+                        && e.data.get("source").and_then(Value::as_str) == Some("managed_exec")
+                })
+                .filter_map(|e| {
+                    e.data
+                        .get("text")
+                        .or_else(|| e.data.get("directive"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .collect();
+            let mut msg = "托管命令已在本轮推理期间完成并回投结果，你尚未读取该回投，禁止直接通过 turn.end 结束任务。请先阅读刚到达的托管命令输出并完成后续验证或落盘，再调用 turn.end。"
+            .to_string();
+            if !unread_texts.is_empty() {
+                let joined = unread_texts.join("\n---\n");
+                let snippet =
+                    pipeline_runtime::operators::parse_gate::truncate_chars(&joined, 1_200, "…").0;
+                msg.push_str("\n\n[刚到达的托管命令回投摘要]\n");
+                msg.push_str(&snippet);
+            }
+            return Err(KernelError::Invalid(msg));
+        }
+
+        let explicit_non_handoff_delivery = raw_delivery_outcome
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|d| !d.eq_ignore_ascii_case("handed_off"));
+        let has_inflight_delegations = if exec_turn_end_gate
+            == ha_operators::fsm::TurnEndManagedExecGateAction::ForceWaitForRunningJob
+        {
             true
         } else if explicit_non_handoff_delivery || outcome != "succeeded" {
             rt.has_live_delegation_work(tid)
         } else {
             rt.has_inflight_delegations(tid)
         };
-    let subject_to_breaker = !should_rollback && outcome == "succeeded" && !has_inflight_delegations;
-    let requires_engineering_review = if subject_to_breaker {
-        rt.task_requires_plan_and_review(tid)
-            .map_err(KernelError::Invalid)?
-    } else {
-        false
-    };
-    let ticket_issuer = expected_snap
-        .ticket_id
-        .as_deref()
-        .and_then(|id| rt.get_structured_ticket(id))
-        .map(|t| t.from_agent_key);
-    let parent_agent = expected_snap.parent_task_id.as_deref().and_then(|pid| {
-        let st = rt.read_scheduler();
-        st.tasks
-            .get(pid)
-            .and_then(|p| p.agent_key.clone().or_else(|| p.current_owner.clone()))
-    });
-    let has_valid_recipient = has_valid_review_escalation_recipient(
-        expected_snap,
-        holder,
-        ticket_issuer.as_deref(),
-        parent_agent.as_deref(),
-    );
+        let subject_to_breaker =
+            !should_rollback && outcome == "succeeded" && !has_inflight_delegations;
+        let requires_engineering_review = if subject_to_breaker {
+            rt.task_requires_plan_and_review(tid)
+                .map_err(KernelError::Invalid)?
+        } else {
+            false
+        };
+        let ticket_issuer = expected_snap
+            .ticket_id
+            .as_deref()
+            .and_then(|id| rt.get_structured_ticket(id))
+            .map(|t| t.from_agent_key);
+        let parent_agent = expected_snap.parent_task_id.as_deref().and_then(|pid| {
+            let st = rt.read_scheduler();
+            st.tasks
+                .get(pid)
+                .and_then(|p| p.agent_key.clone().or_else(|| p.current_owner.clone()))
+        });
+        let has_valid_recipient = has_valid_review_escalation_recipient(
+            expected_snap,
+            holder,
+            ticket_issuer.as_deref(),
+            parent_agent.as_deref(),
+        );
 
-    let is_shared_main_session = KernelRuntime::is_shared_main_session_task(expected_snap);
-    let holder_turn_policy = lookup_role_policy_for_key(
-        holder,
-        expected_snap.policy_subagent_role(),
-        expected_snap.is_design_member(),
-    );
-    let will_self_close =
-        !should_rollback && !has_inflight_delegations && holder_turn_policy.self_closes_on_turn_end;
+        let is_shared_main_session = KernelRuntime::is_shared_main_session_task(expected_snap);
+        let holder_turn_policy = lookup_role_policy_for_key(
+            holder,
+            expected_snap.policy_subagent_role(),
+            expected_snap.is_design_member(),
+        );
+        let will_self_close = !should_rollback
+            && !has_inflight_delegations
+            && holder_turn_policy.self_closes_on_turn_end;
 
-    let all_live_child_ids = rt.live_child_ids(tid);
-    let (unsettled_inbound_ticket_id, live_child_ids, live_outgoing_ticket_ids, delivery_facts, delivery_facts_error) =
-        if will_self_close {
+        let all_live_child_ids = rt.live_child_ids(tid);
+        let (
+            unsettled_inbound_ticket_id,
+            live_child_ids,
+            live_outgoing_ticket_ids,
+            delivery_facts,
+            delivery_facts_error,
+        ) = if will_self_close {
             let unsettled = collect_unsettled_inbound_ticket_id(
                 rt,
                 expected_snap,
@@ -2011,112 +2061,111 @@ pub fn admit_turn_end_via_chip(
             (None, all_live_child_ids, Vec::new(), None, None)
         };
 
-    let parent_prior_valid_rejection_count =
-        if expected_snap.subagent_role == Some(SubagentRole::Reviewer) {
-            expected_snap
-                .parent_task_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|pid| rt.store.rebuild_task_snapshot(pid))
-                .map(|parent| {
-                    summarize_valid_review_round(
-                        &parent.review_receipts,
-                        Some(parent.task_id.as_str()),
-                    )
-                    .valid_rejection_count
-                })
-                .unwrap_or(0)
-        } else {
-            0
+        let parent_prior_valid_rejection_count =
+            if expected_snap.subagent_role == Some(SubagentRole::Reviewer) {
+                expected_snap
+                    .parent_task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|pid| rt.store.rebuild_task_snapshot(pid))
+                    .map(|parent| {
+                        summarize_valid_review_round(
+                            &parent.review_receipts,
+                            Some(parent.task_id.as_str()),
+                        )
+                        .valid_rejection_count
+                    })
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+
+        let ctx = CloseTurnContext {
+            target_task: current_snap,
+            expected_turn_snapshot: Some(expected_snap.clone()),
+            live_child_ids,
+            live_outgoing_ticket_ids,
+            report_event,
+            probed_report_file,
+            is_shared_main_session,
+            target_belongs_to_holder_project: false,
+            unsettled_inbound_ticket_id,
+            has_inflight_delegations,
+            requires_engineering_review,
+            has_valid_review_escalation_recipient: has_valid_recipient,
+            delivery_facts,
+            delivery_facts_error,
+            parent_prior_valid_rejection_count,
+            has_committed_review_handoff,
         };
+        let req = CloseTurnRequest::new(CloseTurnRequestBody {
+            mode: CloseTurnMode::TurnEnd,
+            target_task_id: tid,
+            caller_task_id,
+            holder,
+            outcome,
+            raw_summary,
+            user_reply: user_summary,
+            raw_stop_reason: None,
+            raw_next_step: None,
+            raw_delivery_outcome,
+            checkpoint_title,
+            should_rollback,
+            explicit_verdict,
+            raw_report_path,
+            wait_since_board_seq,
+            raw_wake_on_board,
+        });
 
-    let ctx = CloseTurnContext {
-        target_task: current_snap,
-        expected_turn_snapshot: Some(expected_snap.clone()),
-        live_child_ids,
-        live_outgoing_ticket_ids,
-        report_event,
-        probed_report_file,
-        is_shared_main_session,
-        target_belongs_to_holder_project: false,
-        unsettled_inbound_ticket_id,
-        has_inflight_delegations,
-        requires_engineering_review,
-        has_valid_review_escalation_recipient: has_valid_recipient,
-        delivery_facts,
-        delivery_facts_error,
-        parent_prior_valid_rejection_count,
-        has_committed_review_handoff,
-    };
-    let req = CloseTurnRequest::new(CloseTurnRequestBody {
-        mode: CloseTurnMode::TurnEnd,
-        target_task_id: tid,
-        caller_task_id,
-        holder,
-        outcome,
-        raw_summary,
-        user_reply: user_summary,
-        raw_stop_reason: None,
-        raw_next_step: None,
-        raw_delivery_outcome,
-        checkpoint_title,
-        should_rollback,
-        explicit_verdict,
-        raw_report_path,
-        wait_since_board_seq,
-        raw_wake_on_board,
-    });
+        let res = s4_task_close_turn()
+            .run(&ctx, req)
+            .map_err(KernelError::Invalid)?;
+        res
+    }
 
-    let res = s4_task_close_turn()
-        .run(&ctx, req)
-        .map_err(KernelError::Invalid)?;
-    res
-}
+    /// Evaluates & plans a dead-upstream read-only audit dispatch via `S4_DEAD_UPSTREAM_AUDIT_DISPATCH`.
+    pub fn admit_dead_upstream_audit_dispatch(
+        rt: &Arc<KernelRuntime>,
+        project_id: &str,
+        requested_task_ids: &[String],
+        focus: Option<&str>,
+    ) -> Result<AdmittedDeadUpstreamAuditDispatch, KernelError> {
+        let st = rt.read_scheduler();
+        let ctx = DeadUpstreamAuditDispatchContext {
+            tasks: &st.tasks,
+            active_ids: &st.active,
+            audit_prompt_template: ha_config::DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE,
+        };
+        let req = DeadUpstreamAuditDispatchRequest {
+            project_id: project_id.to_string(),
+            requested_task_ids: requested_task_ids.to_vec(),
+            focus: focus.map(ToString::to_string),
+        };
+        let res = s4_dead_upstream_audit_dispatch()
+            .run(&ctx, req)
+            .map_err(KernelError::Invalid);
+        res
+    }
 
-/// Evaluates & plans a dead-upstream read-only audit dispatch via `S4_DEAD_UPSTREAM_AUDIT_DISPATCH`.
-pub fn admit_dead_upstream_audit_dispatch(
-    rt: &Arc<KernelRuntime>,
-    project_id: &str,
-    requested_task_ids: &[String],
-    focus: Option<&str>,
-) -> Result<AdmittedDeadUpstreamAuditDispatch, KernelError> {
-    let st = rt.read_scheduler();
-    let ctx = DeadUpstreamAuditDispatchContext {
-        tasks: &st.tasks,
-        active_ids: &st.active,
-        audit_prompt_template: ha_config::DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE,
-    };
-    let req = DeadUpstreamAuditDispatchRequest {
-        project_id: project_id.to_string(),
-        requested_task_ids: requested_task_ids.to_vec(),
-        focus: focus.map(ToString::to_string),
-    };
-    let res = s4_dead_upstream_audit_dispatch()
-        .run(&ctx, req)
-        .map_err(KernelError::Invalid);
-    res
-}
-
-/// Evaluates & plans Stage-2 Explicit/CEO dead-upstream cleanup handoff via `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF`.
-pub fn admit_dead_upstream_cleanup_handoff(
-    rt: &Arc<KernelRuntime>,
-    audit_task_id: &str,
-) -> Result<AdmittedDeadUpstreamCleanupHandoff, KernelError> {
-    let st = rt.read_scheduler();
-    let ctx = DeadUpstreamCleanupHandoffContext {
-        tasks: &st.tasks,
-        cleanup_prompt_template: ha_config::DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE,
-    };
-    let req = DeadUpstreamCleanupHandoffRequest {
-        audit_task_id: audit_task_id.to_string(),
-    };
-    let res = s4_dead_upstream_cleanup_handoff()
-        .run(&ctx, req)
-        .map_err(KernelError::Invalid);
-    res
-}
-
+    /// Evaluates & plans Stage-2 Explicit/CEO dead-upstream cleanup handoff via `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF`.
+    pub fn admit_dead_upstream_cleanup_handoff(
+        rt: &Arc<KernelRuntime>,
+        audit_task_id: &str,
+    ) -> Result<AdmittedDeadUpstreamCleanupHandoff, KernelError> {
+        let st = rt.read_scheduler();
+        let ctx = DeadUpstreamCleanupHandoffContext {
+            tasks: &st.tasks,
+            cleanup_prompt_template: ha_config::DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE,
+        };
+        let req = DeadUpstreamCleanupHandoffRequest {
+            audit_task_id: audit_task_id.to_string(),
+        };
+        let res = s4_dead_upstream_cleanup_handoff()
+            .run(&ctx, req)
+            .map_err(KernelError::Invalid);
+        res
+    }
 }
 
 pub use s4_execution_impl::*;
@@ -2135,7 +2184,10 @@ mod cas_retry_tests {
         } else {
             std::env::temp_dir().join("humanagent")
         };
-        let dir = base.join(format!("cas_retry_ut_{label}_{}", uuid::Uuid::new_v4().simple()));
+        let dir = base.join(format!(
+            "cas_retry_ut_{label}_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         let ws = dir.join("ws");
         ha_store::ensure_dir_exists(&ws).expect("create ws");
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
@@ -2238,12 +2290,15 @@ mod cas_retry_tests {
                 }
             }
         }
-        assert!(saw_exhausted, "must broadcast task.state_anomaly with delivery_cas_exhausted");
+        assert!(
+            saw_exhausted,
+            "must broadcast task.state_anomaly with delivery_cas_exhausted"
+        );
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
     }
 
     #[test]
-    fn commit_queue_transition_retries_stale_owner_epoch_and_queues() {
+    fn commit_queue_transition_rejects_cross_owner_epoch_conflict() {
         let (dir, rt, tid, explicit) = make_test_rt("queue_cas");
         // Advance journal owner_epoch with a different owner so cached snapshot triggers RejectCasConflict.
         let mut handoff = BTreeMap::new();
@@ -2254,17 +2309,26 @@ mod cas_retry_tests {
             .append(&rt.store.journal_path(&tid), "task.handoff", handoff)
             .expect("append handoff");
 
-        let queued = {
+        let err = {
             let mut st = rt.write_scheduler();
             let cached = Arc::make_mut(st.tasks.get_mut(&tid).expect("task in cache"));
             cached.current_owner = Some("stale-owner".into());
             cached.owner_epoch = 1;
-            commit_queue_transition(&rt, &mut st, &tid).expect("retry must succeed")
+            commit_queue_transition(&rt, &mut st, &tid)
+                .expect_err("cross-owner epoch conflict must fail closed")
         };
-        assert!(queued, "task should be queued after refreshing epoch from journal");
-        let after = rt.get_task(&tid).expect("task after queue").snapshot;
-        assert_eq!(after.status, TaskStatus::Queued);
-        assert_eq!(after.owner_epoch, 5);
+        assert!(matches!(
+            err,
+            KernelError::CasConflict {
+                expected: 1,
+                actual: 5,
+                ..
+            }
+        ));
+        assert!(
+            !rt.read_scheduler().queue.iter().any(|q| q == &tid),
+            "cross-owner CAS conflict must not enqueue task"
+        );
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
     }
 }
