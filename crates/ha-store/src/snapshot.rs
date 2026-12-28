@@ -1092,10 +1092,69 @@ fn reduce_plan_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReduceInputWaitAction {
+    ClearWaitAndRestoreOwner,
+    PreserveHumanWait,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReduceInputWaitFacts {
+    pub is_human: bool,
+    pub is_waiting_user_stage: bool,
+    pub has_pending_approval: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReduceInputWaitRule {
+    pub is_human: Option<bool>,
+    pub is_waiting_user_stage: Option<bool>,
+    pub has_pending_approval: Option<bool>,
+    pub action: ReduceInputWaitAction,
+}
+
+// @table:decisions object=ReduceInputWait module=snapshot
+pub const REDUCE_INPUT_WAIT_TABLE: &[ReduceInputWaitRule] = &[
+    ReduceInputWaitRule {
+        is_human: Some(true),
+        is_waiting_user_stage: None,
+        has_pending_approval: None,
+        action: ReduceInputWaitAction::ClearWaitAndRestoreOwner,
+    },
+    ReduceInputWaitRule {
+        is_human: Some(false),
+        is_waiting_user_stage: Some(false),
+        has_pending_approval: Some(false),
+        action: ReduceInputWaitAction::ClearWaitAndRestoreOwner,
+    },
+    ReduceInputWaitRule {
+        is_human: Some(false),
+        is_waiting_user_stage: Some(true),
+        has_pending_approval: None,
+        action: ReduceInputWaitAction::PreserveHumanWait,
+    },
+    ReduceInputWaitRule {
+        is_human: Some(false),
+        is_waiting_user_stage: Some(false),
+        has_pending_approval: Some(true),
+        action: ReduceInputWaitAction::PreserveHumanWait,
+    },
+];
+
+pub fn evaluate_reduce_input_wait(facts: ReduceInputWaitFacts) -> ReduceInputWaitAction {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(REDUCE_INPUT_WAIT_TABLE, |r| {
+        m(r.is_human, facts.is_human)
+            && m(r.is_waiting_user_stage, facts.is_waiting_user_stage)
+            && m(r.has_pending_approval, facts.has_pending_approval)
+    })
+    .expect("REDUCE_INPUT_WAIT_TABLE must be conflict-free")
+    .expect("REDUCE_INPUT_WAIT_TABLE must be complete")
+    .action
+}
+
 fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
-    s.executor_notice = None;
-    clear_wait_and_approval(s);
     on_some(
         str_field(&entry.data, "deliveryEventId")
             .or_else(|| str_field(&entry.data, "correlationKey")),
@@ -1123,6 +1182,12 @@ fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                     Some("user" | "human" | "steer" | "answer" | "chat_reuse")
                 )
         });
+    let wait_action = evaluate_reduce_input_wait(ReduceInputWaitFacts {
+        is_human,
+        is_waiting_user_stage: s.stage == Some(TaskStage::WaitingUser),
+        has_pending_approval: s.pending_approval.is_some(),
+    });
+    let should_clear = wait_action == ReduceInputWaitAction::ClearWaitAndRestoreOwner;
     s.last_input_is_human_origin = is_human;
     on_some(
         s.directive
@@ -1132,13 +1197,20 @@ fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .flatten(),
         |txt| s.directive = txt,
     );
-    when(s.current_owner.as_deref() == Some("user"), || {
-        s.current_owner = s
-            .agent_key
-            .clone()
-            .or_else(|| s.proxy_agent.clone())
-            .or_else(|| s.creator_id.clone());
-        s.proxy_agent = None;
+    when(should_clear, || {
+        s.executor_notice = None;
+        clear_wait_and_approval(s);
+        when(is_human && s.stage == Some(TaskStage::WaitingUser), || {
+            s.stage = Some(TaskStage::Executing);
+        });
+        when(s.current_owner.as_deref() == Some("user"), || {
+            s.current_owner = s
+                .agent_key
+                .clone()
+                .or_else(|| s.proxy_agent.clone())
+                .or_else(|| s.creator_id.clone());
+            s.proxy_agent = None;
+        });
     });
 }
 
@@ -2348,5 +2420,152 @@ mod tests {
             preview_ckpt.tool_schema_version.as_deref(),
             Some("tool-schema-v2")
         );
+    }
+
+    #[test]
+    fn reduce_input_wait_table_covers_all_8_combinations_uniquely() {
+        for is_human in [false, true] {
+            for is_waiting_user_stage in [false, true] {
+                for has_pending_approval in [false, true] {
+                    let actual = evaluate_reduce_input_wait(ReduceInputWaitFacts {
+                        is_human,
+                        is_waiting_user_stage,
+                        has_pending_approval,
+                    });
+                    let expected = if is_human || (!is_waiting_user_stage && !has_pending_approval) {
+                        ReduceInputWaitAction::ClearWaitAndRestoreOwner
+                    } else {
+                        ReduceInputWaitAction::PreserveHumanWait
+                    };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reduce_input_preserves_human_wait_on_non_human_input_and_clears_on_human_reply() {
+        let approval = serde_json::json!({
+            "approvalId": "apr-ficlash",
+            "kind": "feedback",
+            "reason": "确认重启代理？",
+            "requestedBy": "proj-a:explicit",
+            "originInitiator": "proj-a:explicit",
+            "escalationChain": ["human"],
+            "currentApprover": "human",
+            "requiresHuman": true,
+            "createdAt": "2026-12-28T00:00:00Z"
+        });
+        let created = entry(
+            1,
+            "task.created",
+            &[("agentKey", Value::String("proj-a:explicit".into()))],
+        );
+        let waiting = entry(
+            2,
+            "task.waiting",
+            &[
+                ("askedBy", Value::String("proj-a:explicit".into())),
+                ("question", Value::String("确认重启代理？".into())),
+                ("approval", approval),
+            ],
+        );
+        let exec_input = entry(
+            3,
+            "task.input",
+            &[
+                ("source", Value::String("managed_exec".into())),
+                ("isHumanOrigin", Value::Bool(false)),
+                ("text", Value::String("command timed out".into())),
+                ("deliveryEventId", Value::String("exec-batch-1".into())),
+            ],
+        );
+        let outcome_input = entry(
+            4,
+            "task.input",
+            &[
+                ("source", Value::String("task_outcome".into())),
+                ("isHumanOrigin", Value::Bool(false)),
+                ("text", Value::String("child outcome".into())),
+                ("deliveryEventId", Value::String("outcome-1".into())),
+            ],
+        );
+        let snap_after_non_human = JsonlStore::task_snapshot_from_entries(
+            "t-ficlash",
+            &[created.clone(), waiting.clone(), exec_input.clone(), outcome_input],
+        )
+        .expect("snapshot must exist");
+        assert_eq!(snap_after_non_human.status, TaskStatus::Waiting);
+        assert_eq!(snap_after_non_human.stage, Some(TaskStage::WaitingUser));
+        assert_eq!(snap_after_non_human.current_owner.as_deref(), Some("user"));
+        assert!(snap_after_non_human.pending_approval.is_some());
+        assert!(snap_after_non_human.pending_ask.is_some());
+        assert_eq!(
+            snap_after_non_human.waiting_question.as_deref(),
+            Some("确认重启代理？")
+        );
+        assert!(snap_after_non_human
+            .consumed_delivery_ids
+            .contains(&"exec-batch-1".to_string()));
+        assert!(snap_after_non_human
+            .consumed_delivery_ids
+            .contains(&"outcome-1".to_string()));
+
+        let human_reply = entry(
+            5,
+            "task.input",
+            &[
+                ("source", Value::String("answer".into())),
+                ("isHumanOrigin", Value::Bool(true)),
+                ("isAnswer", Value::Bool(true)),
+                ("text", Value::String("确认重启".into())),
+            ],
+        );
+        let snap_after_human = JsonlStore::task_snapshot_from_entries(
+            "t-ficlash",
+            &[created, waiting, exec_input, human_reply],
+        )
+        .expect("snapshot must exist");
+        assert_eq!(snap_after_human.stage, Some(TaskStage::Executing));
+        assert_eq!(
+            snap_after_human.current_owner.as_deref(),
+            Some("proj-a:explicit")
+        );
+        assert!(snap_after_human.pending_approval.is_none());
+        assert!(snap_after_human.pending_ask.is_none());
+        assert!(snap_after_human.waiting_question.is_none());
+        assert!(snap_after_human.last_input_is_human_origin);
+    }
+
+    #[test]
+    fn reduce_input_non_human_still_clears_stale_wait_without_waiting_user_or_approval() {
+        let created = entry(
+            1,
+            "task.created",
+            &[("agentKey", Value::String("proj-a:implicit".into()))],
+        );
+        let stale_wait = entry(
+            2,
+            "task.waiting",
+            &[
+                ("askedBy", Value::String("proj-a:implicit".into())),
+                ("question", Value::String("stale internal wait".into())),
+            ],
+        );
+        let non_human_input = entry(
+            3,
+            "task.input",
+            &[
+                ("source", Value::String("managed_exec".into())),
+                ("isHumanOrigin", Value::Bool(false)),
+                ("text", Value::String("exec finished".into())),
+            ],
+        );
+        let snap = JsonlStore::task_snapshot_from_entries("t-stale", &[created, stale_wait, non_human_input])
+            .expect("snapshot must exist");
+        assert!(snap.pending_approval.is_none());
+        assert!(snap.pending_ask.is_none());
+        assert!(snap.waiting_question.is_none());
+        assert_eq!(snap.current_owner.as_deref(), Some("proj-a:implicit"));
     }
 }

@@ -428,3 +428,127 @@ pub fn evaluate_active_turn_timeout(
         .expect("ACTIVE_TURN_TIMEOUT_POLICY_TABLE is total")
 }
 
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct HumanWaitArtifactRule {
+        pub has_human_approval: Option<bool>,
+        pub has_pending_ask: Option<bool>,
+        pub has_waiting_question: Option<bool>,
+        pub is_human_wait: bool,
+    }
+}
+
+// @table:decisions object=HumanWaitArtifact module=deadline_guard_op
+/// Human wait requires an actual persisted human-wait artifact; bare `TaskStage::WaitingUser`
+/// without any approval, ask, or question is never treated as a valid human wait.
+pub const HUMAN_WAIT_ARTIFACT_TABLE: &[HumanWaitArtifactRule] = &[
+    HumanWaitArtifactRule {
+        has_human_approval: Some(true),
+        is_human_wait: true,
+        ..HumanWaitArtifactRule::dflt()
+    },
+    HumanWaitArtifactRule {
+        has_human_approval: Some(false),
+        has_pending_ask: Some(true),
+        is_human_wait: true,
+        ..HumanWaitArtifactRule::dflt()
+    },
+    HumanWaitArtifactRule {
+        has_human_approval: Some(false),
+        has_pending_ask: Some(false),
+        has_waiting_question: Some(true),
+        is_human_wait: true,
+        ..HumanWaitArtifactRule::dflt()
+    },
+    HumanWaitArtifactRule {
+        has_human_approval: Some(false),
+        has_pending_ask: Some(false),
+        has_waiting_question: Some(false),
+        is_human_wait: false,
+        ..HumanWaitArtifactRule::dflt()
+    },
+];
+
+pub fn has_human_wait_artifact(
+    has_human_approval: bool,
+    has_pending_ask: bool,
+    has_waiting_question: bool,
+) -> bool {
+    appsdk_table_engine::find_rule(HUMAN_WAIT_ARTIFACT_TABLE, |rule| {
+        matches(rule.has_human_approval, has_human_approval)
+            && matches(rule.has_pending_ask, has_pending_ask)
+            && matches(rule.has_waiting_question, has_waiting_question)
+    })
+    .expect("HUMAN_WAIT_ARTIFACT_TABLE must be conflict-free")
+    .expect("HUMAN_WAIT_ARTIFACT_TABLE must be total")
+    .is_human_wait
+}
+
+table_rule! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct CorruptedWaitingUserRule {
+        pub is_waiting_status: Option<bool>,
+        pub is_waiting_user_stage: Option<bool>,
+        pub has_human_wait_artifact: Option<bool>,
+        pub has_pending_approval: Option<bool>,
+        pub is_corrupted: bool,
+    }
+}
+
+// @table:decisions object=CorruptedWaitingUser module=deadline_guard_op
+/// Flags tasks stuck in `Waiting` + `WaitingUser` with zero approval/ask/question artifacts
+/// so deadline_guard treats them as orphaned waits rather than infinite interactive waits.
+pub const CORRUPTED_WAITING_USER_TABLE: &[CorruptedWaitingUserRule] = &[
+    CorruptedWaitingUserRule {
+        is_waiting_status: Some(true),
+        is_waiting_user_stage: Some(true),
+        has_human_wait_artifact: Some(false),
+        has_pending_approval: Some(false),
+        is_corrupted: true,
+        ..CorruptedWaitingUserRule::dflt()
+    },
+    CorruptedWaitingUserRule {
+        is_waiting_status: Some(false),
+        is_corrupted: false,
+        ..CorruptedWaitingUserRule::dflt()
+    },
+    CorruptedWaitingUserRule {
+        is_waiting_status: Some(true),
+        is_waiting_user_stage: Some(false),
+        is_corrupted: false,
+        ..CorruptedWaitingUserRule::dflt()
+    },
+    CorruptedWaitingUserRule {
+        is_waiting_status: Some(true),
+        is_waiting_user_stage: Some(true),
+        has_human_wait_artifact: Some(true),
+        is_corrupted: false,
+        ..CorruptedWaitingUserRule::dflt()
+    },
+    CorruptedWaitingUserRule {
+        is_waiting_status: Some(true),
+        is_waiting_user_stage: Some(true),
+        has_human_wait_artifact: Some(false),
+        has_pending_approval: Some(true),
+        is_corrupted: false,
+        ..CorruptedWaitingUserRule::dflt()
+    },
+];
+
+pub fn is_corrupted_waiting_user(
+    is_waiting_status: bool,
+    is_waiting_user_stage: bool,
+    has_human_wait_artifact: bool,
+    has_pending_approval: bool,
+) -> bool {
+    appsdk_table_engine::find_rule(CORRUPTED_WAITING_USER_TABLE, |rule| {
+        matches(rule.is_waiting_status, is_waiting_status)
+            && matches(rule.is_waiting_user_stage, is_waiting_user_stage)
+            && matches(rule.has_human_wait_artifact, has_human_wait_artifact)
+            && matches(rule.has_pending_approval, has_pending_approval)
+    })
+    .expect("CORRUPTED_WAITING_USER_TABLE must be conflict-free")
+    .expect("CORRUPTED_WAITING_USER_TABLE must be total")
+    .is_corrupted
+}
+
