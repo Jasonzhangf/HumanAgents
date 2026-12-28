@@ -90,17 +90,12 @@ pub const OVERVIEW_PRIORITY_TIER_TABLE: &[OverviewPriorityTierRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    OverviewPriorityTierRule as OverviewPriorityTierFacts { opt: [needs_attention, dead_upstream_blocked, is_pending_review, is_failed_unclosed, is_completed]; }
+}
+
 pub fn evaluate_overview_priority_tier(
     facts: OverviewPriorityTierFacts,
 ) -> Result<OverviewPriorityTier, String> {
-    let row = appsdk_table_engine::find_rule(OVERVIEW_PRIORITY_TIER_TABLE, |r| {
-        opt_eq(r.needs_attention, facts.needs_attention)
-            && opt_eq(r.dead_upstream_blocked, facts.dead_upstream_blocked)
-            && opt_eq(r.is_pending_review, facts.is_pending_review)
-            && opt_eq(r.is_failed_unclosed, facts.is_failed_unclosed)
-            && opt_eq(r.is_completed, facts.is_completed)
-    })
-    .map_err(|code| format!("OVERVIEW_PRIORITY_TIER_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("OVERVIEW_PRIORITY_TIER_TABLE missing rule for {:?}", facts))?;
-    Ok(row.tier)
+    ha_types::table_match::unique(OVERVIEW_PRIORITY_TIER_TABLE, &facts, "OVERVIEW_PRIORITY_TIER_TABLE", |r| r.tier)
 }

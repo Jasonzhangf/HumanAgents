@@ -521,23 +521,14 @@ pub const TASK_CREATE_MANAGER_RESOLUTION_TABLE: &[TaskCreateManagerRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    TaskCreateManagerRule as TaskCreateManagerFacts { opt: [has_explicit_manager_id, creator_is_user, is_root_non_subagent, owner_is_scoped_user_facing_agent, has_project_id]; }
+}
+
 pub fn evaluate_task_create_manager_source(
     facts: TaskCreateManagerFacts,
 ) -> TaskCreateManagerSource {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(TASK_CREATE_MANAGER_RESOLUTION_TABLE, |r| {
-        m(r.has_explicit_manager_id, facts.has_explicit_manager_id)
-            && m(r.creator_is_user, facts.creator_is_user)
-            && m(r.is_root_non_subagent, facts.is_root_non_subagent)
-            && m(
-                r.owner_is_scoped_user_facing_agent,
-                facts.owner_is_scoped_user_facing_agent,
-            )
-            && m(r.has_project_id, facts.has_project_id)
-    })
-    .expect("unique table rule")
-    .expect("TASK_CREATE_MANAGER_RESOLUTION_TABLE must be complete")
-    .source
+    ha_types::table_match::expected(TASK_CREATE_MANAGER_RESOLUTION_TABLE, &facts, "TASK_CREATE_MANAGER_RESOLUTION_TABLE", |r| r.source)
 }
 
 pub fn resolve_task_create_manager_id(

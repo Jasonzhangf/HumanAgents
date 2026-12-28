@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use super::*;
 
@@ -447,31 +449,24 @@ fn render_full_agy_payload_and_fold_if_needed(
         .ok_or_else(|| "missing AGY resume evaluation port state".to_string())
 }
 
+pub const CHIP_CHAIN_S5_AGY_CONTEXT_PREPARATION_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5AgyContextPreparationPlan",
+    "agy_prep_req",
+    "admitted_agy_context",
+    [
+        ChipStepSpec::new("AppendLiveSwarmInputsAndEvaluateResume", "agy_prep_req", "agy_resume_eval", Effect::Pure),
+        ChipStepSpec::new("RenderFullAgyPayloadAndFoldIfNeeded", "agy_resume_eval", "admitted_agy_context", Effect::Pure),
+    ],
+);
+
 /// Compile-time validated pure circuit #4: appends live swarm inputs, adjudicates AGY conversation
 /// resume delta vs full payload rendering, and folds checkpoint history under pressure.
-#[compile_chips(typed)]
+
 pub fn s5_agy_context_preparation_plan<'a>(
-) -> impl CompositeChip<AgyContextPrepContext<'a>, AgyContextPrepRequest, AdmittedAgyContextOutcome>
-{
-    StaticChain::bind_chips(
-        "S5AgyContextPreparationPlan",
-        "agy_prep_req",
-        "admitted_agy_context",
-        [
-            Chip::new(
-                "AppendLiveSwarmInputsAndEvaluateResume",
-                "agy_prep_req",
-                "agy_resume_eval",
-                Effect::Pure,
-                append_live_swarm_inputs_and_evaluate_resume,
-            ),
-            Chip::new(
-                "RenderFullAgyPayloadAndFoldIfNeeded",
-                "agy_resume_eval",
-                "admitted_agy_context",
-                Effect::Pure,
-                render_full_agy_payload_and_fold_if_needed,
-            ),
-        ],
+) -> impl CompositeChip<AgyContextPrepContext<'a>, AgyContextPrepRequest, AdmittedAgyContextOutcome> {
+    Chain2::new(
+        &CHIP_CHAIN_S5_AGY_CONTEXT_PREPARATION_PLAN,
+        append_live_swarm_inputs_and_evaluate_resume,
+        render_full_agy_payload_and_fold_if_needed,
     )
 }

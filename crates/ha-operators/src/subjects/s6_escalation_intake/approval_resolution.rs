@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -616,36 +618,25 @@ fn synthesize_approval_execution_plan(
     result
 }
 
+pub const CHIP_CHAIN_S6_APPROVAL_RESOLUTION_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S6ApprovalResolutionPlan",
+    "approval_resolution_request",
+    "admitted_approval_resolution_plan",
+    [
+        ChipStepSpec::new("L0FsmGuard", "approval_resolution_request", "validated_approval_resolution", Effect::Pure),
+        ChipStepSpec::new("AdjudicateApprovalDisposition", "validated_approval_resolution", "adjudicated_approval_resolution", Effect::Pure),
+        ChipStepSpec::new("SynthesizeApprovalExecutionPlan", "adjudicated_approval_resolution", "admitted_approval_resolution_plan", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S6 approval resolution planning chip (`S6ApprovalResolutionPlan`).
-#[compile_chips(typed)]
+
 pub fn s6_approval_resolution_plan(
 ) -> impl CompositeChip<S6ApprovalResolutionPolicyTable, ApprovalResolutionRequest, AdmittedApprovalResolutionPlan> {
-    StaticChain::bind_chips(
-        "S6ApprovalResolutionPlan",
-        "approval_resolution_request",
-        "admitted_approval_resolution_plan",
-        [
-            Chip::new(
-                "L0FsmGuard",
-                "approval_resolution_request",
-                "validated_approval_resolution",
-                Effect::Pure,
-                validate_approval_resolution_guard,
-            ),
-            Chip::new(
-                "AdjudicateApprovalDisposition",
-                "validated_approval_resolution",
-                "adjudicated_approval_resolution",
-                Effect::Pure,
-                adjudicate_approval_disposition,
-            ),
-            Chip::new(
-                "SynthesizeApprovalExecutionPlan",
-                "adjudicated_approval_resolution",
-                "admitted_approval_resolution_plan",
-                Effect::Pure,
-                synthesize_approval_execution_plan,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S6_APPROVAL_RESOLUTION_PLAN,
+        validate_approval_resolution_guard,
+        adjudicate_approval_disposition,
+        synthesize_approval_execution_plan,
     )
 }

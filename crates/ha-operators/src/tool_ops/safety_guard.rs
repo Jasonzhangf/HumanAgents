@@ -46,17 +46,14 @@ pub const HEREDOC_CONSUMER_POLICY_TABLE: &[HeredocConsumerPolicyRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    HeredocConsumerPolicyRule as HeredocConsumerFacts { opt: [is_passive_data_sink, piped_to_downstream]; }
+}
+
 pub(crate) fn evaluate_heredoc_consumer_policy(
     facts: HeredocConsumerFacts,
 ) -> Result<HeredocBodyDisposition, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(HEREDOC_CONSUMER_POLICY_TABLE, |r| {
-        m(r.is_passive_data_sink, facts.is_passive_data_sink)
-            && m(r.piped_to_downstream, facts.piped_to_downstream)
-    })
-    .map_err(|code| format!("HEREDOC_CONSUMER_POLICY_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("HEREDOC_CONSUMER_POLICY_TABLE matched no rule for {facts:?}"))?;
-    Ok(row.disposition)
+    ha_types::table_match::unique(HEREDOC_CONSUMER_POLICY_TABLE, &facts, "HEREDOC_CONSUMER_POLICY_TABLE", |r| r.disposition)
 }
 
 fn is_heredoc_passive_data_sink(bin: &str) -> bool {

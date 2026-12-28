@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
@@ -182,28 +184,23 @@ fn plan_task_wakeup_route<'a>(
     })
 }
 
+pub const CHIP_CHAIN_S4_TASK_WAKEUP: ChipChainSpec<2> = ChipChainSpec::new(
+    "S4TaskWakeup",
+    "task_wakeup_request",
+    "admitted_task_wakeup",
+    [
+        ChipStepSpec::new("L0IdempotencyGate", "task_wakeup_request", "wakeup_idempotency_checked", Effect::Pure),
+        ChipStepSpec::new("PlanTaskWakeupRoute", "wakeup_idempotency_checked", "admitted_task_wakeup", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S4 Task wakeup routing chip (`S4TaskWakeup`).
-#[compile_chips(typed)]
+
 pub fn s4_task_wakeup<'a>(
 ) -> impl CompositeChip<TaskWakeupContext<'a>, TaskWakeupRequest<'a>, AdmittedTaskWakeup> {
-    StaticChain::bind_chips(
-        "S4TaskWakeup",
-        "task_wakeup_request",
-        "admitted_task_wakeup",
-        [
-            Chip::new("L0IdempotencyGate",
-                "task_wakeup_request",
-                "wakeup_idempotency_checked",
-                Effect::Pure,
-                decide_wakeup_idempotency,
-            ),
-            Chip::new(
-                "PlanTaskWakeupRoute",
-                "wakeup_idempotency_checked",
-                "admitted_task_wakeup",
-                Effect::Pure,
-                plan_task_wakeup_route,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S4_TASK_WAKEUP,
+        decide_wakeup_idempotency,
+        plan_task_wakeup_route,
     )
 }

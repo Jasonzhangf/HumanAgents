@@ -101,20 +101,14 @@ pub const SWARM_MODEL_SWITCH_TABLE: &[SwarmModelSwitchRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    SwarmModelSwitchRule as SwarmModelSwitchFacts { opt: [status, is_closed, has_target_provider_or_model]; }
+}
+
 pub fn evaluate_swarm_model_switch(
     facts: SwarmModelSwitchFacts,
 ) -> Result<SwarmModelSwitchAction, String> {
-    let row = appsdk_table_engine::find_rule(SWARM_MODEL_SWITCH_TABLE, |r| {
-        opt_eq(r.status, facts.status)
-            && opt_eq(r.is_closed, facts.is_closed)
-            && opt_eq(
-                r.has_target_provider_or_model,
-                facts.has_target_provider_or_model,
-            )
-    })
-    .map_err(|code| format!("SWARM_MODEL_SWITCH_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("SWARM_MODEL_SWITCH_TABLE missing rule for {:?}", facts))?;
-    Ok(row.action)
+    ha_types::table_match::unique(SWARM_MODEL_SWITCH_TABLE, &facts, "SWARM_MODEL_SWITCH_TABLE", |r| r.action)
 }
 
 /// Classifies whether a Swarm Board `kind` is interrupt-grade (`question` | `blocker` | `status`).
@@ -264,21 +258,14 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    SwarmBoardWakeRule as SwarmBoardWakeFacts { opt: [is_interrupt_kind, is_self_author, is_closed, is_actively_running, is_explicitly_mentioned, is_broadcast_all, wake_on_any]; }
+}
+
 pub fn evaluate_swarm_board_wake(
     facts: SwarmBoardWakeFacts,
 ) -> Result<SwarmBoardWakeAction, String> {
-    let row = appsdk_table_engine::find_rule(SWARM_BOARD_WAKE_TABLE, |r| {
-        opt_eq(r.is_interrupt_kind, facts.is_interrupt_kind)
-            && opt_eq(r.is_self_author, facts.is_self_author)
-            && opt_eq(r.is_closed, facts.is_closed)
-            && opt_eq(r.is_actively_running, facts.is_actively_running)
-            && opt_eq(r.is_explicitly_mentioned, facts.is_explicitly_mentioned)
-            && opt_eq(r.is_broadcast_all, facts.is_broadcast_all)
-            && opt_eq(r.wake_on_any, facts.wake_on_any)
-    })
-    .map_err(|code| format!("SWARM_BOARD_WAKE_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("SWARM_BOARD_WAKE_TABLE missing rule for {:?}", facts))?;
-    Ok(row.action)
+    ha_types::table_match::unique(SWARM_BOARD_WAKE_TABLE, &facts, "SWARM_BOARD_WAKE_TABLE", |r| r.action)
 }
 
 /// Pure helper extracting whether a task snapshot is currently awaiting review.

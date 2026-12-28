@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
@@ -163,29 +165,23 @@ fn adjudicate_provider_failover_plan(
     )
 }
 
+pub const CHIP_CHAIN_S10_PROVIDER_FAILOVER: ChipChainSpec<2> = ChipChainSpec::new(
+    "S10ProviderFailover",
+    "provider_failover_request",
+    "admitted_provider_failover",
+    [
+        ChipStepSpec::new("ValidateProviderFailoverScope", "provider_failover_request", "validated_provider_failover", Effect::Pure),
+        ChipStepSpec::new("AdjudicateProviderFailoverPlan", "validated_provider_failover", "admitted_provider_failover", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S10 provider failover & probe-policy chip.
-#[compile_chips(typed)]
+
 pub fn s10_provider_failover<'a>(
 ) -> impl CompositeChip<ProviderRoutingContext, ProviderFailoverRequest<'a>, AdmittedProviderFailover> {
-    StaticChain::bind_chips(
-        "S10ProviderFailover",
-        "provider_failover_request",
-        "admitted_provider_failover",
-        [
-            Chip::new(
-                "ValidateProviderFailoverScope",
-                "provider_failover_request",
-                "validated_provider_failover",
-                Effect::Pure,
-                validate_provider_failover_scope,
-            ),
-            Chip::new(
-                "AdjudicateProviderFailoverPlan",
-                "validated_provider_failover",
-                "admitted_provider_failover",
-                Effect::Pure,
-                adjudicate_provider_failover_plan,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S10_PROVIDER_FAILOVER,
+        validate_provider_failover_scope,
+        adjudicate_provider_failover_plan,
     )
 }

@@ -7,15 +7,15 @@
 //! 2. Project Bugs / Features Ledger (`C6` — `P0 -> P3` Top-5 one-tap select & batch dispatch),
 //! 3. Global Memory Center (`C6` — independent `Reviewer` verdict badge + batch approve/reject).
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::DotSemantic;
 use crate::micro_chips::status_semantic::render_dot_label;
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, BatchSelection, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 
 #[derive(Clone, Copy)]
 pub struct BatchTriageListReq<'a> {
@@ -48,29 +48,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedBatchTriageListReq<
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_BATCH_TRIAGE_LIST_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2BatchTriageListChip",
+    "batch_triage_req",
+    "batch_triage_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "batch_triage_req", "validated_batch_triage", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_batch_triage", "batch_triage_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_batch_triage_list_chip<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, BatchTriageListReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2BatchTriageListChip",
-        "batch_triage_req",
-        "batch_triage_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "batch_triage_req",
-                "validated_batch_triage",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "validated_batch_triage",
-                "batch_triage_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_BATCH_TRIAGE_LIST_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

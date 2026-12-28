@@ -263,26 +263,14 @@ pub const DEAD_UPSTREAM_AUDIT_PHASE_TABLE: &[DeadUpstreamAuditPhaseRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    DeadUpstreamAuditPhaseRule as DeadUpstreamAuditPhaseFacts { opt: [audit_live, audit_running, audit_succeeded, cleanup_live, cleanup_succeeded, cleanup_failed]; eq: [has_audit]; }
+}
+
 pub fn evaluate_dead_upstream_audit_phase(
     facts: DeadUpstreamAuditPhaseFacts,
 ) -> Result<DeadUpstreamAuditPhaseDecision, String> {
-    let row = appsdk_table_engine::find_rule(DEAD_UPSTREAM_AUDIT_PHASE_TABLE, |r| {
-        r.has_audit == facts.has_audit
-            && opt_eq(r.audit_live, facts.audit_live)
-            && opt_eq(r.audit_running, facts.audit_running)
-            && opt_eq(r.audit_succeeded, facts.audit_succeeded)
-            && opt_eq(r.cleanup_live, facts.cleanup_live)
-            && opt_eq(r.cleanup_succeeded, facts.cleanup_succeeded)
-            && opt_eq(r.cleanup_failed, facts.cleanup_failed)
-    })
-    .map_err(|code| format!("DEAD_UPSTREAM_AUDIT_PHASE_TABLE conflict: {code}"))?
-    .ok_or_else(|| {
-        format!(
-            "DEAD_UPSTREAM_AUDIT_PHASE_TABLE missing rule for {:?}",
-            facts
-        )
-    })?;
-    Ok(row.decision)
+    ha_types::table_match::unique(DEAD_UPSTREAM_AUDIT_PHASE_TABLE, &facts, "DEAD_UPSTREAM_AUDIT_PHASE_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,26 +349,14 @@ pub const DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE: &[DeadUpstreamCleanupHandoffRule]
     },
 ];
 
+ha_types::impl_rule_match! {
+    DeadUpstreamCleanupHandoffRule as DeadUpstreamCleanupHandoffFacts { opt: [audit_succeeded, is_dead_upstream_audit_purpose, already_handed_off, is_global_project]; }
+}
+
 pub fn evaluate_dead_upstream_cleanup_handoff(
     facts: DeadUpstreamCleanupHandoffFacts,
 ) -> Result<DeadUpstreamCleanupHandoffAction, String> {
-    let row = appsdk_table_engine::find_rule(DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE, |r| {
-        opt_eq(r.audit_succeeded, facts.audit_succeeded)
-            && opt_eq(
-                r.is_dead_upstream_audit_purpose,
-                facts.is_dead_upstream_audit_purpose,
-            )
-            && opt_eq(r.already_handed_off, facts.already_handed_off)
-            && opt_eq(r.is_global_project, facts.is_global_project)
-    })
-    .map_err(|code| format!("DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE conflict: {code}"))?
-    .ok_or_else(|| {
-        format!(
-            "DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE missing rule for {:?}",
-            facts
-        )
-    })?;
-    Ok(row.action)
+    ha_types::table_match::unique(DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE, &facts, "DEAD_UPSTREAM_CLEANUP_HANDOFF_TABLE", |r| r.action)
 }
 
 /// Shared pure single-entry projection builder delegated to `s11_graph_semantic_plan`.

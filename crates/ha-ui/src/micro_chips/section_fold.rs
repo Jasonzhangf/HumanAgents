@@ -2,13 +2,13 @@
 
 // @chip:circuit-pure
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SectionFoldKind {
@@ -102,16 +102,21 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedSectionFoldReq<'a> 
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_SECTION_FOLD_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2SectionFoldChip",
+    "section_fold_req",
+    "section_fold_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "section_fold_req", "validated_section_fold", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_section_fold", "section_fold_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_section_fold_chip<'a>() -> impl CompositeChip<UiV2ChipPolicyTable, SectionFoldReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2SectionFoldChip",
-        "section_fold_req",
-        "section_fold_html",
-        [
-            Chip::new("ui_l0_view_guard", "section_fold_req", "validated_section_fold", Effect::Pure, ui_l0_view_guard),
-            Chip::new("ui_l0_dom_projection", "validated_section_fold", "section_fold_html", Effect::Pure, ui_l0_dom_projection),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_SECTION_FOLD_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

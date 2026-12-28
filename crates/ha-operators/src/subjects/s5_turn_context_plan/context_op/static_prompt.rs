@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::mux;
 use super::*;
 
@@ -179,37 +181,25 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
     Ok(parts.join("\n\n"))
 }
 
+pub const CHIP_CHAIN_S5_STATIC_SYSTEM_PROMPT_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S5StaticSystemPromptPlan",
+    "static_prompt_assemble_request",
+    "assembled_static_system_prompt",
+    [
+        ChipStepSpec::new("SelectRoleWorkspaceBreakdown", "static_prompt_assemble_request", "role_workspace_breakdown_port", Effect::Pure),
+        ChipStepSpec::new("ResolveLocalBrowserEnv", "role_workspace_breakdown_port", "resolved_role_instruction_port", Effect::Pure),
+        ChipStepSpec::new("RenderStaticSystemPromptBlocks", "resolved_role_instruction_port", "assembled_static_system_prompt", Effect::Pure),
+    ],
+);
+
 /// 3-stage compile-time wired static system prompt assembly chip (`S5StaticSystemPromptPlan`).
-#[appsdk_chip_compiler::compile_chips(typed)]
+
 pub fn s5_static_system_prompt_plan<'a>() -> impl pipeline_runtime::ontology::CompositeChip<WorkspaceInstructionPolicyTable, StaticPromptAssembleRequest<'a>, String, > {
-    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
-    StaticChain::bind_chips(
-        "S5StaticSystemPromptPlan",
-        "static_prompt_assemble_request",
-        "assembled_static_system_prompt",
-        [
-            Chip::new(
-                "SelectRoleWorkspaceBreakdown",
-                "static_prompt_assemble_request",
-                "role_workspace_breakdown_port",
-                Effect::Pure,
-                select_role_workspace_breakdown,
-            ),
-            Chip::new(
-                "ResolveLocalBrowserEnv",
-                "role_workspace_breakdown_port",
-                "resolved_role_instruction_port",
-                Effect::Pure,
-                resolve_local_browser_env_chip,
-            ),
-            Chip::new(
-                "RenderStaticSystemPromptBlocks",
-                "resolved_role_instruction_port",
-                "assembled_static_system_prompt",
-                Effect::Pure,
-                render_static_system_prompt_blocks,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S5_STATIC_SYSTEM_PROMPT_PLAN,
+        select_role_workspace_breakdown,
+        resolve_local_browser_env_chip,
+        render_static_system_prompt_blocks,
     )
 }
 

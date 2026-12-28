@@ -12,6 +12,7 @@
 //! 2. `S5StreamStepErrorAdjudicator`:
 //!    `ClassifyAndResolveStreamErrorDecision -> SynthesizeStreamErrorSettlementPlan`
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::context_op::layers::TransientPrompt;
 use crate::error_sample_op::ErrorSampleRecord;
 use crate::fsm::object_coupling_table::OutputEffect;
@@ -26,7 +27,7 @@ use ha_types::{
     canonical_project_id, is_global_project, project_id_from_agent_key, ConsoleAgentRole,
     MessageRole, ModelMessage, ModelUsage, ToolCall, ToolDefinition,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -308,29 +309,23 @@ fn synthesize_stream_attempt_outcome(
     ))
 }
 
+pub const CHIP_CHAIN_S5_STREAM_ATTEMPT_ADJUDICATOR: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5StreamAttemptAdjudicator",
+    "stream_attempt_settlement_request",
+    "stream_attempt_settlement_outcome",
+    [
+        ChipStepSpec::new("ClassifyStreamAttemptTermination", "stream_attempt_settlement_request", "classified_stream_attempt", Effect::Pure),
+        ChipStepSpec::new("SynthesizeStreamAttemptOutcome", "classified_stream_attempt", "stream_attempt_settlement_outcome", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 stream attempt termination adjudicator (rejects silent missing-terminal streams).
-#[compile_chips(typed)]
+
 pub fn s5_stream_attempt_adjudicator<'a>() -> impl CompositeChip<StreamAttemptSettlementContext<'a>, StreamAttemptSettlementRequest, StreamAttemptSettlementOutcome, > {
-    StaticChain::bind_chips(
-        "S5StreamAttemptAdjudicator",
-        "stream_attempt_settlement_request",
-        "stream_attempt_settlement_outcome",
-        [
-            Chip::new(
-                "ClassifyStreamAttemptTermination",
-                "stream_attempt_settlement_request",
-                "classified_stream_attempt",
-                Effect::Pure,
-                classify_stream_attempt_termination,
-            ),
-            Chip::new(
-                "SynthesizeStreamAttemptOutcome",
-                "classified_stream_attempt",
-                "stream_attempt_settlement_outcome",
-                Effect::Pure,
-                synthesize_stream_attempt_outcome,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_STREAM_ATTEMPT_ADJUDICATOR,
+        classify_stream_attempt_termination,
+        synthesize_stream_attempt_outcome,
     )
 }
 
@@ -839,29 +834,23 @@ fn synthesize_post_decision_output_plan(
     })
 }
 
+pub const CHIP_CHAIN_S5_STREAM_STEP_OUTPUT_ADJUDICATOR: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5StreamStepOutputAdjudicator",
+    "stream_step_output_request",
+    "stream_step_output_plan",
+    [
+        ChipStepSpec::new("NormalizeModelOutputTelemetry", "stream_step_output_request", "normalized_output_telemetry", Effect::Pure),
+        ChipStepSpec::new("SynthesizePostDecisionOutputPlan", "normalized_output_telemetry", "stream_step_output_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 model output telemetry & step execution planner.
-#[compile_chips(typed)]
+
 pub fn s5_stream_step_output_adjudicator<'a>() -> impl CompositeChip<StreamStepOutputContext<'a>, StreamStepOutputRequest, StreamStepOutputPlan, > {
-    StaticChain::bind_chips(
-        "S5StreamStepOutputAdjudicator",
-        "stream_step_output_request",
-        "stream_step_output_plan",
-        [
-            Chip::new(
-                "NormalizeModelOutputTelemetry",
-                "stream_step_output_request",
-                "normalized_output_telemetry",
-                Effect::Pure,
-                normalize_model_output_telemetry,
-            ),
-            Chip::new(
-                "SynthesizePostDecisionOutputPlan",
-                "normalized_output_telemetry",
-                "stream_step_output_plan",
-                Effect::Pure,
-                synthesize_post_decision_output_plan,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_STREAM_STEP_OUTPUT_ADJUDICATOR,
+        normalize_model_output_telemetry,
+        synthesize_post_decision_output_plan,
     )
 }
 
@@ -1129,29 +1118,23 @@ fn synthesize_stream_error_settlement_plan(
     })
 }
 
+pub const CHIP_CHAIN_S5_STREAM_STEP_ERROR_ADJUDICATOR: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5StreamStepErrorAdjudicator",
+    "stream_step_error_request",
+    "stream_step_error_plan",
+    [
+        ChipStepSpec::new("ClassifyAndResolveStreamErrorDecision", "stream_step_error_request", "resolved_stream_error_decision", Effect::Pure),
+        ChipStepSpec::new("SynthesizeStreamErrorSettlementPlan", "resolved_stream_error_decision", "stream_step_error_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 stream step error classification & failover/escalation planner.
-#[compile_chips(typed)]
+
 pub fn s5_stream_step_error_adjudicator<'a>() -> impl CompositeChip<StreamStepErrorContext<'a>, StreamStepErrorRequest, StreamStepErrorPlan, > {
-    StaticChain::bind_chips(
-        "S5StreamStepErrorAdjudicator",
-        "stream_step_error_request",
-        "stream_step_error_plan",
-        [
-            Chip::new(
-                "ClassifyAndResolveStreamErrorDecision",
-                "stream_step_error_request",
-                "resolved_stream_error_decision",
-                Effect::Pure,
-                classify_and_resolve_stream_error_decision,
-            ),
-            Chip::new(
-                "SynthesizeStreamErrorSettlementPlan",
-                "resolved_stream_error_decision",
-                "stream_step_error_plan",
-                Effect::Pure,
-                synthesize_stream_error_settlement_plan,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_STREAM_STEP_ERROR_ADJUDICATOR,
+        classify_and_resolve_stream_error_decision,
+        synthesize_stream_error_settlement_plan,
     )
 }
 

@@ -460,27 +460,14 @@ pub const BUG_TASK_DELIVERY_EVIDENCE_TABLE: &[BugTaskDeliveryEvidenceRule] = &[
         },
 ];
 
+ha_types::impl_rule_match! {
+    BugTaskDeliveryEvidenceRule as BugTaskDeliveryEvidenceFacts { opt: [task_matches_bug_and_active_archive, eligible_for_reopen_evidence, outcome_resolves_archive, acceptance_allowed, has_file_changes_or_non_resolving_outcome]; }
+}
+
 pub fn classify_bug_task_delivery_evidence(
     facts: BugTaskDeliveryEvidenceFacts,
 ) -> BugTaskDeliveryEvidenceKind {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(BUG_TASK_DELIVERY_EVIDENCE_TABLE, |r| {
-        m(
-            r.task_matches_bug_and_active_archive,
-            facts.task_matches_bug_and_active_archive,
-        ) && m(
-            r.eligible_for_reopen_evidence,
-            facts.eligible_for_reopen_evidence,
-        ) && m(r.outcome_resolves_archive, facts.outcome_resolves_archive)
-            && m(r.acceptance_allowed, facts.acceptance_allowed)
-            && m(
-                r.has_file_changes_or_non_resolving_outcome,
-                facts.has_file_changes_or_non_resolving_outcome,
-            )
-    })
-    .expect("unique table rule")
-    .expect("BUG_TASK_DELIVERY_EVIDENCE_TABLE must be complete")
-    .kind
+    ha_types::table_match::expected(BUG_TASK_DELIVERY_EVIDENCE_TABLE, &facts, "BUG_TASK_DELIVERY_EVIDENCE_TABLE", |r| r.kind)
 }
 
 pub fn is_non_resolving_bug_delivery_outcome(
@@ -496,32 +483,15 @@ pub fn is_non_resolving_bug_delivery_outcome(
     )
 }
 
+ha_types::impl_rule_match! {
+    BugCloseAdjudicationRule as BugCloseAdjudicationFacts { opt: [target_kind, discard, has_active_tickets, has_live_tasks, has_verified_delivery_after_reopen, has_unverified_code_delivery, has_explicit_resolution]; }
+}
+
 /// Evaluates `BUG_CLOSE_ADJUDICATION_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
 pub fn adjudicate_bug_close(
     facts: BugCloseAdjudicationFacts,
 ) -> Result<BugCloseAdjudicationAction, String> {
-    let m_target = |opt: Option<BugCloseTargetKind>, actual: BugCloseTargetKind| {
-        opt.is_none_or(|v| v == actual)
-    };
-    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(BUG_CLOSE_ADJUDICATION_TABLE, |r| {
-        m_target(r.target_kind, facts.target_kind)
-            && m_bool(r.discard, facts.discard)
-            && m_bool(r.has_active_tickets, facts.has_active_tickets)
-            && m_bool(r.has_live_tasks, facts.has_live_tasks)
-            && m_bool(
-                r.has_verified_delivery_after_reopen,
-                facts.has_verified_delivery_after_reopen,
-            )
-            && m_bool(
-                r.has_unverified_code_delivery,
-                facts.has_unverified_code_delivery,
-            )
-            && m_bool(r.has_explicit_resolution, facts.has_explicit_resolution)
-    })
-    .map_err(|code| format!("BUG_CLOSE_ADJUDICATION_TABLE conflict ({code})"))?
-    .ok_or_else(|| "BUG_CLOSE_ADJUDICATION_TABLE no matching row".to_string())?;
-    Ok(row.action)
+    ha_types::table_match::unique(BUG_CLOSE_ADJUDICATION_TABLE, &facts, "BUG_CLOSE_ADJUDICATION_TABLE", |r| r.action)
 }
 
 
@@ -585,21 +555,19 @@ pub const BUG_IDLE_ROLLBACK_TABLE: &[BugIdleRollbackRule] = &[
         },
 ];
 
+ha_types::impl_rule_match_expr! {
+    BugIdleRollbackRule as BugIdleRollbackFacts {
+        facts;
+        opt: [was_reopened, has_active_work];
+        expr: [is_in_progress => facts.current_status == BugStatus::InProgress];
+    }
+}
+
 /// Evaluates `BUG_IDLE_ROLLBACK_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
 pub fn evaluate_bug_idle_rollback(
     facts: BugIdleRollbackFacts,
 ) -> Result<BugIdleRollbackAction, String> {
-    let is_in_progress = facts.current_status == BugStatus::InProgress;
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let _ = facts.trigger;
-    let row = appsdk_table_engine::find_rule(BUG_IDLE_ROLLBACK_TABLE, |r| {
-        m(r.is_in_progress, is_in_progress)
-            && m(r.was_reopened, facts.was_reopened)
-            && m(r.has_active_work, facts.has_active_work)
-    })
-    .map_err(|code| format!("BUG_IDLE_ROLLBACK_TABLE conflict ({code})"))?
-    .ok_or_else(|| "BUG_IDLE_ROLLBACK_TABLE no matching row".to_string())?;
-    Ok(row.action)
+    ha_types::table_match::unique(BUG_IDLE_ROLLBACK_TABLE, &facts, "BUG_IDLE_ROLLBACK_TABLE", |r| r.action)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -665,18 +633,14 @@ pub const BUG_DISPATCH_REUSE_TABLE: &[BugDispatchReuseRule] = &[
         },
 ];
 
+ha_types::impl_rule_match! {
+    BugDispatchReuseRule as BugDispatchReuseFacts { opt: [to_implicit, has_active_ticket, has_existing_open_task]; }
+}
+
 pub fn evaluate_bug_dispatch_reuse(
     facts: BugDispatchReuseFacts,
 ) -> Result<BugDispatchReuseAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(BUG_DISPATCH_REUSE_TABLE, |r| {
-        m(r.to_implicit, facts.to_implicit)
-            && m(r.has_active_ticket, facts.has_active_ticket)
-            && m(r.has_existing_open_task, facts.has_existing_open_task)
-    })
-    .map_err(|code| format!("BUG_DISPATCH_REUSE_TABLE conflict ({code})"))?
-    .ok_or_else(|| "BUG_DISPATCH_REUSE_TABLE no matching row".to_string())?;
-    Ok(row.action)
+    ha_types::table_match::unique(BUG_DISPATCH_REUSE_TABLE, &facts, "BUG_DISPATCH_REUSE_TABLE", |r| r.action)
 }
 
 const BUG_ZOMBIE_TICKET_REJECT_BLOCKED_STATES: &[BugStatus] = &[BugStatus::Resolved, BugStatus::Closed];
@@ -958,20 +922,12 @@ pub const BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE: &[BugChildParentReviewRule]
     },
 ];
 
+ha_types::impl_rule_match! {
+    BugChildParentReviewRule as BugChildParentReviewFacts { opt: [is_active_bug_child, is_review_or_audit_role, closed_after_reopen, parent_has_valid_independent_review]; }
+}
+
 pub fn is_bug_child_delivery_backed_by_parent_review(facts: BugChildParentReviewFacts) -> bool {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE, |r| {
-        m(r.is_active_bug_child, facts.is_active_bug_child)
-            && m(r.is_review_or_audit_role, facts.is_review_or_audit_role)
-            && m(r.closed_after_reopen, facts.closed_after_reopen)
-            && m(
-                r.parent_has_valid_independent_review,
-                facts.parent_has_valid_independent_review,
-            )
-    })
-    .expect("BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE must be unique")
-    .expect("BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE must be complete")
-    .eligible
+    ha_types::table_match::expected(BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE, &facts, "BUG_CHILD_PARENT_REVIEW_ELIGIBILITY_TABLE", |r| r.eligible)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1038,22 +994,14 @@ pub const PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE: &[ParentCloseOpenVerifiedBu
     },
 ];
 
+ha_types::impl_rule_match! {
+    ParentCloseOpenVerifiedBugRule as ParentCloseOpenVerifiedBugFacts { opt: [is_self_close, outcome_is_succeeded, is_user_facing_root, has_open_verified_child_bugs]; }
+}
+
 pub fn evaluate_parent_close_open_verified_bug_gate(
     facts: ParentCloseOpenVerifiedBugFacts,
 ) -> ParentCloseOpenVerifiedBugAction {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE, |r| {
-        m(r.is_self_close, facts.is_self_close)
-            && m(r.outcome_is_succeeded, facts.outcome_is_succeeded)
-            && m(r.is_user_facing_root, facts.is_user_facing_root)
-            && m(
-                r.has_open_verified_child_bugs,
-                facts.has_open_verified_child_bugs,
-            )
-    })
-    .expect("PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE must be unique")
-    .expect("PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE must be complete")
-    .action
+    ha_types::table_match::expected(PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE, &facts, "PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE", |r| r.action)
 }
 
 #[cfg(test)]

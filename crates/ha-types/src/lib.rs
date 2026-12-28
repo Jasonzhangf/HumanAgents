@@ -3,6 +3,7 @@
 //! This foundation depends on serialization and error support, not runtime or I/O layers.
 pub mod atomic_fs;
 pub mod bedrock_tunables;
+pub mod chip_chain;
 pub mod circuit_ops;
 mod cluster;
 pub mod codec;
@@ -14,6 +15,8 @@ pub mod ontology;
 pub mod op_args;
 pub mod plugin;
 pub mod sse_frame;
+pub mod table_match;
+pub mod text_match;
 pub mod table_rule;
 pub mod task_projection_core;
 mod provider;

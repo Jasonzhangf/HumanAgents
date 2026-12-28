@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use super::*;
 
@@ -560,37 +562,26 @@ fn fit_auxiliary_compaction_prompt(
         .ok_or_else(|| "missing sliced checkpoint rotation window port state".to_string())
 }
 
+pub const CHIP_CHAIN_S5_STEP_CONTEXT_BUDGET_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S5StepContextBudgetPlan",
+    "step_budget_req",
+    "admitted_step_budget",
+    [
+        ChipStepSpec::new("EvaluateLiveAndFoldedWindow", "step_budget_req", "live_folded_eval", Effect::Pure),
+        ChipStepSpec::new("SliceCheckpointRotationWindow", "live_folded_eval", "sliced_rotation_window", Effect::Pure),
+        ChipStepSpec::new("FitAuxiliaryCompactionPrompt", "sliced_rotation_window", "admitted_step_budget", Effect::Pure),
+    ],
+);
+
 /// Compile-time validated pure circuit #3: evaluates live/folded step context token budget,
 /// folds older checkpoint history when triggered, or slices & excerpts an auxiliary compaction prompt.
-#[compile_chips(typed)]
+
 pub fn s5_step_context_budget_plan<'a>(
 ) -> impl CompositeChip<StepContextBudgetContext<'a>, StepContextBudgetRequest, AdmittedStepContextBudgetOutcome, > {
-    StaticChain::bind_chips(
-        "S5StepContextBudgetPlan",
-        "step_budget_req",
-        "admitted_step_budget",
-        [
-            Chip::new(
-                "EvaluateLiveAndFoldedWindow",
-                "step_budget_req",
-                "live_folded_eval",
-                Effect::Pure,
-                evaluate_live_and_folded_window,
-            ),
-            Chip::new(
-                "SliceCheckpointRotationWindow",
-                "live_folded_eval",
-                "sliced_rotation_window",
-                Effect::Pure,
-                slice_checkpoint_rotation_window,
-            ),
-            Chip::new(
-                "FitAuxiliaryCompactionPrompt",
-                "sliced_rotation_window",
-                "admitted_step_budget",
-                Effect::Pure,
-                fit_auxiliary_compaction_prompt,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S5_STEP_CONTEXT_BUDGET_PLAN,
+        evaluate_live_and_folded_window,
+        slice_checkpoint_rotation_window,
+        fit_auxiliary_compaction_prompt,
     )
 }

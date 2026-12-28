@@ -26,22 +26,24 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-fn is_non_chat_probe_model(m: &str) -> bool {
-    let low = m.trim().to_ascii_lowercase();
-    low.starts_with("tts-")
-        || low.starts_with("whisper-")
-        || low.starts_with("dall-e-")
-        || low.starts_with("gpt-image-")
-        || low.starts_with("text-embedding-")
-        || low.starts_with("embedding-")
-        || low.starts_with("omni-moderation-")
-        || low.starts_with("text-moderation-")
-        || low.starts_with("sora-")
-        || low.starts_with("babbage-")
-        || low.starts_with("davinci-")
-        || low.contains("-realtime-")
-        || low.contains("-audio-")
-        || low.contains("-transcribe")
+fn is_non_chat_probe_model(model: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "tts-",
+        "whisper-",
+        "dall-e-",
+        "gpt-image-",
+        "text-embedding-",
+        "embedding-",
+        "omni-moderation-",
+        "text-moderation-",
+        "sora-",
+        "babbage-",
+        "davinci-",
+    ];
+    const CONTAINS: &[&str] = &["-realtime-", "-audio-", "-transcribe"];
+    let low = model.trim().to_ascii_lowercase();
+    ha_types::text_match::starts_with_any(&low, PREFIXES)
+        || ha_types::text_match::contains_any_ascii_ci(&low, CONTAINS)
 }
 
 fn pick_probe_model_for_entry(entry: &ha_config::ProviderPoolEntry) -> Option<String> {

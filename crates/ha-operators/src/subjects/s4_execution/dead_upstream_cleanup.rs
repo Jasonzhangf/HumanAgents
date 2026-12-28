@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
@@ -137,29 +139,23 @@ fn build_dead_upstream_cleanup_task(
     )
 }
 
+pub const CHIP_CHAIN_S4_DEAD_UPSTREAM_CLEANUP_HANDOFF: ChipChainSpec<2> = ChipChainSpec::new(
+    "S4DeadUpstreamCleanupHandoff",
+    "dead_upstream_cleanup_handoff_request",
+    "admitted_dead_upstream_cleanup_handoff",
+    [
+        ChipStepSpec::new("EvaluateDeadUpstreamCleanupGate", "dead_upstream_cleanup_handoff_request", "evaluated_dead_upstream_cleanup_gate", Effect::Pure),
+        ChipStepSpec::new("BuildDeadUpstreamCleanupTask", "evaluated_dead_upstream_cleanup_gate", "admitted_dead_upstream_cleanup_handoff", Effect::Pure),
+    ],
+);
+
 /// Authoritative S4 compile-time-typed Stage-2 dead-upstream cleanup handoff chip.
-#[compile_chips(typed)]
+
 pub fn s4_dead_upstream_cleanup_handoff<'a>(
 ) -> impl CompositeChip<DeadUpstreamCleanupHandoffContext<'a>, DeadUpstreamCleanupHandoffRequest, AdmittedDeadUpstreamCleanupHandoff, > {
-    StaticChain::bind_chips(
-        "S4DeadUpstreamCleanupHandoff",
-        "dead_upstream_cleanup_handoff_request",
-        "admitted_dead_upstream_cleanup_handoff",
-        [
-            Chip::new(
-                "EvaluateDeadUpstreamCleanupGate",
-                "dead_upstream_cleanup_handoff_request",
-                "evaluated_dead_upstream_cleanup_gate",
-                Effect::Pure,
-                evaluate_dead_upstream_cleanup_gate,
-            ),
-            Chip::new(
-                "BuildDeadUpstreamCleanupTask",
-                "evaluated_dead_upstream_cleanup_gate",
-                "admitted_dead_upstream_cleanup_handoff",
-                Effect::Pure,
-                build_dead_upstream_cleanup_task,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S4_DEAD_UPSTREAM_CLEANUP_HANDOFF,
+        evaluate_dead_upstream_cleanup_gate,
+        build_dead_upstream_cleanup_task,
     )
 }

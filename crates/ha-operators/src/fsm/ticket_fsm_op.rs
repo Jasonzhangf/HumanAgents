@@ -275,28 +275,15 @@ pub fn classify_ticket_delegation_identity(
     }
 }
 
+ha_types::impl_rule_match! {
+    TicketReuseDelegationRule as TicketReuseDelegationFacts { opt: [is_single_bug_archive, existing_commitment, delegation_identity, upgrade_kind_to_engineering]; }
+}
+
 /// Evaluates `TICKET_REUSE_DELEGATION_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
 pub fn evaluate_ticket_reuse_delegation(
     facts: TicketReuseDelegationFacts,
 ) -> Result<TicketReuseDelegationAction, String> {
-    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let m_state = |opt: Option<ExistingTicketCommitmentState>,
-                   actual: ExistingTicketCommitmentState| opt.is_none_or(|v| v == actual);
-    let m_id = |opt: Option<TicketDelegationIdentity>, actual: TicketDelegationIdentity| {
-        opt.is_none_or(|v| v == actual)
-    };
-    let row = appsdk_table_engine::find_rule(TICKET_REUSE_DELEGATION_TABLE, |r| {
-        m_bool(r.is_single_bug_archive, facts.is_single_bug_archive)
-            && m_state(r.existing_commitment, facts.existing_commitment)
-            && m_id(r.delegation_identity, facts.delegation_identity)
-            && m_bool(
-                r.upgrade_kind_to_engineering,
-                facts.upgrade_kind_to_engineering,
-            )
-    })
-    .map_err(|code| format!("TICKET_REUSE_DELEGATION_TABLE conflict ({code})"))?
-    .ok_or_else(|| "TICKET_REUSE_DELEGATION_TABLE no matching row".to_string())?;
-    Ok(row.action)
+    ha_types::table_match::unique(TICKET_REUSE_DELEGATION_TABLE, &facts, "TICKET_REUSE_DELEGATION_TABLE", |r| r.action)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -293,30 +295,23 @@ fn rank_execution_member_dual_status(
     })
 }
 
+pub const CHIP_CHAIN_S11_MEMBER_DUAL_STATUS: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11MemberDualStatus",
+    "project_member_status_request",
+    "admitted_project_members",
+    [
+        ChipStepSpec::new("AggregateManagementMemberLoad", "project_member_status_request", "management_member_projection", Effect::Pure),
+        ChipStepSpec::new("RankExecutionMemberDualStatus", "management_member_projection", "admitted_project_members", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 Project Center dual Business/Runtime member status chip (`S11MemberDualStatus`).
-#[compile_chips(typed)]
+
 pub fn s11_member_dual_status(
-) -> impl CompositeChip<ProjectCenterReadContext, ProjectMemberStatusRequest, AdmittedProjectMembers>
-{
-    StaticChain::bind_chips(
-        "S11MemberDualStatus",
-        "project_member_status_request",
-        "admitted_project_members",
-        [
-            Chip::new(
-                "AggregateManagementMemberLoad",
-                "project_member_status_request",
-                "management_member_projection",
-                Effect::Pure,
-                aggregate_management_member_load,
-            ),
-            Chip::new(
-                "RankExecutionMemberDualStatus",
-                "management_member_projection",
-                "admitted_project_members",
-                Effect::Pure,
-                rank_execution_member_dual_status,
-            ),
-        ],
+) -> impl CompositeChip<ProjectCenterReadContext, ProjectMemberStatusRequest, AdmittedProjectMembers> {
+    Chain2::new(
+        &CHIP_CHAIN_S11_MEMBER_DUAL_STATUS,
+        aggregate_management_member_load,
+        rank_execution_member_dual_status,
     )
 }

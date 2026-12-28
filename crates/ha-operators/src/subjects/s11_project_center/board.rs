@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -331,29 +333,23 @@ fn build_project_board_json(
     })
 }
 
+pub const CHIP_CHAIN_S11_PROJECT_BOARD: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11ProjectBoard",
+    "project_board_request",
+    "admitted_project_board",
+    [
+        ChipStepSpec::new("IndexProjectBoardScope", "project_board_request", "indexed_board_scope", Effect::Pure),
+        ChipStepSpec::new("AdjudicateProjectBoard", "indexed_board_scope", "admitted_project_board", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 Project Center Board read-model chip (`S11ProjectBoard`).
-#[compile_chips(typed)]
+
 pub fn s11_project_board(
 ) -> impl CompositeChip<ProjectCenterReadContext, ProjectBoardRequest, AdmittedProjectBoard> {
-    StaticChain::bind_chips(
-        "S11ProjectBoard",
-        "project_board_request",
-        "admitted_project_board",
-        [
-            Chip::new(
-                "IndexProjectBoardScope",
-                "project_board_request",
-                "indexed_board_scope",
-                Effect::Pure,
-                index_project_board_scope,
-            ),
-            Chip::new(
-                "AdjudicateProjectBoard",
-                "indexed_board_scope",
-                "admitted_project_board",
-                Effect::Pure,
-                adjudicate_project_board,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_PROJECT_BOARD,
+        index_project_board_scope,
+        adjudicate_project_board,
     )
 }

@@ -90,21 +90,13 @@ pub fn classify_path_asset_kind(raw_path: &str) -> LocalAssetKind {
 }
 
 pub fn is_external_or_direct_url(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("data:")
-        || lower.starts_with("blob:")
-        || lower.starts_with("mailto:")
+    const PREFIXES: &[&str] = &["http://", "https://", "data:", "blob:", "mailto:"];
+    ha_types::text_match::starts_with_any(&raw.trim().to_ascii_lowercase(), PREFIXES)
 }
 
 pub fn is_direct_media_src(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("data:image/")
-        || lower.starts_with("blob:")
-        || lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("/api/query/fs/raw")
+    const PREFIXES: &[&str] = &["data:image/", "blob:", "http://", "https://", "/api/query/fs/raw"];
+    ha_types::text_match::starts_with_any(&raw.trim().to_ascii_lowercase(), PREFIXES)
 }
 
 /// Builds a host-path-hiding `/api/query/fs/raw` URL with URL-encoded `path` query parameter.

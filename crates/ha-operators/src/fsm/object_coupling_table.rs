@@ -1783,16 +1783,12 @@ pub const USER_FACING_TASK_CLOSE_DELIVERY_TABLE: &[UserFacingTaskCloseDeliveryRu
         },
 ];
 
-pub fn evaluate_user_facing_task_close_delivery(
-    facts: UserFacingTaskCloseDeliveryFacts,
-) -> UserFacingTaskCloseDeliveryVerdict {
-    appsdk_table_engine::find_rule(USER_FACING_TASK_CLOSE_DELIVERY_TABLE, |r| {
-        matches_opt(r.is_user_facing_top_level, facts.is_user_facing_top_level)
-            && matches_opt(r.outcome_is_succeeded, facts.outcome_is_succeeded)
-            && matches_opt(r.has_user_reply, facts.has_user_reply)
-    }).expect("unique table rule")
-    .expect("USER_FACING_TASK_CLOSE_DELIVERY_TABLE is complete and disjoint")
-    .verdict
+ha_types::impl_rule_match! {
+    UserFacingTaskCloseDeliveryRule as UserFacingTaskCloseDeliveryFacts { opt: [is_user_facing_top_level, outcome_is_succeeded, has_user_reply]; }
+}
+
+pub fn evaluate_user_facing_task_close_delivery(facts: UserFacingTaskCloseDeliveryFacts) -> UserFacingTaskCloseDeliveryVerdict {
+    ha_types::table_match::expected(USER_FACING_TASK_CLOSE_DELIVERY_TABLE, &facts, "USER_FACING_TASK_CLOSE_DELIVERY_TABLE", |r| r.verdict)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2063,18 +2059,12 @@ pub const USER_FACING_TURN_END_IDLE_DELIVERY_TABLE: &[UserFacingTurnEndIdleDeliv
         },
 ];
 
-pub fn evaluate_user_facing_turn_end_idle_delivery(
-    facts: UserFacingTurnEndIdleDeliveryFacts,
-) -> UserFacingTurnEndIdleDeliveryVerdict {
-    appsdk_table_engine::find_rule(USER_FACING_TURN_END_IDLE_DELIVERY_TABLE, |r| {
-        matches_opt(r.is_user_facing_top_level, facts.is_user_facing_top_level)
-            && matches_opt(r.effect_is_idle, facts.effect_is_idle)
-            && matches_opt(r.is_already_closed, facts.is_already_closed)
-            && matches_opt(r.has_explicit_user_summary, facts.has_explicit_user_summary)
-    })
-    .expect("unique table rule")
-    .expect("USER_FACING_TURN_END_IDLE_DELIVERY_TABLE is complete and disjoint")
-    .verdict
+ha_types::impl_rule_match! {
+    UserFacingTurnEndIdleDeliveryRule as UserFacingTurnEndIdleDeliveryFacts { opt: [is_user_facing_top_level, effect_is_idle, is_already_closed, has_explicit_user_summary]; }
+}
+
+pub fn evaluate_user_facing_turn_end_idle_delivery(facts: UserFacingTurnEndIdleDeliveryFacts) -> UserFacingTurnEndIdleDeliveryVerdict {
+    ha_types::table_match::expected(USER_FACING_TURN_END_IDLE_DELIVERY_TABLE, &facts, "USER_FACING_TURN_END_IDLE_DELIVERY_TABLE", |r| r.verdict)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2247,26 +2237,14 @@ pub const TASK_CONCLUSION_CHAT_DEDUPE_TABLE: &[TaskConclusionChatDedupeRule] = &
         },
 ];
 
+ha_types::impl_rule_match! {
+    TaskConclusionChatDedupeRule as TaskConclusionChatDedupeFacts { opt: [same_checkpoint_id, same_owner_epoch, same_trimmed_body, has_distinct_checkpoint_ids, legacy_both_unversioned_same_task_conclusion]; }
+}
+
 pub fn evaluate_task_conclusion_chat_dedupe(
     facts: TaskConclusionChatDedupeFacts,
 ) -> TaskConclusionChatDedupeAction {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(TASK_CONCLUSION_CHAT_DEDUPE_TABLE, |r| {
-        m(r.same_checkpoint_id, facts.same_checkpoint_id)
-            && m(r.same_owner_epoch, facts.same_owner_epoch)
-            && m(r.same_trimmed_body, facts.same_trimmed_body)
-            && m(
-                r.has_distinct_checkpoint_ids,
-                facts.has_distinct_checkpoint_ids,
-            )
-            && m(
-                r.legacy_both_unversioned_same_task_conclusion,
-                facts.legacy_both_unversioned_same_task_conclusion,
-            )
-    })
-    .expect("TASK_CONCLUSION_CHAT_DEDUPE_TABLE rules must be disjoint")
-    .expect("TASK_CONCLUSION_CHAT_DEDUPE_TABLE must be exhaustive")
-    .action
+    ha_types::table_match::expected(TASK_CONCLUSION_CHAT_DEDUPE_TABLE, &facts, "TASK_CONCLUSION_CHAT_DEDUPE_TABLE", |r| r.action)
 }
 
 

@@ -1,3 +1,5 @@
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
@@ -703,35 +705,24 @@ fn resolve_task_create_route(
     )
 }
 
+pub const CHIP_CHAIN_S4_TASK_CREATE_ADMISSION: ChipChainSpec<3> = ChipChainSpec::new(
+    "S4TaskCreateAdmission",
+    "task_create_request",
+    "admitted_task_create",
+    [
+        ChipStepSpec::new("ValidateInboundTrust", "task_create_request", "validated_task_create_trust", Effect::Pure),
+        ChipStepSpec::new("NormalizeTaskIdentityAndLineage", "validated_task_create_trust", "normalized_task_create", Effect::Pure),
+        ChipStepSpec::new("AdjudicateWaitGraphAdmission", "normalized_task_create", "admitted_task_create", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S4 Task create admission chip (`S4TaskCreateAdmission`).
-#[compile_chips(typed)]
+
 pub fn s4_task_create_admission() -> impl CompositeChip<HashMap<String, Arc<TaskSnapshot>>, TaskCreateAdmissionRequest, Result<AdmittedTaskCreate, KernelError>, > {
-    StaticChain::bind_chips(
-        "S4TaskCreateAdmission",
-        "task_create_request",
-        "admitted_task_create",
-        [
-            Chip::new(
-                "ValidateInboundTrust",
-                "task_create_request",
-                "validated_task_create_trust",
-                Effect::Pure,
-                validate_inbound_trust,
-            ),
-            Chip::new(
-                "NormalizeTaskIdentityAndLineage",
-                "validated_task_create_trust",
-                "normalized_task_create",
-                Effect::Pure,
-                normalize_task_identity_and_lineage,
-            ),
-            Chip::new(
-                "AdjudicateWaitGraphAdmission",
-                "normalized_task_create",
-                "admitted_task_create",
-                Effect::Pure,
-                adjudicate_wait_graph_admission,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S4_TASK_CREATE_ADMISSION,
+        validate_inbound_trust,
+        normalize_task_identity_and_lineage,
+        adjudicate_wait_graph_admission,
     )
 }

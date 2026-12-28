@@ -1,3 +1,5 @@
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
@@ -817,28 +819,22 @@ fn compute_ready_graph(
     })
 }
 
+pub const CHIP_CHAIN_S11_EXECUTION_GRAPH: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11ExecutionGraph",
+    "project_execution_graph_request",
+    "admitted_project_execution_graph",
+    [
+        ChipStepSpec::new("SynthesizeDecompositionAndDepEdges", "project_execution_graph_request", "synthesized_execution_topology", Effect::Pure),
+        ChipStepSpec::new("ComputeCriticalPathAndAuditOverlay", "synthesized_execution_topology", "admitted_project_execution_graph", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 Project Center execution DAG, critical-path & dead-upstream audit chip (`S11ExecutionGraph`).
-#[compile_chips(typed)]
+
 pub fn s11_execution_graph() -> impl CompositeChip<ProjectCenterReadContext, ProjectExecutionGraphRequest, AdmittedProjectExecutionGraph, > {
-    StaticChain::bind_chips(
-        "S11ExecutionGraph",
-        "project_execution_graph_request",
-        "admitted_project_execution_graph",
-        [
-            Chip::new(
-                "SynthesizeDecompositionAndDepEdges",
-                "project_execution_graph_request",
-                "synthesized_execution_topology",
-                Effect::Pure,
-                synthesize_decomposition_and_dep_edges,
-            ),
-            Chip::new(
-                "ComputeCriticalPathAndAuditOverlay",
-                "synthesized_execution_topology",
-                "admitted_project_execution_graph",
-                Effect::Pure,
-                compute_critical_path_and_audit_overlay,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_EXECUTION_GRAPH,
+        synthesize_decomposition_and_dep_edges,
+        compute_critical_path_and_audit_overlay,
     )
 }

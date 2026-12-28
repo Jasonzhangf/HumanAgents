@@ -339,25 +339,14 @@ pub const TIMER_FIRE_ADMISSION_TABLE: &[TimerFireAdmissionRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    TimerFireAdmissionRule as TimerFireAdmissionFacts { opt: [timer_present, target_inactive_or_delivered, is_task_bound, agent_paused, target_task_active, agent_busy, idle_debounce_satisfied]; }
+}
+
 pub fn evaluate_timer_fire_admission(
     facts: TimerFireAdmissionFacts,
 ) -> Result<TimerFireAdmissionAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(TIMER_FIRE_ADMISSION_TABLE, |r| {
-        m(r.timer_present, facts.timer_present)
-            && m(
-                r.target_inactive_or_delivered,
-                facts.target_inactive_or_delivered,
-            )
-            && m(r.is_task_bound, facts.is_task_bound)
-            && m(r.agent_paused, facts.agent_paused)
-            && m(r.target_task_active, facts.target_task_active)
-            && m(r.agent_busy, facts.agent_busy)
-            && m(r.idle_debounce_satisfied, facts.idle_debounce_satisfied)
-    })
-    .map_err(|code| format!("TIMER_FIRE_ADMISSION_TABLE conflict ({code})"))?
-    .ok_or_else(|| "TIMER_FIRE_ADMISSION_TABLE no matching row".to_string())?;
-    Ok(rule.action)
+    ha_types::table_match::unique(TIMER_FIRE_ADMISSION_TABLE, &facts, "TIMER_FIRE_ADMISSION_TABLE", |r| r.action)
 }
 
 pub fn timer_wake_plan(snap: &TaskSnapshot) -> Result<Option<TaskTransitionPlan>, String> {
@@ -1337,18 +1326,16 @@ pub const POST_TURN_REQUEUE_POLICY_TABLE: &[PostTurnRequeuePolicyRow] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    PostTurnRequeuePolicyRow as PostTurnRequeueFacts {
+        opt: [turn_yielded_or_closed, has_unconsumed_any, has_unconsumed_immediate];
+        eq: [had_pending_requeue];
+    }
+}
+
 pub fn evaluate_post_turn_requeue_policy(
     facts: PostTurnRequeueFacts,
 ) -> Result<PostTurnRequeueAction, String> {
-    let opt = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(POST_TURN_REQUEUE_POLICY_TABLE, |rule| {
-        rule.had_pending_requeue == facts.had_pending_requeue
-            && opt(rule.turn_yielded_or_closed, facts.turn_yielded_or_closed)
-            && opt(rule.has_unconsumed_any, facts.has_unconsumed_any)
-            && opt(rule.has_unconsumed_immediate, facts.has_unconsumed_immediate)
-    })
-    .map_err(|code| code.to_string())?
-    .ok_or_else(|| "missing post turn requeue policy rule".to_string())?;
-    Ok(row.action)
+    ha_types::table_match::unique(POST_TURN_REQUEUE_POLICY_TABLE, &facts, "POST_TURN_REQUEUE_POLICY_TABLE", |r| r.action)
 }
 

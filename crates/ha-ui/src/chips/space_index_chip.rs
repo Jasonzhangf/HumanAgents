@@ -7,6 +7,7 @@
 
 // @chip:circuit-pure
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::render_empty_group_notice;
 use crate::ops::{
@@ -15,10 +16,9 @@ use crate::ops::{
     UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{ChatSessionSummary, SessionSearchHit, UiV2AppStore};
-use appsdk_chip_compiler::compile_chips;
 use ha_types::circuit_ops::{mux2_lazy, on_some, when};
 use ha_types::TaskSnapshot;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::mux;
 
 const HISTORY_COLLAPSED_LIMIT: usize = 5;
@@ -1035,29 +1035,22 @@ impl UiL0DomProjection<UiV2ChipPolicyTable> for SpaceIndexViewModel {
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_SPACE_INDEX_CIRCUIT: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2SpaceIndexCircuit",
+    "ui_v2_store_ref",
+    "space_index_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "ui_v2_store_ref", "space_index_vm", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "space_index_vm", "space_index_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_space_index_circuit<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, SpaceIndexCircuitReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2SpaceIndexCircuit",
-        "ui_v2_store_ref",
-        "space_index_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "ui_v2_store_ref",
-                "space_index_vm",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "space_index_vm",
-                "space_index_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_SPACE_INDEX_CIRCUIT,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

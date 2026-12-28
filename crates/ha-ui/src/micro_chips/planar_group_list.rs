@@ -6,15 +6,15 @@
 //! Reused across Left Space Index (`C2`), Composer Injection (`C4`), CEO Pulse (`C5`),
 //! Members / Patrol / Overview / Stats (`C6`), and Dual-Layer System Settings (`C7`).
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::status_semantic::render_dot_label;
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 
 #[derive(Clone, Copy)]
 pub struct PlanarGroupListReq<'a>(pub &'a [PlanarGroupRow]);
@@ -35,29 +35,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedPlanarGroupListReq<
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_PLANAR_GROUP_LIST_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2PlanarGroupListChip",
+    "planar_group_req",
+    "planar_group_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "planar_group_req", "validated_planar_group", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_planar_group", "planar_group_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_planar_group_list_chip<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, PlanarGroupListReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2PlanarGroupListChip",
-        "planar_group_req",
-        "planar_group_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "planar_group_req",
-                "validated_planar_group",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "validated_planar_group",
-                "planar_group_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_PLANAR_GROUP_LIST_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

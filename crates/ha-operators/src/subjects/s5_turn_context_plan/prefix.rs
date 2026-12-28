@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use super::*;
 
@@ -606,37 +608,26 @@ fn reconcile_cached_live_resume_prefix(
     })
 }
 
+pub const CHIP_CHAIN_S5_TURN_CONTEXT_PREFIX_AND_RESUME_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S5TurnContextPrefixAndResumePlan",
+    "prefix_req",
+    "admitted_prefix_plan",
+    [
+        ChipStepSpec::new("ResolveTurnDirectiveFromJournal", "prefix_req", "resolved_directive", Effect::Pure),
+        ChipStepSpec::new("ComposeFrozenPrefixAndHandoff", "resolved_directive", "composed_prefix", Effect::Pure),
+        ChipStepSpec::new("ReconcileCachedLiveResumePrefix", "composed_prefix", "admitted_prefix_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time validated pure circuit #1: resolves turn directive, frozen prefix layers,
 /// and cached `LiveTurnContext` `Continue` / `Refresh` / `Rebuild` reconciliation.
-#[compile_chips(typed)]
+
 pub fn s5_turn_context_prefix_and_resume_plan<'a>(
 ) -> impl CompositeChip<TurnContextPrefixContext<'a>, TurnContextPrefixRequest, AdmittedTurnContextPrefixPlan, > {
-    StaticChain::bind_chips(
-        "S5TurnContextPrefixAndResumePlan",
-        "prefix_req",
-        "admitted_prefix_plan",
-        [
-            Chip::new(
-                "ResolveTurnDirectiveFromJournal",
-                "prefix_req",
-                "resolved_directive",
-                Effect::Pure,
-                resolve_turn_directive_from_journal,
-            ),
-            Chip::new(
-                "ComposeFrozenPrefixAndHandoff",
-                "resolved_directive",
-                "composed_prefix",
-                Effect::Pure,
-                compose_frozen_prefix_and_handoff,
-            ),
-            Chip::new(
-                "ReconcileCachedLiveResumePrefix",
-                "composed_prefix",
-                "admitted_prefix_plan",
-                Effect::Pure,
-                reconcile_cached_live_resume_prefix,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S5_TURN_CONTEXT_PREFIX_AND_RESUME_PLAN,
+        resolve_turn_directive_from_journal,
+        compose_frozen_prefix_and_handoff,
+        reconcile_cached_live_resume_prefix,
     )
 }

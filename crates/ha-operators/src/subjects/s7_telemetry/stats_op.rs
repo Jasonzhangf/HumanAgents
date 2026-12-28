@@ -987,18 +987,15 @@ pub const CACHE_DROP_CAUSE_SPEC_TABLE: &[CacheDropCauseSpecRow] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    CacheDropCauseSpecRow as CacheDropStepFacts {
+        opt: [is_first_step, provider_or_model_changed, is_compaction, is_idle_ttl_expiry, is_route_bounce, is_prefix_floor_stuck];
+    }
+}
+
 pub fn evaluate_cache_drop_cause_row(facts: CacheDropStepFacts) -> &'static CacheDropCauseSpecRow {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(CACHE_DROP_CAUSE_SPEC_TABLE, |r| {
-        m(r.is_first_step, facts.is_first_step)
-            && m(r.provider_or_model_changed, facts.provider_or_model_changed)
-            && m(r.is_compaction, facts.is_compaction)
-            && m(r.is_idle_ttl_expiry, facts.is_idle_ttl_expiry)
-            && m(r.is_route_bounce, facts.is_route_bounce)
-            && m(r.is_prefix_floor_stuck, facts.is_prefix_floor_stuck)
-    })
-    .expect("CACHE_DROP_CAUSE_SPEC_TABLE rules must be disjoint")
-    .expect("CACHE_DROP_CAUSE_SPEC_TABLE must be exhaustive")
+    ha_types::table_match::unique_row(CACHE_DROP_CAUSE_SPEC_TABLE, &facts, "CACHE_DROP_CAUSE_SPEC_TABLE")
+        .expect("CACHE_DROP_CAUSE_SPEC_TABLE must be exhaustive")
 }
 
 

@@ -16,6 +16,7 @@
 //!    Unifies Static / Stable / Dynamic zone membership, parent child-outcome progress labels, and
 //!    conclusion-deduplicated settled prose updates.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::shared_chips::shared_actor_role_identity;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
@@ -23,7 +24,7 @@ use ha_types::{
     ParsedShellTool, TaskLiveStats, TaskMilestoneProjection,
     TaskSnapshot, TaskStage, TaskStatus, ToolCall, ToolSemantic,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::Value;
 
@@ -497,30 +498,22 @@ fn build_structured_live_tool_step(
     })
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S11_LIVE_TOOL_STEP_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11LiveToolStepPlan",
+    "tool_step_request",
+    "live_tool_step_output",
+    [
+        ChipStepSpec::new("ClassifyLiveToolFamily", "tool_step_request", "classified_tool_step_spec", Effect::Pure),
+        ChipStepSpec::new("BuildStructuredLiveToolStep", "classified_tool_step_spec", "live_tool_step_output", Effect::Pure),
+    ],
+);
+
 pub fn s11_live_tool_step_plan<'a>(
-) -> impl CompositeChip<LiveToolStepPlanContext<'a>, LiveToolStepPlanRequest, LiveToolStepPlanOutput>
-{
-    StaticChain::bind_chips(
-        "S11LiveToolStepPlan",
-        "tool_step_request",
-        "live_tool_step_output",
-        [
-            Chip::new(
-                "ClassifyLiveToolFamily",
-                "tool_step_request",
-                "classified_tool_step_spec",
-                Effect::Pure,
-                classify_live_tool_family,
-            ),
-            Chip::new(
-                "BuildStructuredLiveToolStep",
-                "classified_tool_step_spec",
-                "live_tool_step_output",
-                Effect::Pure,
-                build_structured_live_tool_step,
-            ),
-        ],
+) -> impl CompositeChip<LiveToolStepPlanContext<'a>, LiveToolStepPlanRequest, LiveToolStepPlanOutput> {
+    Chain2::new(
+        &CHIP_CHAIN_S11_LIVE_TOOL_STEP_PLAN,
+        classify_live_tool_family,
+        build_structured_live_tool_step,
     )
 }
 
@@ -914,14 +907,16 @@ pub struct ResolvedMilestoneState {
 }
 
 pub fn is_mechanical_progress_note(note: &str) -> bool {
-    let t = note.trim();
-    t.is_empty()
-        || t.starts_with("子任务 task-")
-        || t.starts_with("完成工具：")
-        || t.starts_with("完成工具:")
-        || t.starts_with("执行工具：")
-        || t.starts_with("执行工具:")
-        || t.starts_with("等待模型推理")
+    const PREFIXES: &[&str] = &[
+        "子任务 task-",
+        "完成工具：",
+        "完成工具:",
+        "执行工具：",
+        "执行工具:",
+        "等待模型推理",
+    ];
+    let trimmed = note.trim();
+    trimmed.is_empty() || ha_types::text_match::starts_with_any(trimmed, PREFIXES)
 }
 
 fn first_meaningful_prose_text(snap: &TaskSnapshot) -> Option<String> {
@@ -1196,30 +1191,22 @@ fn assemble_milestone_summary_and_handoff(
     })
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S11_SUBAGENT_MILESTONE_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11SubagentMilestonePlan",
+    "milestone_request",
+    "milestone_projection",
+    [
+        ChipStepSpec::new("ResolveSubagentMilestoneState", "milestone_request", "resolved_milestone_state", Effect::Pure),
+        ChipStepSpec::new("AssembleMilestoneSummaryAndHandoff", "resolved_milestone_state", "milestone_projection", Effect::Pure),
+    ],
+);
+
 pub fn s11_subagent_milestone_plan<'a>(
-) -> impl CompositeChip<SubagentMilestonePlanContext<'a>, SubagentMilestonePlanRequest, TaskMilestoneProjection>
-{
-    StaticChain::bind_chips(
-        "S11SubagentMilestonePlan",
-        "milestone_request",
-        "milestone_projection",
-        [
-            Chip::new(
-                "ResolveSubagentMilestoneState",
-                "milestone_request",
-                "resolved_milestone_state",
-                Effect::Pure,
-                resolve_subagent_milestone_state,
-            ),
-            Chip::new(
-                "AssembleMilestoneSummaryAndHandoff",
-                "resolved_milestone_state",
-                "milestone_projection",
-                Effect::Pure,
-                assemble_milestone_summary_and_handoff,
-            ),
-        ],
+) -> impl CompositeChip<SubagentMilestonePlanContext<'a>, SubagentMilestonePlanRequest, TaskMilestoneProjection> {
+    Chain2::new(
+        &CHIP_CHAIN_S11_SUBAGENT_MILESTONE_PLAN,
+        resolve_subagent_milestone_state,
+        assemble_milestone_summary_and_handoff,
     )
 }
 

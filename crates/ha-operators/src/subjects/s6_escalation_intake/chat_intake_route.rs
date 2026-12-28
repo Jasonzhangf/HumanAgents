@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -591,29 +593,23 @@ fn adjudicate_chat_intake_dispatch(
     )
 }
 
+pub const CHIP_CHAIN_S6_CHAT_INTAKE_ROUTE: ChipChainSpec<2> = ChipChainSpec::new(
+    "S6ChatIntakeRoute",
+    "chat_intake_route_request",
+    "admitted_chat_intake_route",
+    [
+        ChipStepSpec::new("ValidateChatIntakeInput", "chat_intake_route_request", "validated_chat_intake", Effect::Pure),
+        ChipStepSpec::new("AdjudicateChatIntakeDispatch", "validated_chat_intake", "admitted_chat_intake_route", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S6 chat intake routing chip (`S6ChatIntakeRoute`).
-#[compile_chips(typed)]
+
 pub fn s6_chat_intake_route<'a>(
 ) -> impl CompositeChip<ChatIntakeContext, ChatIntakeRouteRequest<'a>, AdmittedChatIntakeRoute> {
-    StaticChain::bind_chips(
-        "S6ChatIntakeRoute",
-        "chat_intake_route_request",
-        "admitted_chat_intake_route",
-        [
-            Chip::new(
-                "ValidateChatIntakeInput",
-                "chat_intake_route_request",
-                "validated_chat_intake",
-                Effect::Pure,
-                validate_chat_intake_input,
-            ),
-            Chip::new(
-                "AdjudicateChatIntakeDispatch",
-                "validated_chat_intake",
-                "admitted_chat_intake_route",
-                Effect::Pure,
-                adjudicate_chat_intake_dispatch,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S6_CHAT_INTAKE_ROUTE,
+        validate_chat_intake_input,
+        adjudicate_chat_intake_dispatch,
     )
 }

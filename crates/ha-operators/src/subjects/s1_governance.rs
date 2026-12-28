@@ -7,6 +7,7 @@
 //! Both circuits are compile-time verified and ordered by `#[appsdk_chip_compiler::compile_chips(typed)]`.
 //! Read-only `inspect` is not a mutation and does not enter `s1_policy_governance()`.
 
+use ha_types::chip_chain::{Chain2, Chain3, ChipChainSpec, ChipStepSpec};
 use crate::fsm::{
     authorize_policy_table_mutation, format_agent_error, AgentErrorCode, PolicyMutationScope,
 };
@@ -16,7 +17,7 @@ use ha_types::{
     PolicyMutationRequest, PolicyScope, ValidatedPolicyScope, ValidatedWorkspaceRole,
     WorkspaceCreateRequest,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, lut};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,37 +126,26 @@ fn build_policy_action(
     })
 }
 
+pub const CHIP_CHAIN_S1_POLICY_GOVERNANCE: ChipChainSpec<3> = ChipChainSpec::new(
+    "S1PolicyGovernance",
+    "policy_mutation_request",
+    "authorized_policy_plan",
+    [
+        ChipStepSpec::new("ValidateScope", "policy_mutation_request", "validated_policy_scope", Effect::Pure),
+        ChipStepSpec::new("AdjudicatePolicyAuthority", "validated_policy_scope", "authorized_policy_scope", Effect::Pure),
+        ChipStepSpec::new("BuildPolicyAction", "authorized_policy_scope", "authorized_policy_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S1 policy governance chip (`S1PolicyGovernance`).
-#[compile_chips(typed)]
+
 pub fn s1_policy_governance(
 ) -> impl CompositeChip<S1PolicyGovernanceTable, PolicyMutationRequest, AuthorizedPolicyPlan> {
-    StaticChain::bind_chips(
-        "S1PolicyGovernance",
-        "policy_mutation_request",
-        "authorized_policy_plan",
-        [
-            Chip::new(
-                "ValidateScope",
-                "policy_mutation_request",
-                "validated_policy_scope",
-                Effect::Pure,
-                validate_scope,
-            ),
-            Chip::new(
-                "AdjudicatePolicyAuthority",
-                "validated_policy_scope",
-                "authorized_policy_scope",
-                Effect::Pure,
-                adjudicate_policy_authority,
-            ),
-            Chip::new(
-                "BuildPolicyAction",
-                "authorized_policy_scope",
-                "authorized_policy_plan",
-                Effect::Pure,
-                build_policy_action,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S1_POLICY_GOVERNANCE,
+        validate_scope,
+        adjudicate_policy_authority,
+        build_policy_action,
     )
 }
 
@@ -310,31 +300,24 @@ fn validate_workspace_path_spec(
     })
 }
 
+pub const CHIP_CHAIN_S1_WORKSPACE_CREATE: ChipChainSpec<2> = ChipChainSpec::new(
+    "S1WorkspaceCreate",
+    "workspace_create_request",
+    "admitted_workspace_create",
+    [
+        ChipStepSpec::new("AuthorizeWorkspaceRole", "workspace_create_request", "validated_workspace_role", Effect::Pure),
+        ChipStepSpec::new("ValidateWorkspacePathSpec", "validated_workspace_role", "admitted_workspace_create", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S1 workspace creation admission chip (`S1WorkspaceCreate`).
-#[compile_chips(typed)]
+
 pub fn s1_workspace_create(
-) -> impl CompositeChip<S1WorkspaceCreatePolicyTable, WorkspaceCreateRequest, AdmittedWorkspaceCreate>
-{
-    StaticChain::bind_chips(
-        "S1WorkspaceCreate",
-        "workspace_create_request",
-        "admitted_workspace_create",
-        [
-            Chip::new(
-                "AuthorizeWorkspaceRole",
-                "workspace_create_request",
-                "validated_workspace_role",
-                Effect::Pure,
-                authorize_workspace_role,
-            ),
-            Chip::new(
-                "ValidateWorkspacePathSpec",
-                "validated_workspace_role",
-                "admitted_workspace_create",
-                Effect::Pure,
-                validate_workspace_path_spec,
-            ),
-        ],
+) -> impl CompositeChip<S1WorkspaceCreatePolicyTable, WorkspaceCreateRequest, AdmittedWorkspaceCreate> {
+    Chain2::new(
+        &CHIP_CHAIN_S1_WORKSPACE_CREATE,
+        authorize_workspace_role,
+        validate_workspace_path_spec,
     )
 }
 

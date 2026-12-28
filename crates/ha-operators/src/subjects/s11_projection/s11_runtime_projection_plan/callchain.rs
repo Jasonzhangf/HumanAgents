@@ -1,3 +1,5 @@
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
@@ -574,29 +576,23 @@ fn diagnose_subtree_call_chain_stall(
     )
 }
 
+pub const CHIP_CHAIN_S11_CALLCHAIN_STALL_AND_LIVE_STATS_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11CallChainStallAndLiveStatsPlan",
+    "callchain_stall_plan_request",
+    "callchain_stall_and_stats_output",
+    [
+        ChipStepSpec::new("ResolveTaskLiveStatsAndOwnActivity", "callchain_stall_plan_request", "resolved_own_activity_and_stats", Effect::Pure),
+        ChipStepSpec::new("DiagnoseSubtreeCallChainStall", "resolved_own_activity_and_stats", "callchain_stall_and_stats_output", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 callchain activity, stall diagnosis & task live-stats chip.
-#[compile_chips(typed)]
+
 pub fn s11_callchain_stall_and_live_stats_plan<'a>() -> impl CompositeChip<CallChainStallPlanContext<'a>, CallChainStallPlanRequest, CallChainStallAndStatsOutput, > {
-    StaticChain::bind_chips(
-        "S11CallChainStallAndLiveStatsPlan",
-        "callchain_stall_plan_request",
-        "callchain_stall_and_stats_output",
-        [
-            Chip::new(
-                "ResolveTaskLiveStatsAndOwnActivity",
-                "callchain_stall_plan_request",
-                "resolved_own_activity_and_stats",
-                Effect::Pure,
-                resolve_task_live_stats_and_own_activity,
-            ),
-            Chip::new(
-                "DiagnoseSubtreeCallChainStall",
-                "resolved_own_activity_and_stats",
-                "callchain_stall_and_stats_output",
-                Effect::Pure,
-                diagnose_subtree_call_chain_stall,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_CALLCHAIN_STALL_AND_LIVE_STATS_PLAN,
+        resolve_task_live_stats_and_own_activity,
+        diagnose_subtree_call_chain_stall,
     )
 }
 

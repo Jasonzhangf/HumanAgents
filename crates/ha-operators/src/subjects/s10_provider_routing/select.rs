@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -741,29 +743,23 @@ fn resolve_provider_endpoint_plan(
     )
 }
 
+pub const CHIP_CHAIN_S10_PROVIDER_SELECT: ChipChainSpec<2> = ChipChainSpec::new(
+    "S10ProviderSelect",
+    "provider_select_request",
+    "admitted_provider_select",
+    [
+        ChipStepSpec::new("ValidateProviderSelectInput", "provider_select_request", "validated_provider_select", Effect::Pure),
+        ChipStepSpec::new("ResolveProviderEndpointPlan", "validated_provider_select", "admitted_provider_select", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S10 provider/model/protocol selection chip.
-#[compile_chips(typed)]
+
 pub fn s10_provider_select<'a>(
 ) -> impl CompositeChip<ProviderRoutingContext, ProviderSelectRequest<'a>, AdmittedProviderSelect> {
-    StaticChain::bind_chips(
-        "S10ProviderSelect",
-        "provider_select_request",
-        "admitted_provider_select",
-        [
-            Chip::new(
-                "ValidateProviderSelectInput",
-                "provider_select_request",
-                "validated_provider_select",
-                Effect::Pure,
-                validate_provider_select_input,
-            ),
-            Chip::new(
-                "ResolveProviderEndpointPlan",
-                "validated_provider_select",
-                "admitted_provider_select",
-                Effect::Pure,
-                resolve_provider_endpoint_plan,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S10_PROVIDER_SELECT,
+        validate_provider_select_input,
+        resolve_provider_endpoint_plan,
     )
 }

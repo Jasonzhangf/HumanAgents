@@ -14,6 +14,7 @@
 //! `evaluate_bug_ticket_conservation`, `evaluate_ticket_resolve_guard`,
 //! `evaluate_ticket_transition`).
 
+use ha_types::chip_chain::{Chain2, Chain3, ChipChainSpec, ChipStepSpec};
 use crate::fsm::ticket_fsm_op::{
     classify_ticket_delegation_identity, evaluate_ticket_reuse_delegation,
     ExistingTicketCommitmentState, TicketDelegationIdentity, TicketReuseDelegationAction,
@@ -34,7 +35,7 @@ use ha_types::{
     AdmittedTicketDispatch, AdmittedTicketSettlement, BugArchiveRef, DeliveryOutcome,
     ProjectScopeId, RemoteTicketOrigin, TaskKind, TicketCommitmentRef, TicketRecord, TicketStatus,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic};
 
 /// Kind and archive facts supplied at the ticket admission boundary.
@@ -369,61 +370,53 @@ fn adjudicate_delegation_reuse(
     })
 }
 
+pub const CHIP_CHAIN_S3_TICKET_CREATE_ADMISSION: ChipChainSpec<2> = ChipChainSpec::new(
+    "S3TicketCreateAdmission",
+    "ticket_dispatch_request",
+    "admitted_ticket_dispatch",
+    [
+        ChipStepSpec::new("ValidateCrossProjectScope", "ticket_dispatch_request", "validated_ticket_scope", Effect::Pure),
+        ChipStepSpec::new("AdjudicateDispatchKindAndArchive", "validated_ticket_scope", "admitted_ticket_dispatch", Effect::Pure),
+    ],
+);
+
 /// Reusable pre-dispatch admission chip (`S3TicketCreateAdmission`).
-#[compile_chips(typed)]
+
 pub fn s3_ticket_create_admission(
 ) -> impl CompositeChip<S3TicketCreatePolicyTable, TicketDispatchRequest, AdmittedTicketDispatch> {
-    StaticChain::bind_chips(
-        "S3TicketCreateAdmission",
-        "ticket_dispatch_request",
-        "admitted_ticket_dispatch",
-        [
-            Chip::new(
-                "ValidateCrossProjectScope",
-                "ticket_dispatch_request",
-                "validated_ticket_scope",
-                Effect::Pure,
-                validate_cross_project_scope_step,
-            ),
-            Chip::new(
-                "AdjudicateDispatchKindAndArchive",
-                "validated_ticket_scope",
-                "admitted_ticket_dispatch",
-                Effect::Pure,
-                adjudicate_dispatch_kind_and_archive_step,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S3_TICKET_CREATE_ADMISSION,
+        validate_cross_project_scope_step,
+        adjudicate_dispatch_kind_and_archive_step,
     )
 }
 
+pub const CHIP_CHAIN_S3_TICKET_DISPATCH: ChipChainSpec<2> = ChipChainSpec::new(
+    "S3TicketDispatch",
+    "ticket_dispatch_request",
+    "admitted_ticket_dispatch_plan",
+    [
+        ChipStepSpec::new("AdmitTicketCreate", "ticket_dispatch_request", "admitted_ticket_dispatch", Effect::Pure),
+        ChipStepSpec::new("AdjudicateDelegationReuse", "admitted_ticket_dispatch", "admitted_ticket_dispatch_plan", Effect::Pure),
+    ],
+);
+
 /// Full S3 Ticket dispatch chip (`S3TicketDispatch`), composing `s3_ticket_create_admission()`
 /// as a nested sub-chip followed by `AdjudicateDelegationReuse`.
-#[compile_chips(typed)]
+
+fn s3_ticket_create_admission_step(
+    ctx: &TicketDelegationContext,
+    req: TicketDispatchRequest,
+) -> Result<AdmittedTicketDispatch, String> {
+    s3_ticket_create_admission().run(&ctx.create_policy, req)
+}
+
 pub fn s3_ticket_dispatch(
-) -> impl CompositeChip<TicketDelegationContext, TicketDispatchRequest, AdmittedTicketDispatchPlan>
-{
-    StaticChain::bind_chips(
-        "S3TicketDispatch",
-        "ticket_dispatch_request",
-        "admitted_ticket_dispatch_plan",
-        [
-            Chip::new(
-                "AdmitTicketCreate",
-                "ticket_dispatch_request",
-                "admitted_ticket_dispatch",
-                Effect::Pure,
-                |ctx: &TicketDelegationContext, req| {
-                    s3_ticket_create_admission().run(&ctx.create_policy, req)
-                },
-            ),
-            Chip::new(
-                "AdjudicateDelegationReuse",
-                "admitted_ticket_dispatch",
-                "admitted_ticket_dispatch_plan",
-                Effect::Pure,
-                adjudicate_delegation_reuse,
-            ),
-        ],
+) -> impl CompositeChip<TicketDelegationContext, TicketDispatchRequest, AdmittedTicketDispatchPlan> {
+    Chain2::new(
+        &CHIP_CHAIN_S3_TICKET_DISPATCH,
+        s3_ticket_create_admission_step,
+        adjudicate_delegation_reuse,
     )
 }
 
@@ -599,38 +592,26 @@ fn evaluate_settlement_transition<'a>(
     ))
 }
 
+pub const CHIP_CHAIN_S3_TICKET_SETTLEMENT: ChipChainSpec<3> = ChipChainSpec::new(
+    "S3TicketSettlement",
+    "ticket_settlement_request",
+    "admitted_ticket_settlement",
+    [
+        ChipStepSpec::new("ValidateSettlementRequest", "ticket_settlement_request", "validated_settlement_request", Effect::Pure),
+        ChipStepSpec::new("VerifyDeliveryAcceptance", "validated_settlement_request", "verified_settlement_acceptance", Effect::Pure),
+        ChipStepSpec::new("EvaluateSettlementTransition", "verified_settlement_acceptance", "admitted_ticket_settlement", Effect::Pure),
+    ],
+);
+
 /// Full S3 Ticket settlement chip (`S3TicketSettlement`).
-#[compile_chips(typed)]
+
 pub fn s3_ticket_settlement<'a>(
-) -> impl CompositeChip<TicketSettlementContext<'a>, TicketSettlementRequest<'a>, AdmittedTicketSettlement>
-{
-    StaticChain::bind_chips(
-        "S3TicketSettlement",
-        "ticket_settlement_request",
-        "admitted_ticket_settlement",
-        [
-            Chip::new(
-                "ValidateSettlementRequest",
-                "ticket_settlement_request",
-                "validated_settlement_request",
-                Effect::Pure,
-                validate_settlement_request,
-            ),
-            Chip::new(
-                "VerifyDeliveryAcceptance",
-                "validated_settlement_request",
-                "verified_settlement_acceptance",
-                Effect::Pure,
-                verify_delivery_acceptance,
-            ),
-            Chip::new(
-                "EvaluateSettlementTransition",
-                "verified_settlement_acceptance",
-                "admitted_ticket_settlement",
-                Effect::Pure,
-                evaluate_settlement_transition,
-            ),
-        ],
+) -> impl CompositeChip<TicketSettlementContext<'a>, TicketSettlementRequest<'a>, AdmittedTicketSettlement> {
+    Chain3::new(
+        &CHIP_CHAIN_S3_TICKET_SETTLEMENT,
+        validate_settlement_request,
+        verify_delivery_acceptance,
+        evaluate_settlement_transition,
     )
 }
 

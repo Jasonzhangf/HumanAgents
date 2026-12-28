@@ -212,20 +212,14 @@ pub const MEMBER_BUSINESS_STATUS_TABLE: &[MemberBusinessStatusRule] = &[
         },
 ];
 
+ha_types::impl_rule_match! {
+    MemberBusinessStatusRule as MemberBusinessStatusFacts { opt: [is_closed, status, has_unsatisfied_dependency, awaits_review, has_error]; eq: [has_task]; }
+}
+
 pub fn evaluate_member_business_status(
     facts: MemberBusinessStatusFacts,
 ) -> Result<MemberBusinessStatus, String> {
-    let row = appsdk_table_engine::find_rule(MEMBER_BUSINESS_STATUS_TABLE, |r| {
-        r.has_task == facts.has_task
-            && opt_eq(r.is_closed, facts.is_closed)
-            && opt_eq(r.status, facts.status)
-            && opt_eq(r.has_unsatisfied_dependency, facts.has_unsatisfied_dependency)
-            && opt_eq(r.awaits_review, facts.awaits_review)
-            && opt_eq(r.has_error, facts.has_error)
-    })
-    .map_err(|code| format!("MEMBER_BUSINESS_STATUS_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("MEMBER_BUSINESS_STATUS_TABLE missing rule for {:?}", facts))?;
-    Ok(row.business_status)
+    ha_types::table_match::unique(MEMBER_BUSINESS_STATUS_TABLE, &facts, "MEMBER_BUSINESS_STATUS_TABLE", |r| r.business_status)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -277,16 +271,13 @@ pub const MEMBER_RUNTIME_STATUS_TABLE: &[MemberRuntimeStatusRule] = &[
         },
 ];
 
+ha_types::impl_rule_match! {
+    MemberRuntimeStatusRule as MemberRuntimeStatusFacts { opt: [in_active_pool, has_ever_run]; eq: [agent_offline]; }
+}
+
 pub fn evaluate_member_runtime_status(
     facts: MemberRuntimeStatusFacts,
 ) -> Result<MemberRuntimeStatus, String> {
-    let row = appsdk_table_engine::find_rule(MEMBER_RUNTIME_STATUS_TABLE, |r| {
-        r.agent_offline == facts.agent_offline
-            && opt_eq(r.in_active_pool, facts.in_active_pool)
-            && opt_eq(r.has_ever_run, facts.has_ever_run)
-    })
-    .map_err(|code| format!("MEMBER_RUNTIME_STATUS_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("MEMBER_RUNTIME_STATUS_TABLE missing rule for {:?}", facts))?;
-    Ok(row.runtime_status)
+    ha_types::table_match::unique(MEMBER_RUNTIME_STATUS_TABLE, &facts, "MEMBER_RUNTIME_STATUS_TABLE", |r| r.runtime_status)
 }
 

@@ -8,6 +8,7 @@
 
 // @chip:circuit-pure
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
     render_empty_group_notice, render_planar_group_box,
@@ -17,9 +18,8 @@ use crate::ops::{
     ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use crate::store::UiV2AppStore;
 
 pub struct CeoPulseViewModel<'a> {
@@ -195,29 +195,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for CeoPulseViewModel<'a> {
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_CEO_PULSE_CKPT_CIRCUIT: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2CeoPulseCkptCircuit",
+    "ui_v2_store_ref",
+    "ceo_pulse_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "ui_v2_store_ref", "ceo_pulse_vm", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "ceo_pulse_vm", "ceo_pulse_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_ceo_pulse_ckpt_circuit<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, CeoPulseCircuitReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2CeoPulseCkptCircuit",
-        "ui_v2_store_ref",
-        "ceo_pulse_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "ui_v2_store_ref",
-                "ceo_pulse_vm",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "ceo_pulse_vm",
-                "ceo_pulse_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_CEO_PULSE_CKPT_CIRCUIT,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

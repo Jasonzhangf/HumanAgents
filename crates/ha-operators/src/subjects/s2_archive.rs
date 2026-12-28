@@ -11,6 +11,7 @@
 //! `appsdk_table_engine::find_rule` (`Mode::Unique`). Runtime persistence lives solely in
 //! `ha_runtime::subjects::s2_archive`.
 
+use ha_types::chip_chain::{Chain2, Chain3, ChipChainSpec, ChipStepSpec};
 use crate::bug_op::normalize_bug_severity;
 use crate::fsm::bug_fsm_op::{
     adjudicate_bug_close, evaluate_bug_dispatch_reuse, evaluate_bug_transition, is_bug_op_enabled,
@@ -21,13 +22,12 @@ use crate::fsm::{
     evaluate_dispatch_kind_admission, format_agent_error, validate_dispatch_archive_facts,
     AgentErrorCode, DispatchBugFact,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     default_explicit_agent_for_project, default_implicit_agent_for_project, is_global_project,
     AdmittedBugCreate, AdmittedBugDispatch, AdmittedBugTransition, BugArchiveRef, BugKind,
     BugRecord, BugStatus, ProjectScopeId, TaskKind, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 
 // ---------------------------------------------------------------------------
@@ -137,30 +137,24 @@ fn normalize_bug_create(
     Ok(admitted)
 }
 
+pub const CHIP_CHAIN_S2_BUG_CREATE: ChipChainSpec<2> = ChipChainSpec::new(
+    "S2BugCreate",
+    "bug_create_request",
+    "admitted_bug_create",
+    [
+        ChipStepSpec::new("ValidateBugCreateScope", "bug_create_request", "validated_bug_create", Effect::Pure),
+        ChipStepSpec::new("NormalizeBugCreate", "validated_bug_create", "admitted_bug_create", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S2 Bug/Feature creation chip (`S2BugCreate`).
-#[compile_chips(typed)]
+
 pub fn s2_bug_create(
 ) -> impl CompositeChip<S2BugCreatePolicyTable, BugCreateRequest, AdmittedBugCreate> {
-    StaticChain::bind_chips(
-        "S2BugCreate",
-        "bug_create_request",
-        "admitted_bug_create",
-        [
-            Chip::new(
-                "ValidateBugCreateScope",
-                "bug_create_request",
-                "validated_bug_create",
-                Effect::Pure,
-                validate_bug_create_scope,
-            ),
-            Chip::new(
-                "NormalizeBugCreate",
-                "validated_bug_create",
-                "admitted_bug_create",
-                Effect::Pure,
-                normalize_bug_create,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S2_BUG_CREATE,
+        validate_bug_create_scope,
+        normalize_bug_create,
     )
 }
 
@@ -323,29 +317,22 @@ fn evaluate_bug_fsm_transition_with_plan(
     ))
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S2_BUG_TRANSITION: ChipChainSpec<2> = ChipChainSpec::new(
+    "S2BugTransition",
+    "bug_transition_request",
+    "admitted_bug_transition",
+    [
+        ChipStepSpec::new("L0FsmGuard", "bug_transition_request", "bug_close_checked", Effect::Pure),
+        ChipStepSpec::new("EvaluateBugFsmTransition", "bug_close_checked", "admitted_bug_transition", Effect::Pure),
+    ],
+);
+
 pub fn s2_bug_transition<'a>(
 ) -> impl CompositeChip<S2BugPolicyTable, BugTransitionRequest<'a>, (AdmittedBugTransition, BugTransitionExecutionPlan)> {
-    StaticChain::bind_chips(
-        "S2BugTransition",
-        "bug_transition_request",
-        "admitted_bug_transition",
-        [
-            Chip::new(
-                "L0FsmGuard",
-                "bug_transition_request",
-                "bug_close_checked",
-                Effect::Pure,
-                validate_bug_transition_guard,
-            ),
-            Chip::new(
-                "EvaluateBugFsmTransition",
-                "bug_close_checked",
-                "admitted_bug_transition",
-                Effect::Pure,
-                evaluate_bug_fsm_transition_with_plan,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S2_BUG_TRANSITION,
+        validate_bug_transition_guard,
+        evaluate_bug_fsm_transition_with_plan,
     )
 }
 
@@ -466,36 +453,24 @@ fn adjudicate_bug_dispatch_reuse_with_plan(
     ))
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S2_BUG_DISPATCH: ChipChainSpec<3> = ChipChainSpec::new(
+    "S2BugDispatch",
+    "bug_dispatch_request",
+    "admitted_bug_dispatch",
+    [
+        ChipStepSpec::new("CheckBugDispatchEnabled", "bug_dispatch_request", "dispatchable_bug", Effect::Pure),
+        ChipStepSpec::new("AdmitBugDispatchKind", "dispatchable_bug", "bug_dispatch_kind_admitted", Effect::Pure),
+        ChipStepSpec::new("AdjudicateBugDispatchReuse", "bug_dispatch_kind_admitted", "admitted_bug_dispatch", Effect::Pure),
+    ],
+);
+
 pub fn s2_bug_dispatch<'a>(
 ) -> impl CompositeChip<S2BugPolicyTable, BugDispatchRequest<'a>, (AdmittedBugDispatch, BugDispatchExecutionPlan)> {
-    StaticChain::bind_chips(
-        "S2BugDispatch",
-        "bug_dispatch_request",
-        "admitted_bug_dispatch",
-        [
-            Chip::new(
-                "CheckBugDispatchEnabled",
-                "bug_dispatch_request",
-                "dispatchable_bug",
-                Effect::Pure,
-                check_bug_dispatch_enabled,
-            ),
-            Chip::new(
-                "AdmitBugDispatchKind",
-                "dispatchable_bug",
-                "bug_dispatch_kind_admitted",
-                Effect::Pure,
-                admit_bug_dispatch_kind,
-            ),
-            Chip::new(
-                "AdjudicateBugDispatchReuse",
-                "bug_dispatch_kind_admitted",
-                "admitted_bug_dispatch",
-                Effect::Pure,
-                adjudicate_bug_dispatch_reuse_with_plan,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S2_BUG_DISPATCH,
+        check_bug_dispatch_enabled,
+        admit_bug_dispatch_kind,
+        adjudicate_bug_dispatch_reuse_with_plan,
     )
 }
 

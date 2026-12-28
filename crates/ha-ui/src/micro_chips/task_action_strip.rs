@@ -6,6 +6,7 @@
 //! header drills into full task journal & output, clicking `进入会话` jumps directly to the task's
 //! `agentKey` session, plus `询问交互`, `指示处理`, `拓扑图`, `查看 Review 留痕`, `验收关闭`, `恢复执行`, `停止`).
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::DotSemantic;
 use crate::micro_chips::action_bar_card::{render_chip_btn, ChipBtn};
 use crate::micro_chips::status_semantic::render_dot_label;
@@ -16,10 +17,9 @@ use crate::ops::{
     ui_l0_dom_projection, ui_l0_view_guard, FoldSet, TaskTimelineBucket, TaskTreeNode,
     UiL0DomProjection, UiL0ViewGuard, UiTaskAction, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
 use ha_types::{AgentRuntimeStatus, SubagentRole, TaskSnapshot};
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -41,29 +41,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedTaskActionStripReq<
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_TASK_ACTION_STRIP_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2TaskActionStripChip",
+    "task_action_req",
+    "task_action_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "task_action_req", "validated_task_action", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_task_action", "task_action_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_task_action_strip_chip<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, TaskActionStripReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2TaskActionStripChip",
-        "task_action_req",
-        "task_action_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "task_action_req",
-                "validated_task_action",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "validated_task_action",
-                "task_action_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_TASK_ACTION_STRIP_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

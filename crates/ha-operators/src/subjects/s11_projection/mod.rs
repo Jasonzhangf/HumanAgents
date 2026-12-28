@@ -22,6 +22,7 @@ pub mod s11_runtime_projection_plan;
 pub mod s11_session_live_projection;
 
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::shared_chips::{
     shared_actor_role_identity, shared_task_in_project_scope, shared_task_lifecycle_flags,
 };
@@ -40,7 +41,6 @@ use crate::status_projection_op::{
     is_attention_task_status, is_execution_active_task_status, project_authoritative_status_snapshot_with_active,
     resolve_effective_task_status,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     canonical_project_id, default_explicit_agent_for_project, is_global_project,
     project_id_from_agent_key, AdmittedBoardProjection, AdmittedBugViewProjection,
@@ -55,7 +55,7 @@ use ha_types::{
     ValidatedBoardProjectionScope, ValidatedBugViewInputs, DEFAULT_CEO_AGENT_KEY,
 };
 pub use super::s11_project_center::*;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, fold, logic, mux};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -732,29 +732,24 @@ fn evaluate_board_projection(
     })
 }
 
+pub const CHIP_CHAIN_S11_BOARD_PROJECTION: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11BoardProjection",
+    "board_projection_request",
+    "admitted_board_projection",
+    [
+        ChipStepSpec::new("L0ScopeGuard", "board_projection_request", "validated_board_projection_scope", Effect::Pure),
+        ChipStepSpec::new("EvaluateBoardProjection", "validated_board_projection_scope", "admitted_board_projection", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S11 read-model board projection chip (`S11BoardProjection`).
-#[compile_chips(typed)]
+
 pub fn s11_board_projection(
 ) -> impl CompositeChip<BoardProjectionContext, BoardProjectionRequest, AdmittedBoardProjection> {
-    StaticChain::bind_chips(
-        "S11BoardProjection",
-        "board_projection_request",
-        "admitted_board_projection",
-        [
-            Chip::new("L0ScopeGuard",
-                "board_projection_request",
-                "validated_board_projection_scope",
-                Effect::Pure,
-                validate_board_projection_scope,
-            ),
-            Chip::new(
-                "EvaluateBoardProjection",
-                "validated_board_projection_scope",
-                "admitted_board_projection",
-                Effect::Pure,
-                evaluate_board_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_BOARD_PROJECTION,
+        validate_board_projection_scope,
+        evaluate_board_projection,
     )
 }
 
@@ -1020,29 +1015,24 @@ fn evaluate_bug_view_projection(
     })
 }
 
+pub const CHIP_CHAIN_S11_BUG_VIEW_PROJECTION: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11BugViewProjection",
+    "bug_view_projection_request",
+    "admitted_bug_view_projection",
+    [
+        ChipStepSpec::new("L0ScopeGuard", "bug_view_projection_request", "validated_bug_view_inputs", Effect::Pure),
+        ChipStepSpec::new("EvaluateBugViewProjection", "validated_bug_view_inputs", "admitted_bug_view_projection", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S11 Bug/Feature view projection chip (`S11BugViewProjection`).
-#[compile_chips(typed)]
+
 pub fn s11_bug_view_projection<'a>(
 ) -> impl CompositeChip<BugViewProjectionContext, BugViewProjectionRequest<'a>, AdmittedBugViewProjection> {
-    StaticChain::bind_chips(
-        "S11BugViewProjection",
-        "bug_view_projection_request",
-        "admitted_bug_view_projection",
-        [
-            Chip::new("L0ScopeGuard",
-                "bug_view_projection_request",
-                "validated_bug_view_inputs",
-                Effect::Pure,
-                validate_bug_view_projection_scope,
-            ),
-            Chip::new(
-                "EvaluateBugViewProjection",
-                "validated_bug_view_inputs",
-                "admitted_bug_view_projection",
-                Effect::Pure,
-                evaluate_bug_view_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_BUG_VIEW_PROJECTION,
+        validate_bug_view_projection_scope,
+        evaluate_bug_view_projection,
     )
 }
 
@@ -1158,30 +1148,25 @@ fn project_dead_upstream_audit_phases(
     })
 }
 
+pub const CHIP_CHAIN_S11_DEAD_UPSTREAM_AUDIT_PROJECTION: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11DeadUpstreamAuditProjection",
+    "dead_upstream_audit_projection_request",
+    "dead_upstream_graph_audit_view",
+    [
+        ChipStepSpec::new("L0FilterProjection", "dead_upstream_audit_projection_request", "selected_dead_upstream_audits", Effect::Pure),
+        ChipStepSpec::new("ProjectDeadUpstreamAuditPhases", "selected_dead_upstream_audits", "dead_upstream_graph_audit_view", Effect::Pure),
+    ],
+);
+
 /// Authoritative S11 compile-time-typed Graph dead-upstream audit status chip
 /// (`S11_DEAD_UPSTREAM_AUDIT_PROJECTION`).
-#[compile_chips(typed)]
+
 pub fn s11_dead_upstream_audit_projection<'a>(
 ) -> impl CompositeChip<DeadUpstreamAuditProjectionContext<'a>, DeadUpstreamAuditProjectionRequest, DeadUpstreamGraphAuditView, > {
-    StaticChain::bind_chips(
-        "S11DeadUpstreamAuditProjection",
-        "dead_upstream_audit_projection_request",
-        "dead_upstream_graph_audit_view",
-        [
-            Chip::new("L0FilterProjection",
-                "dead_upstream_audit_projection_request",
-                "selected_dead_upstream_audits",
-                Effect::Pure,
-                project_dead_upstream_audit_selection,
-            ),
-            Chip::new(
-                "ProjectDeadUpstreamAuditPhases",
-                "selected_dead_upstream_audits",
-                "dead_upstream_graph_audit_view",
-                Effect::Pure,
-                project_dead_upstream_audit_phases,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_DEAD_UPSTREAM_AUDIT_PROJECTION,
+        project_dead_upstream_audit_selection,
+        project_dead_upstream_audit_phases,
     )
 }
 

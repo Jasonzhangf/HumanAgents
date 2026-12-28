@@ -756,17 +756,13 @@ pub const TIMER_CALLER_ADMISSION_TABLE: &[TimerCallerAdmissionRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    TimerCallerAdmissionRule as TimerCallerAdmissionFacts { opt: [is_orchestrator, is_recurring, requests_other_task]; }
+}
+
 pub fn evaluate_timer_caller_admission(
     facts: TimerCallerAdmissionFacts,
 ) -> TimerCallerAdmissionDecision {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
-    appsdk_table_engine::find_rule(TIMER_CALLER_ADMISSION_TABLE, |r| {
-        m(r.is_orchestrator, facts.is_orchestrator)
-            && m(r.is_recurring, facts.is_recurring)
-            && m(r.requests_other_task, facts.requests_other_task)
-    })
-    .expect("TIMER_CALLER_ADMISSION_TABLE rules must be conflict-free")
-    .expect("TIMER_CALLER_ADMISSION_TABLE covers every TimerCallerAdmissionFacts combination")
-    .decision
+    ha_types::table_match::expected(TIMER_CALLER_ADMISSION_TABLE, &facts, "TIMER_CALLER_ADMISSION_TABLE", |r| r.decision)
 }
 

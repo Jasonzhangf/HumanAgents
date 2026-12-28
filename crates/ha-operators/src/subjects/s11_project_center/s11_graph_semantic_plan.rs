@@ -14,6 +14,7 @@
 //! 3. `S11GraphCriticalPathPlan`:
 //!    `TopologicalOrderCycleSafeGraph -> RelaxLongestWeightedCriticalPath`
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use std::sync::Arc;
 use crate::dag_sched_op::{
     evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner, DependencyReadiness,
@@ -29,7 +30,7 @@ use ha_types::{
     DeadUpstreamAuditProjectionBody, DeliveryOutcome, DispatchPurposeKind, TaskSnapshot,
     TaskStage, TaskStatus,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, graph, logic, mux, parse_gate};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -220,29 +221,23 @@ fn synthesize_dead_producer_recovery(
     })
 }
 
+pub const CHIP_CHAIN_S11_UPSTREAM_DEP_READINESS_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11UpstreamDepReadinessPlan",
+    "upstream_dep_readiness_request",
+    "evaluated_task_upstream_deps",
+    [
+        ChipStepSpec::new("EvaluateUpstreamDependencyEdges", "upstream_dep_readiness_request", "raw_evaluated_upstream_edges", Effect::Pure),
+        ChipStepSpec::new("SynthesizeDeadProducerRecovery", "raw_evaluated_upstream_edges", "evaluated_task_upstream_deps", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 upstream dependency readiness & dead-producer recovery chip.
-#[compile_chips(typed)]
+
 pub fn s11_upstream_dep_readiness_plan<'a>() -> impl CompositeChip<UpstreamDepReadinessContext<'a>, UpstreamDepReadinessRequest, EvaluatedTaskUpstreamDeps, > {
-    StaticChain::bind_chips(
-        "S11UpstreamDepReadinessPlan",
-        "upstream_dep_readiness_request",
-        "evaluated_task_upstream_deps",
-        [
-            Chip::new(
-                "EvaluateUpstreamDependencyEdges",
-                "upstream_dep_readiness_request",
-                "raw_evaluated_upstream_edges",
-                Effect::Pure,
-                evaluate_upstream_dependency_edges,
-            ),
-            Chip::new(
-                "SynthesizeDeadProducerRecovery",
-                "raw_evaluated_upstream_edges",
-                "evaluated_task_upstream_deps",
-                Effect::Pure,
-                synthesize_dead_producer_recovery,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_UPSTREAM_DEP_READINESS_PLAN,
+        evaluate_upstream_dependency_edges,
+        synthesize_dead_producer_recovery,
     )
 }
 
@@ -642,29 +637,23 @@ fn synthesize_one_line_node_semantic_summary(
     })
 }
 
+pub const CHIP_CHAIN_S11_GRAPH_SEMANTIC_ABSTRACTION_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11GraphSemanticAbstractionPlan",
+    "graph_semantic_abstraction_request",
+    "graph_semantic_abstraction_output",
+    [
+        ChipStepSpec::new("ExtractSemanticTitleAndRecordBadges", "graph_semantic_abstraction_request", "extracted_title_and_badges", Effect::Pure),
+        ChipStepSpec::new("SynthesizeOneLineNodeSemanticSummary", "extracted_title_and_badges", "graph_semantic_abstraction_output", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 graph node semantic title, badge & summary abstraction chip.
-#[compile_chips(typed)]
+
 pub fn s11_graph_semantic_abstraction_plan<'a>() -> impl CompositeChip<GraphSemanticAbstractionContext<'a>, GraphSemanticAbstractionRequest, GraphSemanticAbstractionOutput, > {
-    StaticChain::bind_chips(
-        "S11GraphSemanticAbstractionPlan",
-        "graph_semantic_abstraction_request",
-        "graph_semantic_abstraction_output",
-        [
-            Chip::new(
-                "ExtractSemanticTitleAndRecordBadges",
-                "graph_semantic_abstraction_request",
-                "extracted_title_and_badges",
-                Effect::Pure,
-                extract_semantic_title_and_record_badges,
-            ),
-            Chip::new(
-                "SynthesizeOneLineNodeSemanticSummary",
-                "extracted_title_and_badges",
-                "graph_semantic_abstraction_output",
-                Effect::Pure,
-                synthesize_one_line_node_semantic_summary,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_GRAPH_SEMANTIC_ABSTRACTION_PLAN,
+        extract_semantic_title_and_record_badges,
+        synthesize_one_line_node_semantic_summary,
     )
 }
 
@@ -786,28 +775,23 @@ fn relax_longest_weighted_critical_path<'a>(
     )
 }
 
+pub const CHIP_CHAIN_S11_GRAPH_CRITICAL_PATH_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11GraphCriticalPathPlan",
+    "graph_critical_path_request",
+    "graph_critical_path_result",
+    [
+        ChipStepSpec::new("L0DagCascade", "graph_critical_path_request", "topological_cycle_safe_order", Effect::Pure),
+        ChipStepSpec::new("RelaxLongestWeightedCriticalPath", "topological_cycle_safe_order", "graph_critical_path_result", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 cycle-safe DAG longest-weighted critical path chip.
-#[compile_chips(typed)]
+
 pub fn s11_graph_critical_path_plan<'a>() -> impl CompositeChip<GraphCriticalPathContext<'a>, GraphCriticalPathRequest, GraphCriticalPathResult, > {
-    StaticChain::bind_chips(
-        "S11GraphCriticalPathPlan",
-        "graph_critical_path_request",
-        "graph_critical_path_result",
-        [
-            Chip::new("L0DagCascade",
-                "graph_critical_path_request",
-                "topological_cycle_safe_order",
-                Effect::Pure,
-                order_graph_critical_path_topology,
-            ),
-            Chip::new(
-                "RelaxLongestWeightedCriticalPath",
-                "topological_cycle_safe_order",
-                "graph_critical_path_result",
-                Effect::Pure,
-                relax_longest_weighted_critical_path,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_GRAPH_CRITICAL_PATH_PLAN,
+        order_graph_critical_path_topology,
+        relax_longest_weighted_critical_path,
     )
 }
 

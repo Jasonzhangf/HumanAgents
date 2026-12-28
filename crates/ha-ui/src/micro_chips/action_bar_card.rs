@@ -2,13 +2,13 @@
 
 // @chip:circuit-pure
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ChipBtn<'a> {
@@ -130,16 +130,21 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedActionBarCardReq<'a
     fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> { Ok(emit_action_bar_card_html(req.0)) }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_ACTION_BAR_CARD_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2ActionBarCardChip",
+    "action_bar_card_req",
+    "action_bar_card_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "action_bar_card_req", "validated_action_bar_card", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_action_bar_card", "action_bar_card_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_action_bar_card_chip<'a>() -> impl CompositeChip<UiV2ChipPolicyTable, ActionBarCardReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2ActionBarCardChip",
-        "action_bar_card_req",
-        "action_bar_card_html",
-        [
-            Chip::new("ui_l0_view_guard", "action_bar_card_req", "validated_action_bar_card", Effect::Pure, ui_l0_view_guard),
-            Chip::new("ui_l0_dom_projection", "validated_action_bar_card", "action_bar_card_html", Effect::Pure, ui_l0_dom_projection),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_ACTION_BAR_CARD_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

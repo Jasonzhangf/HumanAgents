@@ -7,6 +7,7 @@
 //! plus Unified Diff (`ChangesDiff`), unifying `present-renderer.js`, `deliverable-renderer.js`,
 //! and `changes-modal.js` while hiding host `/Volumes/...` paths via `/api/query/fs/raw`.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::status_semantic::render_status_dot;
 use crate::ops::{
@@ -14,8 +15,7 @@ use crate::ops::{
     render_safe_markdown_html, ui_l0_dom_projection, ui_l0_view_guard, DiffLineKind,
     UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::mux;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -124,29 +124,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedPresentDeliverableR
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_PRESENT_DELIVERABLE_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2PresentDeliverableChip",
+    "present_deliverable_req",
+    "present_deliverable_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "present_deliverable_req", "validated_present_deliverable", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_present_deliverable", "present_deliverable_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_present_deliverable_chip<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, PresentDeliverableReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2PresentDeliverableChip",
-        "present_deliverable_req",
-        "present_deliverable_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "present_deliverable_req",
-                "validated_present_deliverable",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "validated_present_deliverable",
-                "present_deliverable_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_PRESENT_DELIVERABLE_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

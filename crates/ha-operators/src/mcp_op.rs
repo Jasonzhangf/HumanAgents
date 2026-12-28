@@ -442,13 +442,8 @@ pub fn lookup_builtin_mcp_namespace_hint(server: &str) -> Option<&'static str> {
 }
 
 pub fn is_mcp_permission_error_message(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    err.contains("白名单")
-        || err.contains("不允许")
-        || lower.contains("readonly")
-        || lower.contains("read_only")
-        || lower.contains("readonlyhint")
-        || lower.contains("denied")
+    const NEEDLES: &[&str] = &["白名单", "不允许", "readonly", "read_only", "readonlyhint", "denied"];
+    ha_types::text_match::contains_any_ascii_ci(err, NEEDLES)
 }
 
 pub fn build_mcp_initialize_request(id: u64) -> Value {

@@ -248,20 +248,12 @@ const PATROL_SCHEDULE_GATE_TABLE: &[PatrolScheduleGateRule] = &[
         },
 ];
 
+ha_types::impl_rule_match! {
+    PatrolScheduleGateRule as PatrolScheduleGateFacts { opt: [enabled, manual, is_external_event, silenced, previous_task_active, previous_task_stale]; }
+}
+
 pub fn evaluate_patrol_schedule_gate(facts: PatrolScheduleGateFacts) -> PatrolScheduleGateDecision {
-    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_SCHEDULE_GATE_TABLE, |r| {
-        opt_eq(r.enabled, facts.enabled)
-            && opt_eq(r.manual, facts.manual)
-            && opt_eq(r.is_external_event, facts.is_external_event)
-            && opt_eq(r.silenced, facts.silenced)
-            && opt_eq(r.previous_task_active, facts.previous_task_active)
-            && opt_eq(r.previous_task_stale, facts.previous_task_stale)
-    })
-    .expect("PATROL_SCHEDULE_GATE_TABLE unique")
-    .expect("PATROL_SCHEDULE_GATE_TABLE total");
-    let _ = rule.id;
-    rule.decision
+    ha_types::table_match::expected(PATROL_SCHEDULE_GATE_TABLE, &facts, "PATROL_SCHEDULE_GATE_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,20 +425,14 @@ const PATROL_RUN_FINALIZATION_TABLE: &[PatrolRunFinalizationRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    PatrolRunFinalizationRule as PatrolRunFinalizationFacts { opt: [has_change, is_degraded, memory_already_committed]; eq: [outcome]; }
+}
+
 pub fn evaluate_patrol_run_finalization(
     facts: PatrolRunFinalizationFacts,
 ) -> PatrolRunFinalizationPlan {
-    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_RUN_FINALIZATION_TABLE, |r| {
-        r.outcome == facts.outcome
-            && opt_eq(r.has_change, facts.has_change)
-            && opt_eq(r.is_degraded, facts.is_degraded)
-            && opt_eq(r.memory_already_committed, facts.memory_already_committed)
-    })
-    .expect("PATROL_RUN_FINALIZATION_TABLE unique")
-    .expect("PATROL_RUN_FINALIZATION_TABLE total");
-    let _ = rule.id;
-    rule.plan
+    ha_types::table_match::expected(PATROL_RUN_FINALIZATION_TABLE, &facts, "PATROL_RUN_FINALIZATION_TABLE", |r| r.plan)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -839,20 +825,14 @@ pub fn is_patrol_active_sweep_round(
     round_cursor.saturating_add(1).is_multiple_of(n)
 }
 
+ha_types::impl_rule_match! {
+    PatrolExecutionTrackRule as PatrolExecutionTrackFacts { opt: [is_external_alert, has_script_command, manual, is_active_sweep_round]; }
+}
+
 pub fn evaluate_patrol_execution_track(
     facts: PatrolExecutionTrackFacts,
 ) -> PatrolExecutionTrackDecision {
-    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_EXECUTION_TRACK_TABLE, |r| {
-        opt_eq(r.is_external_alert, facts.is_external_alert)
-            && opt_eq(r.has_script_command, facts.has_script_command)
-            && opt_eq(r.manual, facts.manual)
-            && opt_eq(r.is_active_sweep_round, facts.is_active_sweep_round)
-    })
-    .expect("PATROL_EXECUTION_TRACK_TABLE unique")
-    .expect("PATROL_EXECUTION_TRACK_TABLE total");
-    let _ = rule.id;
-    rule.decision
+    ha_types::table_match::expected(PATROL_EXECUTION_TRACK_TABLE, &facts, "PATROL_EXECUTION_TRACK_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -918,18 +898,14 @@ const PATROL_SCRIPT_OUTCOME_TABLE: &[PatrolScriptOutcomeRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    PatrolScriptOutcomeRule as PatrolScriptOutcomeFacts { opt: [timed_out, exit_ok, reported_alert_status]; }
+}
+
 pub fn evaluate_patrol_script_outcome(
     facts: PatrolScriptOutcomeFacts,
 ) -> PatrolScriptOutcomeDecision {
-    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(PATROL_SCRIPT_OUTCOME_TABLE, |r| {
-        opt_eq(r.timed_out, facts.timed_out)
-            && opt_eq(r.exit_ok, facts.exit_ok)
-            && opt_eq(r.reported_alert_status, facts.reported_alert_status)
-    })
-    .expect("PATROL_SCRIPT_OUTCOME_TABLE unique")
-    .expect("PATROL_SCRIPT_OUTCOME_TABLE total");
-    rule.decision
+    ha_types::table_match::expected(PATROL_SCRIPT_OUTCOME_TABLE, &facts, "PATROL_SCRIPT_OUTCOME_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

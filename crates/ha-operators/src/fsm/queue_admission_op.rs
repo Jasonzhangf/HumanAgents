@@ -336,17 +336,12 @@ pub const QUEUE_PAUSE_GATE_TABLE: &[QueuePauseRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    QueuePauseRule as QueuePauseFacts { opt: [task_inference_paused, startup_gate_paused, is_control_plane, is_direct_user_input]; }
+}
+
 pub fn evaluate_queue_pause(facts: QueuePauseFacts) -> bool {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(QUEUE_PAUSE_GATE_TABLE, |r| {
-        m(r.task_inference_paused, facts.task_inference_paused)
-            && m(r.startup_gate_paused, facts.startup_gate_paused)
-            && m(r.is_control_plane, facts.is_control_plane)
-            && m(r.is_direct_user_input, facts.is_direct_user_input)
-    })
-    .expect("QUEUE_PAUSE_GATE_TABLE must be mutually exclusive")
-    .map(|r| r.paused)
-    .expect("QUEUE_PAUSE_GATE_TABLE must cover all combinations")
+    ha_types::table_match::unique(QUEUE_PAUSE_GATE_TABLE, &facts, "QUEUE_PAUSE_GATE_TABLE", |r| r.paused).unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

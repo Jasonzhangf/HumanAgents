@@ -321,22 +321,13 @@ pub const TECH_MASTER_PROMOTE_GATE_TABLE: &[EvolutionPromoteGateRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    EvolutionPromoteGateRule as EvolutionPromoteGuardFacts { opt: [not_already_verifying, has_candidate, l0_invariants_passed, tests_non_empty, tests_all_passed]; }
+}
+
 pub fn evaluate_tech_master_promote_gate(facts: EvolutionPromoteGuardFacts) -> Result<(), String> {
-    let m = |rule_val: Option<bool>, actual: bool| rule_val.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(TECH_MASTER_PROMOTE_GATE_TABLE, |r| {
-        m(r.not_already_verifying, facts.not_already_verifying)
-            && m(r.has_candidate, facts.has_candidate)
-            && m(r.l0_invariants_passed, facts.l0_invariants_passed)
-            && m(r.tests_non_empty, facts.tests_non_empty)
-            && m(r.tests_all_passed, facts.tests_all_passed)
-    })
-    .map_err(|code| format!("TECH_MASTER_PROMOTE_GATE_TABLE conflict: {code}"))?
-    .ok_or_else(|| "TECH_MASTER_PROMOTE_GATE_TABLE matched no rule".to_string())?;
-    if rule.allow {
-        Ok(())
-    } else {
-        Err(rule.reason.to_string())
-    }
+    let (allow, reason) = ha_types::table_match::unique(TECH_MASTER_PROMOTE_GATE_TABLE, &facts, "TECH_MASTER_PROMOTE_GATE_TABLE", |r| (r.allow, r.reason))?;
+    if allow { Ok(()) } else { Err(reason.to_string()) }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -380,20 +371,13 @@ pub const TECH_MASTER_CONFIRM_GATE_TABLE: &[EvolutionConfirmGateRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    EvolutionConfirmGateRule as EvolutionConfirmGuardFacts { opt: [version_matches_active, within_deadline, has_evidence]; }
+}
+
 pub fn evaluate_tech_master_confirm_gate(facts: EvolutionConfirmGuardFacts) -> Result<(), String> {
-    let m = |rule_val: Option<bool>, actual: bool| rule_val.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(TECH_MASTER_CONFIRM_GATE_TABLE, |r| {
-        m(r.version_matches_active, facts.version_matches_active)
-            && m(r.within_deadline, facts.within_deadline)
-            && m(r.has_evidence, facts.has_evidence)
-    })
-    .map_err(|code| format!("TECH_MASTER_CONFIRM_GATE_TABLE conflict: {code}"))?
-    .ok_or_else(|| "TECH_MASTER_CONFIRM_GATE_TABLE matched no rule".to_string())?;
-    if rule.allow {
-        Ok(())
-    } else {
-        Err(rule.reason.to_string())
-    }
+    let (allow, reason) = ha_types::table_match::unique(TECH_MASTER_CONFIRM_GATE_TABLE, &facts, "TECH_MASTER_CONFIRM_GATE_TABLE", |r| (r.allow, r.reason))?;
+    if allow { Ok(()) } else { Err(reason.to_string()) }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -426,19 +410,13 @@ pub const TECH_MASTER_ROLLBACK_GATE_TABLE: &[EvolutionRollbackGateRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    EvolutionRollbackGateRule as EvolutionRollbackGuardFacts { opt: [has_valid_target, target_differs_from_active]; }
+}
+
 pub fn evaluate_tech_master_rollback_gate(facts: EvolutionRollbackGuardFacts) -> Result<(), String> {
-    let m = |rule_val: Option<bool>, actual: bool| rule_val.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(TECH_MASTER_ROLLBACK_GATE_TABLE, |r| {
-        m(r.has_valid_target, facts.has_valid_target)
-            && m(r.target_differs_from_active, facts.target_differs_from_active)
-    })
-    .map_err(|code| format!("TECH_MASTER_ROLLBACK_GATE_TABLE conflict: {code}"))?
-    .ok_or_else(|| "TECH_MASTER_ROLLBACK_GATE_TABLE matched no rule".to_string())?;
-    if rule.allow {
-        Ok(())
-    } else {
-        Err(rule.reason.to_string())
-    }
+    let (allow, reason) = ha_types::table_match::unique(TECH_MASTER_ROLLBACK_GATE_TABLE, &facts, "TECH_MASTER_ROLLBACK_GATE_TABLE", |r| (r.allow, r.reason))?;
+    if allow { Ok(()) } else { Err(reason.to_string()) }
 }
 
 #[derive(Debug, Clone, Copy)]

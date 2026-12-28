@@ -10,6 +10,7 @@
 //!   conversation stream + floating right overlay drawer (`is-right-overlay`, zero center squeeze);
 //! - Widescreen Desktop (`>= 1320px`): Docked 3-column (`Left C2` + `Center C3/C4` + `Right C5/C6/C7`).
 
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
 use crate::chips::{
     render_allowed_paths_drawer_chip, render_borderless_stream_chip, render_ceo_pulse_ckpt_chip,
     render_composer_dock_chip, render_composer_inject_drawer_chip,
@@ -23,9 +24,8 @@ use crate::ops::{
     ui_l0_view_guard, DrawerKind, PrimaryScene, ShellFormFactor, ShellProjection,
     UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use crate::store::UiV2AppStore;
 
 pub struct ShellLayoutPlan<'a> {
@@ -662,36 +662,24 @@ impl UiL0DomProjection<UiV2ChipPolicyTable> for AssembledShellSlots {
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_APP_SHELL_CIRCUIT: ChipChainSpec<3> = ChipChainSpec::new(
+    "UiV2AppShellCircuit",
+    "ui_v2_store_ref",
+    "app_shell_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "ui_v2_store_ref", "shell_layout_plan", Effect::Pure),
+        ChipStepSpec::new("AssembleAppShellSlots", "shell_layout_plan", "assembled_shell_slots", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "assembled_shell_slots", "app_shell_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_app_shell_circuit<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, AppShellCircuitReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2AppShellCircuit",
-        "ui_v2_store_ref",
-        "app_shell_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "ui_v2_store_ref",
-                "shell_layout_plan",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "AssembleAppShellSlots",
-                "shell_layout_plan",
-                "assembled_shell_slots",
-                Effect::Pure,
-                c1_assemble_slots,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "assembled_shell_slots",
-                "app_shell_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_UI_V2_APP_SHELL_CIRCUIT,
+        ui_l0_view_guard,
+        c1_assemble_slots,
+        ui_l0_dom_projection,
     )
 }
 
