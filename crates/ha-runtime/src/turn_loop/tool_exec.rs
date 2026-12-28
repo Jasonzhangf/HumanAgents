@@ -494,7 +494,6 @@ impl KernelRuntime {
         abort_rx: &mut watch::Receiver<bool>,
         mut state: TurnToolState,
     ) -> ToolBatchOutcome {
-        let save_success_logs = self.save_success_logs_enabled();
         let bedrock_tunables = self.bedrock_tunables();
         let max_read_image_bytes = bedrock_tunables.context.max_read_image_bytes as u64;
         let max_consecutive_tool_failures = bedrock_tunables
@@ -578,11 +577,7 @@ impl KernelRuntime {
             task_id,
             agent_key: snap.agent_key.as_deref(),
             workspace_root: ws_root,
-            logs_root: if save_success_logs {
-                Some(&self.config.logs_root)
-            } else {
-                None
-            },
+            logs_root: Some(&self.config.logs_root),
             sandbox: &effective_sandbox,
             is_runtime_data_root,
             android_storage_policy: android_storage_policy_owned
@@ -660,11 +655,7 @@ impl KernelRuntime {
                         let tid_owned = task_id.to_string();
                         let akey_owned = snap.agent_key.clone();
                         let ws_owned = ws_root.to_path_buf();
-                        let logs_owned = if save_success_logs {
-                            Some(self.config.logs_root.clone())
-                        } else {
-                            None
-                        };
+                        let logs_owned = Some(self.config.logs_root.clone());
                         let sb_owned = effective_sandbox.clone();
                         let data_root_owned = self.config.data_root.clone();
                         let android_policy_owned = android_storage_policy_owned.clone();
@@ -720,11 +711,7 @@ impl KernelRuntime {
                     let tid_owned = task_id.to_string();
                     let akey_owned = snap.agent_key.clone();
                     let ws_owned = ws_root.to_path_buf();
-                    let logs_owned = if save_success_logs {
-                        Some(self.config.logs_root.clone())
-                    } else {
-                        None
-                    };
+                    let logs_owned = Some(self.config.logs_root.clone());
                     let sb_owned = effective_sandbox.clone();
                     let data_root_owned = self.config.data_root.clone();
                     let android_policy_owned = android_storage_policy_owned.clone();
@@ -1681,5 +1668,122 @@ pub(crate) fn plan_tool_sandbox_execution_with_canonical_repo(
     s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
 }
 
+#[cfg(test)]
+mod code_intel_telemetry_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{agent_key_for_project, ConsoleAgentRole};
+    use std::path::PathBuf;
 
+    fn fresh_state() -> TurnToolState {
+        TurnToolState {
+            inbox: ha_types::InboxNotices::default(),
+            messages: Vec::new(),
+            turn_file_changes: Vec::new(),
+            turn_tool_calls_used: 0,
+            turn_tool_trace: Vec::new(),
+            progress: Vec::new(),
+            last_failed_tool: None,
+            consecutive_tool_failures: 0,
+            repeat_tool_chain: ha_operators::fsm::RepeatToolChain::default(),
+            readonly_exploration_state: ha_operators::fsm::ReadonlyExplorationState {
+                consecutive_readonly_steps: 0,
+                has_any_write: false,
+            },
+            consumed_journal_len: 0,
+            checkpoint_count: 0,
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
+            frozen_len: 0,
+            cached_tool_tokens: 0,
+        }
+    }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn code_op_telemetry_written_when_save_success_logs_disabled() {
+        if ha_operators::code_intel::nncode::resolve_binary().is_err() {
+            eprintln!("skipping: nn-code binary not installed");
+            return;
+        }
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("repo root");
+        let dir = PathBuf::from(ha_types::test_tmp_root())
+            .join(format!("code_intel_telemetry_{}", uuid::Uuid::new_v4().simple()));
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = std::sync::Arc::new(crate::KernelRuntime::new(cfg, true));
+        assert!(
+            !rt.save_success_logs_enabled(),
+            "test must run with save_success_logs disabled"
+        );
+        let ws = rt.create_workspace_with_machine(
+            "CodeIntelTelemetry",
+            repo.to_str().expect("repo path"),
+            None,
+            None,
+        );
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+        let snap = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "code.op telemetry".into(),
+                    directive: "search".into(),
+                    agent_key: Some(explicit_key.clone()),
+                    project_id: Some(proj_id),
+                    workspace_cwd: Some(repo.to_str().unwrap().into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create task")
+            .snapshot;
+        let policy = rt.turn_tool_policy(ConsoleAgentRole::Explicit, Some(&snap));
+        let (_tx, mut rx) = tokio::sync::watch::channel(false);
+        let mut arguments = std::collections::BTreeMap::new();
+        arguments.insert("action".to_string(), serde_json::json!("search"));
+        arguments.insert("query".to_string(), serde_json::json!("normalize_hit"));
+        arguments.insert(
+            "scope".to_string(),
+            serde_json::json!("crates/ha-operators/src/code_intel"),
+        );
+        let call = ha_types::ToolCall {
+            call_id: "c-code-telemetry".into(),
+            name: "code.op".into(),
+            arguments,
+        };
+        let _outcome = rt
+            .execute_turn_tools(
+                &snap.task_id,
+                &snap,
+                &explicit_key,
+                ConsoleAgentRole::Explicit,
+                &repo,
+                &policy,
+                vec![call],
+                &serde_json::json!({}),
+                &mut rx,
+                fresh_state(),
+            )
+            .await;
+        let log = dir.join("logs").join("code-intel.jsonl");
+        let content = std::fs::read_to_string(&log)
+            .unwrap_or_else(|e| panic!("code-intel.jsonl must be written at {}: {e}", log.display()));
+        assert_eq!(content.lines().count(), 1, "expected one telemetry line:\n{content}");
+        let record: serde_json::Value =
+            serde_json::from_str(content.lines().next().unwrap()).expect("valid telemetry json");
+        assert_eq!(record["tool"], "code.search", "tool label: {record}");
+        assert_eq!(record["taskId"], snap.task_id.as_str(), "task attribution: {record}");
+        let last_line = content.lines().last().expect("non-empty telemetry log");
+        eprintln!("code-intel.jsonl path: {}", log.display());
+        eprintln!("tail -1: {last_line}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
