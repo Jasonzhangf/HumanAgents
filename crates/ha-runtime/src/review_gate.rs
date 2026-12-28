@@ -1553,14 +1553,6 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn has_live_delegation_work(&self, task_id: &str) -> bool {
-        let ticket_idx = self.load_ticket_ledger_index();
-        let sched = self.read_scheduler();
-        let exec_pool = self.read_exec_pool();
-        Self::inflight_wait_counts_in_state(&sched, &exec_pool, &ticket_idx, task_id)
-            .has_live_delegation_work()
-    }
-
     pub(crate) fn has_inflight_delegations(&self, task_id: &str) -> bool {
         let ticket_idx = self.load_ticket_ledger_index();
         let sched = self.read_scheduler();

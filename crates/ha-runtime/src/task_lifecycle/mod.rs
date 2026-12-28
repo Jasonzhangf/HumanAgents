@@ -1938,7 +1938,10 @@ pub fn admit_turn_end_via_chip(
         if exec_turn_end_gate == ha_operators::fsm::TurnEndManagedExecGateAction::ForceWaitForRunningJob {
             true
         } else if explicit_non_handoff_delivery || outcome != "succeeded" {
-            rt.has_live_delegation_work(tid)
+            // An explicit non-handoff deliveryOutcome (e.g. verified_delivered, investigated_only)
+            // or non-succeeded terminal outcome (failed/stopped) declares turn completion rather
+            // than waiting for children; do not trap the leader in Wait behind lingering children.
+            false
         } else {
             rt.has_inflight_delegations(tid)
         };
