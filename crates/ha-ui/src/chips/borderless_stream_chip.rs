@@ -1702,37 +1702,85 @@ fn render_live_inline_turn_html(
         detail,
         is_disconnected,
     );
-    let error_card_html = mux::mux2_lazy(
+    let is_child_turn = task.parent_task_id.is_some() || tree_depth > 0;
+    let recovery_class = detail
+        .and_then(|d| d.recovery_class.as_deref())
+        .or_else(|| {
+            task.error
+                .as_ref()
+                .and_then(|e| e.recovery_class.map(ha_types::ErrorRecoveryClass::as_str))
+        });
+    let error_card_mode = crate::ops::resolve_inline_error_card_mode(
         show_error_card,
+        is_child_turn,
+        recovery_class,
+    );
+    let error_card_html = mux::mux2_lazy(
+        error_card_mode == crate::ops::InlineErrorCardMode::Hidden,
         (),
+        |_| String::new(),
         |_| {
-            let err_body = error_text_opt.unwrap_or("任务执行失败，请查看轨迹了解详情。");
-            let retryable = task.error.as_ref().is_some_and(|e| e.retryable);
-            let recovery_class = detail
-                .and_then(|d| d.recovery_class.as_deref())
-                .or_else(|| {
-                    task.error
-                        .as_ref()
-                        .and_then(|e| e.recovery_class.map(ha_types::ErrorRecoveryClass::as_str))
-                });
-            let recovery_hint = crate::ops::resolve_error_recovery_hint(retryable, recovery_class);
-            let badge_lbl = mux::mux2(
-                is_failed,
-                "执行失败",
-                mux::mux2(
-                    task.status == ha_types::TaskStatus::Blocked,
-                    "任务受阻",
-                    "状态异常",
-                ),
-            );
-            format!(
-                r#"<div class="v2-live-error-card" data-inline-error-task="{tid}" style="margin-top:6px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid var(--edge);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}</div><div style="font-size:13px;line-height:1.45;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">{}</div><div style="font-size:12px;line-height:1.4;color:var(--text-muted);margin-top:4px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-task-act="resume" data-tid="{tid}" style="background:var(--primary, var(--text));color:var(--on-primary, var(--bg));border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;">恢复继续</button><button type="button" class="mini-pill-action" data-drill-task="{tid}" style="background:var(--surface-raised);color:var(--text);border-radius:6px;padding:5px 10px;font-size:12px;">查看轨迹 ›</button></div></div>"#,
-                render_dot_label(DotSemantic::Abnormal, badge_lbl, true),
-                escape_html(err_body),
-                escape_html(recovery_hint),
+            mux::mux2_lazy(
+                error_card_mode == crate::ops::InlineErrorCardMode::SubduedChildNote,
+                (),
+                |_| {
+                    let err_body = error_text_opt.unwrap_or("执行失败");
+                    let is_auto_recoverable = matches!(
+                        recovery_class,
+                        Some("recoverable_infra" | "recoverable_with_provider_switch")
+                    );
+                    let child_lbl = mux::mux2(
+                        is_auto_recoverable,
+                        "等待主任务恢复",
+                        "已失败 · 由主任务处理",
+                    );
+                    format!(
+                        r#"<div class="v2-live-child-error-note" data-inline-child-error-task="{tid}" style="margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--surface);border:1px solid var(--edge);display:flex;align-items:center;justify-content:space-between;gap:8px;"><div style="min-width:0;font-size:12px;line-height:1.4;color:var(--text-muted);overflow-wrap:anywhere;word-break:break-word;">{} · {}</div><button type="button" class="mini-pill-action" data-drill-task="{tid}" style="flex-shrink:0;background:transparent;color:var(--text-muted);border-radius:6px;padding:3px 6px;font-size:12px;">查看轨迹 ›</button></div>"#,
+                        escape_html(child_lbl),
+                        escape_html(err_body),
+                    )
+                },
+                |_| {
+                    mux::mux2_lazy(
+                        error_card_mode == crate::ops::InlineErrorCardMode::RootAutoRecoveryPending,
+                        (),
+                        |_| {
+                            let err_body =
+                                error_text_opt.unwrap_or("任务执行中断，等待自动恢复。");
+                            format!(
+                                r#"<div class="v2-live-error-card is-auto-recovery" data-inline-error-task="{tid}" style="margin-top:6px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid var(--edge);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}</div><div style="font-size:13px;line-height:1.45;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">{}</div><div style="font-size:12px;line-height:1.4;color:var(--text-muted);margin-top:4px;">项目有可用 Provider 时将自动恢复继续。</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-task-act="resume" data-tid="{tid}" style="background:var(--surface-raised);color:var(--text);border:1px solid var(--edge);border-radius:6px;padding:5px 10px;font-size:12px;font-weight:500;">立即重试</button><button type="button" class="mini-pill-action" data-drill-task="{tid}" style="background:var(--surface-raised);color:var(--text);border-radius:6px;padding:5px 10px;font-size:12px;">查看轨迹 ›</button></div></div>"#,
+                                render_dot_label(DotSemantic::None, "等待自动恢复", true),
+                                escape_html(err_body),
+                            )
+                        },
+                        |_| {
+                            let err_body = error_text_opt
+                                .unwrap_or("任务执行失败，请查看轨迹了解详情。");
+                            let retryable = task.error.as_ref().is_some_and(|e| e.retryable);
+                            let recovery_hint = crate::ops::resolve_error_recovery_hint(
+                                retryable,
+                                recovery_class,
+                            );
+                            let badge_lbl = mux::mux2(
+                                is_failed,
+                                "执行失败",
+                                mux::mux2(
+                                    task.status == ha_types::TaskStatus::Blocked,
+                                    "任务受阻",
+                                    "状态异常",
+                                ),
+                            );
+                            format!(
+                                r#"<div class="v2-live-error-card" data-inline-error-task="{tid}" style="margin-top:6px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid var(--edge);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}</div><div style="font-size:13px;line-height:1.45;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">{}</div><div style="font-size:12px;line-height:1.4;color:var(--text-muted);margin-top:4px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-task-act="resume" data-tid="{tid}" style="background:var(--primary, var(--text));color:var(--on-primary, var(--bg));border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;">恢复继续</button><button type="button" class="mini-pill-action" data-drill-task="{tid}" style="background:var(--surface-raised);color:var(--text);border-radius:6px;padding:5px 10px;font-size:12px;">查看轨迹 ›</button></div></div>"#,
+                                render_dot_label(DotSemantic::Abnormal, badge_lbl, true),
+                                escape_html(err_body),
+                                escape_html(recovery_hint),
+                            )
+                        },
+                    )
+                },
             )
         },
-        |_| String::new(),
     );
     let stop_btn_html = mux::mux2_lazy(
         task.status.is_live(),
@@ -1874,6 +1922,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
             let not_superseded = has_anomaly
                 || latest_succeeded_ts.is_none_or(|succ_ts| t.updated_at.as_str() >= succ_ts);
             !t.archived
+                && t.parent_task_id.is_none()
                 && !live.iter().any(|l| l.task_id == t.task_id)
                 && (has_anomaly || (is_failed_or_blocked && not_closed_history))
                 && not_superseded

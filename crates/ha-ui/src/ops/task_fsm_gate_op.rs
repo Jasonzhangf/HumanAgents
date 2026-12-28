@@ -246,6 +246,7 @@ pub const LIVE_JOURNAL_TRANSIENT_STEP_TABLE: &[LiveJournalTransientStepRule] = &
     LiveJournalTransientStepRule { kind: "task.stalled",              action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "任务长时间无进展" },
     LiveJournalTransientStepRule { kind: "task.error",                action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "推理执行失败" },
     LiveJournalTransientStepRule { kind: "task.failed",               action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "执行失败" },
+    LiveJournalTransientStepRule { kind: "task.auto_recovery",        action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "自动恢复核查" },
     LiveJournalTransientStepRule { kind: "task.waiting",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "等待外部回复" },
     LiveJournalTransientStepRule { kind: "turn.started",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "开始新一轮推理" },
     LiveJournalTransientStepRule { kind: "tool.call",                 action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
@@ -276,6 +277,7 @@ pub const NON_HUMAN_TASK_INPUT_SOURCES_TABLE: &[&str] = &[
     "managed_exec",
     "task_outcome",
     "ticket_wakeup",
+    "auto_recovery",
 ];
 
 pub fn is_human_origin_task_input(explicit_human: Option<bool>, source: &str) -> bool {
@@ -335,6 +337,7 @@ pub const TASK_ANOMALY_EVENT_TABLE: &[TaskAnomalyFallbackRule] = &[
     TaskAnomalyFallbackRule { kind: "task.error",         fallback_message: "推理执行失败",     clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: true  },
     TaskAnomalyFallbackRule { kind: "task.stalled",       fallback_message: "任务长时间无进展", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: true  },
     TaskAnomalyFallbackRule { kind: "task.failed",        fallback_message: "执行失败",         clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.auto_recovery", fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.stopped",       fallback_message: "",                 clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.started",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.succeeded",     fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: true,  is_anomaly: false },
@@ -345,6 +348,73 @@ pub const TASK_ANOMALY_EVENT_TABLE: &[TaskAnomalyFallbackRule] = &[
 pub fn resolve_task_anomaly_event(kind: &str) -> Option<&'static TaskAnomalyFallbackRule> {
     appsdk_table_engine::find_rule(TASK_ANOMALY_EVENT_TABLE, |r| r.kind == kind)
         .expect("TASK_ANOMALY_EVENT_TABLE must not contain duplicate kinds")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineErrorCardMode {
+    Hidden,
+    SubduedChildNote,
+    RootAutoRecoveryPending,
+    RootActionRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineErrorCardRule {
+    pub show_error_card: Option<bool>,
+    pub is_child: Option<bool>,
+    pub recovery_class: Option<&'static str>,
+    pub mode: InlineErrorCardMode,
+}
+
+// @table:decisions object=InlineErrorCard module=task_fsm_gate_op
+pub const INLINE_ERROR_CARD_POLICY_TABLE: &[InlineErrorCardRule] = &[
+    InlineErrorCardRule { show_error_card: Some(false), is_child: None,        recovery_class: None,                                     mode: InlineErrorCardMode::Hidden },
+    InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(true),  recovery_class: None,                                     mode: InlineErrorCardMode::SubduedChildNote },
+    InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(false), recovery_class: Some("recoverable_infra"),                mode: InlineErrorCardMode::RootAutoRecoveryPending },
+    InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(false), recovery_class: Some("recoverable_with_provider_switch"), mode: InlineErrorCardMode::RootAutoRecoveryPending },
+    InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(false), recovery_class: None,                                     mode: InlineErrorCardMode::RootActionRequired },
+];
+
+pub fn resolve_inline_error_card_mode(
+    show_error_card: bool,
+    is_child: bool,
+    recovery_class: Option<&str>,
+) -> InlineErrorCardMode {
+    let norm = recovery_class
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let refs: Vec<&InlineErrorCardRule> = INLINE_ERROR_CARD_POLICY_TABLE.iter().collect();
+    appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            r.show_error_card.is_none_or(|b| b == show_error_card)
+                && r.is_child.is_none_or(|b| b == is_child)
+                && r.recovery_class.is_none_or(|c| norm == Some(c))
+        },
+        |r| Ok(r.mode),
+    )
+    .expect("INLINE_ERROR_CARD_POLICY_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .expect("INLINE_ERROR_CARD_POLICY_TABLE covers all inputs")
+}
+
+// @table:protocols object=UiResumeHttpOp module=task_fsm_gate_op
+pub const UI_RESUME_HTTP_OP_TABLE: &[(ha_types::TaskStatus, &'static str)] = &[
+    (ha_types::TaskStatus::Failed,    "reopen"),
+    (ha_types::TaskStatus::Stopped,   "reopen"),
+    (ha_types::TaskStatus::Succeeded, "reopen"),
+];
+
+pub fn resolve_ui_resume_http_op(status: Option<ha_types::TaskStatus>) -> &'static str {
+    let Some(st) = status else {
+        return "resume";
+    };
+    appsdk_table_engine::find_rule(UI_RESUME_HTTP_OP_TABLE, |(s, _)| *s == st)
+        .expect("UI_RESUME_HTTP_OP_TABLE must not contain duplicate statuses")
+        .map(|(_, op)| *op)
+        .unwrap_or("resume")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1020,7 +1090,31 @@ mod tests {
 
     #[test]
     fn live_journal_transient_step_and_head_visual_tables_are_exhaustive() {
-        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 15);
+        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 16);
+        assert_eq!(
+            resolve_inline_error_card_mode(true, true, Some("recoverable_infra")),
+            InlineErrorCardMode::SubduedChildNote
+        );
+        assert_eq!(
+            resolve_inline_error_card_mode(true, false, Some("recoverable_infra")),
+            InlineErrorCardMode::RootAutoRecoveryPending
+        );
+        assert_eq!(
+            resolve_inline_error_card_mode(true, false, Some("terminal_logic")),
+            InlineErrorCardMode::RootActionRequired
+        );
+        assert_eq!(
+            resolve_ui_resume_http_op(Some(TaskStatus::Failed)),
+            "reopen"
+        );
+        assert_eq!(
+            resolve_ui_resume_http_op(Some(TaskStatus::Stopped)),
+            "reopen"
+        );
+        assert_eq!(
+            resolve_ui_resume_http_op(Some(TaskStatus::Waiting)),
+            "resume"
+        );
         for row in LIVE_JOURNAL_TRANSIENT_STEP_TABLE {
             assert_eq!(resolve_live_journal_transient_step(row.kind), Some(row));
         }

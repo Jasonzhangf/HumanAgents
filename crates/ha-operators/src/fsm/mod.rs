@@ -171,11 +171,15 @@ pub use edge_state_fsm_op::{
     GatewayLifecycleOp, GatewayLifecycleState, PatrolEventOp, PatrolEventState,
 };
 pub use error_fsm_op::{
-    classify_error_kind, classify_http_send_error, enabled_error_operations,
-    evaluate_retry_policy, evaluate_terminal_escalation, is_provider_error, ErrorHandlingState,
-    ErrorKind, ErrorOp, ErrorRetryDecision, HttpSendErrorClassRule, TerminalEscalationInput,
-    TerminalEscalationMode, TerminalEscalationPlan, DESIGN_MAX_4XX_RETRY_ATTEMPTS,
-    DESIGN_MAX_RETRY_ATTEMPTS, HTTP_SEND_ERROR_CLASS_TABLE, MAX_CONSECUTIVE_TOOL_FAILURES,
+    auto_recovery_cooldown_secs, classify_error_kind, classify_error_recovery_class,
+    classify_http_send_error, enabled_error_operations, evaluate_auto_recovery_admission,
+    evaluate_retry_policy, evaluate_terminal_escalation, format_child_auto_recovery_prompt,
+    format_root_auto_recovery_prompt, is_provider_error, AutoRecoveryAdmissionFacts,
+    AutoRecoveryAdmissionRule, AutoRecoveryDecision, ErrorHandlingState, ErrorKind, ErrorOp,
+    ErrorRetryDecision, HttpSendErrorClassRule, TerminalEscalationInput, TerminalEscalationMode,
+    TerminalEscalationPlan, AUTO_RECOVERY_ADMISSION_TABLE, AUTO_RECOVERY_WAVE_COOLDOWN_SECS,
+    DESIGN_MAX_4XX_RETRY_ATTEMPTS, DESIGN_MAX_RETRY_ATTEMPTS, HTTP_SEND_ERROR_CLASS_TABLE,
+    MAX_AUTO_RECOVERY_WAVES, MAX_CONSECUTIVE_TOOL_FAILURES,
 };
 pub use inbox_fsm_op::{
     evaluate_inbox_reconcile, evaluate_inbox_transition, extract_inbox_ref_ids_from_dedupe_key,

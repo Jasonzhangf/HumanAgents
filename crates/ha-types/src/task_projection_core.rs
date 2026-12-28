@@ -753,6 +753,7 @@ pub fn derive_task_actions(snap: &TaskSnapshot) -> Vec<UiTaskAction> {
         && snap.pending_ask.is_none()
         && snap.waiting_question.is_none();
     let can_resume = !snap.archived
+        && snap.parent_task_id.is_none()
         && ((!can_stop && matches!(snap.status, TaskStatus::Stopped | TaskStatus::Failed))
             || is_orphaned_block
             || is_orphaned_wait);

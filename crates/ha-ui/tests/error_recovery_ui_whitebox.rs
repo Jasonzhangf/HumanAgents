@@ -132,12 +132,16 @@ fn task_error_table_and_inline_recovery_card_render_in_main_stream() {
         "inline error card must display error message: {interactive_pane}"
     );
     assert!(
-        interactive_pane.contains("建议切换模型"),
-        "inline error card must surface recovery hint from JSON recoveryClass: {interactive_pane}"
+        interactive_pane.contains("项目有可用 Provider 时将自动恢复继续"),
+        "recoverable root error card must display calm auto-recovery note: {interactive_pane}"
+    );
+    assert!(
+        interactive_pane.contains("立即重试"),
+        "recoverable root error card must offer subtle immediate retry button: {interactive_pane}"
     );
     assert!(
         interactive_pane.contains(r#"data-task-act="resume" data-tid="task-err-1""#),
-        "inline error card must provide direct resume button: {interactive_pane}"
+        "inline error card must provide direct resume/retry trigger: {interactive_pane}"
     );
     assert!(
         interactive_pane.contains(r#"data-drill-task="task-err-1""#),
@@ -582,4 +586,125 @@ fn stalled_journal_step_renders_error_head_and_reason() {
     assert!(c3.contains(r#"class="v2-live-stream-head is-error""#), "{c3}");
     assert!(c3.contains("超过 10 分钟无新进展"), "{c3}");
     assert!(!c3.contains("v2-live-step-svg is-spinning"), "{c3}");
+}
+
+#[test]
+fn child_failure_renders_subdued_note_without_resume_button_and_nonlive_child_hidden() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [
+            {
+                "taskId": "task-root-live",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "sessionId": "main",
+                "title": "主任务进行中",
+                "status": "running",
+                "stage": "executing",
+                "createdAt": "2026-12-27T05:00:00Z",
+                "updatedAt": "2026-12-27T05:05:00Z"
+            },
+            {
+                "taskId": "task-child-failed",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "parentTaskId": "task-root-live",
+                "sessionId": "main",
+                "title": "独立复核固定候选",
+                "status": "failed",
+                "stage": "blocked_escalated",
+                "error": {
+                    "code": "dependency_failed",
+                    "message": "上游依赖任务已失败或停止 (task-5734b513)",
+                    "retryable": false,
+                    "recoveryClass": "terminal_logic"
+                },
+                "createdAt": "2026-12-27T05:01:00Z",
+                "updatedAt": "2026-12-27T05:06:00Z"
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    let c3 = render_c3();
+    let interactive_pane = c3.split(r#"data-session-pane="orchestrator""#).next().unwrap_or(&c3);
+    assert!(
+        !interactive_pane.contains(r#"data-inline-error-task="task-child-failed""#),
+        "non-live failed child must not be promoted as standalone error card: {interactive_pane}"
+    );
+    assert!(
+        !interactive_pane.contains(r#"data-task-act="resume" data-tid="task-child-failed""#),
+        "child task must never show a user-facing resume button: {interactive_pane}"
+    );
+}
+
+#[test]
+fn resume_action_dispatches_reopen_for_failed_and_resume_for_waiting() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [
+            {
+                "taskId": "task-term-fail",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "sessionId": "main",
+                "title": "终态失败主任务",
+                "status": "failed",
+                "createdAt": "2026-12-27T05:00:00Z",
+                "updatedAt": "2026-12-27T05:01:00Z"
+            },
+            {
+                "taskId": "task-live-wait",
+                "projectId": "proj-fi",
+                "agentKey": "proj-fi:explicit",
+                "sessionId": "main",
+                "title": "等待中主任务",
+                "status": "waiting",
+                "createdAt": "2026-12-27T05:00:00Z",
+                "updatedAt": "2026-12-27T05:01:00Z"
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+
+    let fail_resp = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "task_op", "task_id": "task-term-fail", "op": "resume" }
+    }));
+    let fail_req = &fail_resp["payload"]["httpEffects"][0]["request"];
+    assert_eq!(
+        fail_req["routeKey"].as_str(),
+        Some("task.reopen"),
+        "resuming a Failed root task must dispatch HTTP reopen, got: {fail_resp}"
+    );
+    assert!(fail_req["bodyJson"].as_str().unwrap_or("").contains("reopen"));
+
+    let wait_resp = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "task_op", "task_id": "task-live-wait", "op": "resume" }
+    }));
+    let wait_req = &wait_resp["payload"]["httpEffects"][0]["request"];
+    assert_eq!(
+        wait_req["routeKey"].as_str(),
+        Some("task.resume"),
+        "resuming a Waiting root task must dispatch HTTP resume, got: {wait_resp}"
+    );
+    assert!(wait_req["bodyJson"].as_str().unwrap_or("").contains("resume"));
 }

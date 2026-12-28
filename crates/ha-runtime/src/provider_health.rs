@@ -583,12 +583,15 @@ impl KernelRuntime {
     ) -> ProviderHealthState {
         let canon = canonical_provider_id(provider_id).to_string();
         let now = now_epoch_ms();
-        let updated = {
+        let (updated, recovered_from_impaired) = {
             let mut st = self.write_provider();
             let entry = st
                 .provider_health
                 .entry(canon.clone())
                 .or_insert_with(|| ProviderHealthState::new(&canon));
+            let prev_eff = effective_circuit_state(entry, now)
+                .ok()
+                .unwrap_or(entry.circuit);
             if ok {
                 record_probe_success(entry, now, latency_ms, model);
             } else {
@@ -600,8 +603,18 @@ impl KernelRuntime {
                     error.unwrap_or("provider request failed"),
                 );
             }
-            entry.clone()
+            let recovered = ok
+                && matches!(
+                    prev_eff,
+                    ha_operators::provider_health_op::CircuitState::Open
+                        | ha_operators::provider_health_op::CircuitState::HalfOpen
+                        | ha_operators::provider_health_op::CircuitState::Degraded
+                );
+            (entry.clone(), recovered)
         };
+        if recovered_from_impaired {
+            self.provider_recovery_notify.notify_waiters();
+        }
         self.broadcast_update(
             "provider.health",
             json!({
@@ -610,6 +623,98 @@ impl KernelRuntime {
             }),
         );
         updated
+    }
+
+    /// Returns `true` if the project has at least one enabled, authenticated, and currently
+    /// routable provider suitable for `recovery_class`.
+    /// Lock order: `L2 workspaces -> L6 provider` (never holds `provider` while taking `scheduler`).
+    pub fn project_has_available_provider(
+        &self,
+        project_id: Option<&str>,
+        failed_provider_id: Option<&str>,
+        recovery_class: ha_types::ErrorRecoveryClass,
+        now_ms: u64,
+    ) -> bool {
+        let ws_st = self.read_workspaces();
+        let prov_st = self.read_provider();
+        if prov_st.provider_pool.is_empty() {
+            return self.config.provider_mode == "fake";
+        }
+        let routing = self.effective_provider_routing_for_project_in_state(
+            &ws_st,
+            &prov_st,
+            project_id,
+        );
+        drop(ws_st);
+
+        let mut candidates: Vec<String> = Vec::new();
+        let mut push_unique = |raw: &str| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let canon = canonical_provider_id(trimmed).to_string();
+            if !candidates.iter().any(|c| c == &canon) {
+                candidates.push(canon);
+            }
+        };
+        if let Some(ref pid) = routing.default_provider {
+            push_unique(pid);
+        }
+        if let Some(ref pid) = routing.default_fallback_provider {
+            push_unique(pid);
+        }
+        for cfg in routing.subagent_defaults.values() {
+            if let Some(ref pid) = cfg.provider {
+                push_unique(pid);
+            }
+            if let Some(ref pid) = cfg.fallback_provider {
+                push_unique(pid);
+            }
+        }
+        for pid in &self.config.global_fallback_providers {
+            push_unique(pid);
+        }
+        for (pid, entry) in &prov_st.provider_pool {
+            if entry.enabled {
+                push_unique(pid);
+            }
+        }
+
+        let failed_canon = failed_provider_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(canonical_provider_id);
+        let require_switch = recovery_class
+            == ha_types::ErrorRecoveryClass::RecoverableWithProviderSwitch;
+
+        for canon in candidates {
+            let Some(entry) = prov_st
+                .provider_pool
+                .iter()
+                .find(|(id, _)| canonical_provider_id(id) == canon)
+                .map(|(_, e)| e)
+            else {
+                continue;
+            };
+            if !entry.enabled {
+                continue;
+            }
+            if entry.kind == "codex-oauth" && self.load_codex_oauth_token(&entry.id).is_none() {
+                continue;
+            }
+            if require_switch && failed_canon.is_some_and(|fp| fp == canon) {
+                continue;
+            }
+            let routable = match prov_st.provider_health.get(&canon) {
+                None => true,
+                Some(h) => try_is_provider_routable(h, now_ms).unwrap_or(false),
+            };
+            if routable {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn record_provider_failover_event(&self, from_provider_id: &str) {
