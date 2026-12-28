@@ -41,7 +41,7 @@ pub enum CheckpointCursorOp {
     Deny,
 }
 
-// @table:transitions object=CheckpointCursor module=checkpoint_tree_op initial=Active,Unknown terminal=
+// @table:transitions object=CheckpointCursor module=checkpoint_tree_op initial=Active,Unknown
 pub(crate) const CHECKPOINT_CURSOR_TRANSITIONS: &[TransitionRule<
     CheckpointCursorState,
     CheckpointCursorOp,

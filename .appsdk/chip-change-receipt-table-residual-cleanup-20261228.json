@@ -1,0 +1,50 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/arch-residual-cleanup2-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0183",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/plugin_lifecycle_fsm_op.rs",
+    "crates/ha-operators/src/pi_cli_op.rs",
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-operators/src/subjects/s10_provider_routing/provider_routing_op.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/checkpoint_tree_op.rs",
+    "crates/ha-operators/src/subjects/s8_knowledge_design/mod.rs",
+    "crates/ha-types/src/provider.rs",
+    "crates/ha-ui/src/chips/dual_layer_settings_chip.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "bash -c \"appsdk verify . 2>&1 | grep -qE 'TABLE_INVALID_HEADER|TABLE_KV_WRAPPER_STRUCT' && exit 1; echo CLEAN\"",
+    "exit_code": 1,
+    "stdout_tail": "REUSE_TABLE_STANDARD_VIOLATION: reuse_status=failed findings=7200 baseline=0 waivers=0; [TABLE_INVALID_HEADER fp=d03aac9b265f4c62] crates/ha-operators/src/subjects/s5_turn_context_plan/checkpoint_tree_op.rs:44: missing value for attribute 'terminal' | remediation: Fix @table header attributes to valid key=value tokens (see table-spec.md).\n[TABLE_KV_WRAPPER_STRUCT fp=b53d191bd558c748] crates/ha-operators/src/subjects/s8_knowledge_design/mod.rs:66: 2-field KV wrapper `MemorySettlementTargetRule { has_entry, target }`; use `&[(bool, MemorySettlementTarget)]` or AliasRow/PrefixRouteRow | remediation: Replace 2-field KV wrapper struct with a tuple slice `&[(K, V)]` or AliasRow/PrefixRouteRow.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T10:15:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "bash -c \"appsdk verify . 2>&1 | grep -q 'REUSE_TABLE_OVERLAP' && exit 1; echo CLEAN\"",
+    "exit_code": 1,
+    "stdout_tail": "[REUSE_TABLE_OVERLAP fp=aff98337a7edd220] crates/ha-operators/src/pi_cli_op.rs:11 (related: crates/ha-operators/src/subjects/s10_provider_routing/provider_routing_op.rs:189): table overlap between `PI_THINKING_EFFORT_TABLE` (7 entries) and `THINKING_EFFORT_ALIAS_TABLE` (12 entries): shared=7, jaccard=0.58, containment=1.00 | remediation: Consolidate shared table entries into `config/` and run `appsdk catalog search PiThinkingEffort` before adding new tables.\n[REUSE_TABLE_OVERLAP fp=4af22da64b9dd437] crates/ha-operators/src/pi_cli_op.rs:11 (related: crates/ha-ui/src/chips/dual_layer_settings_chip.rs:77): table overlap between `PI_THINKING_EFFORT_TABLE` (7 entries) and `V2_PROVIDER_EFFORT_TABLE` (8 entries): shared=7, jaccard=0.88, containment=1.00 | remediation: Consolidate shared table entries into `config/` and run `appsdk catalog search PiThinkingEffort` before adding new tables.\n[REUSE_TABLE_OVERLAP fp=da9c1fab7284bc7c] crates/ha-operators/src/runtime_policy_tables.rs:393 (related: crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/policy.rs:13): table overlap between `SWARM_MEMBER_ROLE_TAG_TABLE` (5 entries) and `SWARM_ROLE_LABEL_TABLE` (5 entries): shared=5, jaccard=1.00, containment=1.00 | remediation: Consolidate shared table entries into `config/` and run `appsdk catalog search SwarmMemberRoleTag` before adding new tables.\n[REUSE_TABLE_OVERLAP fp=e4da69c7eaa29409] crates/ha-operators/src/subjects/s10_provider_routing/provider_routing_op.rs:175 (related: crates/ha-operators/src/subjects/s7_telemetry/stats_op.rs:327): table overlap between `SUBAGENT_ROLE_ROUTING_KEY_TABLE` (4 entries) and `SUBAGENT_WORK_ROLE_TABLE` (4 entries): shared=3, jaccard=0.60, containment=0.75 | remediation: Consolidate shared table entries into `config/` and run `appsdk catalog search SubagentRoleRoutingKey` before adding new tables.\n[REUSE_TABLE_OVERLAP fp=f8d335cb231006bc] crates/ha-operators/src/subjects/s10_provider_routing/provider_routing_op.rs:189 (related: crates/ha-ui/src/chips/dual_layer_settings_chip.rs:77): table overlap between `THINKING_EFFORT_ALIAS_TABLE` (12 entries) and `V2_PROVIDER_EFFORT_TABLE` (8 entries): shared=7, jaccard=0.54, containment=0.88 | remediation: Consolidate shared table entries into `config/` and run `appsdk catalog search ThinkingEffortAlias` before adding new tables.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T10:15:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "bash -c \"appsdk verify . 2>&1 | grep -qE 'TABLE_INVALID_HEADER|TABLE_KV_WRAPPER_STRUCT' && exit 1; echo CLEAN\"",
+    "exit_code": 0,
+    "stdout_tail": "CLEAN\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T10:32:04Z"
+  },
+  "blackbox_green": {
+    "cmd": "bash -c \"appsdk verify . 2>&1 | grep -q 'REUSE_TABLE_OVERLAP' && exit 1; echo CLEAN\"",
+    "exit_code": 0,
+    "stdout_tail": "CLEAN\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T10:32:04Z"
+  },
+  "netlist_summary": null,
+  "updated_at": "2026-12-28T10:32:04Z",
+  "bug_bound_at": "2026-12-28T10:15:00Z",
+  "verified_at": "2026-12-28T10:32:04Z"
+}

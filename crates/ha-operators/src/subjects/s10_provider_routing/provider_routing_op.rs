@@ -172,12 +172,9 @@ pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[(DispatchPurposeKind, Option<&'stati
     (DispatchPurposeKind::TechMasterRetrospective, Some("tech_master")),
 ];
 
-// @table:decisions object=SubagentRoleRoutingKey module=provider_routing
-pub const SUBAGENT_ROLE_ROUTING_KEY_TABLE: &[(SubagentRole, &'static str)] = &[
+// @table:decisions object=SubagentRoleRoutingOverride module=provider_routing
+pub const SUBAGENT_ROLE_ROUTING_OVERRIDE_TABLE: &[(SubagentRole, &'static str)] = &[
     (SubagentRole::Reviewer, "task_review"),
-    (SubagentRole::Worker, "worker"),
-    (SubagentRole::Auditor, "auditor"),
-    (SubagentRole::TechMaster, "tech_master"),
 ];
 
 // @table:decisions object=RoleDefaultLegacyAlias module=provider_routing
@@ -188,18 +185,11 @@ pub const LEGACY_ROLE_DEFAULT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
 
 // @table:decisions object=ThinkingEffortAlias module=provider_routing
 pub const THINKING_EFFORT_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
-    ("off", "off"),
     ("none", "off"),
-    ("minimal", "minimal"),
     ("min", "minimal"),
-    ("low", "low"),
-    ("medium", "medium"),
     ("med", "medium"),
-    ("high", "high"),
-    ("xhigh", "xhigh"),
     ("extra_high", "xhigh"),
     ("extra-high", "xhigh"),
-    ("max", "max"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,9 +287,20 @@ pub fn role_routing_key_for_task_with_subagent(
     let routing_subagent = snap.policy_subagent_role();
     if include_subagent || snap.is_tech_master_mode() {
         if let Some(sub) = routing_subagent {
-            return pipeline_runtime::lut::lookup_value(SUBAGENT_ROLE_ROUTING_KEY_TABLE, &sub)
-                .expect("SUBAGENT_ROLE_ROUTING_KEY_TABLE must be conflict free")
-                .expect("SUBAGENT_ROLE_ROUTING_KEY_TABLE must cover every SubagentRole");
+            if let Some(rk) = pipeline_runtime::lut::lookup_value(
+                SUBAGENT_ROLE_ROUTING_OVERRIDE_TABLE,
+                &sub,
+            )
+            .expect("SUBAGENT_ROLE_ROUTING_OVERRIDE_TABLE must be conflict free")
+            {
+                return rk;
+            }
+            return pipeline_runtime::lut::lookup_value(
+                crate::subjects::s7_telemetry::stats_op::SUBAGENT_WORK_ROLE_TABLE,
+                &sub,
+            )
+            .expect("SUBAGENT_WORK_ROLE_TABLE must be conflict free")
+            .expect("SUBAGENT_WORK_ROLE_TABLE must cover every SubagentRole");
         }
     }
     let owner = crate::fsm::effective_execution_holder(snap);
@@ -768,6 +769,12 @@ pub fn resolve_model_for_provider_entry(
 /// `"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`.
 pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
     let s = raw?.trim().to_ascii_lowercase();
+    if let Some(canonical) = ha_types::THINKING_EFFORT_CANONICAL_VALUES
+        .iter()
+        .find(|value| **value == s)
+    {
+        return Some(*canonical);
+    }
     match pipeline_runtime::lut::lookup_unique(THINKING_EFFORT_ALIAS_TABLE, |(alias, _)| *alias == s) {
         Ok((_, canonical)) => Some(*canonical),
         Err("TABLE_NO_MATCH") => None,

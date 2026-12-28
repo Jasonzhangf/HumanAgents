@@ -445,6 +445,17 @@ pub struct ModelMessage {
     pub tool_call_id: Option<String>,
 }
 
+/// Canonical thinking-effort option set shared by operator normalization and UI pickers.
+pub const THINKING_EFFORT_CANONICAL_VALUES: &[&str] = &[
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+];
+
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 32_768;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

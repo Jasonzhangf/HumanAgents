@@ -8,28 +8,9 @@ use ha_types::SubagentRole;
 use serde_json::Value;
 use pipeline_runtime::operators::parse_gate;
 
-// @table:decisions object=PiThinkingEffort module=pi_cli_op
-pub const PI_THINKING_EFFORT_TABLE: &[(&'static str, &'static str)] = &[
-    ("off", "off"),
-    ("minimal", "minimal"),
-    ("low", "low"),
-    ("medium", "medium"),
-    ("high", "high"),
-    ("xhigh", "xhigh"),
-    ("max", "max"),
-];
-
 pub fn map_pi_thinking_effort(effort: &str) -> Option<&'static str> {
     let trimmed = effort.trim().to_ascii_lowercase();
-    let canonical = if trimmed == "minimal" {
-        "minimal"
-    } else {
-        normalize_thinking_effort(Some(&trimmed))?
-    };
-    appsdk_table_engine::find_rule(PI_THINKING_EFFORT_TABLE, |r| r.0 == canonical)
-        .expect("unique PI thinking effort")
-        .map(|r| r.1)
-        .filter(|v| *v != "off")
+    normalize_thinking_effort(Some(&trimmed)).filter(|v| *v != "off")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
