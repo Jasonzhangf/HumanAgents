@@ -1267,6 +1267,11 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     )?;
     let formatted_q =
         ha_operators::escalation_op::validate_and_format_human_approval_brief(ctx.args.0)?;
+    ctx.rt.maybe_stamp_charter_explore_prompt_on_ask(
+        caller_role,
+        ctx.caller_project_id(),
+        &formatted_q,
+    );
     if !ctx.rt.is_active_ceo_node() {
         let q = formatted_q.as_str();
         ctx.rt

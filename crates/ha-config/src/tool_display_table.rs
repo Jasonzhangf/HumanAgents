@@ -122,6 +122,8 @@ pub static TOOL_DISPLAY_TABLE: &[ToolDisplayRow] = &[
     ToolDisplayRow { name: "memory.propose_approval", label: "记忆提案", file_io_kind: "", summary_kind: "memory_title" },
     ToolDisplayRow { name: "user.habits_read", label: "读取用户习惯", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "user.habits_save", label: "保存用户习惯", file_io_kind: "", summary_kind: "" },
+    ToolDisplayRow { name: "charter.read", label: "读取协作宪章", file_io_kind: "read", summary_kind: "" },
+    ToolDisplayRow { name: "charter.update", label: "更新协作宪章", file_io_kind: "edit", summary_kind: "" },
     ToolDisplayRow { name: "tool.help", label: "查询工具说明", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "tool.call", label: "按需调用工具", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "fs.op", label: "文件批处理", file_io_kind: "", summary_kind: "" },

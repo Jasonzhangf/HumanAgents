@@ -2300,6 +2300,11 @@ flowchart LR
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__bug__
     PERM_any_kernel_tool__bug__ -->|"allow"| TGT_bug__
     ACT_any(["any"])
+    PERM_any_kernel_tool__charter__{"any:kernel_tool->charter.*"}
+    TGT_charter__[("charter.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__charter__
+    PERM_any_kernel_tool__charter__ -->|"allow"| TGT_charter__
+    ACT_any(["any"])
     PERM_any_kernel_tool__checkpoint__{"any:kernel_tool->checkpoint.*"}
     TGT_checkpoint__[("checkpoint.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__checkpoint__
@@ -3372,6 +3377,7 @@ flowchart LR
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
@@ -3448,6 +3454,7 @@ flowchart LR
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S11LiveToolStepPlan
@@ -3706,6 +3713,7 @@ flowchart LR
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolSandboxPlan
@@ -3853,6 +3861,7 @@ flowchart LR
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5StreamStepRoute
@@ -4092,6 +4101,7 @@ flowchart LR
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolExecGate
@@ -4143,6 +4153,7 @@ flowchart LR
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4383,6 +4394,7 @@ flowchart LR
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S9ClusterRoute
@@ -4620,6 +4632,7 @@ flowchart LR
     PERM_any_kernel_tool__board__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__browser__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__charter__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_UiV2ToolTraceFoldChip

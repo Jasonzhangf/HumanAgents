@@ -2975,3 +2975,224 @@ pub(super) fn op_tool_help(_ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 pub(super) fn op_tool_call_fallback(_ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     Err("tool.call must be unwrapped before kernel dispatch".to_string())
 }
+
+
+fn opt_json_str_array(args: &BTreeMap<String, Value>, key: &str) -> Option<Vec<String>> {
+    args.get(key).and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect()
+    })
+}
+
+pub(super) fn op_charter_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let default_scope = if ha_types::is_global_project(ctx.caller_project_id()) {
+        "directory"
+    } else {
+        "project"
+    };
+    let scope = ctx.args.trimmed_or("scope", default_scope);
+    match scope {
+        "base" => {
+            let (path, content) = ctx.rt.ensure_or_read_base_charter_md();
+            ok_payload(json!({
+                "ok": true,
+                "scope": "base",
+                "path": path.display().to_string(),
+                "content": content,
+            }))
+        }
+        "directory" => {
+            let (base_path, _) = ctx.rt.ensure_or_read_base_charter_md();
+            let cards = ctx.rt.collect_all_project_charter_cards();
+            ok_payload(json!({
+                "ok": true,
+                "scope": "directory",
+                "baseCharterPath": base_path.display().to_string(),
+                "projectCount": cards.len(),
+                "projects": cards,
+            }))
+        }
+        "project" | "" => {
+            let target_pid = ctx
+                .args
+                .trimmed("projectId")
+                .unwrap_or_else(|| ctx.caller_project_id());
+            if ha_types::is_global_project(target_pid) {
+                let cards = ctx.rt.collect_all_project_charter_cards();
+                return ok_payload(json!({
+                    "ok": true,
+                    "scope": "directory",
+                    "projectCount": cards.len(),
+                    "projects": cards,
+                }));
+            }
+            let (path, doc) = ctx
+                .rt
+                .ensure_or_load_project_charter(target_pid)
+                .ok_or_else(|| format!("未找到项目 `{target_pid}` 的工作区或协作宪章"))?;
+            ok_payload(json!({
+                "ok": true,
+                "scope": "project",
+                "projectId": doc.card.project_id,
+                "path": path.display().to_string(),
+                "card": doc.card,
+                "body": doc.body_l2,
+            }))
+        }
+        other => err_outcome(
+            AgentErrorCode::InvalidInput,
+            &format!("charter.read 不支持的 scope `{other}`（仅支持 project / directory / base）"),
+        ),
+    }
+}
+
+pub(super) fn op_charter_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    use ha_operators::charter_op::{
+        evaluate_charter_mutation_auth, CharterMutationAuthFacts, CharterPatchInput,
+        CharterStatus, CrossProjectSyncMode, DeliveryStopPolicy,
+    };
+
+    let reason = ctx
+        .args
+        .req_str_with("reason", "charter.update 缺少必填参数 reason（请说明宪章演进原因）")?;
+    let actor_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+    let is_subagent = ctx.snap.policy_subagent_role().is_some();
+    let caller_pid = ctx.caller_project_id();
+    let scope = ctx.args.trimmed_or("scope", "project");
+    let target_is_base = scope.eq_ignore_ascii_case("base");
+    let target_pid = ctx.args.trimmed("projectId").unwrap_or(caller_pid);
+    let targets_own_project = !ha_types::is_global_project(caller_pid)
+        && ha_types::canonical_project_id(caller_pid)
+            == ha_types::canonical_project_id(target_pid);
+    let mutation_kind = ctx.args.trimmed_or("mutationKind", "refine_or_sync");
+    let human_approved = ctx
+        .call
+        .arguments
+        .get("humanApproved")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let weakens_redline_unapproved =
+        mutation_kind.eq_ignore_ascii_case("weaken_redline") && !human_approved;
+
+    let verdict = evaluate_charter_mutation_auth(CharterMutationAuthFacts {
+        is_subagent,
+        actor_is_ceo: actor_role == ha_types::ConsoleAgentRole::Ceo,
+        actor_is_explicit: actor_role == ha_types::ConsoleAgentRole::Explicit,
+        target_is_base,
+        targets_own_project,
+        weakens_redline_unapproved,
+    });
+    if let Some(denial) = verdict.denial_reason() {
+        return err_outcome(AgentErrorCode::CrossProjectAccessDenied, denial);
+    }
+
+    if target_is_base {
+        let body = ctx.args.req_str_with(
+            "body",
+            "charter.update(scope=\"base\") 缺少必填参数 body（L1 全局基础宪章全文）",
+        )?;
+        let path = ctx
+            .rt
+            .update_base_charter_md(body)
+            .map_err(|msg| err_text(AgentErrorCode::OperationFailed, &msg))?;
+        return ok_payload(json!({
+            "ok": true,
+            "scope": "base",
+            "updatedBy": ctx.holder,
+            "reason": reason,
+            "path": path.display().to_string(),
+        }));
+    }
+
+    if !scope.eq_ignore_ascii_case("project") && !scope.is_empty() {
+        return err_outcome(
+            AgentErrorCode::InvalidInput,
+            &format!("charter.update 不支持的 scope `{scope}`（仅支持 project 或 base）"),
+        );
+    }
+    if ha_types::is_global_project(target_pid) {
+        return err_outcome(
+            AgentErrorCode::InvalidInput,
+            "charter.update(scope=\"project\") 必须指定具体项目 projectId（若修改全局母法请传 scope=\"base\"）",
+        );
+    }
+
+    let charter_status = match ctx.args.trimmed("charterStatus") {
+        Some(raw) => Some(CharterStatus::parse_str(raw).ok_or_else(|| {
+            err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("非法 charterStatus `{raw}`（支持 template_default / customized / muted）"),
+            )
+        })?),
+        None => None,
+    };
+    let cross_project_sync = match ctx.args.trimmed("crossProjectSync") {
+        Some(raw) => Some(CrossProjectSyncMode::parse_str(raw).ok_or_else(|| {
+            err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("非法 crossProjectSync `{raw}`（支持 manual_confirm / auto_ticket_and_regression）"),
+            )
+        })?),
+        None => None,
+    };
+    let delivery_stop = match ctx.args.trimmed("deliveryStop") {
+        Some(raw) => Some(DeliveryStopPolicy::parse_str(raw).ok_or_else(|| {
+            err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("非法 deliveryStop `{raw}`（支持 candidate_branch_or_pr / auto_close_when_gates_green）"),
+            )
+        })?),
+        None => None,
+    };
+    let record_explore_prompt = ctx
+        .call
+        .arguments
+        .get("recordExplorePrompt")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let patch = CharterPatchInput {
+        charter_status,
+        summary: ctx.args.trimmed("summary").map(ToString::to_string),
+        non_goals: opt_json_str_array(&ctx.call.arguments, "nonGoals"),
+        exports: opt_json_str_array(&ctx.call.arguments, "exports"),
+        upstreams: opt_json_str_array(&ctx.call.arguments, "upstreams"),
+        downstreams: opt_json_str_array(&ctx.call.arguments, "downstreams"),
+        inbound_gate: ctx.args.trimmed("inboundGate").map(ToString::to_string),
+        auto_discover_bugs: ctx
+            .call
+            .arguments
+            .get("autoDiscoverBugs")
+            .and_then(Value::as_bool),
+        auto_heal_bugs: ctx
+            .call
+            .arguments
+            .get("autoHealBugs")
+            .and_then(Value::as_bool),
+        cross_project_sync,
+        delivery_stop,
+        body_l2: ctx.args.trimmed("body").map(ToString::to_string),
+        stamp_explore_prompt_at_ms: record_explore_prompt.then_some(now_ms),
+        updated_by: Some(ctx.holder.to_string()),
+    };
+
+    let (path, updated_doc) = ctx
+        .rt
+        .apply_project_charter_update(target_pid, patch)
+        .map_err(|msg| err_text(AgentErrorCode::OperationFailed, &msg))?;
+
+    ok_payload(json!({
+        "ok": true,
+        "scope": "project",
+        "projectId": updated_doc.card.project_id,
+        "updatedBy": ctx.holder,
+        "reason": reason,
+        "path": path.display().to_string(),
+        "card": updated_doc.card,
+    }))
+}

@@ -12,6 +12,7 @@ pub mod android_storage_policy_op;
 pub mod bedrock_tunables_op;
 pub mod browser_bridge_op;
 pub mod bug_op;
+pub mod charter_op;
 pub mod cache_slot_op;
 pub mod checkpoint_op;
 pub mod closeout_checklist_op;
@@ -71,6 +72,7 @@ pub mod pure {
     pub use crate::acp_op;
     pub use crate::bedrock_tunables_op;
     pub use crate::bug_op;
+    pub use crate::charter_op;
     pub use crate::checkpoint_tree_op;
     pub use crate::closeout_checklist_op;
     pub use crate::context_op;

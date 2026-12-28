@@ -87,6 +87,7 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     rp("any", "kernel_tool", "board.*", "allow", "operation_contract_permission"),
     rp("any", "kernel_tool", "browser.*", "allow", "operation_contract_permission"),
     rp("any", "kernel_tool", "bug.*", "allow", "operation_contract_permission"),
+    rp("any", "kernel_tool", "charter.*", "allow", "operation_contract_permission"),
     rp("any", "kernel_tool", "checkpoint.*", "allow", "operation_contract_permission"),
     rp("any", "kernel_tool", "code.*", "allow", "operation_contract_permission"),
     rp("any", "kernel_tool", "cua.*", "allow", "operation_contract_permission"),
