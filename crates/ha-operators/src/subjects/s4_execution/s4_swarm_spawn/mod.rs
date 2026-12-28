@@ -183,5 +183,173 @@ mod q2_two_hop_spawn_circuit_tests {
             assert_eq!(create_plan.task_input.agent_key.as_deref(), Some("demo:implicit"));
         }
     }
+
+    #[test]
+    fn explicit_empty_bug_ids_clears_inheritance_and_lineage_skips_cross_project_bugs() {
+        let caller_tid = "task-imp-cross-001";
+        let caller = explicit_caller_snap(caller_tid, "proj-cb4a27fd");
+        let mut tasks = HashMap::new();
+        tasks.insert(caller_tid.to_string(), std::sync::Arc::new(caller.clone()));
+
+        let foreign_bug = BugRecord {
+            bug_id: "BUG-proj-787818a8-0001".into(),
+            project_id: "proj-787818a8".into(),
+            kind: ha_types::BugKind::Bug,
+            title: "Foreign bug".into(),
+            description: String::new(),
+            status: ha_types::BugStatus::Open,
+            severity: Some("p1".into()),
+            source: "agent".into(),
+            reopen_count: 0,
+            reopened_at: None,
+            discarded: false,
+            tags: Vec::new(),
+            evidence: Vec::new(),
+            linked_ticket_ids: Vec::new(),
+            resolution: None,
+            created_by: "proj-787818a8:explicit".into(),
+            created_at: "2026-12-28T00:00:00Z".into(),
+            updated_at: "2026-12-28T00:00:00Z".into(),
+        };
+        let local_bug = BugRecord {
+            bug_id: "BUG-proj-cb4a27fd-0002".into(),
+            project_id: "proj-cb4a27fd".into(),
+            kind: ha_types::BugKind::Bug,
+            title: "Local bug".into(),
+            description: String::new(),
+            status: ha_types::BugStatus::Open,
+            severity: Some("p2".into()),
+            source: "agent".into(),
+            reopen_count: 0,
+            reopened_at: None,
+            discarded: false,
+            tags: Vec::new(),
+            evidence: Vec::new(),
+            linked_ticket_ids: Vec::new(),
+            resolution: None,
+            created_by: "proj-cb4a27fd:explicit".into(),
+            created_at: "2026-12-28T00:00:00Z".into(),
+            updated_at: "2026-12-28T00:00:00Z".into(),
+        };
+
+        let project_exists = |pid: &str| pid == "proj-cb4a27fd";
+        let find_project_cwd =
+            |pid: &str| (pid == "proj-cb4a27fd").then(|| "/tmp/proj-cb4a27fd".to_string());
+        let lookup_ticket = |_: &str| None;
+        let lookup_bug = |bid: &str| {
+            (bid == foreign_bug.bug_id)
+                .then(|| foreign_bug.clone())
+                .or_else(|| (bid == local_bug.bug_id).then(|| local_bug.clone()))
+        };
+        let resolve_task_bug_ids =
+            |_: &str| vec![foreign_bug.bug_id.clone(), local_bug.bug_id.clone()];
+        let format_bugs_context = |_: &[String]| String::new();
+        let subagent_role_has_provider = |_: &str| false;
+        let is_shared_main_session = |_: &TaskSnapshot| false;
+        let is_task_effectively_terminal = |t: &TaskSnapshot| t.status.is_terminal();
+        let list_agent_tasks = |_: &str| Vec::new();
+        let check_review = || Ok(false);
+        let load_origin = || None;
+        let load_ver = || Some(1u64);
+        let policy = |_: &str| ProjectSwarmConcurrencyPolicy {
+            high_concurrency: true,
+            max_concurrency: 4,
+            mode: crate::fsm::ProjectSwarmMode::Parallel,
+            effective_worker_queue_cap: 8,
+            max_parallel_fanout: 4,
+            allow_multi_worker_fanout: true,
+            berserk_mode: false,
+        };
+        let ctx = SwarmSpawnContext {
+            tasks: &tasks,
+            caller_snap: &caller,
+            caller_task_id: caller_tid,
+            holder: "proj-cb4a27fd:explicit",
+            caller_is_shared_main_session: false,
+            project_exists: &project_exists,
+            find_project_cwd: &find_project_cwd,
+            lookup_ticket: &lookup_ticket,
+            lookup_bug: &lookup_bug,
+            resolve_task_bug_ids: &resolve_task_bug_ids,
+            format_bugs_context: &format_bugs_context,
+            subagent_role_has_provider: &subagent_role_has_provider,
+            is_shared_main_session: &is_shared_main_session,
+            is_task_effectively_terminal: &is_task_effectively_terminal,
+            list_agent_tasks: &list_agent_tasks,
+            check_caller_requires_engineering_review: &check_review,
+            load_caller_origin_reference: &load_origin,
+            load_reviewer_parent_delivery_version: &load_ver,
+            project_swarm_policy: &policy,
+        };
+
+        // 1. Explicit bugIds: [] clears inherited lineage completely.
+        let mut clear_args = BTreeMap::new();
+        clear_args.insert("role".into(), Value::String("worker".into()));
+        clear_args.insert("title".into(), Value::String("Clear bugs".into()));
+        clear_args.insert("directive".into(), Value::String("Simple slice".into()));
+        clear_args.insert("taskKind".into(), Value::String("simple".into()));
+        clear_args.insert("bugIds".into(), Value::Array(Vec::new()));
+        let clear_plan = s4_swarm_task_spawn()
+            .run(
+                &ctx,
+                SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                    arguments: clear_args,
+                    candidate_task_id: "task-clear-bugs".into(),
+                })),
+            )
+            .expect("explicit bugIds=[] must clear inherited cross-project archive");
+        let AdmittedSwarmSpawnPlan::CreateTask(clear_create) = clear_plan else {
+            panic!("expected CreateTask, got {clear_plan:?}");
+        };
+        assert!(
+            clear_create.task_input.bug_ids.is_empty(),
+            "expected empty bug_ids, got {:?}",
+            clear_create.task_input.bug_ids
+        );
+
+        // 2. Omitted bugIds (ParentTaskLineage) skips foreign bug and keeps local bug.
+        let mut inherit_args = BTreeMap::new();
+        inherit_args.insert("role".into(), Value::String("worker".into()));
+        inherit_args.insert("title".into(), Value::String("Inherit local only".into()));
+        inherit_args.insert("directive".into(), Value::String("Simple slice".into()));
+        inherit_args.insert("taskKind".into(), Value::String("simple".into()));
+        let inherit_plan = s4_swarm_task_spawn()
+            .run(
+                &ctx,
+                SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                    arguments: inherit_args,
+                    candidate_task_id: "task-inherit-local".into(),
+                })),
+            )
+            .expect("inherited lineage must filter cross-project bug");
+        let AdmittedSwarmSpawnPlan::CreateTask(inherit_create) = inherit_plan else {
+            panic!("expected CreateTask, got {inherit_plan:?}");
+        };
+        assert_eq!(
+            inherit_create.task_input.bug_ids,
+            vec!["BUG-proj-cb4a27fd-0002".to_string()]
+        );
+
+        // 3. Explicit cross-project bugIds STILL fails closed with HA-ERR-INPUT-002.
+        let mut explicit_foreign_args = BTreeMap::new();
+        explicit_foreign_args.insert("role".into(), Value::String("worker".into()));
+        explicit_foreign_args.insert("title".into(), Value::String("Explicit foreign".into()));
+        explicit_foreign_args.insert("directive".into(), Value::String("Simple slice".into()));
+        explicit_foreign_args.insert("taskKind".into(), Value::String("simple".into()));
+        explicit_foreign_args.insert(
+            "bugIds".into(),
+            Value::Array(vec![Value::String("BUG-proj-787818a8-0001".into())]),
+        );
+        let err = s4_swarm_task_spawn()
+            .run(
+                &ctx,
+                SwarmTaskSpawnRequest(Box::new(SwarmTaskSpawnRequestBody {
+                    arguments: explicit_foreign_args,
+                    candidate_task_id: "task-explicit-foreign".into(),
+                })),
+            )
+            .expect_err("explicit cross-project bugId must still fail closed");
+        assert!(err.contains("HA-ERR-INPUT-002"), "got err: {err}");
+    }
 }
 

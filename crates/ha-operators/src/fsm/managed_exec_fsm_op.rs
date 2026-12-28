@@ -89,6 +89,7 @@ pub struct ExecStatusPollFacts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecStatusPollAction {
     AllowSnapshot,
+    AllowSnapshotWithYieldReminder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +102,17 @@ struct ExecStatusPollRule {
 // @table:decisions object=ManagedExecJob module=managed-exec-poll-guard
 const EXEC_STATUS_POLL_TABLE: &[ExecStatusPollRule] = &[
     ExecStatusPollRule {
-        has_running_target: None,
+        has_running_target: Some(true),
+        repeated_same_turn_running_sig: Some(true),
+        action: ExecStatusPollAction::AllowSnapshotWithYieldReminder,
+    },
+    ExecStatusPollRule {
+        has_running_target: Some(true),
+        repeated_same_turn_running_sig: Some(false),
+        action: ExecStatusPollAction::AllowSnapshot,
+    },
+    ExecStatusPollRule {
+        has_running_target: Some(false),
         repeated_same_turn_running_sig: None,
         action: ExecStatusPollAction::AllowSnapshot,
     },
@@ -116,6 +127,70 @@ pub fn evaluate_exec_status_poll(
     facts: ExecStatusPollFacts,
 ) -> Result<ExecStatusPollAction, String> {
     ha_types::table_match::unique(EXEC_STATUS_POLL_TABLE, &facts, "EXEC_STATUS_POLL_TABLE", |r| r.action)
+}
+
+/// Pure same-turn `exec.status` repeat detector operating on a bounded journal tail.
+/// Scans entries strictly after the latest `task.started` boundary (or start of slice),
+/// skipping `current_call_id`, matching either `exec.status` or `exec.op(action="status")`
+/// targeting the same `jobId` (or same `scope` when no `jobId` is passed).
+pub fn has_prior_same_turn_exec_status_poll(
+    entries: &[ha_types::JournalEntry],
+    current_call_id: &str,
+    job_id: Option<&str>,
+    scope: &str,
+) -> bool {
+    let start_idx = entries
+        .iter()
+        .rposition(|e| e.kind == "task.started")
+        .unwrap_or(0);
+    let norm_job_id = job_id.map(str::trim).filter(|s| !s.is_empty());
+    let norm_scope = scope.trim();
+    entries[start_idx..].iter().any(|entry| {
+        if entry.kind != "tool.call" {
+            return false;
+        }
+        if entry.data.get("callId").and_then(serde_json::Value::as_str) == Some(current_call_id) {
+            return false;
+        }
+        let name = entry
+            .data
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let args = entry
+            .data
+            .get("args")
+            .or_else(|| entry.data.get("arguments"));
+        let is_exec_status = name == "exec.status"
+            || (name == "exec.op"
+                && args
+                    .and_then(|v| v.get("action"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("status"));
+        if !is_exec_status {
+            return false;
+        }
+        let entry_job_id = args
+            .and_then(|v| v.get("jobId"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match norm_job_id {
+            Some(target_jid) => entry_job_id == Some(target_jid),
+            None => {
+                if entry_job_id.is_some() {
+                    return false;
+                }
+                let entry_scope = args
+                    .and_then(|v| v.get("scope"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("task");
+                entry_scope.eq_ignore_ascii_case(norm_scope)
+            }
+        }
+    })
 }
 
 // @table:transitions id=managed-exec.fsm initial=Running terminal=Succeeded,Failed,TimedOut,Cancelled,InterruptedByRestart
@@ -828,5 +903,79 @@ pub fn format_managed_exec_batch_notice(
         lines.push("说明：当前批次后台托管命令已全部完成，请结合结果继续推进或收口。".to_string());
     }
     (event_id, lines.join("\n"))
+}
+
+#[cfg(test)]
+mod exec_status_poll_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn make_entry(seq: u64, kind: &str, data: serde_json::Value) -> ha_types::JournalEntry {
+        ha_types::JournalEntry {
+            seq,
+            ts: "2026-12-28T13:00:00Z".into(),
+            kind: kind.into(),
+            data: data
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn exec_status_poll_table_is_exhaustive_and_reminds_only_on_repeated_running_poll() {
+        for has_running in [false, true] {
+            for repeated in [false, true] {
+                let actual = evaluate_exec_status_poll(ExecStatusPollFacts {
+                    has_running_target: has_running,
+                    repeated_same_turn_running_sig: repeated,
+                })
+                .expect("EXEC_STATUS_POLL_TABLE must match uniquely");
+                let expected = if has_running && repeated {
+                    ExecStatusPollAction::AllowSnapshotWithYieldReminder
+                } else {
+                    ExecStatusPollAction::AllowSnapshot
+                };
+                assert_eq!(actual, expected, "running={has_running} repeated={repeated}");
+            }
+        }
+    }
+
+    #[test]
+    fn has_prior_same_turn_exec_status_poll_respects_turn_boundary_and_signature() {
+        let entries = vec![
+            make_entry(1, "task.started", json!({})),
+            make_entry(
+                2,
+                "tool.call",
+                json!({"callId": "c1", "name": "exec.status", "args": {"jobId": "exec-1"}}),
+            ),
+            make_entry(3, "task.started", json!({})),
+            make_entry(
+                4,
+                "tool.call",
+                json!({"callId": "c2", "name": "exec.op", "arguments": {"action": "status", "jobId": "exec-2"}}),
+            ),
+            make_entry(
+                5,
+                "tool.call",
+                json!({"callId": "c3", "name": "exec.status", "args": {"scope": "project"}}),
+            ),
+        ];
+
+        // exec-1 was polled ONLY in the previous turn before seq 3 task.started.
+        assert!(!has_prior_same_turn_exec_status_poll(&entries, "c4", Some("exec-1"), "task"));
+        // exec-2 matches c2 in current turn (via exec.op action=status), but skips self c2.
+        assert!(has_prior_same_turn_exec_status_poll(&entries, "c4", Some("exec-2"), "task"));
+        assert!(!has_prior_same_turn_exec_status_poll(&entries, "c2", Some("exec-2"), "task"));
+        // Different jobId does not match.
+        assert!(!has_prior_same_turn_exec_status_poll(&entries, "c4", Some("exec-9"), "task"));
+        // Scope match (case-insensitive) when jobId is absent.
+        assert!(has_prior_same_turn_exec_status_poll(&entries, "c4", None, "PROJECT"));
+        assert!(!has_prior_same_turn_exec_status_poll(&entries, "c4", None, "task"));
+        assert!(!has_prior_same_turn_exec_status_poll(&entries, "c3", None, "project"));
+    }
 }
 

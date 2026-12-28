@@ -55,9 +55,10 @@ fn explicit_cannot_direct_steer_implicit_owned_leaf_worker() {
         true,
         true,
     );
+    let err = denied.expect_err("explicit must NOT directly steer implicit-owned leaf Worker");
     assert!(
-        denied.is_err(),
-        "explicit must NOT directly steer implicit-owned leaf Worker, got: {denied:?}"
+        err.contains("taskId=task-imp"),
+        "denial must include direct parent implicit taskId, got: {err}"
     );
 
     // Same leaf steered by its owning implicit parent must succeed.

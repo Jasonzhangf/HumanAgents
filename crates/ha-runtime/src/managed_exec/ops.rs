@@ -111,18 +111,35 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     let has_running_target = visible_jobs
         .iter()
         .any(|j| j.status == ManagedExecStatus::Running);
-    let _poll_action = evaluate_exec_status_poll(ExecStatusPollFacts {
+    let repeated_same_turn_running_sig = if has_running_target {
+        let tail = ctx.rt.read_task_journal_tail(ctx.task_id, 64);
+        ha_operators::fsm::has_prior_same_turn_exec_status_poll(
+            &tail,
+            &ctx.call.call_id,
+            job_id_opt,
+            scope,
+        )
+    } else {
+        false
+    };
+    let poll_action = evaluate_exec_status_poll(ExecStatusPollFacts {
         has_running_target,
-        repeated_same_turn_running_sig: false,
+        repeated_same_turn_running_sig,
     })
     .map_err(|e| ha_operators::fsm::format_agent_error(AgentErrorCode::OperationFailed, &e))?;
+    let yield_reminder = match poll_action {
+        ha_operators::fsm::ExecStatusPollAction::AllowSnapshot => None,
+        ha_operators::fsm::ExecStatusPollAction::AllowSnapshotWithYieldReminder => Some(
+            "该托管作业仍在运行中，且本轮已重复查询过 exec.status。请勿继续轮询，若无其他独立工作请立即调用 turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") 休眠让出槽位，命令完成或超时时内核会自动唤醒并投递结果。"
+        ),
+    };
 
     let now = chrono::Utc::now();
     if job_id_opt.is_some() {
         let job = visible_jobs.into_iter().next().expect("checked non-empty");
         let remaining_secs = job_remaining_secs(&job, now);
         let tail = read_tail_lines(&job.log_path, tail_lines);
-        return ok_json(json!({
+        let mut payload = json!({
             "ok": true,
             "job": job,
             "statusZh": managed_exec_status_zh(job.status),
@@ -132,8 +149,13 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
             "minTimeoutSecs": MIN_MANAGED_EXEC_TIMEOUT_SECS,
             "maxTimeoutSecs": MAX_MANAGED_EXEC_TIMEOUT_SECS,
             "canModifyTimeout": job.status == ManagedExecStatus::Running,
+            "pollingDetected": yield_reminder.is_some(),
             "logTail": tail,
-        }));
+        });
+        if let Some(msg) = yield_reminder {
+            payload["yieldReminder"] = json!(msg);
+        }
+        return ok_json(payload);
     }
     let items: Vec<Value> = visible_jobs
         .into_iter()
@@ -171,7 +193,7 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
             })
         })
         .collect();
-    ok_json(json!({
+    let mut payload = json!({
         "ok": true,
         "taskId": ctx.task_id,
         "scope": scope,
@@ -180,7 +202,12 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         "minTimeoutSecs": MIN_MANAGED_EXEC_TIMEOUT_SECS,
         "maxTimeoutSecs": MAX_MANAGED_EXEC_TIMEOUT_SECS,
         "coalesceWindowSecs": DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS / 1000,
-    }))
+        "pollingDetected": yield_reminder.is_some(),
+    });
+    if let Some(msg) = yield_reminder {
+        payload["yieldReminder"] = json!(msg);
+    }
+    ok_json(payload)
 }
 
 pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> {

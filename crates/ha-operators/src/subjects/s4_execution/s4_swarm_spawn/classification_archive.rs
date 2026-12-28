@@ -170,6 +170,7 @@ fn resolve_and_validate_dispatch_bugs(
     admission: &'static SwarmDispatchAdmissionRow,
     candidate_bug_ids: &[String],
     explicit_caller_has_bugs: bool,
+    is_inherited_lineage: bool,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let mut resolved_bug_facts = Vec::new();
     let mut missing_bug_ids = Vec::new();
@@ -180,11 +181,15 @@ fn resolve_and_validate_dispatch_bugs(
             explicit_caller_has_bugs.then(|| missing_bug_ids.push(bid.clone()));
             continue;
         };
+        let bug_belongs_to_dispatch_proj =
+            cmp::eq(canonical_project_id(&b.project_id), canon_dispatch_proj);
+        let skip_cross_project_inherited =
+            logic::and(is_inherited_lineage, logic::not(bug_belongs_to_dispatch_proj));
+        let Some(()) = logic::not(skip_cross_project_inherited).then_some(()) else {
+            continue;
+        };
         let closed_like = b.status.is_closed_like();
-        let auto_reopen = logic::and(
-            closed_like,
-            cmp::eq(canonical_project_id(&b.project_id), canon_dispatch_proj),
-        );
+        let auto_reopen = logic::and(closed_like, bug_belongs_to_dispatch_proj);
         auto_reopen.then(|| auto_reopen_bug_ids.push(b.bug_id.clone()));
         let is_closed_like = logic::and(closed_like, logic::not(auto_reopen));
         resolved_bug_facts.push(DispatchBugFact {
@@ -329,6 +334,7 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
     };
 
     let args = JsonOpArgs(&arguments);
+    let explicit_bug_ids_field_present = arguments.get("bugIds").is_some_and(Value::is_array);
     let raw_bug_ids: Vec<String> = args
         .str_vec("bugIds")
         .into_iter()
@@ -336,12 +342,14 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
         .filter(|s| !s.is_empty())
         .collect();
     let explicit_caller_has_bugs = !raw_bug_ids.is_empty();
+    let explicit_clear_bug_ids =
+        logic::and(explicit_bug_ids_field_present, raw_bug_ids.is_empty());
     let (explicit_ticket, inheritable_parent_ticket) = resolve_explicit_and_inherited_tickets(
         ctx,
         &args,
         &dispatch_proj,
         is_cross_project,
-        explicit_caller_has_bugs,
+        logic::or(explicit_caller_has_bugs, explicit_clear_bug_ids),
     )?;
 
     let scope = DispatchScopeKind::from_route(&route)?;
@@ -439,7 +447,10 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
         caller_is_shared_main_session: ctx.caller_is_shared_main_session,
         task_kind_source: resolved_kind.source,
         delivery_mode,
-        has_explicit_bug_ids: explicit_caller_has_bugs,
+        has_explicit_bug_ids: logic::or(
+            explicit_caller_has_bugs,
+            logic::and(explicit_clear_bug_ids, explicit_ticket.is_none()),
+        ),
         has_explicit_ticket: explicit_ticket.is_some(),
         has_inheritable_parent_ticket: inheritable_parent_ticket.is_some(),
         has_explicit_worktree_cwd: explicit_worktree_cwd.is_some(),
@@ -495,6 +506,7 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
         admission,
         &candidate_bug_ids,
         explicit_caller_has_bugs,
+        cmp::eq(dispatch_plan.archive_source, ArchiveSource::ParentTaskLineage),
     )?;
 
     let coalesce_plan = find_coalescing_live_implicit_leader(

@@ -324,6 +324,84 @@ fn suggest_allowed_tool_for_unknown<'a>(
         .find_map(|cand| allowed_names.iter().copied().find(|allowed| *allowed == cand))
 }
 
+struct DeniedToolAlternativeRule {
+    denied_name: &'static str,
+    preferred_tool: &'static str,
+    preferred_hint: &'static str,
+    fallback_tool: &'static str,
+    fallback_hint: &'static str,
+}
+
+// @table:protocols protocol=denied_tool_alternative module=turn_tool_policy_op
+const DENIED_TOOL_ALTERNATIVE_TABLE: &[DeniedToolAlternativeRule] = &[
+    DeniedToolAlternativeRule {
+        denied_name: "comm.send",
+        preferred_tool: "swarm.send",
+        preferred_hint: "swarm.send(taskId=..., message=...)",
+        fallback_tool: "escalate.op",
+        fallback_hint: "escalate.op(action=\"ask_agent\", ...)",
+    },
+    DeniedToolAlternativeRule {
+        denied_name: "comm.inbox",
+        preferred_tool: "checkpoint.op",
+        preferred_hint: "checkpoint.op(action=\"read\", ...)",
+        fallback_tool: "escalate.op",
+        fallback_hint: "escalate.op(action=\"inbox_list\", ...)",
+    },
+    DeniedToolAlternativeRule {
+        denied_name: "swarm.read",
+        preferred_tool: "checkpoint.op",
+        preferred_hint: "checkpoint.op(action=\"read\"|\"trace\", taskId=...)",
+        fallback_tool: "checkpoint.op",
+        fallback_hint: "checkpoint.op(action=\"read\", taskId=...)",
+    },
+    DeniedToolAlternativeRule {
+        denied_name: "swarm.list",
+        preferred_tool: "checkpoint.op",
+        preferred_hint: "checkpoint.op(action=\"tree\", ...)",
+        fallback_tool: "checkpoint.op",
+        fallback_hint: "checkpoint.op(action=\"tree\", ...)",
+    },
+];
+
+fn exposed_tool_examples<'a>(policy: &'a TurnToolPolicy) -> Vec<&'a str> {
+    let exposed: Vec<&'a str> = policy
+        .tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|n| *n != "tool.help")
+        .take(20)
+        .collect();
+    (!exposed.is_empty()).then_some(exposed).unwrap_or_else(|| {
+        policy
+            .allowed_names
+            .iter()
+            .copied()
+            .filter(|n| *n != "tool.help")
+            .take(16)
+            .collect()
+    })
+}
+
+fn role_exposes_tool(policy: &TurnToolPolicy, tool: &str) -> bool {
+    (!policy.tools.is_empty())
+        .then(|| policy.tools.iter().any(|t| t.name == tool))
+        .unwrap_or_else(|| policy.allowed_names.contains(&tool))
+}
+
+fn denied_tool_alternative_hint(name: &str, policy: &TurnToolPolicy) -> Option<&'static str> {
+    appsdk_table_engine::find_rule(DENIED_TOOL_ALTERNATIVE_TABLE, |r| r.denied_name == name)
+        .ok()
+        .flatten()
+        .and_then(|rule| {
+            role_exposes_tool(policy, rule.preferred_tool)
+                .then_some(rule.preferred_hint)
+                .or_else(|| {
+                    role_exposes_tool(policy, rule.fallback_tool).then_some(rule.fallback_hint)
+                })
+        })
+}
+
 /// Pure runtime tool-call authorization executed BEFORE parallel/sequential batch planning.
 pub fn authorize_turn_tool_calls(
     tool_calls: &[ToolCall],
@@ -444,10 +522,10 @@ pub fn authorize_turn_tool_calls(
                                 )
                             })
                             .unwrap_or_else(|| {
+                                let examples = exposed_tool_examples(policy);
                                 format!(
                                     "未找到工具 `{}`（该工具名不存在，并非角色权限拒绝）；当前可用工具示例：{:?}",
-                                    call.name,
-                                    &policy.allowed_names[..policy.allowed_names.len().min(16)]
+                                    call.name, examples
                                 )
                             });
                         format_agent_error(AgentErrorCode::InvalidInput, &msg)
@@ -476,12 +554,15 @@ pub fn authorize_turn_tool_calls(
                 })
                 .or_else(|| {
                     (action == Action::Role).then(|| {
+                        let examples = exposed_tool_examples(policy);
+                        let alt_suffix = denied_tool_alternative_hint(&call.name, policy)
+                            .map(|hint| format!("；请改用 `{hint}`"))
+                            .unwrap_or_default();
                         format_agent_error(
                             AgentErrorCode::RoleToolNotAllowed,
                             &format!(
-                                "工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
-                                call.name,
-                                &policy.allowed_names[..policy.allowed_names.len().min(16)]
+                                "工具白名单拒绝：当前角色不允许调用 `{}`{alt_suffix}；当前可用工具示例：{:?}",
+                                call.name, examples
                             ),
                         )
                     })
