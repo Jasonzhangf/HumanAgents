@@ -965,14 +965,14 @@ model = "claude-sonnet-4-6"
         use ha_types::ConsoleAgentRole;
         let prompt = prompt_profile(ConsoleAgentRole::TechMaster, None).prompt;
         for anchor in [
-            "Subconscious Self-Evolution Drive",
-            "Dry-Run Failure Is Iteration Fuel, Not a Stop Sign",
-            "Bounded Evaluable Milestone",
-            "Blocked Milestone -> Report & Propose Directions",
-            "Shadow Dry-Run Non-Recursion Guard",
-            "never spawn nested `dry_run` workers",
-            "propose 2–3 concrete technical directions/trade-offs to discuss with the user",
-            "2–3 distinct technical hypotheses without measurable gain",
+            "Closed-Loop RSI & Canary Promotion",
+            "Hierarchy of Controls",
+            "Hypothesis-Bound Ablation",
+            "Baseline vs. Prev vs. Candidate",
+            "<= 3",
+            "2–3",
+            "Non-Recursive Shadow Rehearsal & 30m Bake Window",
+            "zero nested `dry_run`",
         ] {
             assert!(
                 prompt.contains(anchor),
@@ -1039,7 +1039,7 @@ model = "claude-sonnet-4-6"
             }
         }
         assert!(
-            tm.contains("ALWAYS call `task.close(taskId=\"\", ...)`")
+            tm.contains("ALWAYS call `task.op(action=\"close\", taskId=\"\", ...)`")
                 && tm.contains("NEVER pass your own agent key (e.g. `<projectId>:explicit` or `global:ceo`) as `taskId`"),
             "tech_master prompt must enforce taskId=\"\" self-close contract"
         );
@@ -1351,8 +1351,8 @@ max_concurrency = 6
             "swarm.send",
             "swarm.spawn",
             "swarm.stop",
-            "task.close",
             "task.op",
+            "tool.call",
             "turn.end",
             "user.present",
             "user.reply",

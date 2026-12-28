@@ -511,10 +511,90 @@ impl OutputFacts {
             display: self.shared && policy.can_emit_user_chat,
             self_closes: policy.self_closes_on_turn_end,
         };
-        appsdk_table_engine::ordered(EFFECTS, |(guard, _)| guard(&facts))
-            .expect("complete model output policy")
-            .1
+    appsdk_table_engine::ordered(EFFECTS, |(guard, _)| guard(&facts))
+        .expect("complete model output policy")
+        .1
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputSettlementPolicy {
+    pub skip_checkpoint: bool,
+    pub checkpoint_outcome: &'static str,
+    pub task_status_override: Option<ha_types::TaskStatus>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OutputSettlementRule {
+    is_record_only: Option<bool>,
+    is_close: Option<bool>,
+    admission_ok: Option<bool>,
+    policy: OutputSettlementPolicy,
+}
+
+// @table:decisions object=OutputSettlementPolicy module=object_coupling_table
+const OUTPUT_EFFECT_SETTLEMENT_POLICY_TABLE: &[OutputSettlementRule] = &[
+    OutputSettlementRule {
+        is_record_only: Some(true),
+        is_close: None,
+        admission_ok: None,
+        policy: OutputSettlementPolicy {
+            skip_checkpoint: true,
+            checkpoint_outcome: "progress",
+            task_status_override: None,
+        },
+    },
+    OutputSettlementRule {
+        is_record_only: Some(false),
+        is_close: Some(true),
+        admission_ok: Some(true),
+        policy: OutputSettlementPolicy {
+            skip_checkpoint: false,
+            checkpoint_outcome: "succeeded",
+            task_status_override: Some(ha_types::TaskStatus::Succeeded),
+        },
+    },
+    OutputSettlementRule {
+        is_record_only: Some(false),
+        is_close: Some(true),
+        admission_ok: Some(false),
+        policy: OutputSettlementPolicy {
+            skip_checkpoint: false,
+            checkpoint_outcome: "failed",
+            task_status_override: Some(ha_types::TaskStatus::Failed),
+        },
+    },
+    OutputSettlementRule {
+        is_record_only: Some(false),
+        is_close: Some(false),
+        admission_ok: None,
+        policy: OutputSettlementPolicy {
+            skip_checkpoint: false,
+            checkpoint_outcome: "progress",
+            task_status_override: Some(ha_types::TaskStatus::Waiting),
+        },
+    },
+];
+
+/// Resolves checkpoint outcome and task status override for `backend_dispatch` so
+/// non-closing `OutputEffect`s (`WaitForDelegations`, `WaitForTimer`, `DisplayShared`)
+/// never stamp `status=succeeded` onto still-active/waiting tasks.
+pub fn output_effect_settlement_policy(
+    effect: OutputEffect,
+    admission_ok: bool,
+) -> OutputSettlementPolicy {
+    let is_record_only = effect == OutputEffect::RecordOnly;
+    let is_close = matches!(
+        effect,
+        OutputEffect::CloseAsHolder | OutputEffect::CloseAsCoordinator
+    );
+    appsdk_table_engine::ordered(OUTPUT_EFFECT_SETTLEMENT_POLICY_TABLE, |r| {
+        r.is_record_only.is_none_or(|v| v == is_record_only)
+            && r.is_close.is_none_or(|v| v == is_close)
+            && r.admission_ok.is_none_or(|v| v == admission_ok)
+    })
+    .expect("complete output settlement policy")
+    .policy
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2262,4 +2342,37 @@ pub fn evaluate_ask_agent_admission(
     .expect("ASK_AGENT_ADMISSION_TABLE must be mutually exclusive")
     .expect("ASK_AGENT_ADMISSION_TABLE must cover all admission facts")
     .verdict
+}
+
+#[cfg(test)]
+mod output_settlement_policy_tests {
+    use super::*;
+
+    #[test]
+    fn non_closing_output_effects_persist_waiting_progress_not_succeeded() {
+        for effect in [
+            OutputEffect::WaitForDelegations { display: false },
+            OutputEffect::WaitForDelegations { display: true },
+            OutputEffect::WaitForTimer,
+            OutputEffect::DisplayShared,
+        ] {
+            let p = output_effect_settlement_policy(effect, true);
+            assert!(!p.skip_checkpoint);
+            assert_eq!(p.checkpoint_outcome, "progress");
+            assert_eq!(p.task_status_override, Some(ha_types::TaskStatus::Waiting));
+        }
+
+        let rec = output_effect_settlement_policy(OutputEffect::RecordOnly, true);
+        assert!(rec.skip_checkpoint);
+
+        let close_ok = output_effect_settlement_policy(OutputEffect::CloseAsHolder, true);
+        assert!(!close_ok.skip_checkpoint);
+        assert_eq!(close_ok.checkpoint_outcome, "succeeded");
+        assert_eq!(close_ok.task_status_override, Some(ha_types::TaskStatus::Succeeded));
+
+        let close_err = output_effect_settlement_policy(OutputEffect::CloseAsHolder, false);
+        assert!(!close_err.skip_checkpoint);
+        assert_eq!(close_err.checkpoint_outcome, "failed");
+        assert_eq!(close_err.task_status_override, Some(ha_types::TaskStatus::Failed));
+    }
 }

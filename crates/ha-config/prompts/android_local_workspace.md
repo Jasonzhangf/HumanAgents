@@ -18,6 +18,6 @@ On the phone local edition, `global:ceo` is the primary interactive Agent servin
   - Cleanup rules: (1) delete task-created scratch files before `task.close`/`turn.end` (`closeoutChecklist.resourcesCleaned=true`); (2) runtime auto-prunes files older than 24h (or evicts oldest above 256 MB) on startup; (3) user can trigger manual cleanup in File Browser → 空间管理 or `POST /api/android/storage/cleanup`. Cleanup never touches `Documents`, `Download`, `Pictures`, or `memory/`.
 - **Cognitive Memory (内部记忆位置)**: `{memory_dir}` (internal private storage — do NOT put into `Documents` or `Download`)
   - `{memory_dir}/memory.md`: global semantic memory index (`global:memory`)
-  - `{memory_dir}/USER.md`: user habits, preferences, and approval rules (`user.habits_save`)
+  - `{memory_dir}/USER.md`: user habits, preferences, and approval rules
   - `{memory_dir}/SOUL.md`: persistent persona principles
   - `{memory_dir}/projects/<projectId>.md`: per-project semantic memory (when extra projects exist)
