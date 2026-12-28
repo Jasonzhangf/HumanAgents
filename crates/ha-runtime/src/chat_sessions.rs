@@ -509,7 +509,7 @@ impl KernelRuntime {
             Some(true) => {
                 if !policy.allow_create_sub {
                     return Err(KernelError::Invalid(
-                        "非 CEO 角色不支持子会话，请直接新建独立会话。".into(),
+                        "当前角色不支持子会话，请使用 /new 新建主会话。".into(),
                     ));
                 }
                 true
@@ -517,7 +517,7 @@ impl KernelRuntime {
             Some(false) => {
                 if !policy.allow_create_new {
                     return Err(KernelError::Invalid(
-                        "CEO 保持唯一主会话，请使用子会话（/side）或重置当前会话（/new）。".into(),
+                        "当前角色保持唯一主会话，请使用子会话（/side）或新建主会话（/new）。".into(),
                     ));
                 }
                 false

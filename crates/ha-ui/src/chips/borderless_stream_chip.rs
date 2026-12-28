@@ -4110,8 +4110,6 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 })
                 .take(12)
                 .collect();
-            let create_kind = mux::mux2(vm.session_strip_is_ceo, "sub", "new");
-            let create_label = mux::mux2(vm.session_strip_is_ceo, "+ 子会话", "+ 新会话");
             let mut strip = String::from(
                 r#"<div class="v2-sess-strip" aria-label="最近会话筛选"><div class="v2-sess-chips">"#,
             );
@@ -4132,7 +4130,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                     "",
                 );
                 let arch = mux::mux2_lazy(
-                    !(vm.session_strip_is_ceo && s.is_main),
+                    !s.is_main,
                     s,
                     |s| {
                         format!(
@@ -4150,10 +4148,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                     escape_html(label),
                 ));
             }
-            strip.push_str(&format!(
-                r#"<button type="button" class="v2-sess-chip-create" data-create-chat-session="{}" data-create-session-kind="{create_kind}">{create_label}</button></div>"#,
-                escape_html(vm.active_agent_key),
-            ));
+            strip.push_str("</div>");
             strip.push_str(&mux::mux2_lazy(
                 vm.session_strip_items.len() > 5,
                 vm,

@@ -48,7 +48,6 @@ pub struct ProjectSessionsVm {
     pub id: String,
     pub name: String,
     pub is_global: bool,
-    pub is_self_source: bool,
     pub cwd: String,
     pub is_selected: bool,
     pub is_expanded: bool,
@@ -56,7 +55,6 @@ pub struct ProjectSessionsVm {
     pub worker_count: usize,
     pub has_live_execution: bool,
     pub pending_count: usize,
-    pub upgrade_pending_count: usize,
     pub unreviewed_count: usize,
     pub local_query: String,
     pub history_expanded: bool,
@@ -72,8 +70,6 @@ pub struct SpaceIndexViewModel {
     pub live_hydrating: bool,
     pub is_android_client: bool,
     pub is_remote_ui_only: bool,
-    pub new_session_agent_key: String,
-    pub new_session_kind: &'static str,
     pub ceo: Option<ProjectSessionsVm>,
     pub projects: Vec<ProjectSessionsVm>,
 }
@@ -275,7 +271,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         id: "global".to_string(),
         name: "CEO".to_string(),
         is_global: true,
-        is_self_source: false,
         cwd: String::new(),
         is_selected: store.scene == PrimaryScene::CeoOriginHome,
         is_expanded: false,
@@ -283,7 +278,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         worker_count: 0,
         has_live_execution: false,
         pending_count: ceo_pending,
-        upgrade_pending_count: 0,
         unreviewed_count: ceo_unreviewed_count,
         local_query: String::new(),
         history_expanded: false,
@@ -339,7 +333,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             id: proj.id.clone(),
             name,
             is_global: false,
-            is_self_source: proj.is_self_source,
             cwd: proj.cwd.clone(),
             is_selected,
             is_expanded: store.folds.is_open_or(&fold_key, default_expanded),
@@ -347,7 +340,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             worker_count,
             has_live_execution,
             pending_count,
-            upgrade_pending_count,
             unreviewed_count,
             local_query,
             history_expanded,
@@ -355,16 +347,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             tech_master_sessions,
         });
     }
-
-    let active_pid = store.active_project_id.trim();
-    let use_global_new =
-        store.scene == PrimaryScene::CeoOriginHome || active_pid.is_empty() || active_pid == "global";
-    let new_session_agent_key = mux::mux2_owned(
-        use_global_new,
-        ceo_key,
-        project_explicit_agent_key(active_pid),
-    );
-    let new_session_kind = mux::mux2(use_global_new, "sub", "new");
 
     let account_pill_label = store
         .hosts
@@ -388,8 +370,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         live_hydrating: store.live_hydrating,
         is_android_client: is_storage_bridge_client(&store.bootstrap),
         is_remote_ui_only: is_remote_ui_only_client(&store.bootstrap),
-        new_session_agent_key,
-        new_session_kind,
         ceo: Some(ceo),
         projects,
     })
@@ -543,7 +523,7 @@ fn session_row_html(row: &SessionRowVm) -> String {
         (),
         |_| {
             let worker_badge = render_session_worker_badge(row);
-            let role_tag = mux::mux2(row.is_tech_master, "TechMaster", "交互 Agent");
+            let role_tag = mux::mux2(row.is_tech_master, "交互 · 技术大师", "交互");
             format!(r#"<span class="session-foot"><span class="session-sub">{role_tag}</span>{worker_badge}</span>"#)
         },
         |_| String::new(),
@@ -607,10 +587,9 @@ fn emit_ceo_pin_html(ceo: &ProjectSessionsVm) -> String {
         .unwrap_or("全局总控");
     let esc_preview = escape_html(preview_raw);
     let pending_badge = project_pending_badge_html(ceo);
-    let plus_ic = render_icon_svg(IconId::ActPlus, 15, DotSemantic::None);
     let ceo_ic = render_icon_svg(IconId::AgentCeo, 15, DotSemantic::None);
     format!(
-        r#"<div class="sb-ceo-pin"><button type="button" class="sb-ceo-row{active_cls}" data-select-project="global"><span class="{dot_cls}" aria-hidden="true"></span><span class="sb-ceo-ic" aria-hidden="true">{ceo_ic}</span><span class="sb-ceo-meta"><span class="sb-ceo-title">CEO</span><span class="sb-ceo-sub">{esc_preview}</span></span></button>{pending_badge}<button type="button" class="proj-mini-add" data-create-chat-session="global:ceo" data-create-session-kind="sub" title="新建 CEO 会话" aria-label="新建 CEO 会话">{plus_ic}</button></div>"#
+        r#"<div class="sb-ceo-pin"><button type="button" class="sb-ceo-row{active_cls}" data-select-project="global"><span class="{dot_cls}" aria-hidden="true"></span><span class="sb-ceo-ic" aria-hidden="true">{ceo_ic}</span><span class="sb-ceo-meta"><span class="sb-ceo-title">CEO</span><span class="sb-ceo-sub">{esc_preview}</span></span></button>{pending_badge}</div>"#
     )
 }
 
@@ -628,18 +607,6 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
     let esc_name = escape_html(&proj.name);
     let proj_state = project_state_html(proj);
     let pending_badge = project_pending_badge_html(proj);
-    let new_session_btn = {
-        let agent_key = mux::mux2_owned(
-            proj.is_global,
-            format!("{}:ceo", mux::mux2(proj.id == "global", "global", proj.id.as_str())),
-            project_explicit_agent_key(&proj.id),
-        );
-        let kind = mux::mux2(proj.is_global, "sub", "new");
-        format!(
-            r#"<button type="button" class="proj-new-session-btn" data-create-chat-session="{agent}" data-create-session-kind="{kind}" title="New Session" aria-label="New Session">+ New</button>"#,
-            agent = escape_html(&agent_key),
-        )
-    };
     let proj_menu_btn = {
         let more_ic = render_icon_svg(IconId::ActMore, 16, DotSemantic::None);
         format!(
@@ -654,27 +621,6 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         proj.is_expanded,
         (),
         |_| {
-            when(proj.is_self_source, || {
-                let explicit_ak = project_explicit_agent_key(&proj.id);
-                let tm_ak = format!("{}:tech_master", proj.id);
-                let esc_exp_ak = escape_html(&explicit_ak);
-                let esc_tm_ak = escape_html(&tm_ak);
-                let tm_badge = mux::mux2_lazy(
-                    proj.upgrade_pending_count > 0,
-                    proj.upgrade_pending_count,
-                    |n| {
-                        format!(
-                            r#"<span class="worker-badge is-wait"><span class="dot alert" aria-hidden="true"></span>{n} 待批</span>"#
-                        )
-                    },
-                    |_| String::new(),
-                );
-                let tm_ic = render_icon_svg(IconId::AgentTechMaster, 14, DotSemantic::None);
-                let plus_ic = render_icon_svg(IconId::ActPlus, 14, DotSemantic::None);
-                sessions_html.push_str(&format!(
-                    r#"<div class="self-source-dual-entries" data-self-source-entries="{esc_id}"><button type="button" class="sb-role-create-btn" data-create-chat-session="{esc_exp_ak}" data-create-session-kind="new" title="新建交互 Agent 会话" aria-label="新建交互 Agent 会话">{plus_ic}<span>交互 Agent</span></button><button type="button" class="sb-role-create-btn" data-create-chat-session="{esc_tm_ak}" data-create-session-kind="new" title="新建 TechMaster 升级官会话" aria-label="新建 TechMaster 升级官会话">{tm_ic}<span>+ TechMaster</span></button>{tm_badge}</div>"#
-                ));
-            });
             let local_q = proj.local_query.trim();
             let local_q_lower = local_q.to_lowercase();
             let esc_q = escape_html(&proj.local_query);
@@ -769,7 +715,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         |_| (),
     );
     format!(
-        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="proj-folder-icon" aria-hidden="true">{proj_folder_icon}</span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state}{pending_badge}{new_session_btn}{proj_menu_btn}</span></div>{menu}{sessions_html}</div>"#,
+        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="proj-folder-icon" aria-hidden="true">{proj_folder_icon}</span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state}{pending_badge}{proj_menu_btn}</span></div>{menu}{sessions_html}</div>"#,
         escape_html(&fold_key),
         proj.is_expanded,
         menu = emit_project_menu_html(proj),
@@ -825,9 +771,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         r#"<button type="button" id="btn-pause-all" class="{brake_cls}" data-ui-act="toggle-global-pause" title="{brake_title}" aria-label="{brake_title}">{brake_ic}<span class="brake-all-label">{brake_short}</span></button></div>"#
     ));
     out.push_str(&format!(
-        r#"<div class="sb-search-wrap"><button type="button" id="btn-sidebar-search" class="sb-search-btn" data-ui-act="open-global-search" aria-label="搜索项目或历史会话">{search_ic}<span class="lbl">搜索项目或历史会话…</span><span class="kbd-hint">⌘K</span></button><button type="button" id="btn-sidebar-new" class="sb-new-btn" data-create-chat-session="{}" data-create-session-kind="{}" title="新建会话" aria-label="新建会话">{plus_ic}</button></div>"#,
-        escape_html(&vm.new_session_agent_key),
-        vm.new_session_kind,
+        r#"<div class="sb-search-wrap"><button type="button" id="btn-sidebar-search" class="sb-search-btn" data-ui-act="open-global-search" aria-label="搜索项目或历史会话">{search_ic}<span class="lbl">搜索项目或历史会话…</span><span class="kbd-hint">⌘K</span></button></div>"#
     ));
     out.push_str(r#"<div class="sb-scroll">"#);
     on_some(vm.ceo.as_ref(), |ceo| {
@@ -1158,7 +1102,7 @@ mod tests {
         );
         assert!(!html.contains("ws-peeks"), "sidebar must not render worker peeks");
         assert!(html.contains(r#"id="btn-sidebar-search""#));
-        assert!(html.contains(r#"id="btn-sidebar-new""#));
+        assert!(!html.contains(r#"id="btn-sidebar-new""#));
         assert!(html.contains(r#"id="btn-pause-all""#));
         assert!(html.contains(r#"class="sb-ceo-pin""#));
         assert!(html.contains(r#"class="sb-foot""#));
@@ -1167,11 +1111,11 @@ mod tests {
         assert!(html.contains(r#"data-toggle-fold="space_proj:humanagent""#));
         assert!(html.contains(r#"data-project-local-search="humanagent""#));
         assert!(html.contains("worker"), "session rows must expose worker counts");
-        assert!(html.contains("交互 Agent"), "session rows must identify the interactive session");
+        assert!(html.contains("交互"), "session rows must identify the interactive session");
         assert!(html.contains(r#"data-select-chat-session="#));
         assert!(html.contains(r#"data-ui-act="toggle-global-pause""#));
-        assert!(html.contains(r#"class="proj-new-session-btn""#), "project row must expose new-session button");
-        assert!(html.contains(r#"data-create-chat-session="humanagent:explicit""#));
+        assert!(!html.contains(r#"class="proj-new-session-btn""#), "project row must not expose direct new-session button");
+        assert!(!html.contains(r#"data-create-chat-session="humanagent:explicit""#));
         assert!(html.contains("历史会话") || html.contains("session-list"), "history section contract");
     }
 
@@ -1765,10 +1709,9 @@ mod tests {
             })
             .unwrap();
         let html = render_space_index_chip(&store).unwrap();
-        assert!(html.contains("+ TechMaster"), "{html}");
-        assert!(html.contains(r#"data-create-chat-session="humanagent:explicit""#), "{html}");
-        assert!(html.contains(r#"data-create-chat-session="humanagent:tech_master""#), "{html}");
-        assert!(html.contains("1 待批"), "{html}");
+        assert!(!html.contains("+ TechMaster"), "{html}");
+        assert!(!html.contains(r#"data-create-chat-session="humanagent:explicit""#), "{html}");
+        assert!(!html.contains(r#"data-create-chat-session="humanagent:tech_master""#), "{html}");
         assert_eq!(
             html.matches(r#"data-select-chat-session="sess-tm-1""#).count(),
             1,
@@ -1791,7 +1734,7 @@ mod tests {
         let html = render_space_index_chip(&store).unwrap();
         assert!(!html.contains("+ TechMaster"), "{html}");
         assert!(!html.contains(":tech_master"), "{html}");
-        assert!(html.contains(r#"data-create-chat-session="routecodex:explicit""#), "{html}");
+        assert!(!html.contains(r#"data-create-chat-session="routecodex:explicit""#), "{html}");
     }
 
     #[test]

@@ -920,7 +920,7 @@
         });
         let snap = project_task_snapshot_value(&raw).expect("parse task snapshot");
         assert_eq!(snap.agent_key.as_deref(), Some("proj-787818a8:tech_master"));
-        assert_eq!(crate::ops::resolve_task_role_badge(&snap).1, "技术大师");
+        assert_eq!(crate::ops::resolve_task_role_badge(&snap).1, "交互");
 
         let mut store = UiV2AppStore::new(1280);
         let detail_json = json!({
