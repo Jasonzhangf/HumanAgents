@@ -190,6 +190,49 @@ pub fn normalize_session_id(raw: Option<&str>) -> String {
     }
 }
 
+/// Derives a deterministic, `validate_session_id`-safe sub-session ID for an inbound
+/// cross-project Ticket so it never collides with or reopens the target project's `"main"`
+/// human chat session.
+pub fn ticket_session_id(ticket_id: &str) -> String {
+    let mut sanitized = String::with_capacity(ticket_id.len());
+    let mut prev_dash = false;
+    for ch in ticket_id.trim().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+            sanitized.push(ch);
+            prev_dash = ch == '-';
+        } else if !prev_dash {
+            sanitized.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = sanitized.trim_matches(['-', '_']);
+    let body = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(DEFAULT_MAIN_SESSION_ID) {
+        "ticket"
+    } else {
+        trimmed
+    };
+    let with_prefix = if body.starts_with("tkt-") {
+        body.to_string()
+    } else {
+        format!("tkt-{body}")
+    };
+    if with_prefix.len() <= 64 {
+        with_prefix
+    } else {
+        // Keep deterministic prefix + "--" + last 16 chars (total length = 64; no SHA).
+        let suffix: String = with_prefix
+            .chars()
+            .rev()
+            .take(16)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let prefix: String = with_prefix.chars().take(64 - 2 - suffix.len()).collect();
+        format!("{prefix}--{suffix}")
+    }
+}
+
 /// True when `session_id` represents the default/main session.
 pub fn is_main_session_id(session_id: &str) -> bool {
     let s = session_id.trim();
@@ -946,5 +989,35 @@ pub fn parse_canonical_agent_key(raw: &str) -> Result<CanonicalAgentKey, AgentKe
         canonical,
     })
 }
+
+#[cfg(test)]
+mod ticket_session_id_tests {
+    use super::*;
+
+    #[test]
+    fn ticket_session_id_preserves_valid_id_and_never_returns_main() {
+        assert_eq!(ticket_session_id("tkt-proj-48522357-0001"), "tkt-proj-48522357-0001");
+        assert!(validate_session_id(&ticket_session_id("tkt-proj-48522357-0001")).is_ok());
+        assert_ne!(ticket_session_id("main"), "main");
+        assert!(ticket_session_id("main").starts_with("tkt-"));
+        assert!(ticket_session_id("").starts_with("tkt-"));
+        assert!(validate_session_id(&ticket_session_id("")).is_ok());
+    }
+
+    #[test]
+    fn ticket_session_id_sanitizes_and_bounds_length() {
+        let dirty = ticket_session_id("proj/foo:bar baz@123");
+        assert!(dirty.starts_with("tkt-"));
+        assert!(validate_session_id(&dirty).is_ok());
+
+        let long_id = format!("tkt-{}-suffix9999", "a".repeat(80));
+        let bounded = ticket_session_id(&long_id);
+        assert!(bounded.starts_with("tkt-"));
+        assert!(bounded.len() <= 64, "len={}", bounded.len());
+        assert!(bounded.ends_with("suffix9999"), "bounded={bounded}");
+        assert!(validate_session_id(&bounded).is_ok());
+    }
+}
+
 
 

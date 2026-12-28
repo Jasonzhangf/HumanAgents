@@ -840,9 +840,17 @@ impl KernelRuntime {
         let triage_directive = format!(
             "[跨项目 Ticket 挂单 {ticket} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请作为项目「{project}」的交互 Agent 评估此 Ticket：\n1. 拆解或派发给本项目内部隐式 Agent 执行时，内核会自动将本 Ticket 推进至处理中（无需手动调用 ticket.update(status=\"in_progress\")）；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket}\", reason=\"...\") 回传结案结果给发起方。"
         );
-        // Wake the project's shared Explicit Main Session for triage.
-        // NEVER bind a shared Explicit/CEO Main Session into `rec.linked_task_id`;
+        // Route inbound cross-project Ticket triage to a dedicated Ticket sub-session so it
+        // never reopens or writes into the target project's `"main"` human chat session.
+        // NEVER bind a shared Explicit/CEO control-plane task into `rec.linked_task_id`;
         // `linked_task_id` is reserved exclusively for a dedicated 1:1 execution task.
+        let ticket_sid = self.ensure_ticket_sub_session(
+            &target_explicit,
+            ticket.as_str(),
+            from_agent_key,
+            title,
+            Some(description),
+        )?;
         self.create_task(
             TaskCreateInput {
                 title: format!("Ticket [{ticket}] {title}"),
@@ -855,6 +863,7 @@ impl KernelRuntime {
                 creator_id: Some(from_agent_key.to_string()),
                 initial_owner: Some(target_explicit.clone()),
                 agent_key: Some(target_explicit),
+                session_id: Some(ticket_sid),
                 workspace_cwd: self.find_project_cwd(project.as_str()),
                 task_kind: ha_operators::fsm::lookup_ticket_kind_spec(kind).map(|s| s.default_task_kind),
                 delivery_event_id: Some(format!("event:ticket_received:{ticket}")),
@@ -1751,6 +1760,13 @@ pub fn create_ticket_via_chip(
                     existing_tkt.title,
                     plan.dispatch.description
                 );
+                let ticket_sid = rt.ensure_ticket_sub_session(
+                    &target_explicit,
+                    ticket_ref.as_str(),
+                    &plan.dispatch.from_agent_key,
+                    &existing_tkt.title,
+                    Some(&plan.dispatch.description),
+                )?;
                 rt.create_task(
                     TaskCreateInput {
                         title: format!("续办 Ticket [{ticket_ref}] {}", existing_tkt.title),
@@ -1761,6 +1777,7 @@ pub fn create_ticket_via_chip(
                         creator_id: Some(plan.dispatch.from_agent_key.clone()),
                         initial_owner: Some(target_explicit.clone()),
                         agent_key: Some(target_explicit),
+                        session_id: Some(ticket_sid),
                         workspace_cwd: target_cwd,
                         task_kind: Some(plan.default_task_kind),
                         delivery_event_id: Some(format!("event:ticket_received:{ticket_ref}")),

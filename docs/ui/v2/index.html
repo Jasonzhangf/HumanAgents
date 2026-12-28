@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="38241050c3d7d2b7" />
+  <meta name="ha-ui-build-id" content="51197a4b6287eaa4" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -860,7 +860,6 @@
     // changed attributes/text/children.
     const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
     let globalSearchDebounceTimer = 0;
-    const localSearchDebounceTimers = new Map();
     function inferShellTier(widthPx) {
       const w = Number(widthPx) || window.innerWidth || 1280;
       if (w < 600) return 'compact';
@@ -1448,24 +1447,12 @@
             mergeDeferredDiff({ leftHtml: diff.leftHtml });
             deferredAny = true;
           } else {
-            const localPid = activeEl && activeEl.getAttribute ? activeEl.getAttribute('data-project-local-search') : null;
-            const localSelStart = localPid && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
-            const localSelEnd = localPid && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
             const tpl = document.createElement('template');
             tpl.innerHTML = diff.leftHtml;
             morphChildren(curLeft, tpl.content);
             reapplyOpenSessionSwipe();
             scrollState.lastHtml.leftHtml = diff.leftHtml;
             if (curLeft.scrollTop !== leftTop) curLeft.scrollTop = leftTop;
-            if (localPid) {
-              const restored = curLeft.querySelector(`[data-project-local-search="${localPid}"]`);
-              if (restored) {
-                restored.focus();
-                if (localSelStart !== null && localSelEnd !== null && typeof restored.setSelectionRange === 'function') {
-                  try { restored.setSelectionRange(localSelStart, localSelEnd); } catch {}
-                }
-              }
-            }
             domTouched = true;
           }
         }
@@ -3624,7 +3611,8 @@
         }
         if (ds.uiAct === 'open-project-search') {
           blurDrawerInputOnUserCommit();
-          dispatchAction({ act: 'open_global_search', scope: 'current' }, true);
+          const pid = ds.projectId || '';
+          dispatchAction(pid ? { act: 'open_global_search', scope: 'current', project_id: pid } : { act: 'open_global_search', scope: 'current' }, true);
           focusGlobalSearchInputLater();
           return;
         }
@@ -3648,15 +3636,6 @@
         if (ds.uiAct === 'toggle-project-history') {
           const pid = ds.projectId || '';
           if (pid) dispatchAction({ act: 'toggle_project_history_expand', project_id: pid }, true);
-          return;
-        }
-        if (ds.uiAct === 'clear-project-local-search') {
-          const pid = ds.projectId || '';
-          if (pid) {
-            dispatchAction({ act: 'set_project_local_search', project_id: pid, query: '' }, true);
-            const inp = rootEl.querySelector(`[data-project-local-search="${pid}"]`);
-            if (inp) inp.focus();
-          }
           return;
         }
         if (ds.uiAct === 'prefill-skill') {
@@ -3759,20 +3738,6 @@
         globalSearchDebounceTimer = setTimeout(() => {
           dispatchAction({ act: 'set_global_search_query', query: val }, true);
         }, 180);
-        return;
-      }
-      const projLocalInp = ev.target && ev.target.closest ? ev.target.closest('[data-project-local-search]') : null;
-      if (projLocalInp) {
-        const pid = projLocalInp.getAttribute('data-project-local-search') || '';
-        const val = projLocalInp.value;
-        if (pid) {
-          const prev = localSearchDebounceTimers.get(pid);
-          if (prev) clearTimeout(prev);
-          localSearchDebounceTimers.set(pid, setTimeout(() => {
-            localSearchDebounceTimers.delete(pid);
-            dispatchAction({ act: 'set_project_local_search', project_id: pid, query: val }, true);
-          }, 120));
-        }
         return;
       }
       const wsFilterInp = ev.target && ev.target.closest ? ev.target.closest('[data-ws-dir-filter]') : null;

@@ -1570,6 +1570,13 @@ pub fn dispatch_bug_via_chip_with_mode(
                 let tkt_ref = ticket_ref.as_ref().ok_or_else(|| {
                     KernelError::Invalid("active ticket commitment ref missing".into())
                 })?;
+                let ticket_sid = rt.ensure_ticket_sub_session(
+                    &explicit,
+                    tkt_ref.as_str(),
+                    &ticket.from_agent_key,
+                    &ticket.title,
+                    Some(&ticket.description),
+                )?;
                 let task = rt.create_task(
                     TaskCreateInput {
                         title: ticket.title.clone(),
@@ -1577,8 +1584,10 @@ pub fn dispatch_bug_via_chip_with_mode(
                             "继续处理已有外部委托 {tkt_ref}。用 task.create 绑定 ticketId 和 bugIds 派发隐式执行任务，完成真实验收后按原委托交回。\n{bug_context}"
                         ),
                         project_id: Some(project_ref.to_string()),
+                        ticket_id: Some(tkt_ref.to_string()),
                         creator_id: Some(ticket.from_agent_key.clone()),
                         agent_key: Some(explicit.clone()),
+                        session_id: Some(ticket_sid),
                         task_kind: Some(plan.task_kind),
                         delivery_event_id: Some(format!("event:ticket_received:{tkt_ref}")),
                         ..Default::default()

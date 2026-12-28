@@ -1582,12 +1582,16 @@ impl KernelRuntime {
         };
 
         if let Some(ref title) = clean_title {
-            if let Some(proj_id) = self
-                .get_task(task_id)
-                .and_then(|t| t.snapshot.project_id)
-                .filter(|pid| !pid.trim().is_empty() && !ha_types::is_global_project(pid))
-            {
-                let _ignored = self.auto_rename_project_if_unlocked(&proj_id, title);
+            if let Some(task) = self.get_task(task_id) {
+                if Self::can_auto_rename_project_from_task(&task.snapshot) {
+                    if let Some(proj_id) = task
+                        .snapshot
+                        .project_id
+                        .filter(|pid| !pid.trim().is_empty() && !ha_types::is_global_project(pid))
+                    {
+                        let _ignored = self.auto_rename_project_if_unlocked(&proj_id, title);
+                    }
+                }
             }
         }
 

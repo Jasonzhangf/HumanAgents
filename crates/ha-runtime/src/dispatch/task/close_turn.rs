@@ -590,7 +590,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     }
 
     if let Some((pid, auto_name)) = post_plan.auto_rename_project {
-        ctx.rt.auto_rename_project_if_unlocked(&pid, &auto_name);
+        if crate::KernelRuntime::can_auto_rename_project_from_task(ctx.snap) {
+            ctx.rt.auto_rename_project_if_unlocked(&pid, &auto_name);
+        }
     }
     match post_plan.user_delivery_mode {
         TurnEndUserDeliveryMode::None => {}
