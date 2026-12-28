@@ -974,7 +974,7 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 85,
+      "events": 86,
       "httpUiOps": 144,
       "modelTools": 143,
       "operations": 279,
@@ -1876,6 +1876,19 @@
         "producer": "QqbotBridge",
         "source": "crates/ha-runtime/src/qqbot.rs",
         "targetOp": "RefreshGateway",
+        "uiDeltaAction": "refresh_chat",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "qqbot.approval_reply",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "QqbotBridge",
+        "source": "crates/ha-runtime/src/plugins.rs",
+        "targetOp": "RefreshTasks",
         "uiDeltaAction": "refresh_chat",
         "uiWindowEvent": null
       },
