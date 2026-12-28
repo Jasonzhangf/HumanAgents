@@ -822,7 +822,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Spawn task.",
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
-        .with_l2("Alias: task.create. Explicit may spawn Worker(s) (or Reviewer only for L2/explicit review) or omit role to delegate large multi-subgraph DAGs to Implicit Leader. Direct TechMaster dispatches workers (inheriting TechMaster's own provider/model; role=\"lead\" also spawns a worker). Use shards=[...] in one turn for >=2 independent read-only tracks or disjoint writeScope slices (same Git worktree is fine; avoid splitting simple/coupled chains; wakePolicy=\"each\" wakes per shard and \"all\" waits for the full wave barrier). Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
+        .with_l2("Alias: task.create. Soft role routing: Explicit understands user intent and delegates execution to Implicit (omit role) rather than executing or spawning workers directly by default. Implicit executes simple tasks directly, or draws a full DAG and uses shards=[...] in one turn for >=2 independent read-only tracks or orthogonal disjoint writeScope slices in the same Git worktree (wakePolicy=\"each\" wakes per shard and \"all\" waits for the full wave barrier), then spawns role=\"reviewer\" for 4D pre-delivery review before returning. Direct TechMaster dispatches workers inheriting its provider/model. Example: swarm.spawn(title=\"...\", directive=\"...\")."),
     kr_mut("swarm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer task.",
         &[req("targetTaskId", Str, ""), req("message", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "")])
@@ -944,7 +944,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[
             req("mode", StrEnum(&["append", "replace"]), "append=add local sub-constraint under unchanged Root Goal; replace=full Root Goal pivot (requires confirmFullGoalPivot=true after reviewing full [Root Goal -> all Steerings] path)."),
             req("goal", Str, "Distilled sub-constraint (append, keeping Root Goal intact) or full new goal (replace), NOT raw user transcript."),
-            opt("confirmFullGoalPivot", Bool, "Required true ONLY for mode=\"replace\" after reviewing [Root Goal -> all prior Steerings -> latest input] and confirming user truly abandons/pivots the overarching Big Goal."),
+            opt("confirmFullGoalPivot", Bool, "Soft self-check for mode=\"replace\": set true after reviewing [Root Goal -> all prior Steerings -> latest input] to confirm a true full-goal pivot (omitting emits a soft trajectory advisory)."),
             opt("title", Str, "Optional updated task title (8-24 chars; ignored on append once root title is set)."),
             opt("taskId", Str, ""),
         ])
@@ -1047,10 +1047,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Approval).expose(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER))
         .with_l2("mode='spec_confirm': fill specSummary, executionPlan, acceptanceCriteria, options (+ optional openQuestions/recommended). mode='approval_blocker' (default): fill approvalItem, background, doneSoFar, blocker, whyHumanRequired, whyAgentCannotDo, options. Never call on ordinary Q&A."),
     kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR).without(R::TECH_MASTER), perm("implicit", "routes_to_creator_only", SRC),
-        "Ask upstream issuer for clarification or decision.",
-        &[req("question", Str, "Question text."), opt("options", StrArray, "Candidate options.")])
+        "Ask upstream interaction/orchestrator agent directly when task intent or scope is unclear (never guess user psychology).",
+        &[req("question", Str, "Concise clarification question for upstream issuer."), opt("options", StrArray, "Candidate options.")])
         .with_group(G::Approval).with_hot(R::NONE)
-        .with_l2("Ends turn and routes strictly to creator_id. Example: ask.agent(question=\"Keep old API alias?\", options=[\"Keep\", \"Remove\"])."),
+        .with_l2("Ends turn and routes strictly to creator_id (<projectId>:explicit for Implicit, or Implicit for Worker). Use immediately on requirement/scope ambiguity without guessing what the human user wants. Example: ask.agent(question=\"Keep old API alias?\", options=[\"Keep\", \"Remove\"])."),
     kr_exit("permission.request", EndTurnAlways, R::IMPLICIT.or(R::SUB_WORKER).or(R::SUB_TECH_MASTER), perm("implicit", "routes_to_explicit_or_human", SRC),
         "Escalate permission block to upstream issuer.",
         &[req("reason", Str, "Reason.")])
@@ -1513,10 +1513,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
-        "Write standalone Reviewer Markdown report and return reportPath.",
-        &[opt("title", Str, "Optional report heading."), req("content", Str, "Full Markdown report (verified files, Gate 1 correctness, Gate 2 plan conformance, itemized blocking defects vs advisory notes).")])
+        "Write standalone 4-Dimensional Reviewer Markdown report and return reportPath.",
+        &[opt("title", Str, "Optional report heading."), req("content", Str, "Full 4D Markdown report covering (1) 项目架构, (2) 合规, (3) 完成度, (4) 证据可完成性, plus explicit verdict on whether requirements are met and achievable.")])
         .with_group(G::Task).with_hot(R::NONE)
-        .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
+        .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md for pre-delivery 4D verification. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "End turn.",
         &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
@@ -1607,7 +1607,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("title", Str, ""),
             opt("mode", StrEnum(&["append", "replace"]), "For update_goal: append=local steering sub-constraint keeping Root Goal; replace=full overarching goal pivot (requires confirmFullGoalPivot=true)."),
             opt("goal", Str, "For update_goal: distilled sub-constraint (append) or full new goal (replace). Minor steering fixes need NO update_goal."),
-            opt("confirmFullGoalPivot", Bool, "For update_goal mode=\"replace\": true ONLY after reviewing full [Root Goal -> all Steerings] path and confirming user pivots the entire Big Goal."),
+            opt("confirmFullGoalPivot", Bool, "For update_goal mode=\"replace\": set true after reviewing full [Root Goal -> all Steerings] path to confirm a full Big Goal pivot (soft advisory if omitted)."),
             opt("summary", Str, ""),
             opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
             opt("deliveryOutcome", Str, ""),

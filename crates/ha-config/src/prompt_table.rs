@@ -207,7 +207,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "ceo",
         title: "Top-Level Governance Supervisor (CEO)",
         compiled_filename: "ceo.md",
-        max_compiled_bytes: 16_500,
+        max_compiled_bytes: 17_600,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::HumanChannel,
@@ -231,7 +231,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "explicit",
         title: "Front-Stage Interaction Coordinator",
         compiled_filename: "explicit.md",
-        max_compiled_bytes: 17_900,
+        max_compiled_bytes: 19_000,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -257,7 +257,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Back-Stage DAG Orchestrator",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 11_700,
+        max_compiled_bytes: 13_300,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -339,7 +339,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "worker",
         title: "Scoped Leaf Execution Worker",
         compiled_filename: "worker.md",
-        max_compiled_bytes: 5_900,
+        max_compiled_bytes: 6_500,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -359,7 +359,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "reviewer",
         title: "Independent Read-Only Verification Reviewer",
         compiled_filename: "reviewer.md",
-        max_compiled_bytes: 5_200,
+        max_compiled_bytes: 6_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,

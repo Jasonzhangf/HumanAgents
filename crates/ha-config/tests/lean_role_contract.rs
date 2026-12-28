@@ -865,6 +865,44 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
             );
         }
     }
+    // Soft role I/O object contract & 4-dimensional pre-delivery review alignment:
+    for required in [
+        "I/O Object Contract",
+        "只理解桥接与结果兜底，不亲自施工",
+        "项目架构、合规、完成度、证据可完成性",
+    ] {
+        assert!(
+            explicit_prompt.contains(required),
+            "explicit prompt must encode soft role bridge & 4D review marker `{required}`"
+        );
+    }
+    for required in [
+        "I/O Object Contract",
+        "只负责执行，有疑问直问交互 Agent，零揣摩用户心理",
+        "简单任务自己快速做 vs 麻烦任务画全图同 Worktree 正交快跑",
+        "所有交付前独立四维审查",
+    ] {
+        assert!(
+            implicit_prompt.contains(required),
+            "implicit prompt must encode dedicated execution, direct ask_agent & 4D review marker `{required}`"
+        );
+    }
+    let reviewer_prompt =
+        ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Reviewer))
+            .prompt;
+    for required in [
+        "I/O Object Contract",
+        "项目架构（Project Architecture）",
+        "合规（Compliance）",
+        "完成度（Completeness）",
+        "证据可完成性（Evidence & Achievability）",
+        "是否满足要求、能不能达到",
+    ] {
+        assert!(
+            reviewer_prompt.contains(required),
+            "reviewer prompt must encode 4D pre-delivery review marker `{required}`"
+        );
+    }
     for required in [
         "后台攻坚总指挥",
         "Accountable Swarm Lead",
