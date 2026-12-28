@@ -681,12 +681,12 @@ pub fn format_manager_supervision_prompt(
         ));
     }
     lines.push(String::new());
-    lines.push("你的交付与监督义务：（1）最终交付责任在你；（2）绝不能假定派出去的任务一定会被完成或一定被正确完成。请结合语义核查真实执行状态并及时纠正：".to_string());
+    lines.push("你的第一责任人攻坚与监督铁律：（1）你是任务总负责人，最终交付责任100%在你；（2）绝不能假定派出去的任务一定会被完成或正确完成，更严禁遇阻就停机或把报错原样往上甩。请立即核查真实状态并想尽一切办法推动任务前进：".to_string());
     lines.push("0. 正常长耗时勿误杀：若核查确认仍在正常等待慢模型推理、长耗时构建或外部命令，保留运行即可，切勿误杀。".to_string());
-    lines.push("1. 排查根因：调用 `checkpoint.op(action=\"trace\", taskId=\"<任务ID>\")` 或 `checkpoint.op(action=\"read\", taskId=\"<任务ID>\")` 查看真实状态、卡滞点、报错与已完成产物。".to_string());
-    lines.push("2. 重试恢复：若是可恢复故障或瞬时中断，调用 `task.op(action=\"reopen\", taskId=\"<任务ID>\")` 或 `task.op(action=\"resume\", taskId=\"<任务ID>\")` 原地续跑。".to_string());
-    lines.push("3. 唤醒纠偏：若是活跃任务停滞或跑偏，调用 `swarm.send(targetTaskId=\"<任务ID>\", message=\"...\", deliveryMode=\"steer\")` 唤醒并及时纠正执行方向。".to_string());
-    lines.push("4. 关闭替换：若已确认僵死或不可恢复，调用 `swarm.stop(taskId=\"<任务ID>\", reason=\"...\")` 与 `task.op(action=\"close\", taskId=\"<任务ID>\", outcome=\"failed\"|\"stopped\", summary=\"...\")` 收口，并按需重新派发或向上汇报。".to_string());
+    lines.push("1. 深挖根因：调用 `checkpoint.op(action=\"trace\", taskId=\"<任务ID>\")` 或 `checkpoint.op(action=\"read\", taskId=\"<任务ID>\")` 查清真实卡滞点、报错根因与已完成产物。".to_string());
+    lines.push("2. 原地恢复：若是可恢复故障或瞬时中断，调用 `task.op(action=\"reopen\", taskId=\"<任务ID>\")` 或 `task.op(action=\"resume\", taskId=\"<任务ID>\")` 原地续跑。".to_string());
+    lines.push("3. 强力纠偏：若是活跃任务停滞、打转或跑偏，调用 `swarm.send(targetTaskId=\"<任务ID>\", message=\"...\", deliveryMode=\"steer\")` 给出具体破局方案与路径切换指令。".to_string());
+    lines.push("4. 止损换路兜底：若已确认僵死或原路径走不通，立即调用 `swarm.stop(taskId=\"<任务ID>\", reason=\"...\")` 与 `task.op(action=\"close\", taskId=\"<任务ID>\", outcome=\"failed\"|\"stopped\", summary=\"...\")` 止损，并立刻换技术路径重新派发或在自身权限内亲自接管补齐最后一公里，未穷尽可行方案前严禁放弃！".to_string());
     lines.join("\n")
 }
 

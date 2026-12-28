@@ -1024,7 +1024,7 @@ fn format_delegated_outcome_notice(
                         (),
                         |_| {
                             format!(
-                                "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}{}\n\n以上摘要、变更文件与验证回执已由内核内联，请直接决策下一步（常规非高风险改动 L0 验证后直接收口，仅 L2 高风险改动或用户明确要求审查时才派 1 次独立 Reviewer），无需重复调用 swarm.list / swarm.read / comm.inbox。",
+                                "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}{}\n\n以上摘要、变更文件与验证回执已由内核内联（无需重复调用 swarm.list / swarm.read / comm.inbox）。你是执行域总负责人：若已达标（常规非高风险 L0 验证后直接收口，L1/L2 或用户要求审查时派 1 次最终 Reviewer），立即推进下一波或收口交回；若子任务失败、受阻或交付不完整，严禁直接认输上抛，必须立即查清根因（checkpoint.op / 读码核对），通过 steer/reopen 纠偏、换技术路径重派或亲自补齐缺口把目标推到底！",
                                 ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
                             )
                         },
@@ -1035,14 +1035,14 @@ fn format_delegated_outcome_notice(
                                 |_| {
                                     let reply_format_rule = delegated_reply_format_rule(ctx);
                                     format!(
-                                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n你是本任务第一责任人，请立即核查结果并负责到底：\n1. 若目标已完整验证达标，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若子任务失败/受阻/未达标：严禁原样复述报错或把你自己能做的「下一步建议」甩给用户停机！必须立即定位根因（`checkpoint.op` / 读码查证），主动换路径突破（`swarm.send` 纠偏 / 重开 / 改派新方案 / 在权限内亲自补齐最后一公里）；仅在穷尽一切自治路径或触及不可逆权限红线时，才列出已尝试的全部路径与外部卡点向用户请示或结案。",
                                         ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta, reply_format_rule
                                     )
                                 },
                                 |_| {
                                     let reply_format_rule = delegated_reply_format_rule(ctx);
                                     format!(
-                                        "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                                        "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n你是本任务第一责任人，请立即核查结果并负责到底：\n1. 若全部目标已完整验证达标，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若该任务失败/受阻/未达标：严禁原样复述报错或把你自己能做的「下一步建议」甩给用户停机！必须立即定位根因（`checkpoint.op` / 读码查证），主动换路径突破（`swarm.send` 纠偏 / 重开 / 改派新方案 / 在权限内亲自补齐最后一公里）；仅在穷尽一切自治路径或触及不可逆权限红线时，才列出已尝试的全部路径与外部卡点向用户请示或结案。",
                                         ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta, reply_format_rule
                                     )
                                 },
