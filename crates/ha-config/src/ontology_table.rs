@@ -358,6 +358,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("task.stopped", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
     ev("task.closed", "sse", "TaskArchive", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_archive.rs"),
     ev("task.retry", "sse", "TurnStream", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/turn_loop/stream/http_sse.rs"),
+    ev("task.error", "sse", "TurnStream", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/provider_router.rs"),
     ev("task.escalation", "sse", "Escalation", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/escalation/approval.rs"),
     ev("task.stalled", "sse", "StallWatchdog", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs"),
     ev("task.stall_self_wake", "sse", "StallWatchdog", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs"),

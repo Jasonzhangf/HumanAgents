@@ -1609,7 +1609,13 @@ fn render_live_inline_turn_html(
         |_| {
             let err_body = error_text_opt.unwrap_or("任务执行失败，请查看轨迹了解详情。");
             let retryable = task.error.as_ref().is_some_and(|e| e.retryable);
-            let recovery_class = detail.and_then(|d| d.recovery_class.as_deref());
+            let recovery_class = detail
+                .and_then(|d| d.recovery_class.as_deref())
+                .or_else(|| {
+                    task.error
+                        .as_ref()
+                        .and_then(|e| e.recovery_class.map(ha_types::ErrorRecoveryClass::as_str))
+                });
             let recovery_hint = crate::ops::resolve_error_recovery_hint(retryable, recovery_class);
             let badge_lbl = mux::mux2(
                 is_failed,
@@ -1621,7 +1627,7 @@ fn render_live_inline_turn_html(
                 ),
             );
             format!(
-                r#"<div class="v2-live-error-card" data-inline-error-task="{tid}" style="margin-top:6px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid color-mix(in srgb, var(--status-danger) 38%, transparent);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}</div><div style="font-size:13px;line-height:1.45;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">{}</div><div style="font-size:12px;line-height:1.4;color:var(--text-muted);margin-top:4px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-task-act="resume" data-tid="{tid}" style="background:var(--primary, var(--text));color:var(--on-primary, var(--bg));border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;">恢复继续</button><button type="button" class="mini-pill-action" data-drill-task="{tid}" style="background:var(--surface-raised);color:var(--text);border-radius:6px;padding:5px 10px;font-size:12px;">查看轨迹 ›</button></div></div>"#,
+                r#"<div class="v2-live-error-card" data-inline-error-task="{tid}" style="margin-top:6px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid var(--edge);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}</div><div style="font-size:13px;line-height:1.45;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">{}</div><div style="font-size:12px;line-height:1.4;color:var(--text-muted);margin-top:4px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-task-act="resume" data-tid="{tid}" style="background:var(--primary, var(--text));color:var(--on-primary, var(--bg));border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;">恢复继续</button><button type="button" class="mini-pill-action" data-drill-task="{tid}" style="background:var(--surface-raised);color:var(--text);border-radius:6px;padding:5px 10px;font-size:12px;">查看轨迹 ›</button></div></div>"#,
                 render_dot_label(DotSemantic::Abnormal, badge_lbl, true),
                 escape_html(err_body),
                 escape_html(recovery_hint),
