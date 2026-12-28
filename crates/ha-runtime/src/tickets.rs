@@ -42,25 +42,17 @@ pub(crate) fn read_tickets_ledger_lines(root: &std::path::Path) -> Result<Vec<St
 /// Owner-only atomic ledger replace (`*.compact.tmp` + fsync + rename).
 pub(crate) fn replace_tickets_ledger_atomic(root: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     let path = tickets_ledger_path(root);
-    let tmp = PathBuf::from(format!("{}.compact.tmp", path.display()));
-    let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    std::io::Write::write_all(&mut file, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    file.sync_all().map_err(|e| format!("fsync {}: {e}", tmp.display()))?;
-    drop(file);
-    std::fs::rename(&tmp, &path).map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))
+    ha_types::atomic_fs::atomic_write_bytes(&path, bytes)
+        .map_err(|e| format!("atomic write {}: {e}", path.display()))
 }
 
 impl KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn mint_cross_machine_origin_ticket(
         &self,
-        ticket_id: &str,
-        origin_task_id: &str,
-        target_node_id: &str,
+        (ticket_id, origin_task_id, target_node_id): (&str, &str, &str),
         kind: &str,
         admission: &ha_operators::fsm::SwarmDispatchAdmissionRow,
-        title: &str,
-        description: &str,
+        (title, description): (&str, &str),
     ) -> Result<TicketRecord, KernelError> {
         let ticket_id = ticket_id.trim();
         let origin_task_id = origin_task_id.trim();
@@ -477,12 +469,12 @@ impl KernelRuntime {
                 };
                 self.update_bug_by_ref(
                     bug_ref,
-                    next_status,
-                    None,
-                    None,
-                    None,
-                    Some(ticket),
-                    actor,
+                    crate::bugs::BugChipPatch {
+                        status: next_status,
+                        linked_ticket_id: Some(ticket.as_str()),
+                        updated_by: actor,
+                        ..Default::default()
+                    },
                 )?;
             }
         }
@@ -491,18 +483,12 @@ impl KernelRuntime {
 
 
 
-    #[allow(clippy::too_many_arguments)]
     pub fn mint_dispatch_ticket_with_kind_and_bugs(
         &self,
-        project_id: &str,
-        parent_ticket_id: Option<&str>,
-        explicit_kind: Option<&str>,
-        title: &str,
-        description: &str,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
-        assignee_agent_key: &str,
-        linked_task_id: Option<&str>,
+        (project_id, parent_ticket_id, explicit_kind): (&str, Option<&str>, Option<&str>),
+        (title, description): (&str, &str),
+        (from_agent_key, from_task_id): (&str, Option<&str>),
+        (assignee_agent_key, linked_task_id): (&str, Option<&str>),
         bug_ids: &[String],
     ) -> Result<TicketRecord, KernelError> {
         if project_id_from_agent_key(from_agent_key) == project_id {
@@ -754,16 +740,10 @@ impl KernelRuntime {
     /// Creates a structured Ticket; when `suppress_explicit_wakeup` is `true` (used by batch
     /// bug dispatch), skips per-ticket Explicit wakeup so the caller sends ONE consolidated
     /// batch wakeup message to `<project>:explicit` instead of N separate stacked wakeups.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_structured_ticket_with_wakeup_opt(
         self: &Arc<Self>,
-        target_proj: &str,
-        kind: &str,
-        title: &str,
-        description: &str,
-        requested_assignee: Option<&str>,
-        from_agent_key: &str,
-        from_task_id: Option<&str>,
+        (target_proj, kind, title, description): (&str, &str, &str, &str),
+        (requested_assignee, from_agent_key, from_task_id): (Option<&str>, &str, Option<&str>),
         bug_ids: &[String],
         remote_origin: Option<ha_types::RemoteTicketOrigin>,
         suppress_explicit_wakeup: bool,
@@ -804,16 +784,10 @@ impl KernelRuntime {
     ) -> Result<(TicketRecord, bool), KernelError> {
         let res = crate::tickets::create_ticket_via_chip(
             self,
-            target_proj,
-            kind,
-            title,
-            description,
-            requested_assignee,
-            from_agent_key,
-            from_task_id,
+            (target_proj, kind, title, description),
+            (requested_assignee, from_agent_key, from_task_id),
             bug_ids,
-            remote_origin,
-            suppress_explicit_wakeup,
+            (remote_origin, suppress_explicit_wakeup),
             pre_admitted,
         )?;
         let created = res.is_created();
@@ -1043,7 +1017,12 @@ impl KernelRuntime {
         resolution: &str,
     ) -> Result<TicketRecord, KernelError> {
         crate::tickets::settle_ticket_via_chip(
-            self, ticket_id, actor, rejected, resolution, None, false, None,
+            self,
+            ticket_id,
+            actor,
+            (rejected, resolution),
+            None,
+            (false, None),
         )
     }
 
@@ -1075,11 +1054,9 @@ impl KernelRuntime {
             self,
             ticket_id,
             actor,
-            rejected,
-            resolution,
+            (rejected, resolution),
             explicit_outcome,
-            actor != "system:reconcile",
-            None,
+            (actor != "system:reconcile", None),
         )
     }
 
@@ -1095,11 +1072,9 @@ impl KernelRuntime {
             self,
             ticket_id,
             actor,
-            false,
-            resolution,
+            (false, resolution),
             outcome,
-            false,
-            Some(idempotency_key),
+            (false, Some(idempotency_key)),
         )
     }
 
@@ -1508,19 +1483,12 @@ fn collect_bug_facts(
 /// Authoritative S3 runtime Ticket creation / delegation-reuse entrypoint backed by
 /// `S3_TICKET_DISPATCH`. Returns `TicketCreationResult::Created` ONLY when a brand-new
 /// Ticket was persisted to `tickets.jsonl`.
-#[allow(clippy::too_many_arguments)]
 pub fn create_ticket_via_chip(
     rt: &Arc<KernelRuntime>,
-    target_proj: &str,
-    kind: &str,
-    title: &str,
-    description: &str,
-    requested_assignee: Option<&str>,
-    from_agent_key: &str,
-    from_task_id: Option<&str>,
+    (target_proj, kind, title, description): (&str, &str, &str, &str),
+    (requested_assignee, from_agent_key, from_task_id): (Option<&str>, &str, Option<&str>),
     bug_ids: &[String],
-    remote_origin: Option<RemoteTicketOrigin>,
-    suppress_explicit_wakeup: bool,
+    (remote_origin, suppress_explicit_wakeup): (Option<RemoteTicketOrigin>, bool),
     pre_admitted: Option<(&'static SwarmDispatchAdmissionRow, Vec<String>)>,
 ) -> Result<TicketCreationResult, KernelError> {
     if let Some(origin) = remote_origin.as_ref() {
@@ -1735,12 +1703,12 @@ pub fn create_ticket_via_chip(
                     ) {
                         rt.update_bug_by_ref(
                             first_bug,
-                            Some(ha_types::BugStatus::InProgress),
-                            None,
-                            None,
-                            None,
-                            Some(&ticket_ref),
-                            &plan.dispatch.from_agent_key,
+                            crate::bugs::BugChipPatch {
+                                status: Some(ha_types::BugStatus::InProgress),
+                                linked_ticket_id: Some(ticket_ref.as_str()),
+                                updated_by: &plan.dispatch.from_agent_key,
+                                ..Default::default()
+                            },
                         )?;
                     }
                 }
@@ -1824,16 +1792,13 @@ pub fn create_ticket_via_chip(
 
 /// Authoritative S3 runtime Ticket settlement (`resolve` / `reject`) backed by
 /// `S3_TICKET_SETTLEMENT`, with single-point persistence to `tickets.jsonl`.
-#[allow(clippy::too_many_arguments)]
 pub fn settle_ticket_via_chip(
     rt: &Arc<KernelRuntime>,
     ticket_id: &str,
     actor: &str,
-    rejected: bool,
-    resolution: &str,
+    (rejected, resolution): (bool, &str),
     explicit_outcome: Option<DeliveryOutcome>,
-    emit_callback: bool,
-    remote_report_idempotency_key: Option<&str>,
+    (emit_callback, remote_report_idempotency_key): (bool, Option<&str>),
 ) -> Result<TicketRecord, KernelError> {
     let existing = rt.get_structured_ticket(ticket_id).ok_or_else(|| {
         KernelError::Invalid(format_agent_error(
@@ -2030,12 +1995,12 @@ pub fn settle_ticket_via_chip(
                 };
                 if let Err(err) = rt.update_bug_by_ref(
                     &bug_ref,
-                    None,
-                    Some(&note),
-                    None,
-                    None,
-                    Some(ticket_ref),
-                    actor,
+                    crate::bugs::BugChipPatch {
+                        note: Some(&note),
+                        linked_ticket_id: Some(ticket_ref.as_str()),
+                        updated_by: actor,
+                        ..Default::default()
+                    },
                 ) {
                     eprintln!("[ha-runtime][s3_commitment] update_bug_by_ref failed for bug {bug_ref}: {err}");
                 }

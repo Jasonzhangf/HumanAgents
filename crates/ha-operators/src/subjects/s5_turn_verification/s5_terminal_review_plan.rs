@@ -129,23 +129,40 @@ pub fn resolve_root_task_id_pure(
 }
 
 /// Pure `DispatchLogEvent` constructor truncating `summary` according to `policy.dispatch_summary_max_chars`.
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Default)]
+pub struct DispatchLogEventSpec<'a> {
+    pub task_id: &'a str,
+    pub parent_task_id: Option<&'a str>,
+    pub ticket_id: Option<&'a str>,
+    pub actor_agent_key: &'a str,
+    pub target_agent_key: Option<&'a str>,
+    pub subagent_role: Option<SubagentRole>,
+    pub task_kind: Option<TaskKind>,
+    pub action: &'a str,
+    pub status: &'a str,
+    pub review_receipt_id: Option<&'a str>,
+    pub summary: Option<&'a str>,
+}
+
 pub fn build_dispatch_log_event_pure(
     policy: &TerminalReviewPolicyTable,
     ts_rfc3339: String,
     root_task_id: String,
-    task_id: &str,
-    parent_task_id: Option<&str>,
-    ticket_id: Option<&str>,
-    actor_agent_key: &str,
-    target_agent_key: Option<&str>,
-    subagent_role: Option<SubagentRole>,
-    task_kind: Option<TaskKind>,
-    action: &str,
-    status: &str,
-    review_receipt_id: Option<&str>,
-    summary: Option<&str>,
+    spec: &DispatchLogEventSpec<'_>,
 ) -> DispatchLogEvent {
+    let &DispatchLogEventSpec {
+        task_id,
+        parent_task_id,
+        ticket_id,
+        actor_agent_key,
+        target_agent_key,
+        subagent_role,
+        task_kind,
+        action,
+        status,
+        review_receipt_id,
+        summary,
+    } = spec;
     let role_str = subagent_role.map(|r| {
         lut::map_key_or(SUBAGENT_ROLE_WIRE_MAP, &r, "worker")
             .expect("SUBAGENT_ROLE_WIRE_MAP has unique keys")
@@ -244,20 +261,25 @@ where
 
 /// Pure assembly of `ReviewAcceptanceRequest` for a `TaskSnapshot` once delegated child facts
 /// and latest report file probe are collected.
-#[allow(clippy::too_many_arguments)]
 pub fn assemble_task_review_acceptance_request_pure(
     task: &TaskSnapshot,
-    consumer: AcceptanceConsumer,
-    delivery_outcome: Option<DeliveryOutcome>,
-    pending_edits: bool,
-    requires_plan_and_review: bool,
-    parent_is_implicit: bool,
-    has_live_children_or_delegations: bool,
-    any_child_file_changes: bool,
+    (consumer, delivery_outcome, pending_edits): (
+        AcceptanceConsumer,
+        Option<DeliveryOutcome>,
+        bool,
+    ),
+    (
+        requires_plan_and_review,
+        parent_is_implicit,
+        has_live_children_or_delegations,
+        any_child_file_changes,
+    ): (bool, bool, bool, bool),
     delegated_children: DelegatedChildrenAcceptanceFact,
-    task_ticket_kind: Option<&str>,
-    latest_receipt: Option<ReceiptVerificationFact>,
-    review_tier: ReviewTier,
+    (task_ticket_kind, latest_receipt, review_tier): (
+        Option<&str>,
+        Option<ReceiptVerificationFact>,
+        ReviewTier,
+    ),
 ) -> Result<ReviewAcceptanceRequest, EngineeringDeliveryAcceptanceVerdict> {
     let scope = evaluate_review_receipt_gate_scope(ReviewReceiptGateScopeFacts {
         requires_plan_and_review,

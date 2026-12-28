@@ -778,9 +778,7 @@ impl KernelRuntime {
                 let routed = self
                     .execute_routed_node_http(
                         &target_device_id,
-                        "POST",
-                        "/api/zterm/peer-exec",
-                        None,
+                        ("POST", "/api/zterm/peer-exec", None),
                         &headers,
                         &body_bytes,
                         0,
@@ -1873,13 +1871,8 @@ fn zterm_on_ticket_create(rt: &Arc<KernelRuntime>, sender_dev: &str, body: &Valu
         .ok_or_else(|| KernelError::Invalid("ticket.create requires bugIds".into()))?)?;
     let lock_path = rt.data_root().join("cluster-ticket-receive.lock");
     rt.store.with_path_lock(&lock_path, || rt.create_structured_ticket_with_wakeup_opt(
-        project_id,
-        required("kind")?,
-        required("title")?,
-        &full_desc,
-        None,
-        &format!("remote:{sender_dev}:{from_agent}"),
-        None,
+        (project_id, required("kind")?, required("title")?, &full_desc),
+        (None, &format!("remote:{sender_dev}:{from_agent}"), None),
         &bug_ids,
         Some(remote_origin),
         false,

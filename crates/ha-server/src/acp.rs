@@ -188,12 +188,9 @@ fn acp_initialize(
     let ceo_url = runtime.configured_ceo_url();
     let advertise_url = runtime.advertised_endpoint();
     Ok(build_acp_initialize_result(
-        env!("CARGO_PKG_VERSION"),
-        daemon_mode_label(headless),
-        &cluster.local_node_id,
-        cluster_role_label(cluster.role),
-        ceo_url.as_deref(),
-        advertise_url.as_deref(),
+        (env!("CARGO_PKG_VERSION"), daemon_mode_label(headless)),
+        (&cluster.local_node_id, cluster_role_label(cluster.role)),
+        (ceo_url.as_deref(), advertise_url.as_deref()),
         auth.auth_methods(),
         DAEMON_CAPABILITIES,
     ))

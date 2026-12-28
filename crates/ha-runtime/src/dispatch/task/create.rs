@@ -375,13 +375,9 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 let resolved_tm_model = crate::provider_router::admit_provider_select(
                     ctx.rt,
                     ha_types::ProviderSelectMode::TaskTurn,
-                    Some(ctx.snap),
-                    Some(ctx.holder),
-                    None,
-                    None,
-                    true,
-                    true,
-                    false,
+                    (Some(ctx.snap), Some(ctx.holder)),
+                    (None, None),
+                    (true, true, false),
                 )
                 .ok()
                 .filter(|admitted| !admitted.selected_provider_id.trim().is_empty())
@@ -683,17 +679,19 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
             }
 
             ctx.rt.record_dispatch_event(
-                &created_task.snapshot.task_id,
-                created_task.snapshot.parent_task_id.as_deref(),
-                bound_ticket_id.as_deref(),
-                ctx.holder,
-                created_task.snapshot.agent_key.as_deref(),
-                created_task.snapshot.subagent_role,
-                created_task.snapshot.task_kind,
-                "swarm.spawn",
-                "queued",
-                None,
-                Some(&created_task.snapshot.title),
+                ha_operators::subjects::s5_terminal_review_plan::DispatchLogEventSpec {
+                    task_id: &created_task.snapshot.task_id,
+                    parent_task_id: created_task.snapshot.parent_task_id.as_deref(),
+                    ticket_id: bound_ticket_id.as_deref(),
+                    actor_agent_key: ctx.holder,
+                    target_agent_key: created_task.snapshot.agent_key.as_deref(),
+                    subagent_role: created_task.snapshot.subagent_role,
+                    task_kind: created_task.snapshot.task_kind,
+                    action: "swarm.spawn",
+                    status: "queued",
+                    summary: Some(&created_task.snapshot.title),
+                    ..Default::default()
+                },
             );
 
             let live_parent_title = ctx
@@ -714,14 +712,11 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 {
                     if let Err(err) = crate::task_lifecycle::mutate_task_via_chip(
                         ctx.rt,
-                        ctx.task_id,
-                        ctx.task_id,
-                        ctx.holder,
-                        Some(&synced_title),
-                        None,
-                        None,
-                        None,
-                        None,
+                        (ctx.task_id, ctx.task_id, ctx.holder),
+                        crate::task_lifecycle::TaskMutateChipPatch {
+                            title: Some(&synced_title),
+                            ..Default::default()
+                        },
                     )
                     .await
                     {
@@ -744,11 +739,8 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 );
                 if let Err(err) = ctx.rt.post_swarm_board_message(
                     &swarm_root,
-                    Some(ctx.task_id),
-                    &ctx.snap.title,
-                    plan.caller_board_author_role,
-                    "brief",
-                    &mirror_text,
+                    (Some(ctx.task_id), &ctx.snap.title, plan.caller_board_author_role),
+                    ("brief", &mirror_text),
                     &[],
                 ) {
                     eprintln!("[swarm-board] post spawn brief {swarm_root}: {err}");

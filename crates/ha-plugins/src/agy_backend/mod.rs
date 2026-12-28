@@ -44,6 +44,27 @@ pub(crate) struct AgyRequest {
 }
 
 
+#[derive(Clone, Copy)]
+pub(crate) struct AgyTurnMeta<'a> {
+    task_id: &'a str,
+    snap: &'a TaskSnapshot,
+    holder: &'a str,
+    provider_id: &'a str,
+    model: &'a str,
+    prompt_mode: &'a str,
+    effort: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AgyOnceSpec<'a> {
+    bin: &'a std::path::Path,
+    cwd: &'a std::path::Path,
+    is_readonly_role: bool,
+    is_turbo: bool,
+    resume_conversation_id: Option<&'a str>,
+    prompt_payload: &'a str,
+}
+
 pub(crate) trait AgyHostExt {
     fn flush_agy_step_text(
         &self,
@@ -51,35 +72,16 @@ pub(crate) trait AgyHostExt {
         buf: &mut String,
         pending_model_timing: &mut Option<Value>,
     );
-    #[allow(clippy::too_many_arguments)]
     async fn run_agy_turn(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        model: &str,
-        prompt_mode: &str,
-        effort: Option<&str>,
+        meta: AgyTurnMeta<'_>,
         request: &AgyRequest,
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<AgyTurnOutput, KernelError>;
-    #[allow(clippy::too_many_arguments)]
     async fn run_agy_turn_once(
         self: &Arc<Self>,
-        bin: &std::path::Path,
-        cwd: &std::path::Path,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        model: &str,
-        effort: Option<&str>,
-        is_readonly_role: bool,
-        is_turbo: bool,
-        prompt_mode: &str,
-        resume_conversation_id: Option<&str>,
-        prompt_payload: &str,
+        meta: AgyTurnMeta<'_>,
+        spec: AgyOnceSpec<'_>,
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<(AgyTurnOutput, u64), KernelError>;
 }
@@ -94,26 +96,35 @@ impl AgyHostExt for KernelRuntime {
         self.flush_ext_cli_step_text("agy", task_id, buf, pending_model_timing);
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_agy_turn(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        model: &str,
-        prompt_mode: &str,
-        effort: Option<&str>,
+        meta: AgyTurnMeta<'_>,
         request: &AgyRequest,
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<AgyTurnOutput, KernelError> {
+        let AgyTurnMeta {
+            task_id,
+            provider_id,
+            prompt_mode,
+            ..
+        } = meta;
         let bin = resolve_agy_binary().map_err(KernelError::Invalid)?;
         let is_turbo = self.current_sandbox_mode() == SandboxMode::Turbo;
         let conversation = request.resume.as_ref().map(|r| r.conversation_id.as_str());
-        let (out, context_tokens) = self.run_agy_turn_once(
-            &bin, &request.cwd, task_id, snap, holder, provider_id, model, effort,
-            request.readonly, is_turbo, prompt_mode, conversation, &request.payload, abort_rx,
-        ).await?;
+        let (out, context_tokens) = self
+            .run_agy_turn_once(
+                meta,
+                AgyOnceSpec {
+                    bin: &bin,
+                    cwd: &request.cwd,
+                    is_readonly_role: request.readonly,
+                    is_turbo,
+                    resume_conversation_id: conversation,
+                    prompt_payload: &request.payload,
+                },
+                abort_rx,
+            )
+            .await?;
         if let (Some(path), Some(cid)) = (
             &request.session_path,
             out.conversation_id.as_ref().filter(|id| !id.trim().is_empty()),
@@ -137,24 +148,29 @@ impl AgyHostExt for KernelRuntime {
         Ok(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_agy_turn_once(
         self: &Arc<Self>,
-        bin: &std::path::Path,
-        cwd: &std::path::Path,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        model: &str,
-        effort: Option<&str>,
-        is_readonly_role: bool,
-        is_turbo: bool,
-        prompt_mode: &str,
-        resume_conversation_id: Option<&str>,
-        prompt_payload: &str,
+        meta: AgyTurnMeta<'_>,
+        spec: AgyOnceSpec<'_>,
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<(AgyTurnOutput, u64), KernelError> {
+        let AgyTurnMeta {
+            task_id,
+            snap,
+            holder,
+            provider_id,
+            model,
+            prompt_mode,
+            effort,
+        } = meta;
+        let AgyOnceSpec {
+            bin,
+            cwd,
+            is_readonly_role,
+            is_turbo,
+            resume_conversation_id,
+            prompt_payload,
+        } = spec;
         let started = std::time::Instant::now();
         let emit_usage_record = |eff_model: &str, u: &AgyUsage, latency_ms: u64| {
             self.record_ext_cli_step_usage(
@@ -750,13 +766,15 @@ impl ha_runtime::plugins::ExecutionBackend for AgyCliBackendPlugin {
             let agy_started = std::time::Instant::now();
             let agy_exec_res = rt
                 .run_agy_turn(
-                    task_id,
-                    snap,
-                    holder,
-                    resolved_provider_id,
-                    &endpoint.model,
-                    &agy_prompt_mode,
-                    agy_effort.as_deref(),
+                    AgyTurnMeta {
+                        task_id,
+                        snap,
+                        holder,
+                        provider_id: resolved_provider_id,
+                        model: &endpoint.model,
+                        prompt_mode: &agy_prompt_mode,
+                        effort: agy_effort.as_deref(),
+                    },
                     request,
                     abort_rx,
                 )

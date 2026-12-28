@@ -205,15 +205,11 @@ impl KernelRuntime {
         ha_types::task_has_ancestor(tasks, task, root_task_id, 32)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn post_swarm_board_message(
         self: &Arc<Self>,
         root_task_id: &str,
-        from_task_id: Option<&str>,
-        from_name: &str,
-        from_role: &str,
-        kind: &str,
-        text: &str,
+        (from_task_id, from_name, from_role): (Option<&str>, &str, &str),
+        (kind, text): (&str, &str),
         explicit_mentions: &[String],
     ) -> Result<Value, KernelError> {
         let trimmed = text.trim();
@@ -646,16 +642,16 @@ impl KernelRuntime {
         if self.swarm_board_path(&root_id).exists() || task_id != root_id {
             if let Err(err) = self.post_swarm_board_message(
                 &root_id,
-                Some(task_id),
-                actor,
-                "coordinator",
-                "note",
-                &format!(
-                    "已将 @{} 切换至 provider={} model={}（原因：{}）",
-                    task_id,
-                    rebuilt.provider_id.as_deref().unwrap_or("default"),
-                    rebuilt.model_override.as_deref().unwrap_or("default"),
-                    clean_reason
+                (Some(task_id), actor, "coordinator"),
+                (
+                    "note",
+                    &format!(
+                        "已将 @{} 切换至 provider={} model={}（原因：{}）",
+                        task_id,
+                        rebuilt.provider_id.as_deref().unwrap_or("default"),
+                        rebuilt.model_override.as_deref().unwrap_or("default"),
+                        clean_reason
+                    ),
                 ),
                 &[],
             ) {
@@ -770,11 +766,8 @@ impl KernelRuntime {
         }
         self.post_swarm_board_message(
             &target_root,
-            None,
-            "用户控制台",
-            "human",
-            "status",
-            trimmed,
+            (None, "用户控制台", "human"),
+            ("status", trimmed),
             explicit_mentions,
         )
     }

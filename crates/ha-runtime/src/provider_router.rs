@@ -611,19 +611,15 @@ impl KernelRuntime {
     /// 2. Wakes parent task (`parent_task_id`) with explicit 3-tier recovery instructions (backup provider -> role fallback -> self-execute).
     /// 3. Returns execution ownership to creator (`return_ownership_to_creator(..., "failed", ...)`).
     /// 4. Notifies `holder` and `creator_id` (and sends `comm` when top-level Implicit fails back to Explicit/CEO).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn escalate_terminal_task_failure(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &ha_types::TaskSnapshot,
-        holder: &str,
-        provider_label: &str,
-        key_id: &str,
-        model: &str,
-        code: &str,
-        err_summary: &str,
-        turn_file_changes: &[FileChangeRecord],
-        tried_providers: &std::collections::HashSet<String>,
+        (task_id, snap, holder): (&str, &ha_types::TaskSnapshot, &str),
+        (provider_label, key_id, model): (&str, &str, &str),
+        (code, err_summary): (&str, &str),
+        (turn_file_changes, tried_providers): (
+            &[FileChangeRecord],
+            &std::collections::HashSet<String>,
+        ),
         request_context: Option<Value>,
     ) {
         let now_utc = chrono::Utc::now();
@@ -775,17 +771,19 @@ impl KernelRuntime {
                 );
             }
             self.record_dispatch_event(
-                task_id,
-                snap.parent_task_id.as_deref(),
-                snap.ticket_id.as_deref(),
-                holder,
-                snap.creator_id.as_deref(),
-                snap.subagent_role,
-                snap.task_kind,
-                "task.failed",
-                "failed",
-                None,
-                Some(err_summary),
+                ha_operators::subjects::s5_terminal_review_plan::DispatchLogEventSpec {
+                    task_id,
+                    parent_task_id: snap.parent_task_id.as_deref(),
+                    ticket_id: snap.ticket_id.as_deref(),
+                    actor_agent_key: holder,
+                    target_agent_key: snap.creator_id.as_deref(),
+                    subagent_role: snap.subagent_role,
+                    task_kind: snap.task_kind,
+                    action: "task.failed",
+                    status: "failed",
+                    summary: Some(err_summary),
+                    ..Default::default()
+                },
             );
             return;
         }
@@ -853,17 +851,19 @@ impl KernelRuntime {
         }
 
         self.record_dispatch_event(
-            task_id,
-            snap.parent_task_id.as_deref(),
-            snap.ticket_id.as_deref(),
-            holder,
-            snap.creator_id.as_deref(),
-            snap.subagent_role,
-            snap.task_kind,
-            "task.failed",
-            "failed",
-            None,
-            Some(err_summary),
+            ha_operators::subjects::s5_terminal_review_plan::DispatchLogEventSpec {
+                task_id,
+                parent_task_id: snap.parent_task_id.as_deref(),
+                ticket_id: snap.ticket_id.as_deref(),
+                actor_agent_key: holder,
+                target_agent_key: snap.creator_id.as_deref(),
+                subagent_role: snap.subagent_role,
+                task_kind: snap.task_kind,
+                action: "task.failed",
+                status: "failed",
+                summary: Some(err_summary),
+                ..Default::default()
+            },
         );
         self.return_failed_turn(task_id, holder, err_summary);
         // Surface terminal provider/network failures directly to user-facing top-level sessions
@@ -1063,17 +1063,12 @@ fn build_routing_context(
 }
 
 /// Adjudicates one provider/model/protocol selection request through `S10_PROVIDER_SELECT`.
-#[allow(clippy::too_many_arguments)]
 pub fn admit_provider_select(
     rt: &KernelRuntime,
     mode: ProviderSelectMode,
-    task: Option<&TaskSnapshot>,
-    agent_key: Option<&str>,
-    explicit_provider_id: Option<&str>,
-    explicit_model_override: Option<&str>,
-    allow_default_fallback: bool,
-    require_enabled: bool,
-    require_auth_and_circuit: bool,
+    (task, agent_key): (Option<&TaskSnapshot>, Option<&str>),
+    (explicit_provider_id, explicit_model_override): (Option<&str>, Option<&str>),
+    (allow_default_fallback, require_enabled, require_auth_and_circuit): (bool, bool, bool),
 ) -> Result<AdmittedProviderSelect, String> {
     let task_role_key = task.map(|snap| role_routing_key_for_task(snap).to_string());
     let project_id = resolve_scope_project_id(task, agent_key);
@@ -1283,13 +1278,9 @@ pub async fn resolve_live_task_endpoint_via_chip(
     let admitted = admit_provider_select(
         rt,
         ProviderSelectMode::TaskTurn,
-        Some(snap),
-        None,
-        None,
-        None,
-        false,
-        true,
-        false,
+        (Some(snap), None),
+        (None, None),
+        (false, true, false),
     )?;
     materialize_admitted_endpoint(rt, &admitted).await
 }
@@ -1312,13 +1303,9 @@ pub async fn resolve_live_intake_endpoint_with_override_via_chip(
     let admitted = admit_provider_select(
         rt,
         ProviderSelectMode::Intake,
-        None,
-        Some(agent_key),
-        explicit_provider_id,
-        explicit_model_override,
-        true,
-        false,
-        false,
+        (None, Some(agent_key)),
+        (explicit_provider_id, explicit_model_override),
+        (true, false, false),
     )?;
     match materialize_admitted_endpoint(rt, &admitted).await {
         Ok(resolved) => Ok(resolved),
@@ -1480,13 +1467,9 @@ pub async fn resolve_next_healthy_intake_fallback_via_chip(
         let admitted = admit_provider_select(
             rt,
             ProviderSelectMode::ExplicitCandidate,
-            None,
-            Some(&failover.role_key),
-            Some(&cand.provider_id),
-            cand.model.as_deref(),
-            false,
-            true,
-            false,
+            (None, Some(&failover.role_key)),
+            (Some(&cand.provider_id), cand.model.as_deref()),
+            (false, true, false),
         );
         match admitted {
             Ok(plan) => match materialize_admitted_endpoint(rt, &plan).await {
@@ -1540,13 +1523,9 @@ pub fn validate_provider_routing_via_chip(
         let admitted = admit_provider_select(
             rt,
             ProviderSelectMode::RoutingValidation,
-            None,
-            None,
-            Some(&pid),
-            None,
-            false,
-            true,
-            false,
+            (None, None),
+            (Some(&pid), None),
+            (false, true, false),
         )
         .map_err(KernelError::Invalid)?;
         if let Some(warning) = admitted.health_warning {

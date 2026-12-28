@@ -579,7 +579,7 @@ impl PluginRegistry {
             .ok_or_else(|| format!("plugin '{}' missing after stage", manifest.plugin_id))?;
         entry.active_version = Some(manifest.version.clone());
         entry.lkg_version = Some(manifest.version.clone());
-        entry.status = PluginLifecycleStatus::Lkg;
+        ha_operators::fsm::plugin_lifecycle_fsm_op::seed_trusted_lkg_status(&mut entry.status);
         entry.consecutive_failures = 0;
         entry.draining_version = None;
         entry.observation_started_ms = None;

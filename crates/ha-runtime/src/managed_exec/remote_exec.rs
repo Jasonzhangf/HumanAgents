@@ -16,20 +16,16 @@ pub(crate) struct RemoteExecZTermOpts {
 }
 
 impl KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_remote_exec_unified(
         self: &Arc<Self>,
-        task_id: &str,
-        holder: &str,
-        call: &ToolCall,
-        device: &str,
-        raw_cmd: &str,
-        effective_cmd: String,
-        secrets: Vec<String>,
-        used_vault_sudo: bool,
-        explicit_managed: bool,
-        wake_policy: ManagedExecWakePolicy,
-        explicit_timeout_secs: Option<u64>,
+        (task_id, holder, call): (&str, &str, &ToolCall),
+        (device, raw_cmd, effective_cmd): (&str, &str, String),
+        (secrets, used_vault_sudo): (Vec<String>, bool),
+        (explicit_managed, wake_policy, explicit_timeout_secs): (
+            bool,
+            ManagedExecWakePolicy,
+            Option<u64>,
+        ),
         zterm_opts: RemoteExecZTermOpts,
     ) -> Result<String, String> {
         let grace_ms = self.exec_sync_grace_ms();

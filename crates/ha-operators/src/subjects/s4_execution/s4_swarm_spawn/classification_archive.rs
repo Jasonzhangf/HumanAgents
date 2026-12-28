@@ -208,16 +208,13 @@ fn resolve_and_validate_dispatch_bugs(
     Ok((bug_ids, auto_reopen_bug_ids))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn find_coalescing_live_implicit_leader(
     ctx: &SwarmSpawnContext<'_>,
     route: &SwarmTopologyRoute,
     assignee_agent_key: &str,
     explicit_ticket: Option<&TicketRecord>,
-    bug_ids: &[String],
-    title: &str,
-    effective_directive: &str,
-    auto_reopen_bug_ids: &[String],
+    (bug_ids, auto_reopen_bug_ids): (&[String], &[String]),
+    (title, effective_directive): (&str, &str),
 ) -> Option<CoalesceIntoLiveLeaderPlan> {
     let SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. } = route else {
         return None;
@@ -514,10 +511,8 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
         &route,
         &assignee_agent_key,
         explicit_ticket.as_ref(),
-        &bug_ids,
-        &title,
-        &effective_directive,
-        &auto_reopen_bug_ids,
+        (&bug_ids, &auto_reopen_bug_ids),
+        (&title, &effective_directive),
     );
     let out = 'out: {
         let Some(coalesce_plan) = coalesce_plan else {

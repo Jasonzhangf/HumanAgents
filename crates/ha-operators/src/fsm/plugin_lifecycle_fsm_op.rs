@@ -555,6 +555,11 @@ const PLUGIN_MANIFEST_VALIDATORS: &[ManifestCheckFn] = &[
     },
 ];
 
+/// Single-owner lifecycle initializer when registering a trusted baseline bundle into LKG.
+pub fn seed_trusted_lkg_status(status: &mut PluginLifecycleStatus) {
+    *status = PluginLifecycleStatus::Lkg;
+}
+
 /// Validates structural invariants of a `PluginManifest` before staging or spawning.
 pub fn validate_plugin_manifest(manifest: &PluginManifest) -> Result<(), String> {
     appsdk_table_engine::decide(

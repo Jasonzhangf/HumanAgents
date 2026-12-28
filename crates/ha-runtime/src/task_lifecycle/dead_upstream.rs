@@ -66,16 +66,16 @@ impl KernelRuntime {
             }
             ha_types::AdmittedDeadUpstreamAuditDispatch::SpawnAudit(plan) => {
                 let cwd = self.find_project_cwd(&plan.project_id);
-                let created = self.spawn_deep_audit_task(
-                    Some(Self::new_audit_task_id()),
-                    plan.title,
-                    plan.directive,
-                    Some(plan.project_id.clone()),
-                    None,
-                    cwd,
-                    plan.auditor_key,
-                    Some(plan.dispatch_purpose),
-                )?;
+                let created = self.spawn_deep_audit_task(crate::bugs::DeepAuditTaskSpec {
+                    task_id: Some(Self::new_audit_task_id()),
+                    title: plan.title,
+                    directive: plan.directive,
+                    project_id: Some(plan.project_id.clone()),
+                    ticket_id: None,
+                    workspace_cwd: cwd,
+                    agent_key: plan.auditor_key,
+                    dispatch_purpose: Some(plan.dispatch_purpose),
+                })?;
                 self.broadcast_update(
                     "task.updated",
                     json!({

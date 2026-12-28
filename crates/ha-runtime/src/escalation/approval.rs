@@ -18,6 +18,15 @@ pub struct ApprovalResolution {
     pub outcome: ApprovalOutcome,
 }
 
+struct TaskJournalInputPayload<'a> {
+    text: &'a str,
+    source: &'a str,
+    raw_user_text: Option<&'a str>,
+    images: &'a [ImageAttachment],
+    use_directive_field: bool,
+    delivery_event_id: Option<&'a str>,
+}
+
 impl KernelRuntime {
     /// Resolve a pending approval or escalation and return the structured decision outcome:
     /// - `approve`: grant permission / feedback and resume execution on the same taskId.
@@ -102,19 +111,21 @@ impl KernelRuntime {
         Ok((fields, spec.mirror_to_chat))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn append_task_input_in_journal(
         &self,
         journal: &dyn ha_types::JournalSink,
         task_id: &str,
         snap: &TaskSnapshot,
-        text: &str,
-        source: &str,
-        raw_user_text: Option<&str>,
-        images: &[ImageAttachment],
-        use_directive_field: bool,
-        delivery_event_id: Option<&str>,
+        payload: TaskJournalInputPayload<'_>,
     ) -> Result<Option<(ha_types::JournalEntry, bool)>, KernelError> {
+        let TaskJournalInputPayload {
+            text,
+            source,
+            raw_user_text,
+            images,
+            use_directive_field,
+            delivery_event_id,
+        } = payload;
         let jpath = journal.journal_path(task_id);
         let clean_ev = parse_gate::first_non_empty(&[delivery_event_id.as_deref()]);
         if let Some(ev_id) = clean_ev {
@@ -304,12 +315,14 @@ impl KernelRuntime {
                         journal,
                         task_id,
                         &snap,
-                        &deny_note,
-                        "approval_rejected",
-                        None,
-                        &[],
-                        true,
-                        None,
+                        TaskJournalInputPayload {
+                            text: &deny_note,
+                            source: "approval_rejected",
+                            raw_user_text: None,
+                            images: &[],
+                            use_directive_field: true,
+                            delivery_event_id: None,
+                        },
                     )?;
                     Self::apply_approval_executor_handoff(
                         journal,
@@ -387,12 +400,14 @@ impl KernelRuntime {
                         journal,
                         task_id,
                         &snap,
-                        &approve_note,
-                        approve_source,
-                        human_raw_note.as_deref(),
-                        &images,
-                        false,
-                        delivery_event_id,
+                        TaskJournalInputPayload {
+                            text: &approve_note,
+                            source: approve_source,
+                            raw_user_text: human_raw_note.as_deref(),
+                            images: &images,
+                            use_directive_field: false,
+                            delivery_event_id,
+                        },
                     )?;
                     journal.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
                     if let Some(ref merged_scope) = updated_write_scope {

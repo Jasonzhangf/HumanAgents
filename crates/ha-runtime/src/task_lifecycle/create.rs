@@ -192,19 +192,12 @@ impl KernelRuntime {
     }
 
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn reuse_or_reopen_session_with_delivery_id(
         self: &Arc<Self>,
         existing_tid: &str,
-        _existing_status: TaskStatus,
-        _existing_closed: bool,
-        title: &str,
-        directive: &str,
-        ticket_id: Option<&str>,
+        (title, directive, ticket_id): (&str, &str, Option<&str>),
         images: &[ImageAttachment],
-        banner_tag: &str,
-        input_source: &str,
-        delivery_event_id: Option<&str>,
+        (banner_tag, input_source, delivery_event_id): (&str, &str, Option<&str>),
     ) -> Result<ProjectedTask, KernelError> {
         self.deliver_and_wake_task(SessionDeliveryRequest {
             task_id: existing_tid,
@@ -675,17 +668,12 @@ impl KernelRuntime {
                 banner_tag,
             } => {
                 self.sync_task_interactive_mode(target.task_id(), input.interactive_mode)?;
+                let _prior_state = (existing_status, existing_closed);
                 self.reuse_or_reopen_session_with_delivery_id(
                     target.task_id(),
-                    *existing_status,
-                    *existing_closed,
-                    &input.title,
-                    &input.directive,
-                    input.ticket_id.as_deref(),
+                    (&input.title, &input.directive, input.ticket_id.as_deref()),
                     &input.images,
-                    banner_tag,
-                    reuse_source,
-                    delivery_event_id.as_deref(),
+                    (banner_tag, reuse_source, delivery_event_id.as_deref()),
                 )
             }
             ha_types::TaskCreateRoute::ReplayExisting { target } => self

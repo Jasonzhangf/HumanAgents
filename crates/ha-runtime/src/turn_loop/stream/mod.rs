@@ -393,16 +393,10 @@ impl KernelRuntime {
                         snap.title
                     );
                     self.escalate_terminal_task_failure(
-                        task_id,
-                        snap,
-                        holder,
-                        snap.provider_id.as_deref().unwrap_or("default"),
-                        "no-key",
-                        "",
-                        "provider.resolve_failed",
-                        &fail_summary,
-                        &[],
-                        &tried_providers,
+                        (task_id, snap, holder),
+                        (snap.provider_id.as_deref().unwrap_or("default"), "no-key", ""),
+                        ("provider.resolve_failed", &fail_summary),
+                        (&[], &tried_providers),
                         None,
                     );
                     None
@@ -418,16 +412,14 @@ impl KernelRuntime {
                     snap.title
                 );
                 self.escalate_terminal_task_failure(
-                    task_id,
-                    snap,
-                    holder,
-                    snap.provider_id.as_deref().unwrap_or("default"),
-                    "no-key",
-                    snap.model_override.as_deref().unwrap_or(""),
-                    "provider.design_pinned_unavailable",
-                    &fail_summary,
-                    &[],
-                    &tried_providers,
+                    (task_id, snap, holder),
+                    (
+                        snap.provider_id.as_deref().unwrap_or("default"),
+                        "no-key",
+                        snap.model_override.as_deref().unwrap_or(""),
+                    ),
+                    ("provider.design_pinned_unavailable", &fail_summary),
+                    (&[], &tried_providers),
                     None,
                 );
                 None
@@ -435,21 +427,33 @@ impl KernelRuntime {
             (Err(policy_err), _) => {
                 used_failover = false;
                 self.escalate_terminal_task_failure(
-                    task_id,
-                    snap,
-                    holder,
-                    snap.provider_id.as_deref().unwrap_or("default"),
-                    "no-key",
-                    snap.model_override.as_deref().unwrap_or(""),
-                    "provider.policy_error",
-                    &policy_err,
-                    &[],
-                    &tried_providers,
+                    (task_id, snap, holder),
+                    (
+                        snap.provider_id.as_deref().unwrap_or("default"),
+                        "no-key",
+                        snap.model_override.as_deref().unwrap_or(""),
+                    ),
+                    ("provider.policy_error", &policy_err),
+                    (&[], &tried_providers),
                     None,
                 );
                 None
             }
-            _ => unreachable!("PrimaryTurnEntryAction matches Result branch"),
+            _ => {
+                used_failover = false;
+                self.escalate_terminal_task_failure(
+                    (task_id, snap, holder),
+                    (
+                        snap.provider_id.as_deref().unwrap_or("default"),
+                        "no-key",
+                        snap.model_override.as_deref().unwrap_or(""),
+                    ),
+                    ("provider.policy_mismatch", "Provider 入口策略分支与端点解析结果不一致"),
+                    (&[], &tried_providers),
+                    None,
+                );
+                None
+            }
         };
         let Some((endpoint, resolved_provider_id, resolved_key_id)) = endpoint_opt else {
             // Return `None` to fall through to the single unified `finalize_turn` exit funnel.
@@ -487,26 +491,11 @@ impl KernelRuntime {
         let debug_path = self.agent_debug_trace_path(holder);
         messages = self
             .run_stream_loop(
-                task_id,
-                snap,
-                holder,
-                ws_root,
+                (task_id, snap, holder, ws_root, role),
                 abort_rx,
-                messages,
-                &tool_policy,
-                endpoint,
-                resolved_provider_id,
-                resolved_key_id,
-                used_failover,
-                tried_providers,
-                is_ceo_emergency_pool,
-                cache_key,
-                session_id,
-                conversation_id,
-                debug_path,
-                role,
-                &mut layout,
-                initial_prompt,
+                (messages, &tool_policy, &mut layout, initial_prompt),
+                (endpoint, resolved_provider_id, resolved_key_id, used_failover, tried_providers, is_ceo_emergency_pool),
+                (cache_key, session_id, conversation_id, debug_path),
             )
             .await;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {

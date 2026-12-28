@@ -158,13 +158,6 @@ impl KernelRuntime {
         token: &CodexOAuthToken,
     ) -> Result<(), String> {
         let path = self.codex_oauth_token_path(provider_id);
-        if let Some(parent) = path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("[ha-runtime][codex_oauth] create_dir_all failed: {err}");
-                }
-            }
-        }
         let body = serde_json::to_string_pretty(token)
             .map_err(|e| format!("failed to serialize oauth token: {e}"))?;
         write_file_atomic(&path, &body).map_err(|e| format!("failed to write oauth token: {e}"))?;

@@ -197,13 +197,13 @@ impl KernelRuntime {
             .and_then(|tid| self.get_task(tid))
             .and_then(|t| t.snapshot.creator_id);
         let entry = build_memory_proposal_entry_pure(
-            format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-            effective_scope,
-            effective_proj,
-            task_id,
-            creator_id.as_deref(),
-            title,
-            content,
+            (
+                format!("mem-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                effective_scope,
+                effective_proj,
+            ),
+            (task_id, creator_id.as_deref()),
+            (title, content),
             target_path.display().to_string(),
             chrono::Utc::now().to_rfc3339(),
         );
@@ -977,27 +977,8 @@ impl KernelRuntime {
         label: &str,
         content: &str,
     ) -> Result<(), String> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| format!("{label} path has no parent: {}", path.display()))?;
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create memory dir {} failed: {e}", parent.display()))?;
-        let tmp_name = format!(
-            ".{label}.tmp.{}.{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        );
-        let tmp_path = parent.join(tmp_name);
-        std::fs::write(&tmp_path, content)
-            .map_err(|e| format!("write temp {label} {} failed: {e}", tmp_path.display()))?;
-        std::fs::rename(&tmp_path, path).map_err(|e| {
-            format!(
-                "rename temp {label} {} -> {} failed: {e}",
-                tmp_path.display(),
-                path.display()
-            )
-        })?;
-        Ok(())
+        ha_types::atomic_fs::atomic_write_str(path, content)
+            .map_err(|e| format!("atomic write {label} {} failed: {e}", path.display()))
     }
 
     fn update_markdown_file(

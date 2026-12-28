@@ -1339,3 +1339,8 @@ pub fn evaluate_post_turn_requeue_policy(
     ha_types::table_match::unique(POST_TURN_REQUEUE_POLICY_TABLE, &facts, "POST_TURN_REQUEUE_POLICY_TABLE", |r| r.action)
 }
 
+/// Single-owner status transition helper when boot recovery quarantines a poison-pill task.
+pub fn mark_task_quarantined_failed(snap: &mut TaskSnapshot) {
+    snap.status = TaskStatus::Failed;
+}
+

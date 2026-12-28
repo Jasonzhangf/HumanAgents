@@ -147,9 +147,17 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let pending_edits = tid == ctx.task_id && !ctx.turn_file_changes.is_empty();
     let mut closeout = extract_closeout_metadata(&ctx.call.arguments);
     let (target_snap, admitted) = crate::task_lifecycle::admit_task_close_tool_via_chip(
-        ctx.rt, tid, ctx.task_id, ctx.holder, outcome, ctx.args.trimmed("summary"),
-        user_reply, ctx.args.trimmed("stopReason"), ctx.args.trimmed("nextStep"),
-        ctx.args.trimmed("deliveryOutcome"), pending_edits,
+        ctx.rt,
+        (tid, ctx.task_id, ctx.holder),
+        outcome,
+        (
+            ctx.args.trimmed("summary"),
+            user_reply,
+            ctx.args.trimmed("stopReason"),
+            ctx.args.trimmed("nextStep"),
+        ),
+        ctx.args.trimmed("deliveryOutcome"),
+        pending_edits,
     )
     .map_err(|err| {
         let mut msg = format_close_turn_kernel_error_pure(err);
@@ -387,8 +395,15 @@ fn close_task(
             }
             ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
             ctx.rt.record_dispatch_event(
-                tid, None, None, ctx.holder, None, None, None, "task.close", outcome,
-                admitted.verified_review_receipt_id.as_deref(), Some(raw_summary),
+                ha_operators::subjects::s5_terminal_review_plan::DispatchLogEventSpec {
+                    task_id: tid,
+                    actor_agent_key: ctx.holder,
+                    action: "task.close",
+                    status: outcome,
+                    review_receipt_id: admitted.verified_review_receipt_id.as_deref(),
+                    summary: Some(raw_summary),
+                    ..Default::default()
+                },
             );
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
             ctx.rt
@@ -417,12 +432,8 @@ pub(super) fn op_review_write_report(ctx: &KernelToolCtx<'_>) -> Result<String, 
         ctx.snap, ctx.task_id, ctx.holder, ctx.args.trimmed_or("content", ""),
         ctx.args.trimmed("title"), &reviewer_events, &generated_at,
     )?;
-    let reviews_dir = ctx.rt.config.data_root.join("reviews");
-    std::fs::create_dir_all(&reviews_dir).map_err(|e| {
-        err_text(AgentErrorCode::OperationFailed, &format!("创建审查报告目录失败：{e}"))
-    })?;
-    let report_path = reviews_dir.join(&plan.file_name);
-    std::fs::write(&report_path, &plan.full_markdown).map_err(|e| {
+    let report_path = ctx.rt.config.data_root.join("reviews").join(&plan.file_name);
+    ha_types::atomic_fs::atomic_write_str(&report_path, &plan.full_markdown).map_err(|e| {
         err_text(AgentErrorCode::OperationFailed, &format!("写入独立审查报告失败：{e}"))
     })?;
     let (ev_data, ack) = build_review_report_written_event_and_ack_pure(&report_path.display().to_string(), &plan);
@@ -440,14 +451,23 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         Err(_) => ctx.snap.clone(),
     };
     let admitted = crate::task_lifecycle::admit_turn_end_via_chip(
-        ctx.rt, &effective_snap, ctx.task_id, ctx.holder,
-        ctx.args.trimmed_or("outcome", "succeeded"),
-        ctx.args.trimmed("summary"), ctx.args.trimmed("userSummary"),
-        ctx.args.trimmed("deliveryOutcome"), ctx.args.trimmed("title"),
-        ctx.args.bool_or("shouldRollback", false), explicit_verdict.as_deref(),
-        ctx.args.opt_str_any(&["reportPath", "reviewReportPath"]),
-        ctx.args.alias_u64(&["waitSinceBoardSeq", "wait_since_board_seq"]),
-        ctx.args.opt_str_any(&["wakeOn", "wake_on"]),
+        ctx.rt,
+        (&effective_snap, ctx.task_id, ctx.holder),
+        (
+            ctx.args.trimmed_or("outcome", "succeeded"),
+            ctx.args.trimmed("summary"),
+            ctx.args.trimmed("userSummary"),
+            ctx.args.trimmed("deliveryOutcome"),
+        ),
+        (ctx.args.trimmed("title"), ctx.args.bool_or("shouldRollback", false)),
+        (
+            explicit_verdict.as_deref(),
+            ctx.args.opt_str_any(&["reportPath", "reviewReportPath"]),
+        ),
+        (
+            ctx.args.alias_u64(&["waitSinceBoardSeq", "wait_since_board_seq"]),
+            ctx.args.opt_str_any(&["wakeOn", "wake_on"]),
+        ),
     )
     .map_err(|err| {
         let mut msg = format_close_turn_kernel_error_pure(err);
@@ -622,9 +642,10 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         }
         TurnEndPostCommitRoute::AuthorizedReturnHandoff => {
             let returned_to = ctx.rt.return_authorized_turn(
-                &committed, ctx.holder, &admitted.outcome, admitted.explicit_verdict.as_deref(),
-                &admitted.user_summary, admitted.verified_review_report_path.as_deref(),
-                admitted.reviewed_delivery_version,
+                &committed,
+                ctx.holder,
+                (&admitted.outcome, admitted.explicit_verdict.as_deref(), &admitted.user_summary),
+                (admitted.verified_review_report_path.as_deref(), admitted.reviewed_delivery_version),
             ).map_err(|e| {
                 err_text(AgentErrorCode::OperationFailed, &format!("任务交回或审查权威写入失败：{e}"))
             })?.ok_or_else(|| {
@@ -637,7 +658,10 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             if let Some(board_msg) = post_plan.review_ok_board_message {
                 let swarm_root = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
                 if let Err(err) = ctx.rt.post_swarm_board_message(
-                    &swarm_root, None, &committed.title, "reviewer", "review_ok", &board_msg, &[],
+                    &swarm_root,
+                    (None, &committed.title, "reviewer"),
+                    ("review_ok", &board_msg),
+                    &[],
                 ) {
                     eprintln!("[swarm-board] post review_ok {swarm_root}: {err}");
                 }

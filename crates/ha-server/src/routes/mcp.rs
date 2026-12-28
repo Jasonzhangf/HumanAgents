@@ -17,7 +17,7 @@ use ha_operators::mcp_op::evaluate_mcp_transport_admission;
 use ha_runtime::mcp::events::McpEventSubscribeRequest;
 use ha_types::McpServerConfig;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::Path as FsPath;
 
 #[derive(Debug, Default, Deserialize)]
@@ -208,75 +208,54 @@ pub async fn get_mcp_event_subscriptions(
     Json(json!({ "ok": true, "subscriptions": subscriptions }))
 }
 
+fn mcp_sub_json_response<T, F>(status: StatusCode, res: Result<T, String>, wrap: F) -> Response
+where
+    F: FnOnce(T) -> Value,
+{
+    match res {
+        Ok(v) => (status, Json(wrap(v))).into_response(),
+        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
+    }
+}
+
 pub async fn post_mcp_event_subscription(
     State(st): State<AppState>,
     Json(req): Json<McpEventSubscribeRequest>,
 ) -> Response {
-    match st
-        .runtime
-        .mcp_events
-        .create_subscription(&st.runtime, req)
-        .await
-    {
-        Ok(sub) => (
-            StatusCode::CREATED,
-            Json(json!({ "ok": true, "subscription": sub })),
-        )
-            .into_response(),
-        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
-    }
+    let res = st.runtime.mcp_events.create_subscription(&st.runtime, req).await;
+    mcp_sub_json_response(StatusCode::CREATED, res, |sub| {
+        json!({ "ok": true, "subscription": sub })
+    })
 }
 
 pub async fn delete_mcp_event_subscription(
     State(st): State<AppState>,
     Path(id): Path<String>,
 ) -> Response {
-    match st
-        .runtime
-        .mcp_events
-        .delete_subscription(&st.runtime, &id)
-        .await
-    {
-        Ok(removed) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "subscriptionId": id.trim(), "removed": removed })),
-        )
-            .into_response(),
-        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
-    }
+    let res = st.runtime.mcp_events.delete_subscription(&st.runtime, &id).await;
+    mcp_sub_json_response(StatusCode::OK, res, |removed| {
+        json!({ "ok": true, "subscriptionId": id.trim(), "removed": removed })
+    })
 }
 
 pub async fn post_pause_mcp_event_subscription(
     State(st): State<AppState>,
     Path(id): Path<String>,
 ) -> Response {
-    match st.runtime.mcp_events.pause_subscription(&id).await {
-        Ok(sub) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "subscription": sub })),
-        )
-            .into_response(),
-        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
-    }
+    let res = st.runtime.mcp_events.pause_subscription(&id).await;
+    mcp_sub_json_response(StatusCode::OK, res, |sub| {
+        json!({ "ok": true, "subscription": sub })
+    })
 }
 
 pub async fn post_resume_mcp_event_subscription(
     State(st): State<AppState>,
     Path(id): Path<String>,
 ) -> Response {
-    match st
-        .runtime
-        .mcp_events
-        .resume_subscription(&st.runtime, &id)
-        .await
-    {
-        Ok(sub) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "subscription": sub })),
-        )
-            .into_response(),
-        Err(err) => json_err(StatusCode::BAD_REQUEST, err),
-    }
+    let res = st.runtime.mcp_events.resume_subscription(&st.runtime, &id).await;
+    mcp_sub_json_response(StatusCode::OK, res, |sub| {
+        json!({ "ok": true, "subscription": sub })
+    })
 }
 
 pub async fn post_mcp_webhook_ingress(

@@ -7,18 +7,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "00c7de581ae72c3a",
-      "location": "crates/ha-operators/src/mcp_op.rs:499"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "01441b3618f462a0",
       "location": "crates/ha-ui/src/live_sync/hydrate.rs:81"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "014c2c45d6d69383",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:201"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -47,23 +37,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "04b48d1cd756f9e1",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:415"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "0534ac29aa8146c8",
-      "location": "crates/ha-ui/src/live_sync/actions.rs:93"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "05c294786eb12c7a",
-      "location": "crates/ha-server/src/routes/system.rs:674"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "05d55654ba51b26e",
-      "location": "crates/ha-ui/src/live_sync/actions.rs:135"
+      "location": "crates/ha-server/src/routes/system.rs:681"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -83,7 +58,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "07d73fdc53d4c77c",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:1967"
+      "location": "crates/ha-operators/src/zterm_bridge_op.rs:1986"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -104,16 +79,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "0b4c4c3a5b0e2cac",
       "location": "crates/ha-operators/src/subjects/s8_knowledge_design/s8_memory_approval_plan.rs:107"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "0b4cca6e5db11449",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:478"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "0c0e9c1a97a575a5",
-      "location": "crates/ha-operators/src/mcp_op.rs:512"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -142,33 +107,28 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "0ea65e782f9fd327",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:628"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "0f6ab5c1fb74b480",
       "location": "crates/ha-runtime/src/plugins.rs:534"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "0fde45d3ed9883ee",
-      "location": "crates/ha-server/src/routes/resource_op.rs:1012"
+      "location": "crates/ha-server/src/routes/resource_op.rs:998"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "101e135e90f7ab8c",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:415"
+      "fingerprint": "1041a304b1c7403d",
+      "location": "crates/ha-config/src/op_contract_table.rs:439"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "10d0dd289731e076",
-      "location": "crates/ha-runtime/src/projection.rs:887"
+      "location": "crates/ha-runtime/src/projection.rs:886"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "110f5f2476d167c3",
-      "location": "crates/ha-ui/src/live_sync/actions.rs:378"
+      "location": "crates/ha-ui/src/live_sync/actions.rs:363"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -202,23 +162,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "139c0be2ac9e7cfb",
-      "location": "crates/ha-runtime/src/bugs.rs:45"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "13be86a112cb9c49",
-      "location": "crates/ha-server/src/routes/system.rs:588"
+      "fingerprint": "148078614f3e9039",
+      "location": "crates/ha-config/src/op_contract_table.rs:454"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "1561077880dd99fc",
-      "location": "crates/ha-operators/src/acp_op.rs:160"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "176582bfc00fbfab",
-      "location": "crates/ha-operators/src/mcp_op.rs:512"
+      "location": "crates/ha-operators/src/acp_op.rs:156"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -237,6 +187,11 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "19dd69d1054a2885",
+      "location": "crates/ha-config/src/op_contract_table.rs:470"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "1b1f1190feabedaa",
       "location": "crates/ha-ui/src/live_sync/hydrate.rs:113"
     },
@@ -252,13 +207,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "1db49f63948727fd",
-      "location": "crates/ha-server/src/routes/system.rs:496"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "1e62a6011a7d0d2b",
-      "location": "crates/ha-runtime/src/dispatch/edge_tools.rs:515"
+      "location": "crates/ha-runtime/src/dispatch/edge_tools.rs:508"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -297,8 +247,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "22cd74d58eec5257",
+      "location": "crates/ha-config/src/op_contract_table.rs:516"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "233844e2f028f22d",
-      "location": "crates/ha-server/src/routes/mcp.rs:211"
+      "location": "crates/ha-server/src/routes/mcp.rs:221"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -308,17 +263,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "239d90745abd2352",
-      "location": "crates/ha-operators/src/mcp_op.rs:604"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "23f2bff35c5695c4",
-      "location": "crates/ha-ui/src/live_sync/actions.rs:123"
+      "location": "crates/ha-operators/src/mcp_op.rs:610"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "26aaa8204b4d1219",
-      "location": "crates/ha-operators/src/mcp_op.rs:550"
+      "location": "crates/ha-operators/src/mcp_op.rs:556"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -342,11 +292,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "29c35badf7753839",
-      "location": "crates/ha-operators/src/mcp_op.rs:499"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "2bc6f11a505a7dbd",
       "location": "crates/ha-ui/src/live_sync/bootstrap.rs:220"
     },
@@ -363,7 +308,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "2df5bac3eb13d86f",
-      "location": "crates/ha-operators/src/subjects/s6_escalation_intake/escalation_op.rs:946"
+      "location": "crates/ha-operators/src/subjects/s6_escalation_intake/escalation_op.rs:934"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -377,18 +322,18 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "31315404881ce5fa",
+      "location": "crates/ha-config/src/op_contract_table.rs:439"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "3172a7b865034a45",
-      "location": "crates/ha-runtime/src/dispatch/context_memory.rs:2980"
+      "location": "crates/ha-runtime/src/dispatch/context_memory.rs:2978"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "323051e7fa3081b5",
       "location": "crates/ha-operators/src/code_intel/engine/index.rs:368"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "323dbb8e9952cd8c",
-      "location": "crates/ha-server/src/routes/resource_op.rs:677"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -427,16 +372,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "37d1cf19c4b1c266",
-      "location": "crates/ha-server/src/routes/system.rs:674"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "3847383a85af087b",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:448"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "3925fcb09fe5aa4a",
       "location": "crates/ha-cua/src/engine.rs:822"
     },
@@ -457,11 +392,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "3b5de0ffcae8ecfa",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:215"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "3b7d2c383abc0cea",
       "location": "crates/ha-operators/src/fsm/object_coupling_table.rs:2288"
     },
@@ -472,23 +402,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "3cbc2a0647724de8",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:628"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "3d17440db54e5cab",
-      "location": "crates/ha-ui/src/live_sync/actions.rs:93"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "3d23c01dce46ed18",
       "location": "crates/ha-operators/src/fsm/compaction_hygiene_op.rs:88"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "3d99c7d417c5fdc9",
-      "location": "crates/ha-operators/src/mcp_op.rs:499"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -498,7 +413,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "3dceac9f1510ba02",
-      "location": "crates/ha-server/src/routes/system.rs:837"
+      "location": "crates/ha-server/src/routes/system.rs:826"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -517,13 +432,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "405dc608372e3c5b",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:677"
+      "fingerprint": "40c0f5353c3f5e21",
+      "location": "crates/ha-operators/src/fsm/error_fsm_op.rs:443"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "40c0f5353c3f5e21",
-      "location": "crates/ha-operators/src/fsm/error_fsm_op.rs:443"
+      "fingerprint": "41d194bbdcaaee74",
+      "location": "crates/ha-config/src/op_contract_table.rs:409"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -553,7 +468,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "44f8ec58bc933aef",
-      "location": "crates/ha-operators/src/subjects/s4_execution/close_turn.rs:1192"
+      "location": "crates/ha-operators/src/subjects/s4_execution/close_turn.rs:1162"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -578,7 +493,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "46477742e39d452b",
-      "location": "crates/ha-operators/src/mcp_op.rs:525"
+      "location": "crates/ha-operators/src/mcp_op.rs:531"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -588,7 +503,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "47f555f96a8b3bcd",
-      "location": "crates/ha-server/src/routes/mcp.rs:230"
+      "location": "crates/ha-server/src/routes/mcp.rs:231"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -603,7 +518,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "4a6090d0ac5cc98e",
-      "location": "crates/ha-runtime/src/memory/approval.rs:1046"
+      "location": "crates/ha-runtime/src/memory/approval.rs:1027"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -617,8 +532,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "4cacd2b6f13ad9bc",
+      "location": "crates/ha-config/src/op_contract_table.rs:424"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "4cc76c20681200e7",
-      "location": "crates/ha-runtime/src/memory/approval.rs:1288"
+      "location": "crates/ha-runtime/src/memory/approval.rs:1269"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -648,7 +568,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "518b3f5099eb0fbb",
-      "location": "crates/ha-operators/src/fsm/deadline_guard_op.rs:173"
+      "location": "crates/ha-operators/src/fsm/deadline_guard_op.rs:138"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -672,11 +592,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "547c847e1e5b88ff",
-      "location": "crates/ha-server/src/routes/system.rs:692"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "5586bcb101360972",
       "location": "crates/ha-operators/src/fsm/design_fsm_op.rs:133"
     },
@@ -694,26 +609,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "57fa8e6edcd6825a",
       "location": "crates/ha-operators/src/fsm/object_coupling_table.rs:2349"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "586e70905090fa4b",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:269"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "58efc7cdba18eb5c",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:657"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "59b52169ddc9716a",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:645"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "59ede91b6c783793",
-      "location": "crates/ha-server/src/routes/system.rs:692"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -772,6 +667,11 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "5fcaf9a9432c9959",
+      "location": "crates/ha-config/src/op_contract_table.rs:409"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "5fe3dc08ae3bbea1",
       "location": "crates/ha-operators/src/subjects/s11_projection/mod.rs:283"
     },
@@ -793,7 +693,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "612a3b2dcd4f485d",
-      "location": "crates/ha-server/src/routes/resource_op.rs:1347"
+      "location": "crates/ha-server/src/routes/resource_op.rs:1333"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -803,7 +703,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "61f2e262c461815a",
-      "location": "crates/ha-server/src/routes/system.rs:674"
+      "location": "crates/ha-server/src/routes/system.rs:681"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -812,13 +712,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "625c2d4ec3144860",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:628"
+      "fingerprint": "6339671e92db4d1a",
+      "location": "crates/ha-config/src/op_contract_table.rs:409"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "645a884433b9ea71",
-      "location": "crates/ha-operators/src/mcp_op.rs:525"
+      "location": "crates/ha-operators/src/mcp_op.rs:531"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -827,18 +727,23 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "652f67b5f6188761",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:433"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "65beefc898a5b92f",
       "location": "crates/ha-runtime/src/dispatch/mcp_tools.rs:41"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "6628efe60d089507",
+      "location": "crates/ha-config/src/op_contract_table.rs:531"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "68d4dd860e6bb852",
+      "location": "crates/ha-config/src/op_contract_table.rs:409"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "691722ead0a0d04e",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:1595"
+      "location": "crates/ha-operators/src/zterm_bridge_op.rs:1614"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -849,11 +754,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "6929e618fc4d971f",
       "location": "crates/ha-server/src/daemon/ota_upgrade.rs:31"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "699c73aea2218786",
-      "location": "crates/ha-ui/src/live_sync/actions.rs:123"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -869,11 +769,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "6d3ed7f2742cb6c2",
       "location": "crates/ha-operators/src/subjects/s5_turn_verification/review_op/acceptance_facts.rs:128"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "6e15718a1deceb40",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:433"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -903,17 +798,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "70cd1471f823c836",
-      "location": "crates/ha-operators/src/fsm/patrol_fsm_op.rs:927"
+      "location": "crates/ha-operators/src/fsm/patrol_fsm_op.rs:931"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "70d14e4c4d0501a3",
       "location": "crates/ha-operators/src/fsm/tech_master_evolution_fsm_op.rs:448"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "70f5aee83b6c88e7",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:415"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -928,7 +818,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "727c18f325da4d7f",
-      "location": "crates/ha-runtime/src/task_lifecycle/mod.rs:2065"
+      "location": "crates/ha-runtime/src/task_lifecycle/mod.rs:2067"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -972,13 +862,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "77eb4445a3e96fb1",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:201"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "78b0cc5a3584cfe1",
-      "location": "crates/ha-server/src/routes/resource_op.rs:349"
+      "fingerprint": "783b9aa20c33fa89",
+      "location": "crates/ha-config/src/op_contract_table.rs:485"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -987,8 +872,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "7c7679b04f641f1a",
-      "location": "crates/ha-ui/src/live_sync/actions.rs:93"
+      "fingerprint": "7ba11e759fea6d49",
+      "location": "crates/ha-config/src/op_contract_table.rs:439"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1012,8 +897,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "7f2c8d19f786a30f",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:448"
+      "fingerprint": "7f3db0f2222ce82e",
+      "location": "crates/ha-config/src/op_contract_table.rs:424"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1044,6 +929,11 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "84f3ed5a1494b279",
       "location": "crates/ha-server/src/daemon/ota_upgrade.rs:203"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "86183437758e5f44",
+      "location": "crates/ha-config/src/op_contract_table.rs:470"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1082,11 +972,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "8ac33f5f4da17e7b",
-      "location": "crates/ha-server/src/routes/resource_op.rs:309"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "8ce3b41b1cff1758",
       "location": "crates/ha-ui/src/chips/project_global_panels_chip.rs:2817"
     },
@@ -1102,23 +987,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "91170120142ab3f7",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:415"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9239594005709fa6",
       "location": "crates/ha-operators/src/codec_anthropic.rs:10"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "933699c77fdfe424",
-      "location": "crates/ha-server/src/routes/system.rs:837"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "934cb9ef034375d1",
-      "location": "crates/ha-runtime/src/memory/approval.rs:1056"
+      "location": "crates/ha-runtime/src/memory/approval.rs:1037"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1137,13 +1012,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "956f748c16f63d21",
-      "location": "crates/ha-server/src/routes/resource_op.rs:309"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "96770507975e4498",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:433"
+      "fingerprint": "9594b6e9ddea5275",
+      "location": "crates/ha-config/src/op_contract_table.rs:470"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1154,6 +1024,11 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "974f9842d83af17d",
       "location": "crates/ha-server/src/daemon/ota_upgrade.rs:196"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "97a1292b1213cdd5",
+      "location": "crates/ha-config/src/op_contract_table.rs:424"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1168,7 +1043,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9856c687317dd887",
-      "location": "crates/ha-operators/src/fsm/deadline_guard_op.rs:173"
+      "location": "crates/ha-operators/src/fsm/deadline_guard_op.rs:138"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1183,7 +1058,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9aaf78c247250e5a",
-      "location": "crates/ha-runtime/src/review_gate.rs:1688"
+      "location": "crates/ha-runtime/src/review_gate.rs:1651"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1197,28 +1072,38 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "9c7c73a8977ec338",
+      "location": "crates/ha-config/src/op_contract_table.rs:516"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9cfb2ba79cc0d220",
       "location": "crates/ha-operators/src/subjects/s11_projection/status_projection_op.rs:428"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9d10521d2d1fa9f0",
-      "location": "crates/ha-server/src/routes/resource_op.rs:2299"
+      "location": "crates/ha-server/src/routes/resource_op.rs:2279"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "9e76602670d30fd2",
-      "location": "crates/ha-server/src/routes/resource_op.rs:191"
+      "fingerprint": "9e63c75aac8f5229",
+      "location": "crates/ha-config/src/op_contract_table.rs:424"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9ec2a0e206c21584",
-      "location": "crates/ha-server/src/routes/system.rs:692"
+      "location": "crates/ha-server/src/routes/system.rs:696"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9f2c5acdb3105d05",
       "location": "crates/ha-operators/src/fsm/connection_route_fsm_op.rs:617"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "a029286d9cb8b4e6",
+      "location": "crates/ha-config/src/op_contract_table.rs:485"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1239,11 +1124,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "a35f160be53e26bb",
       "location": "crates/ha-operators/src/runtime_policy_tables.rs:698"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "a3c17676f609ed91",
-      "location": "crates/ha-server/src/routes/system.rs:478"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1298,12 +1178,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "ad5098fcdc4b1263",
-      "location": "crates/ha-server/src/routes/resource_op.rs:753"
+      "location": "crates/ha-server/src/routes/resource_op.rs:740"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "ae43c5fb698a627f",
-      "location": "crates/ha-server/src/routes/system.rs:535"
+      "location": "crates/ha-server/src/routes/system.rs:546"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1322,18 +1202,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "b0829581bfee4b66",
-      "location": "crates/ha-operators/src/mcp_op.rs:627"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "b1e405311786b491",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:415"
+      "fingerprint": "b26c35137593051b",
+      "location": "crates/ha-config/src/op_contract_table.rs:439"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "b35dc7c60b262588",
-      "location": "crates/ha-server/src/routes/resource_op.rs:1500"
+      "location": "crates/ha-server/src/routes/resource_op.rs:1486"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1343,12 +1218,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "b3b15c4c6419431d",
-      "location": "crates/ha-ui/src/ops/task_fsm_gate_op.rs:662"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "b456de3e8cf879ee",
-      "location": "crates/ha-server/src/routes/resource_op.rs:191"
+      "location": "crates/ha-ui/src/ops/task_fsm_gate_op.rs:666"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1363,17 +1233,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "b54a9e227b49d650",
-      "location": "crates/ha-runtime/src/cluster/sync.rs:556"
+      "location": "crates/ha-runtime/src/cluster/sync.rs:528"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "b5add34a3d845e19",
       "location": "crates/ha-operators/src/fsm/design_fsm_op.rs:133"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "b5d0a09004a64e86",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:201"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1402,18 +1267,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "bd73188dcb243f6c",
-      "location": "crates/ha-server/src/routes/resource_op.rs:309"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "bdd7de651ad273fa",
       "location": "crates/ha-operators/src/subjects/s11_projection/mod.rs:263"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "be51efffaad5668e",
-      "location": "crates/ha-server/src/routes/system.rs:535"
+      "location": "crates/ha-server/src/routes/system.rs:546"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1428,7 +1288,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "c096dc208381e496",
-      "location": "crates/ha-runtime/src/zterm_bridge.rs:1777"
+      "location": "crates/ha-runtime/src/zterm_bridge.rs:1775"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1447,8 +1307,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "c4f9b0157b665c89",
+      "location": "crates/ha-config/src/op_contract_table.rs:424"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "c5e9df55ff41a455",
-      "location": "crates/ha-plugins/src/agy_backend/mod.rs:497"
+      "location": "crates/ha-plugins/src/agy_backend/mod.rs:513"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1457,8 +1322,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "c6b0073887bba1f7",
+      "location": "crates/ha-config/src/op_contract_table.rs:470"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "c6c434bff0dbedca",
-      "location": "crates/ha-server/src/routes/mcp.rs:249"
+      "location": "crates/ha-server/src/routes/mcp.rs:241"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1478,7 +1348,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "c7ac57fb50e07e14",
-      "location": "crates/ha-runtime/src/projection.rs:850"
+      "location": "crates/ha-runtime/src/projection.rs:849"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1498,17 +1368,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "cad274bdf1c904dd",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:822"
+      "location": "crates/ha-operators/src/zterm_bridge_op.rs:841"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "cb393bff63f437f2",
       "location": "crates/ha-operators/src/fsm/object_coupling_table.rs:1104"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "cb7ae3b6dc8c2db2",
-      "location": "crates/ha-server/src/routes/resource_op.rs:191"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1547,16 +1412,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "d0988443757924f2",
-      "location": "crates/ha-server/src/routes/resource_op.rs:191"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "d0e24bd41cd616fd",
-      "location": "crates/ha-server/src/routes/resource_op.rs:618"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "d1d92c19582c5629",
       "location": "crates/ha-types/src/identity.rs:103"
     },
@@ -1568,7 +1423,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "d2cfd9ca084c3893",
-      "location": "crates/ha-runtime/src/review_gate.rs:1688"
+      "location": "crates/ha-runtime/src/review_gate.rs:1651"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1582,6 +1437,11 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "d43764eb3606c9a7",
+      "location": "crates/ha-config/src/op_contract_table.rs:409"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "d4c6076197f9ad2b",
       "location": "crates/ha-operators/src/fsm/bug_fsm_op.rs:81"
     },
@@ -1589,11 +1449,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "d5490cc2adcba7de",
       "location": "crates/ha-ui/src/ops/markdown_diff_op.rs:600"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "d5e1fa6aeb7a2215",
-      "location": "crates/ha-server/src/routes/system.rs:478"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1609,6 +1464,11 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "d8f7655b62525ee2",
       "location": "crates/ha-operators/src/runtime_policy_tables.rs:838"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "d8f832393c374bfe",
+      "location": "crates/ha-config/src/op_contract_table.rs:409"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1628,17 +1488,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "dabe7cab971427e7",
-      "location": "crates/ha-runtime/src/workspace/sync.rs:1108"
+      "location": "crates/ha-runtime/src/workspace/sync.rs:1107"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "db52d89f7d3611db",
       "location": "crates/ha-operators/src/subjects/s11_projection/mod.rs:263"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "dbebe461446350f2",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:433"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1649,11 +1504,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "dd1bb947a7aaa0cf",
       "location": "crates/ha-ui/src/micro_chips/action_bar_card.rs:174"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "dd51282bb6eec815",
-      "location": "crates/ha-server/src/routes/resource_op.rs:792"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1672,13 +1522,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "e0ef20b821237e4e",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:463"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "e153e0178021a492",
-      "location": "crates/ha-runtime/src/workspace/sync.rs:1669"
+      "location": "crates/ha-runtime/src/workspace/sync.rs:1668"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1693,27 +1538,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "e4d4255063d48872",
-      "location": "crates/ha-server/src/routes/mcp.rs:211"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "e4f1984dad0e0549",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:448"
+      "location": "crates/ha-server/src/routes/mcp.rs:221"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "e64953ad49184f64",
-      "location": "crates/ha-ui/src/ops/task_fsm_gate_op.rs:306"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "e7224e6302b4352e",
-      "location": "crates/ha-server/src/routes/system.rs:478"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "e73e15bf82afc8a2",
-      "location": "crates/ha-server/src/routes/system.rs:674"
+      "location": "crates/ha-ui/src/ops/task_fsm_gate_op.rs:310"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1723,27 +1553,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "e796d89689935bb0",
-      "location": "crates/ha-server/src/routes/resource_op.rs:645"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "e80df4c25ee6179f",
-      "location": "crates/ha-server/src/routes/resource_op.rs:349"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "e84945076506447e",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:215"
+      "location": "crates/ha-server/src/routes/resource_op.rs:631"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "e8b5fca4269cf316",
       "location": "crates/ha-types/src/ontology/mod.rs:608"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "e92656dfe65a9248",
-      "location": "crates/ha-server/src/routes/system.rs:496"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1758,12 +1573,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "ea17be3ee79618a5",
-      "location": "crates/ha-runtime/src/projection.rs:850"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "eb9e903f7737ce5e",
-      "location": "crates/ha-server/src/routes/mcp.rs:211"
+      "location": "crates/ha-runtime/src/projection.rs:849"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1778,12 +1588,17 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "ecf8aeb5407f06eb",
-      "location": "crates/ha-runtime/src/review_gate.rs:1572"
+      "location": "crates/ha-runtime/src/review_gate.rs:1535"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "ee53344b02090b84",
       "location": "crates/ha-operators/src/subjects/s5_turn_verification/review_op/acceptance_facts.rs:52"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "ef330fd7294ee4eb",
+      "location": "crates/ha-config/src/op_contract_table.rs:424"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1793,7 +1608,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "ef6138c820f21af6",
-      "location": "crates/ha-server/src/routes/resource_op.rs:168"
+      "location": "crates/ha-server/src/routes/resource_op.rs:172"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1812,18 +1627,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "f1d82f05a0986e6c",
+      "location": "crates/ha-config/src/op_contract_table.rs:485"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f1f9dc0f11b0df3c",
-      "location": "crates/ha-server/src/routes/system.rs:791"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "f20058f63852c9af",
-      "location": "crates/ha-server/src/routes/system.rs:656"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "f28e4b113f36dce2",
-      "location": "crates/ha-server/src/routes/system.rs:588"
+      "location": "crates/ha-server/src/routes/system.rs:788"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1837,28 +1647,18 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "f32c48e0be98dbed",
-      "location": "crates/ha-server/src/routes/mcp.rs:230"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f3aa6e680da4ab8c",
       "location": "crates/ha-operators/src/subjects/s6_escalation_intake/user_reply_op.rs:421"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f4c0c8e634288b4b",
-      "location": "crates/ha-operators/src/fsm/patrol_fsm_op.rs:621"
+      "location": "crates/ha-operators/src/fsm/patrol_fsm_op.rs:625"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f61285b073bea6a0",
-      "location": "crates/ha-server/src/routes/resource_op.rs:1365"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "f683111a29c7fe06",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:645"
+      "location": "crates/ha-server/src/routes/resource_op.rs:1351"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1883,7 +1683,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f85d94289bf81dce",
-      "location": "crates/ha-server/src/routes/system.rs:854"
+      "location": "crates/ha-server/src/routes/system.rs:840"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1894,6 +1694,11 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f91dc9891b67880e",
       "location": "crates/ha-operators/src/code_intel/engine/index.rs:384"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "f9c780d3fe005c30",
+      "location": "crates/ha-config/src/op_contract_table.rs:439"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1912,18 +1717,18 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "fa7763756b03276c",
-      "location": "crates/ha-server/src/routes/patrol_cluster.rs:463"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "fa792e1a29e326e9",
-      "location": "crates/ha-operators/src/fsm/deadline_guard_op.rs:472"
+      "location": "crates/ha-operators/src/fsm/deadline_guard_op.rs:371"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "fa988b1186d632da",
       "location": "crates/ha-runtime/src/mcp/events.rs:471"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "fae3b1830e7ffff0",
+      "location": "crates/ha-config/src/op_contract_table.rs:409"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1933,17 +1738,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "fbdc39e7de820230",
-      "location": "crates/ha-server/src/routes/system.rs:561"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "fc879808676c0270",
-      "location": "crates/ha-server/src/routes/resource_op.rs:1674"
+      "location": "crates/ha-server/src/routes/system.rs:572"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "fd2cb1b409653512",
-      "location": "crates/ha-operators/src/zterm_bridge_op.rs:283"
+      "location": "crates/ha-operators/src/zterm_bridge_op.rs:291"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",

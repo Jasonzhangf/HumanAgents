@@ -194,13 +194,12 @@ pub fn validate_dependency_edges_for_dispatch(
 
 /// Pure helper computing the updated deduplicated `dependsOn` list and `dependencyRequirements`
 /// map for `swarm.rewire`, validating Wait-For acyclicity and rejecting dead upstreams.
-#[allow(clippy::too_many_arguments)]
 pub fn plan_swarm_rewire_depends_on(
-    current_deps: &[String],
-    current_reqs: &std::collections::BTreeMap<String, ha_types::DependencyRequirement>,
-    replace_deps: Option<&[String]>,
-    add_deps: &[String],
-    remove_deps: &[String],
+    (current_deps, current_reqs): (
+        &[String],
+        &std::collections::BTreeMap<String, ha_types::DependencyRequirement>,
+    ),
+    (replace_deps, add_deps, remove_deps): (Option<&[String]>, &[String], &[String]),
     req_updates: Option<&std::collections::BTreeMap<String, ha_types::DependencyRequirement>>,
     target_task_id: &str,
     tasks: &HashMap<String, Arc<TaskSnapshot>>,

@@ -370,9 +370,7 @@ async fn fetch_remote_node_metrics(
         std::time::Duration::from_secs(5),
         st.runtime.execute_routed_node_http(
             node_id,
-            "GET",
-            "/api/system/metrics",
-            None,
+            ("GET", "/api/system/metrics", None),
             &BTreeMap::new(),
             &[],
             0,
