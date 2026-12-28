@@ -639,7 +639,38 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| err_text(AgentErrorCode::InvalidInput, "task.update_goal 需要非空 goal 参数"))?
             .to_string();
-        let title = ctx.args.trimmed("title").map(String::from);
+        let confirm_full_pivot = ctx.args.bool_or("confirmFullGoalPivot", false);
+        let target_snap = ctx
+            .rt
+            .get_task(&tid)
+            .map(|p| p.snapshot)
+            .unwrap_or_else(|| ctx.snap.clone());
+
+        if mode == ha_types::GoalPatchMode::Replace && !confirm_full_pivot {
+            let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(&tid));
+            let human_steerings =
+                ha_operators::goal_patch_op::extract_human_steering_trajectory(&entries);
+            let trajectory = ha_operators::goal_patch_op::format_goal_trajectory_context(
+                &target_snap.directive,
+                &target_snap.goal_patches,
+                &human_steerings,
+            );
+            return err_outcome(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "拒绝未确认的 mode="replace" 全目标覆写（缺少 confirmFullGoalPivot=true）。\n{trajectory}\n【三思校验要求】默认用户的追问 / Steering 只是在当前大目标下做局部微调或子分支纠偏，大目标未变时严禁覆盖或丢弃原始大目标！\n1. 若仅为原大目标下的局部修复/补充：无需改总目标（直接修复局部问题后继续推进原始大目标收口），或改用 mode="append" 追加局部子约束（原主干目标与总标题保持不变）；\n2. 若已通盘复核上述【原始大目标锚点 -> 已生效目标补丁链 -> 历次用户 Steering 全路径 -> 本次最新输入】并确认用户确实推翻/切换了整个大目标（不确定时先调 ask.user 确认），请显式传 confirmFullGoalPivot=true 重新调用 mode="replace"。"
+                ),
+            );
+        }
+
+        let existing_title = target_snap.title.trim();
+        let title_is_placeholder =
+            existing_title.is_empty() || existing_title.starts_with("新需求");
+        let title = ctx
+            .args
+            .trimmed("title")
+            .filter(|_| mode == ha_types::GoalPatchMode::Replace || title_is_placeholder)
+            .map(String::from);
 
         let updated = ctx
             .rt

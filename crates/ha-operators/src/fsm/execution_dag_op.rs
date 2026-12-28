@@ -395,6 +395,14 @@ pub fn format_coordinator_inflight_tail_digest(
     mode: TurnContextInflightProjectionMode,
     tasks: &[InflightProjectTaskSummary],
 ) -> Option<String> {
+    format_coordinator_inflight_tail_digest_with_trajectory(mode, tasks, None)
+}
+
+pub fn format_coordinator_inflight_tail_digest_with_trajectory(
+    mode: TurnContextInflightProjectionMode,
+    tasks: &[InflightProjectTaskSummary],
+    goal_trajectory: Option<&str>,
+) -> Option<String> {
     let include_tasks = matches!(
         mode,
         TurnContextInflightProjectionMode::ProjectInflightWithGoalUpdateHint
@@ -427,9 +435,9 @@ pub fn format_coordinator_inflight_tail_digest(
         ));
     });
     when(include_hint, || {
-        sections.push(
-            "<goal-update-check>\n若用户本条消息补充或改变了目标方向，请先判断是否需要调用 task.op(action=\"update_goal\", mode=\"append\"|\"replace\", goal=\"...\") 更新任务目标；更新后会自动返回当前在途任务与活跃资源，再由你自行判断需要调整、停止或回收哪些工作。\n</goal-update-check>".to_string()
-        );
+        sections.push(crate::goal_patch_op::format_goal_update_check_block(
+            goal_trajectory,
+        ));
     });
     mux2_lazy(
         sections.is_empty(),
@@ -707,6 +715,16 @@ mod tests {
         assert!(digest.contains("... (+12 more in swarm.list)"));
         assert!(digest.contains("<goal-update-check>"));
         assert!(digest.contains("update_goal"));
+        assert!(digest.contains("confirmFullGoalPivot=true"));
+
+        let with_traj = format_coordinator_inflight_tail_digest_with_trajectory(
+            TurnContextInflightProjectionMode::GoalUpdateHintOnly,
+            &[],
+            Some("原始大目标锚点 (Root Goal): 全链路交付"),
+        )
+        .unwrap();
+        assert!(with_traj.contains("原始大目标锚点 (Root Goal): 全链路交付"));
+        assert!(with_traj.contains("【目标更新三思铁律】"));
         assert_eq!(
             format_coordinator_inflight_tail_digest(
                 TurnContextInflightProjectionMode::LiveChildrenOnly,

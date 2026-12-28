@@ -1356,10 +1356,30 @@ impl KernelRuntime {
                         .collect();
                     ha_operators::fsm::format_live_children_digest(&children_rows)
                 }
-                _ => ha_operators::fsm::format_coordinator_inflight_tail_digest(
-                    proj_mode,
-                    &coord_inflight,
-                ),
+                _ => {
+                    let traj = if matches!(
+                        proj_mode,
+                        ha_operators::fsm::TurnContextInflightProjectionMode::ProjectInflightWithGoalUpdateHint
+                            | ha_operators::fsm::TurnContextInflightProjectionMode::GoalUpdateHintOnly
+                    ) {
+                        let human_steerings =
+                            ha_operators::goal_patch_op::extract_human_steering_trajectory(
+                                &journal_entries,
+                            );
+                        Some(ha_operators::goal_patch_op::format_goal_trajectory_context(
+                            &snap.directive,
+                            &snap.goal_patches,
+                            &human_steerings,
+                        ))
+                    } else {
+                        None
+                    };
+                    ha_operators::fsm::format_coordinator_inflight_tail_digest_with_trajectory(
+                        proj_mode,
+                        &coord_inflight,
+                        traj.as_deref(),
+                    )
+                }
             };
             if let Some(digest) = tail_digest {
                 let already_present = assembled.messages.iter().rev().any(|m| {
@@ -1505,9 +1525,23 @@ impl KernelRuntime {
                                         !inflight.is_empty(),
                                         true,
                                     );
+                                let history =
+                                    full_history.get_or_insert_with(|| self.store.replay(&path));
+                                let human_steerings =
+                                    ha_operators::goal_patch_op::extract_human_steering_trajectory(
+                                        history,
+                                    );
+                                let traj =
+                                    ha_operators::goal_patch_op::format_goal_trajectory_context(
+                                        &snap_opt.directive,
+                                        &snap_opt.goal_patches,
+                                        &human_steerings,
+                                    );
                                 if let Some(digest) =
-                                    ha_operators::fsm::format_coordinator_inflight_tail_digest(
-                                        mode, &inflight,
+                                    ha_operators::fsm::format_coordinator_inflight_tail_digest_with_trajectory(
+                                        mode,
+                                        &inflight,
+                                        Some(traj.as_str()),
                                     )
                                 {
                                     text.push_str("\n\n");

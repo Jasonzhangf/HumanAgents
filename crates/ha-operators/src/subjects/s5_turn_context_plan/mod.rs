@@ -29,6 +29,7 @@ use crate::context_op::layers::{
 };
 use crate::context_op::{
     build_compaction_resume_instruction, build_live_turn_compaction_instruction,
+    build_live_turn_compaction_instruction_with_root_goal,
     build_memory_reference_message, extract_clean_human_input_text, sanitize_tool_call_pairing,
 };
 use crate::dag_sched_op::ManagerScopeDiagnosis;
