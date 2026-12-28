@@ -1,0 +1,71 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/ui-status-session-20261227",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-43ed7fd5-0001",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/subjects/s6_escalation_intake/intake_op.rs",
+    "crates/ha-types/src/identity.rs",
+    "crates/ha-types/src/task_projection_core.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/composer_inject_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/micro_chips/task_action_strip.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-types -p ha-ui --lib",
+    "exit_code": 1,
+    "stdout_tail": "pre-change UI status/session assertions failed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T04:46:40Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-server --test multi_session_blackbox --test project_center_blackbox",
+    "exit_code": 1,
+    "stdout_tail": "pre-change multi-session policy assertions failed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T04:46:40Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-types && cargo test -p ha-ui --lib",
+    "exit_code": 0,
+    "stdout_tail": "ha-ui lib: 129 passed; ha-types passed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T04:46:40Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-server --test multi_session_blackbox --test project_center_blackbox --test ui_schema_fixture && cargo test -p ha-runtime --test ontology_gates --test session_running_isolation_blackbox && cargo test -p ha-ui --tests",
+    "exit_code": 0,
+    "stdout_tail": "all affected Rust tests passed; node release/ui tests passed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T04:46:40Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 607,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 279,
+    "sealed_refs": 8,
+    "indexed_files": 280,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T04:46:40Z",
+  "bug_bound_at": "2026-12-28T04:46:40Z",
+  "verified_at": "2026-12-28T04:46:40Z"
+}

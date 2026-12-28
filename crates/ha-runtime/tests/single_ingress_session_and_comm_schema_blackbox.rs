@@ -1,6 +1,6 @@
 use ha_operators::task_ops::TaskCreateInput;
-use ha_runtime::{ChatReceiveRequest, CreateTrustLevel, KernelRuntime};
-use ha_types::{TaskStatus, ToolCall};
+use ha_runtime::{CreateTrustLevel, KernelRuntime};
+use ha_types::ToolCall;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,7 +34,7 @@ fn to_args(v: serde_json::Value) -> BTreeMap<String, serde_json::Value> {
 }
 
 #[tokio::test]
-async fn single_external_ingress_transfers_on_new_and_prompts_on_revive() {
+async fn single_external_ingress_stays_on_unique_main_across_side_sessions() {
     let (rt, dir) = make_temp_runtime("ingress");
     let ws_a = rt.create_workspace_with_machine("Alpha", dir.to_str().unwrap(), None, None);
     let ws_b = rt.create_workspace_with_machine("Beta", dir.to_str().unwrap(), None, None);
@@ -64,32 +64,39 @@ async fn single_external_ingress_transfers_on_new_and_prompts_on_revive() {
         .expect("create old main task");
     assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
-    // 2. Create new session (/new equivalent): automatically transfers External Ingress
-    //    WITHOUT stopping old_main_task.
-    let new_sess = rt
-        .create_chat_session(&exp_a, Some("New Active Session"), Some("new"))
-        .expect("create new session");
-    let new_sid = new_sess.session_id.as_str();
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), new_sid);
-    let still_live = rt
-        .get_task(&old_main_task.snapshot.task_id)
-        .expect("old main task still exists");
-    assert_ne!(still_live.snapshot.status, TaskStatus::Stopped);
+    // 2. Explicit/TechMaster keep a unique main session. /side creates a sub-session,
+    //    while /new-style main creation is rejected by policy.
+    let new_err = rt
+        .create_chat_session(&exp_a, Some("Not Allowed"), Some("new"))
+        .expect_err("/new-style separate main session must be rejected");
+    assert!(new_err.to_string().contains("唯一主会话"), "unexpected error: {new_err}");
+    let side_sess = rt
+        .create_chat_session(&exp_a, Some("Side Session"), Some("side"))
+        .expect("create side sub-session");
+    let side_sid = side_sess.session_id.as_str();
+    assert_ne!(side_sid, "main");
+    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
     let sessions = rt.list_sessions_json_for_agent(&exp_a, false, None);
     let main_entry = sessions.iter().find(|s| s["sessionId"] == "main").unwrap();
-    let new_entry = sessions.iter().find(|s| s["sessionId"] == new_sid).unwrap();
-    assert_eq!(main_entry["acceptsExternalIngress"], json!(false));
-    assert_eq!(new_entry["acceptsExternalIngress"], json!(true));
+    let side_entry = sessions.iter().find(|s| s["sessionId"] == side_sid).unwrap();
+    assert_eq!(main_entry["acceptsExternalIngress"], json!(true));
+    assert_eq!(side_entry["acceptsExternalIngress"], json!(false));
+    assert_eq!(side_entry["isSubSession"], json!(true));
 
-    // 3. Selecting old main session is read-only and does NOT steal ingress.
+    // 3. Reviving/selecting a side session never steals ingress from the unique main session.
     let _selected = rt
-        .select_chat_session(&exp_a, "main")
-        .expect("read-only select main");
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), new_sid);
+        .select_chat_session(&exp_a, side_sid)
+        .expect("select side session");
+    let revived = rt
+        .revive_chat_session(&exp_a, side_sid, true)
+        .expect("revive side session");
+    assert_eq!(revived["transferredExternalIngress"], json!(false));
+    assert_eq!(revived["externalIngressSessionId"], json!("main"));
+    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
-    // 4. External role-addressed comm.send from proj-b -> proj-a:explicit (no sessionId, no taskId)
-    //    MUST create wake task in `new_sid` instead of coalescing into old main task.
+    // 4. External role-addressed comm.send from proj-b -> proj-a:explicit routes to main
+    //    and coalesces with the live main task.
     let sender = rt
         .create_task(
             TaskCreateInput {
@@ -126,85 +133,11 @@ async fn single_external_ingress_transfers_on_new_and_prompts_on_revive() {
         .expect("comm.send ok");
     assert!(comm_out.ok, "comm.send failed: {}", comm_out.output);
     let comm_json: serde_json::Value = serde_json::from_str(&comm_out.output).unwrap();
-    assert_eq!(comm_json["targetSessionId"], json!(new_sid));
-    let woken_tid = comm_json["wokenTaskId"].as_str().expect("wokenTaskId");
-    assert_ne!(
-        woken_tid, old_main_task.snapshot.task_id,
-        "external comm.send must NOT coalesce into non-ingress old main task"
-    );
-    let woken_task = rt.get_task(woken_tid).expect("woken task exists");
-    assert_eq!(woken_task.snapshot.session_id.as_deref(), Some(new_sid));
-
-    // 5. Chat intake targeting old non-ingress main session without confirmation returns prompt.
-    let blocked_chat = rt
-        .receive_chat_with_session(ChatReceiveRequest {
-            text: "Continue old thread",
-            agent_key: Some(&exp_a),
-            session_id: Some("main"),
-            task_id: None,
-            images: Vec::new(),
-            provider_id: None,
-            model_override: None,
-            mode: Some("steer"),
-            interactive_mode: None,
-            delivery_event_id: None,
-            selected_mcp_servers: Vec::new(),
-            confirm_transfer_ingress: false,
-        })
-        .await
-        .expect("chat intake returns confirmation payload");
-    assert_eq!(blocked_chat["ok"], json!(false));
+    assert_eq!(comm_json["targetSessionId"], json!("main"));
     assert_eq!(
-        blocked_chat["requiresIngressTransferConfirmation"],
-        json!(true)
-    );
-    assert_eq!(blocked_chat["currentIngressSessionId"], json!(new_sid));
-    assert_eq!(blocked_chat["targetSessionId"], json!("main"));
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), new_sid);
-
-    // 6. Revive without confirm prompts; revive with confirm transfers External Ingress back to main.
-    let prompt_revive = rt
-        .revive_chat_session(&exp_a, "main", false)
-        .expect("revive prompt");
-    assert_eq!(
-        prompt_revive["requiresIngressTransferConfirmation"],
-        json!(true)
-    );
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), new_sid);
-
-    let confirmed_revive = rt
-        .revive_chat_session(&exp_a, "main", true)
-        .expect("revive confirmed");
-    assert_eq!(confirmed_revive["revived"], json!(true));
-    assert_eq!(confirmed_revive["transferredExternalIngress"], json!(true));
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
-
-    // 7. Subsequent comm.send routes strictly to revived `main` (coalesces with old_main_task).
-    let comm_out_2 = rt
-        .handle_kernel_tool(
-            &sender.snapshot.task_id,
-            &sender.snapshot,
-            &exp_b,
-            &ToolCall {
-                call_id: "cm-2".into(),
-                name: "comm.send".into(),
-                arguments: to_args(json!({
-                    "toAgentKey": exp_a,
-                    "message": "Ping after revive",
-                    "subject": "Sync2",
-                    "wake": true,
-                })),
-            },
-            &[],
-        )
-        .await
-        .expect("comm.send 2 ok");
-    assert!(comm_out_2.ok, "comm.send 2 failed: {}", comm_out_2.output);
-    let comm_json_2: serde_json::Value = serde_json::from_str(&comm_out_2.output).unwrap();
-    assert_eq!(comm_json_2["targetSessionId"], json!("main"));
-    assert_eq!(
-        comm_json_2["wokenTaskId"],
-        json!(old_main_task.snapshot.task_id)
+        comm_json["wokenTaskId"],
+        json!(old_main_task.snapshot.task_id),
+        "external comm.send must coalesce into the live unique main task"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

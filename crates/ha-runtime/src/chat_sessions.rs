@@ -509,7 +509,7 @@ impl KernelRuntime {
             Some(true) => {
                 if !policy.allow_create_sub {
                     return Err(KernelError::Invalid(
-                        "非 CEO 角色不支持子会话，请直接新建独立会话。".into(),
+                        "当前角色不支持子会话，请使用 /new 新建主会话。".into(),
                     ));
                 }
                 true
@@ -517,7 +517,7 @@ impl KernelRuntime {
             Some(false) => {
                 if !policy.allow_create_new {
                     return Err(KernelError::Invalid(
-                        "CEO 保持唯一主会话，请使用子会话（/side）或重置当前会话（/new）。".into(),
+                        "当前角色保持唯一主会话，请使用子会话（/side）或新建主会话（/new）。".into(),
                     ));
                 }
                 false
@@ -1535,10 +1535,10 @@ mod tests {
         assert_eq!(search["hits"][0]["sessionId"], "s-arch");
         assert_eq!(search["hits"][0]["archived"], true);
 
-        // Restore brings it back without hijacking external ingress from s-keep
+        // Restore brings it back without changing the unique main external ingress.
         let restored = rt.restore_chat_session(ak, "s-arch").unwrap();
         assert_eq!(restored["restoredSessionId"], "s-arch");
-        assert_eq!(rt.resolve_external_ingress_session_id(ak), "s-keep");
+        assert_eq!(rt.resolve_external_ingress_session_id(ak), "main");
         let after_restore_ids: Vec<String> = rt
             .list_sessions_for_agent(ak, false, Some(20))
             .into_iter()

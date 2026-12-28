@@ -68,7 +68,7 @@ fn select_session_reveals_project_fold_and_topbar_roles_do_not_repeat_project_na
         "selected project must stay expanded so the active session is visible: {html}"
     );
     assert!(
-        html.contains(r#"<span class="scope-title" id="btn-tr-session-identity">humanagent</span><span class="scope-sub">· 交互 Agent</span>"#),
+        html.contains(r#"<span class="scope-title" id="btn-tr-session-identity">humanagent</span><span class="scope-sub">· 交互</span>"#),
         "topbar should pair project name with role label only: {html}"
     );
     assert!(
