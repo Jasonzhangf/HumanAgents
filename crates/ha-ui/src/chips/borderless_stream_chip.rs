@@ -135,9 +135,14 @@ fn project_ceo_scene<'a>(
         store.provider_model.active_provider.as_str(),
         store.provider_model.active_model.as_str(),
     );
+    let sub_prefix = mux::mux2(
+        store.is_tech_master_mode_active(),
+        "CEO · 技术大师",
+        "CEO 独立会话",
+    );
     StreamSceneProjection {
         header_title: "CEO 全局总控".to_string(),
-        header_subtitle: format!("CEO 独立会话 · {model_or_provider}"),
+        header_subtitle: format!("{sub_prefix} · {model_or_provider}"),
         ceo_global_active_tasks: all_tasks
             .iter()
             .copied()
@@ -172,7 +177,12 @@ fn project_project_scene<'a>(
         .map(|p| p.agents.as_slice())
         .filter(|v| !v.is_empty())
         .unwrap_or(store.global_agents.as_slice());
-    let role_label = store.role_display_for_agent(&store.active_agent_key);
+    let role_label = mux::mux2_lazy(
+        store.is_tech_master_mode_active(),
+        (),
+        |_| "技术大师".to_string(),
+        |_| store.role_display_for_agent(&store.active_agent_key),
+    );
 
     let proj_all_active: Vec<&TaskSnapshot> = all_tasks
         .iter()
@@ -2586,10 +2596,59 @@ fn render_stop_agent_btn(vm: &StreamCanvasViewModel<'_>) -> String {
     )
 }
 
+fn render_interactive_mode_role_strip(
+    vm: &StreamCanvasViewModel<'_>,
+    normal_label: &str,
+) -> String {
+    let normal_active = !vm.active_tech_master_mode;
+    let normal_cls = mux::mux2(normal_active, " is-active", "");
+    let tm_cls = mux::mux2(vm.active_tech_master_mode, " is-active", "");
+    let normal_aria = mux::mux2(normal_active, "true", "false");
+    let tm_aria = mux::mux2(vm.active_tech_master_mode, "true", "false");
+    let normal_dot_html = vm
+        .role_tabs
+        .iter()
+        .find(|tab| tab.key == vm.active_agent_key)
+        .and_then(|tab| tab.dot_cls)
+        .map(|dc| format!(r#"<span class="dot {dc}"></span>"#))
+        .unwrap_or_default();
+    let tm_ic = render_icon_svg(IconId::AgentTechMaster, 13, DotSemantic::None);
+    let mut role_strip_html =
+        String::from(r#"<div class="role-strip" role="tablist" aria-label="会话模式">"#);
+    role_strip_html.push_str(&format!(
+        r#"<button type="button" class="role-tab{normal_cls}" data-set-agent-mode="normal" role="tab" aria-selected="{normal_aria}">{normal_dot_html}<span>{}</span></button>"#,
+        escape_html(normal_label),
+    ));
+    role_strip_html.push_str(&format!(
+        r#"<button type="button" class="role-tab{tm_cls}" data-set-agent-mode="tech_master" role="tab" aria-selected="{tm_aria}">{tm_ic}<span>技术大师</span></button>"#,
+    ));
+    for tab in vm.role_tabs.iter().filter(|tab| tab.key != vm.active_agent_key) {
+        let active_cls = mux::mux2(tab.is_active, " is-active", "");
+        let dot_html = mux::mux_opt_lazy(
+            tab.dot_cls,
+            |dc| format!(r#"<span class="dot {dc}"></span>"#),
+            String::new,
+        );
+        role_strip_html.push_str(&format!(
+            r#"<button type="button" class="role-tab{active_cls}" data-select-session="{}">{dot_html}<span>{}</span></button>"#,
+            escape_html(&tab.key),
+            escape_html(&tab.label),
+        ));
+    }
+    role_strip_html.push_str(&mux::mux2_lazy(
+        vm.session_has_live_task,
+        (),
+        |_| render_stop_agent_btn(vm),
+        |_| String::new(),
+    ));
+    role_strip_html.push_str("</div>");
+    role_strip_html
+}
+
 fn render_stream_head_ceo(vm: &StreamCanvasViewModel<'_>) -> String {
-    let stop_btn = mux::mux2_lazy(vm.session_has_live_task, (), |_| render_stop_agent_btn(vm), |_| String::new());
+    let role_strip_html = render_interactive_mode_role_strip(vm, "CEO");
     format!(
-        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><div style="display:inline-flex;align-items:center;gap:10px;flex-shrink:0;"><button type="button" class="text-link" data-goto-panel="board">Board ›</button>{stop_btn}</div></div><div class="scene-sub">{}</div></header>"#,
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="board">Board ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
         escape_html(&vm.header_title),
         escape_html(&vm.header_subtitle),
     )
@@ -2597,28 +2656,35 @@ fn render_stream_head_ceo(vm: &StreamCanvasViewModel<'_>) -> String {
 
 fn render_stream_head_project(vm: &StreamCanvasViewModel<'_>) -> String {
     let role_strip_html = mux::mux2_lazy(
-        vm.role_tabs.is_empty() && !vm.session_has_live_task,
+        vm.active_agent_key.ends_with(":explicit"),
         (),
-        |_| String::new(),
+        |_| render_interactive_mode_role_strip(vm, "交互 Agent"),
         |_| {
-            let mut role_strip_html =
-                String::from(r#"<div class="role-strip" role="tablist" aria-label="会话角色">"#);
-            for tab in &vm.role_tabs {
-                let active_cls = mux::mux2(tab.is_active, " is-active", "");
-                let dot_html = mux::mux_opt_lazy(
-                    tab.dot_cls,
-                    |dc| format!(r#"<span class="dot {dc}"></span>"#),
-                    String::new,
-                );
-                role_strip_html.push_str(&format!(
-                    r#"<button type="button" class="role-tab{active_cls}" data-select-session="{}">{dot_html}<span>{}</span></button>"#,
-                    escape_html(&tab.key),
-                    escape_html(&tab.label),
-                ));
-            }
-            role_strip_html.push_str(&mux::mux2_lazy(vm.session_has_live_task, (), |_| render_stop_agent_btn(vm), |_| String::new()));
-            role_strip_html.push_str("</div>");
-            role_strip_html
+            mux::mux2_lazy(
+                vm.role_tabs.is_empty() && !vm.session_has_live_task,
+                (),
+                |_| String::new(),
+                |_| {
+                    let mut role_strip_html =
+                        String::from(r#"<div class="role-strip" role="tablist" aria-label="会话角色">"#);
+                    for tab in &vm.role_tabs {
+                        let active_cls = mux::mux2(tab.is_active, " is-active", "");
+                        let dot_html = mux::mux_opt_lazy(
+                            tab.dot_cls,
+                            |dc| format!(r#"<span class="dot {dc}"></span>"#),
+                            String::new,
+                        );
+                        role_strip_html.push_str(&format!(
+                            r#"<button type="button" class="role-tab{active_cls}" data-select-session="{}">{dot_html}<span>{}</span></button>"#,
+                            escape_html(&tab.key),
+                            escape_html(&tab.label),
+                        ));
+                    }
+                    role_strip_html.push_str(&mux::mux2_lazy(vm.session_has_live_task, (), |_| render_stop_agent_btn(vm), |_| String::new()));
+                    role_strip_html.push_str("</div>");
+                    role_strip_html
+                },
+            )
         },
     );
     format!(
@@ -5400,5 +5466,47 @@ mod tests {
         let html = render_live_inline_turn_html(&vm, &snap, 0, None, true, false);
         assert!(!html.contains(r#"data-task-act="stop""#), "terminal card must hide stop button: {html}");
         assert!(html.contains("AGY 最终结案总结：所有核验通过。"), "terminal card must fall back to checkpoint summary: {html}");
+    }
+
+    #[test]
+    fn shared_session_mode_tabs_render_for_any_workspace_and_ceo_without_changing_session() {
+        let mut store = UiV2AppStore::new(1280);
+        // 1. Non-self-source project (e.g. ntework / routecodex)
+        store.projects.iter_mut().for_each(|p| p.is_self_source = false);
+        store.scene = PrimaryScene::ProjectExplicitSession;
+        store.active_project_id = "ntework".into();
+        store.active_agent_key = "ntework:explicit".into();
+        store.active_session_id = "main".into();
+        store.tech_master_mode_agents.clear();
+
+        let off_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(off_html.contains(r#"data-set-agent-mode="normal""#), "{off_html}");
+        assert!(off_html.contains(r#"data-set-agent-mode="tech_master""#), "{off_html}");
+        assert!(off_html.contains("交互 Agent") && off_html.contains("技术大师"), "{off_html}");
+
+        store
+            .apply_action(crate::store::UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        assert_eq!(store.active_agent_key, "ntework:explicit");
+        assert_eq!(store.active_session_id, "main");
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            crate::store::UiV2ProviderScope::ProjectTechMaster
+        );
+        let on_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(on_html.contains(r#"role-tab is-active" data-set-agent-mode="tech_master""#), "{on_html}");
+        assert!(on_html.contains("技术大师 · "), "{on_html}");
+        let composer_html = crate::chips::composer_inject_chip::render_composer_dock_chip(&store).unwrap();
+        assert!(composer_html.contains("技术大师"), "{composer_html}");
+
+        // 2. CEO origin home also renders unified mode toggle tabs in the same session.
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_project_id.clear();
+        store.active_agent_key = "global:ceo".into();
+        store.active_session_id = "main".into();
+        let ceo_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(ceo_html.contains(r#"data-set-agent-mode="normal""#), "{ceo_html}");
+        assert!(ceo_html.contains(r#"data-set-agent-mode="tech_master""#), "{ceo_html}");
+        assert!(ceo_html.contains("CEO") && ceo_html.contains("技术大师"), "{ceo_html}");
     }
 }
