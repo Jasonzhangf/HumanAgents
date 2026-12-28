@@ -10961,7 +10961,7 @@
                 "type": "string"
               },
               "shards": {
-                "description": "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.",
+                "description": "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker; plan the DAG first and maximize node independence.",
                 "items": {
                   "properties": {
                     "bugIds": {
@@ -11421,7 +11421,7 @@
                 "type": "string"
               },
               "shards": {
-                "description": "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.",
+                "description": "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker; plan the DAG first and maximize node independence.",
                 "items": {
                   "properties": {
                     "bugIds": {
@@ -11512,6 +11512,7 @@
                 "type": "string"
               },
               "wakePolicy": {
+                "description": "each (default): wake on each shard completion; all: wait for all shards.",
                 "enum": [
                   "each",
                   "all"
@@ -17943,15 +17944,15 @@
       "transferableSingleIngress": false
     },
     "explicit": {
-      "allowArchiveMain": true,
-      "allowCreateNew": true,
-      "allowCreateSub": false,
-      "defaultEntry": "last_active_or_main",
-      "mode": "multi_session",
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": true,
+      "defaultEntry": "always_main",
+      "mode": "single_main_with_subs",
       "role": "explicit",
       "roleSegment": "explicit",
-      "slashNew": "create_new_session",
-      "transferableSingleIngress": true
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     },
     "implicit": {
       "allowArchiveMain": false,
@@ -17987,15 +17988,15 @@
       "transferableSingleIngress": false
     },
     "tech_master": {
-      "allowArchiveMain": true,
-      "allowCreateNew": true,
-      "allowCreateSub": false,
-      "defaultEntry": "last_active_or_main",
-      "mode": "multi_session",
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": true,
+      "defaultEntry": "always_main",
+      "mode": "single_main_with_subs",
       "role": "tech_master",
       "roleSegment": "tech_master",
-      "slashNew": "create_new_session",
-      "transferableSingleIngress": true
+      "slashNew": "archive_current",
+      "transferableSingleIngress": false
     }
   },
   "shellGrammar": {

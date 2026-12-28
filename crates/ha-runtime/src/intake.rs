@@ -1070,7 +1070,15 @@ impl KernelRuntime {
         cmd: &ParsedSessionSlashCommand,
         _provider_id: Option<&str>,
     ) -> Result<Value, KernelError> {
-        let eff_sid = ha_types::normalize_session_id(Some(session_id));
+        let requested_sid = ha_types::normalize_session_id(Some(session_id));
+        let slash_policy = ha_types::lookup_chat_session_role_policy_by_key(agent_key);
+        let eff_sid = if cmd.kind == ha_operators::intake_op::SessionSlashCommandKind::New
+            && slash_policy.mode == ha_types::ChatSessionRolePolicyMode::SingleMainWithSubs
+        {
+            ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
+        } else {
+            requested_sid
+        };
         let kind = ha_operators::intake_op::session_slash_command_rule_for_session(cmd.kind)
             .chat_kind;
         let chat_history = self.read_chat_history_for_session(Some(agent_key), Some(&eff_sid));

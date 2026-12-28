@@ -32,7 +32,7 @@ async fn swarm_spawn_inherits_parent_session_id_and_isolates_live_slot() {
     rt.select_chat_session(&explicit_key, "main")
         .expect("ensure main session");
     let created_sess = rt
-        .create_chat_session(&explicit_key, Some("New Session"), Some("new"))
+        .create_chat_session(&explicit_key, Some("Side Session"), Some("side"))
         .expect("create new session");
     let new_sid = created_sess.session_id.as_str();
 

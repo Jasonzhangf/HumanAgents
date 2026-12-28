@@ -10,7 +10,7 @@ export const TABLE_PATH = join(ROOT, 'crates/ha-ui/tokens/ui-semantic-table.json
 export const BASE_PATH = join(ROOT, 'crates/ha-ui/tokens/ui-v2.styles.base.css');
 export const OUTPUT_PATH = join(ROOT, 'docs/ui/v2/styles.css');
 
-const FORBIDDEN_KEY_RE = /^(bg|surface|surface-raised|edge|edge-strong|text|text-muted|accent|overlay|focus|status-(success|warning|danger|info|waiting|neutral)|code-(keyword|string|comment|number|type|punctuation))$/;
+const FORBIDDEN_KEY_RE = /^(bg|surface|surface-raised|edge|edge-strong|text|text-muted|accent|overlay|focus|status-(success|warning|danger|info|waiting|neutral|done)|code-(keyword|string|comment|number|type|punctuation))$/;
 
 export function loadTable() {
   return JSON.parse(readFileSync(TABLE_PATH, 'utf8'));

@@ -153,6 +153,9 @@ pub struct ComposerDockViewModel<'a> {
     pub composer_more_open: bool,
     pub composer_plus_open: bool,
     pub composer_effort_open: bool,
+    pub new_session_dialog_open: bool,
+    pub is_self_source_project: bool,
+    pub self_source_project_id: String,
     pub is_android_bridge: bool,
     pub is_remote_ui_only: bool,
 }
@@ -298,6 +301,12 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
             )
         },
     );
+    let (is_self_source_project, self_source_project_id) = store
+        .projects
+        .iter()
+        .find(|p| p.id == store.active_project_id)
+        .map(|p| (p.is_self_source, p.id.clone()))
+        .unwrap_or((false, String::new()));
     Ok(ComposerDockViewModel {
         scene: store.scene,
         active_agent_key: ak,
@@ -331,6 +340,9 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         composer_more_open: store.folds.is_open("composer_more"),
         composer_plus_open: store.composer_plus_open,
         composer_effort_open: store.composer_effort_open,
+        new_session_dialog_open: store.new_session_dialog_open,
+        is_self_source_project,
+        self_source_project_id,
         is_android_bridge: is_storage_bridge_client(&store.bootstrap),
         is_remote_ui_only: is_remote_ui_only_client(&store.bootstrap),
     })
@@ -621,6 +633,33 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     let mut out = String::with_capacity(4200);
     out.push_str(r#"<footer id="ha-composer-dock" class="ha-composer-zone" aria-label="指令输入与快捷控制栏">"#);
 
+    out.push_str(&mux::mux2_lazy(
+        vm.new_session_dialog_open,
+        &vm,
+        |vm| {
+            let role_buttons = mux::mux2_lazy(
+                vm.is_self_source_project,
+                vm,
+                |vm| {
+                    let pid = escape_html(&vm.self_source_project_id);
+                    format!(
+                        r#"<button type="button" class="new-session-dialog-btn is-primary" data-confirm-new-main-session="{pid}:explicit">交互主会话</button><button type="button" class="new-session-dialog-btn is-primary" data-confirm-new-main-session="{pid}:tech_master">TechMaster 主会话</button>"#
+                    )
+                },
+                |vm| {
+                    format!(
+                        r#"<button type="button" class="new-session-dialog-btn is-primary" data-confirm-new-main-session="{}">新建主会话</button>"#,
+                        escape_html(vm.active_agent_key),
+                    )
+                },
+            );
+            format!(
+                r#"<div class="new-session-dialog" role="dialog" aria-label="新建主会话"><div class="new-session-dialog-title">新建主会话<span class="new-session-dialog-sub">替换当前主会话，旧主会话归档为历史</span></div><div class="new-session-dialog-actions">{role_buttons}<button type="button" class="new-session-dialog-btn" data-ui-act="cancel-new-session">取消</button></div></div>"#
+            )
+        },
+        |_| String::new(),
+    ));
+
     let skill_scope_label = |scope: &str| {
         mux::priority_mux(
             [
@@ -658,14 +697,17 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
             )
         })
         .collect();
-    let slash_builtins_html = mux::mux2(
+    let side_button = mux::mux2(
         vm.is_ceo_agent,
-        r#"<button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:var(--text-muted);">开启 CEO 子规划会话（主会话不受影响）</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">重置当前 CEO 会话上下文</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button>"#,
+        r#"<button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:var(--text-muted);">开启旁路子会话（不改主会话焦点）</span></button>"#,
         mux::mux2(
             vm.is_multi_session_agent,
-            r#"<button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">开启新会话（旧会话保留在列表中）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button>"#,
-            r#"<button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空排队队列、已选 MCP、附图与引用锚点</span></button>"#,
+            r#"<button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:var(--text-muted);">开启旁路子会话（不改主会话焦点）</span></button>"#,
+            "",
         ),
+    );
+    let slash_builtins_html = format!(
+        r#"{side_button}<button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">新建主会话（旧主会话归档为历史）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空当前会话上下文与排队/MCP/附图/引用</span></button>"#
     );
     let slash_popup_html = format!(
         r#"<div class="slash-popup group-box" style="margin-bottom:8px;max-height:240px;overflow-y:auto;">{slash_builtins_html}</div>"#

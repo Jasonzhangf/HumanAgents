@@ -5,5 +5,4 @@ mod calls_flow;
 mod index;
 mod symbols;
 
-#[allow(unused_imports)]
 pub use index::*;

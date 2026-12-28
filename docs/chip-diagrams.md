@@ -1231,6 +1231,15 @@ flowchart LR
         CIRC_S5TurnEndPostCommitPlan_AdjudicatePostCommitEffectChoreogra -->|"post_commit_choreography"| CIRC_S5TurnEndPostCommitPlan_SynthesizeBoardCatchupAndReviewOkNo
         CIRC_S5TurnEndPostCommitPlan_SynthesizeBoardCatchupAndReviewOkNo -->|"admitted_post_commit_plan"| CIRC_S5TurnEndPostCommitPlan_OUT_admitted_post_commit_plan
     end
+    subgraph CIRC_S5StreamAttemptAdjudicator["S5StreamAttemptAdjudicator (cold: StreamAttemptSettlementContext<'a>)"]
+        CIRC_S5StreamAttemptAdjudicator_IN_stream_attempt_settlement_req(["stream_attempt_settlement_request"])
+        CIRC_S5StreamAttemptAdjudicator_ClassifyStreamAttemptTermination["ClassifyStreamAttemptTermination [Pure]"]
+        CIRC_S5StreamAttemptAdjudicator_SynthesizeStreamAttemptOutcome["SynthesizeStreamAttemptOutcome [Pure]"]
+        CIRC_S5StreamAttemptAdjudicator_OUT_stream_attempt_settlement_ou(["stream_attempt_settlement_outcome"])
+        CIRC_S5StreamAttemptAdjudicator_IN_stream_attempt_settlement_req -->|"stream_attempt_settlement_request"| CIRC_S5StreamAttemptAdjudicator_ClassifyStreamAttemptTermination
+        CIRC_S5StreamAttemptAdjudicator_ClassifyStreamAttemptTermination -->|"classified_stream_attempt"| CIRC_S5StreamAttemptAdjudicator_SynthesizeStreamAttemptOutcome
+        CIRC_S5StreamAttemptAdjudicator_SynthesizeStreamAttemptOutcome -->|"stream_attempt_settlement_outcome"| CIRC_S5StreamAttemptAdjudicator_OUT_stream_attempt_settlement_ou
+    end
     subgraph CIRC_S5StreamStepOutputAdjudicator["S5StreamStepOutputAdjudicator (cold: StreamStepOutputContext<'a>)"]
         CIRC_S5StreamStepOutputAdjudicator_IN_stream_step_output_request(["stream_step_output_request"])
         CIRC_S5StreamStepOutputAdjudicator_NormalizeModelOutputTelemetry["NormalizeModelOutputTelemetry [Pure]"]
@@ -1870,6 +1879,8 @@ flowchart TD
     FLOW_C_S5DelegatedOutcomeNoticePlan --> OBJ_Turn
     FLOW_C_S5TurnEndPostCommitPlan["Circuit: S5TurnEndPostCommitPlan"]
     FLOW_C_S5TurnEndPostCommitPlan --> OBJ_Turn
+    FLOW_C_S5StreamAttemptAdjudicator["Circuit: S5StreamAttemptAdjudicator"]
+    FLOW_C_S5StreamAttemptAdjudicator --> OBJ_Turn
     FLOW_C_S5StreamStepOutputAdjudicator["Circuit: S5StreamStepOutputAdjudicator"]
     FLOW_C_S5StreamStepOutputAdjudicator --> OBJ_Turn
     FLOW_C_S5StreamStepErrorAdjudicator["Circuit: S5StreamStepErrorAdjudicator"]
@@ -3338,6 +3349,11 @@ flowchart LR
     TGT_Target[("Target")]
     ACT_Actor -->|"*"| PERM____deny
     PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
     PCIRC_TaskAncestryWalkerChip["TaskAncestryWalkerChip (Pure)"]
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_TaskAncestryWalkerChip
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_TaskAncestryWalkerChip
@@ -3793,6 +3809,9 @@ flowchart LR
     PERM____deny -->|allows| PCIRC_S5TurnEndPostCommitPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnEndPostCommitPlan
     PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5TurnEndPostCommitPlan
+    PCIRC_S5StreamAttemptAdjudicator["S5StreamAttemptAdjudicator (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5StreamAttemptAdjudicator
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StreamAttemptAdjudicator
     PCIRC_S5StreamStepOutputAdjudicator["S5StreamStepOutputAdjudicator (Pure)"]
     PERM____deny -->|allows| PCIRC_S5StreamStepOutputAdjudicator
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StreamStepOutputAdjudicator

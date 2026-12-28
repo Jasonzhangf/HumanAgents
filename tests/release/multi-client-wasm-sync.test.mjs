@@ -48,7 +48,7 @@ test('UI semantic token table is the single color owner across docs/ui/v2 and cr
   validateTable(table);
   assert.equal(checkStyles(table), true, 'docs/ui/v2/styles.css must match generator output from ui-semantic-table.json');
 
-  const expectedRole = ['bg', 'surface', 'surface-raised', 'edge', 'edge-strong', 'text', 'text-muted', 'accent', 'overlay', 'focus', 'status-success', 'status-warning', 'status-danger', 'status-info', 'status-waiting', 'status-neutral'];
+  const expectedRole = ['bg', 'surface', 'surface-raised', 'edge', 'edge-strong', 'text', 'text-muted', 'accent', 'overlay', 'focus', 'status-success', 'status-warning', 'status-danger', 'status-info', 'status-waiting', 'status-neutral', 'status-done'];
   const expectedCode = ['code-keyword', 'code-string', 'code-comment', 'code-number', 'code-type', 'code-punctuation'];
   assert.deepEqual(table.roleTokens, expectedRole);
   assert.deepEqual(table.codeSyntaxTokens, expectedCode);
