@@ -219,11 +219,13 @@ async fn retry_exhaustion_quarantines_task_and_clean_turn_resets_strikes() {
         .unwrap();
 
     let rt_boot = KernelRuntime::new(cfg, false);
-    let q = rt_boot
-        .store
-        .has_task_quarantine(&exhausted.snapshot.task_id)
-        .expect("retry-exhausted task must be quarantined");
-    assert!(q.reason.contains("poison_pill_retry_exhausted"));
+    assert!(
+        rt_boot
+            .store
+            .has_task_quarantine(&exhausted.snapshot.task_id)
+            .is_none(),
+        "softened policy must not quarantine task on retry exhaustion alone"
+    );
     assert!(
         rt_boot
             .store

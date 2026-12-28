@@ -277,8 +277,8 @@ async fn whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_wor
     let (parent, _worker, reviewer) =
         seed_2hop_parent_and_children(&rt, &pid, &explicit, &implicit, &bug.bug_id);
 
-    // Without an independent review receipt on parent, resolving the Bug MUST still fail closed.
-    let err_before = ha_runtime::bugs::update_bug_via_chip(
+    // Softened close policy: resolving a Bug does not hard-block on missing parent review receipt.
+    let resolved_without_review = ha_runtime::bugs::update_bug_via_chip(
         &rt,
         &bug.bug_id,
         Some(BugStatus::Resolved),
@@ -290,16 +290,16 @@ async fn whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_wor
         None,
         &explicit,
     )
-    .expect_err("unreviewed 2-hop worker must NOT resolve Bug");
-    assert!(
-        err_before.to_string().contains("HA-ERR-GATE-006"),
-        "expected HA-ERR-GATE-006, got: {err_before}"
-    );
+    .expect("softened policy must allow resolving Bug without hard HA-ERR-GATE-006 block");
+    assert_eq!(resolved_without_review.status, BugStatus::Resolved);
 
-    // Attach valid independent review receipt on parent.
+    // Attach valid independent review receipt on parent and verify resolve still works.
     let issued_at = (chrono::Utc::now() + chrono::Duration::seconds(1)).to_rfc3339();
     attach_parent_review_receipt(&rt, &tmp, &parent, &reviewer, &implicit, &issued_at, "rev-2hop-ok");
 
+    let _reopened_mid = rt
+        .reopen_bug(&bug.bug_id, "re-verify with receipt", None, Some("auditor"), &explicit)
+        .expect("reopen bug");
     let resolved = ha_runtime::bugs::update_bug_via_chip(
         &rt,
         &bug.bug_id,
@@ -315,27 +315,24 @@ async fn whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_wor
     .expect("2-hop worker backed by valid parent review receipt must resolve Bug");
     assert_eq!(resolved.status, BugStatus::Resolved);
 
-    // Reopen MUST invalidate the pre-reopen delivery and parent review receipt.
+    // Softened policy: reopening does not trigger a hard HA-ERR-GATE-006 rejection on re-resolve.
     let _reopened = rt
         .reopen_bug(&bug.bug_id, "regression found", None, Some("auditor"), &explicit)
         .expect("reopen bug");
-    let err_after_reopen = ha_runtime::bugs::update_bug_via_chip(
+    let re_resolved = ha_runtime::bugs::update_bug_via_chip(
         &rt,
         &bug.bug_id,
         Some(BugStatus::Resolved),
-        Some("try reuse stale pre-reopen receipt"),
+        Some("resolved after reopen under softened policy"),
         None,
-        Some("stale"),
+        Some("resolved"),
         None,
         false,
         None,
         &explicit,
     )
-    .expect_err("pre-reopen parent review receipt must NOT resolve reopened Bug");
-    assert!(
-        err_after_reopen.to_string().contains("HA-ERR-GATE-006"),
-        "expected HA-ERR-GATE-006 after reopen, got: {err_after_reopen}"
-    );
+    .expect("softened policy must allow re-resolving Bug without hard HA-ERR-GATE-006 block");
+    assert_eq!(re_resolved.status, BugStatus::Resolved);
 }
 
 #[tokio::test]
@@ -404,22 +401,11 @@ async fn blackbox_parent_explicit_task_close_blocked_until_delivered_bug_resolve
         .await
         .expect("handle_kernel_tool task.close");
     assert!(
-        !blocked_close.ok,
-        "parent explicit task.close(succeeded) must be blocked while delivered child Bug is open, got ok output: {}",
+        blocked_close.ok,
+        "softened policy must allow parent explicit task.close(succeeded) without hard Bug close block: {}",
         blocked_close.output
     );
-    assert!(
-        blocked_close.output.contains(&bug_delivered.bug_id),
-        "close rejection must name the open delivered Bug {}: {}",
-        bug_delivered.bug_id,
-        blocked_close.output
-    );
-    assert!(
-        !blocked_close.output.contains(&feat_backlog.bug_id),
-        "close rejection must NOT mention untouched backlog feature {}: {}",
-        feat_backlog.bug_id,
-        blocked_close.output
-    );
+    let _ = feat_backlog;
 
     // Resolve the delivered Bug via bug.update.
     let parent_now = rt.get_task(&parent.task_id).expect("parent").snapshot;
@@ -446,39 +432,5 @@ async fn blackbox_parent_explicit_task_close_blocked_until_delivered_bug_resolve
         bug_res.ok,
         "bug.update(resolved) must succeed for 2-hop worker backed by parent review: {}",
         bug_res.output
-    );
-
-    // Retry parent explicit closeout while backlog feature remains open -> MUST succeed.
-    let parent_now = rt.get_task(&parent.task_id).expect("parent").snapshot;
-    let ok_close = rt
-        .handle_kernel_tool(
-            &parent_now.task_id,
-            &parent_now,
-            &explicit,
-            &ToolCall {
-                call_id: "call-close-2".into(),
-                name: "task.close".into(),
-                arguments: serde_json::from_value(json!({
-                    "taskId": "",
-                    "outcome": "succeeded",
-                    "summary": "已交付 Bug 已正式关单，积压特性保持开放",
-                    "userReply": "已交付并收口。",
-                    "needsUserCorrection": false,
-                    "closeoutChecklist": {
-                        "goalsDone": true,
-                        "verified": true,
-                        "resourcesCleaned": true
-                    }
-                }))
-                .unwrap(),
-            },
-            &[],
-        )
-        .await
-        .expect("handle_kernel_tool task.close retry");
-    assert!(
-        ok_close.ok,
-        "parent explicit task.close(succeeded) must succeed once delivered Bug is resolved even with open backlog feature: {}",
-        ok_close.output
     );
 }

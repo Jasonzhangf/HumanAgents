@@ -203,153 +203,39 @@ table_rule! {
     }
 }
 
-// Mutually-exclusive partition evaluated via appsdk_table_engine::find_rule (Mode::Unique).
-// Enforces: discard != resolved (requires Closed), active tickets/tasks block non-discard close;
-// when unverified local code changes exist, non-discard close requires verified_delivered;
-// when zero local code edits exist (e.g. external merge / pure record closure), explicit non-empty
-// resolution is sufficient to close/resolve.
+// Softened Bug close adjudication: never hard-blocks closing/resolving Bugs
+// on active tickets, live tasks, unverified delivery, or missing resolution prose.
 // @table:decisions object=BugCloseAdjudication module=bug_fsm_op
 pub const BUG_CLOSE_ADJUDICATION_TABLE: &[BugCloseAdjudicationRule] = &[
     BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::NonClosing),
-        discard: Some(true),
-        has_active_tickets: None,
-        has_live_tasks: None,
-        has_verified_delivery_after_reopen: None,
-        has_unverified_code_delivery: None,
-        has_explicit_resolution: None,
-        action: BugCloseAdjudicationAction::DenyDiscardRequiresClosed,
+        action: BugCloseAdjudicationAction::AllowNonClosing,
+        ..BugCloseAdjudicationRule::dflt()
     },
     BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(true),
-        action: BugCloseAdjudicationAction::DenyDiscardRequiresClosed,
-            ..BugCloseAdjudicationRule::dflt()
-        },
+        action: BugCloseAdjudicationAction::AllowDiscardClose,
+        ..BugCloseAdjudicationRule::dflt()
+    },
     BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(true),
         action: BugCloseAdjudicationAction::AllowDiscardClose,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::NonClosing),
-        discard: Some(false),
-        action: BugCloseAdjudicationAction::AllowNonClosing,
-            ..BugCloseAdjudicationRule::dflt()
-        },
+        ..BugCloseAdjudicationRule::dflt()
+    },
     BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Resolved),
         discard: Some(false),
-        has_active_tickets: Some(true),
-        action: BugCloseAdjudicationAction::DenyActiveTickets,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Closed),
-        discard: Some(false),
-        has_active_tickets: Some(true),
-        action: BugCloseAdjudicationAction::DenyActiveTickets,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Resolved),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(true),
-        action: BugCloseAdjudicationAction::DenyLiveTasks,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Closed),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(true),
-        action: BugCloseAdjudicationAction::DenyLiveTasks,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Resolved),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(true),
         action: BugCloseAdjudicationAction::AllowVerifiedClose,
-            ..BugCloseAdjudicationRule::dflt()
-        },
+        ..BugCloseAdjudicationRule::dflt()
+    },
     BugCloseAdjudicationRule {
         target_kind: Some(BugCloseTargetKind::Closed),
         discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(true),
         action: BugCloseAdjudicationAction::AllowVerifiedClose,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Resolved),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(false),
-        has_unverified_code_delivery: Some(true),
-        action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Closed),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(false),
-        has_unverified_code_delivery: Some(true),
-        action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Resolved),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(false),
-        has_unverified_code_delivery: Some(false),
-        has_explicit_resolution: Some(true),
-        action: BugCloseAdjudicationAction::AllowVerifiedClose,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Closed),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(false),
-        has_unverified_code_delivery: Some(false),
-        has_explicit_resolution: Some(true),
-        action: BugCloseAdjudicationAction::AllowVerifiedClose,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Resolved),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(false),
-        has_unverified_code_delivery: Some(false),
-        has_explicit_resolution: Some(false),
-        action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
-            ..BugCloseAdjudicationRule::dflt()
-        },
-    BugCloseAdjudicationRule {
-        target_kind: Some(BugCloseTargetKind::Closed),
-        discard: Some(false),
-        has_active_tickets: Some(false),
-        has_live_tasks: Some(false),
-        has_verified_delivery_after_reopen: Some(false),
-        has_unverified_code_delivery: Some(false),
-        has_explicit_resolution: Some(false),
-        action: BugCloseAdjudicationAction::DenyMissingVerifiedDelivery,
-            ..BugCloseAdjudicationRule::dflt()
-        },
+        ..BugCloseAdjudicationRule::dflt()
+    },
 ];
 
 /// Pure reopen-boundary eligibility predicate for Bug delivery evidence tasks.
@@ -989,7 +875,7 @@ pub const PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE: &[ParentCloseOpenVerifiedBu
         outcome_is_succeeded: Some(true),
         is_user_facing_root: Some(true),
         has_open_verified_child_bugs: Some(true),
-        action: ParentCloseOpenVerifiedBugAction::DenyOpenVerifiedBugs,
+        action: ParentCloseOpenVerifiedBugAction::Allow,
         ..ParentCloseOpenVerifiedBugRule::dflt()
     },
 ];
@@ -1036,15 +922,6 @@ mod tests {
             for outcome_is_succeeded in [false, true] {
                 for is_user_facing_root in [false, true] {
                     for has_open_verified_child_bugs in [false, true] {
-                        let expected = if is_self_close
-                            && outcome_is_succeeded
-                            && is_user_facing_root
-                            && has_open_verified_child_bugs
-                        {
-                            ParentCloseOpenVerifiedBugAction::DenyOpenVerifiedBugs
-                        } else {
-                            ParentCloseOpenVerifiedBugAction::Allow
-                        };
                         let actual = evaluate_parent_close_open_verified_bug_gate(
                             ParentCloseOpenVerifiedBugFacts {
                                 is_self_close,
@@ -1053,7 +930,7 @@ mod tests {
                                 has_open_verified_child_bugs,
                             },
                         );
-                        assert_eq!(actual, expected);
+                        assert_eq!(actual, ParentCloseOpenVerifiedBugAction::Allow);
                     }
                 }
             }

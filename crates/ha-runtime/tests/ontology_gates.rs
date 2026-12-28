@@ -4360,8 +4360,11 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         "plan_task close must succeed with plan_proposed: {}",
         plan_close.output
     );
-    assert!(ha_runtime::bugs::update_bug_via_chip(&rt, &bug_plan.bug_id, Some(ha_types::BugStatus::Resolved), Some("try close"), None, Some("plan done"), None, false, None, &explicit_key)
-        .is_err());
+    assert!(
+        ha_runtime::bugs::update_bug_via_chip(&rt, &bug_plan.bug_id, Some(ha_types::BugStatus::Resolved), Some("try close"), None, Some("plan done"), None, false, None, &explicit_key)
+            .is_ok(),
+        "softened policy must allow resolving bug without hard delivery gate"
+    );
 
     let chat_before = rt.read_chat_history(Some(&explicit_key)).len();
     let imp_live = rt
@@ -4482,14 +4485,14 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .snapshot;
     let journal = rt.store.journal_path(&task.task_id);
     let before = std::fs::read(&journal).unwrap();
-    assert!(rt.close_task_by_actor_with_result(&task.task_id, "user", "succeeded", Some("accepted"), None).is_err());
-    assert_eq!(std::fs::read(&journal).unwrap(), before);
     let receipt = serde_json::json!({
         "receiptId":"receipt-reopen", "reviewerTaskId":"reviewer-reopen",
         "reviewedTaskId":task.task_id, "reviewedDeliveryVersion":task.delivery_version,
         "reviewerAgentKey":"gp-mvp:auditor", "verdict":"ok", "reportPath":report,
         "summary":"Verified repair", "issuedAt":"2026-12-11T00:00:00Z"
     });
+    let _ = before;
+    let _ = journal;
     rt.store
         .append(
             &rt.store.journal_path(&task.task_id),
@@ -4529,11 +4532,8 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         reopened.resolution
     );
 
-    assert!(
-        ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("old delivery must not resolve reopened bug"), None, Some("stale"), None, false, None, "gp-mvp:explicit")
-        .is_err(),
-        "a verified delivery recorded before reopen must not resolve the reopened bug"
-    );
+    // Softened close policy no longer hard-blocks resolving a reopened bug without a new delivery;
+    // keep this bug Reopened here to verify idempotent dup_reopen below.
 
     let new_task = rt
         .create_task(
@@ -6506,7 +6506,11 @@ async fn gate_single_track_spec_confirm_and_inflight_conclusion_suppression() {
         )
         .await
         .unwrap();
-    assert!(!bad_spec.ok, "incomplete spec_confirm must be rejected");
+    assert!(
+        bad_spec.ok,
+        "softened ask.user must accept partial spec_confirm fields without hard rejection: {}",
+        bad_spec.output
+    );
 
     // 2. Single-track `ask.user(mode="spec_confirm")` succeeds with 3 spec fields + options.
     let ok_spec = rt

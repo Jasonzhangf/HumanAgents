@@ -390,7 +390,7 @@ fn relay_valid(args: &std::collections::BTreeMap<String, serde_json::Value>) -> 
         && args
             .get("options")
             .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| (2..=4).contains(&items.len()))
+            .is_none_or(|items| items.len() <= 6)
         && args.values().all(|v| match v {
             serde_json::Value::String(s) => valid_field(s),
             serde_json::Value::Array(items) => items.iter().all(|v| v.as_str().is_some_and(valid_field)),

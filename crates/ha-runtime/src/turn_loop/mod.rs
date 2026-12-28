@@ -102,40 +102,22 @@ impl KernelRuntime {
             && outcome.admission_disposition
                 == ha_operators::fsm::ErrorStormAdmissionDisposition::TripCircuitBreaker
         {
+            // Soft storm relief: pause queue retries to stop CPU spin, without permanently
+            // writing `task.failed` over the task's durable state.
             st.queue.retain(|q| q != id);
             st.pending_requeue.remove(id);
-            let mut data = BTreeMap::new();
-            data.insert("code".into(), json!("admission_circuit_breaker"));
-            data.insert(
-                "message".into(),
-                json!(format!(
-                    "连续准入失败 {} 次，已触发防风暴熔断：{err}",
-                    outcome.streak
-                )),
+            self.broadcast_update(
+                "task.state_anomaly",
+                json!({
+                    "taskId": id,
+                    "reason": "admission_paused_backoff",
+                    "message": format!(
+                        "连续准入失败 {} 次，已暂停自动重试（未判任务失败）：{err}",
+                        outcome.streak
+                    ),
+                    "streak": outcome.streak,
+                }),
             );
-            data.insert("reason".into(), json!("admission_circuit_breaker"));
-            data.insert("retryable".into(), json!(false));
-            match self.store.append(&self.store.journal_path(id), "task.failed", data) {
-                Ok(_) => {
-                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(id) {
-                        st.tasks.insert(id.to_string(), Arc::new(rebuilt));
-                    }
-                    self.broadcast_update(
-                        "task.updated",
-                        json!({
-                            "taskId": id,
-                            "status": "failed",
-                            "reason": "admission_circuit_breaker",
-                            "streak": outcome.streak,
-                        }),
-                    );
-                }
-                Err(persist_err) => {
-                    eprintln!(
-                        "task {id}: failed to persist admission_circuit_breaker task.failed: {persist_err}"
-                    );
-                }
-            }
         }
     }
 
@@ -404,6 +386,7 @@ mod storm_tests {
 
         let mut events = rt.subscribe_events();
         let mut anomaly_count = 0usize;
+        let mut paused_backoff_count = 0usize;
         for _ in 0..8 {
             rt.report_admission_error(
                 &tid,
@@ -417,22 +400,33 @@ mod storm_tests {
         }
         while let Ok(frame) = events.try_recv() {
             if frame.kind == "task.state_anomaly" {
-                anomaly_count += 1;
+                let is_paused = std::str::from_utf8(&frame.json_bytes)
+                    .unwrap_or("")
+                    .contains("\"admission_paused_backoff\"");
+                if is_paused {
+                    paused_backoff_count += 1;
+                } else {
+                    anomaly_count += 1;
+                }
             }
         }
         assert_eq!(
             anomaly_count, 2,
             "8 rapid errors must throttle task.state_anomaly broadcasts to streak 1 and 3"
         );
+        assert_eq!(
+            paused_backoff_count, 1,
+            "8 consecutive admission failures must emit one admission_paused_backoff notice"
+        );
         assert!(
             rt.remaining_task_error_backoff(&tid).is_some(),
             "non-terminal admission errors must record task error backoff"
         );
         let rebuilt = rt.store.rebuild_task_snapshot(&tid).unwrap();
-        assert_eq!(
+        assert_ne!(
             rebuilt.status,
             ha_types::TaskStatus::Failed,
-            "8 consecutive admission failures must trip circuit breaker and fail task"
+            "soft storm relief must pause retries without permanently failing task"
         );
 
     }

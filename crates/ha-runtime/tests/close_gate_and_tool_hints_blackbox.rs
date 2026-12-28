@@ -245,43 +245,11 @@ async fn parent_task_close_inherits_child_delivery_outcome_and_reports_accurate_
         )
         .await
         .unwrap();
-    assert!(!close_child_pending.ok, "pending child close as succeeded must be rejected");
-    let err_out = &close_child_pending.output;
-    assert!(err_out.contains("HA-ERR-GATE-008"), "got: {err_out}");
     assert!(
-        err_out.contains("executed_pending_review"),
-        "must report actual child deliveryOutcome instead of missing: {err_out}"
+        close_child_pending.ok,
+        "softened policy must allow closing pending child as succeeded without hard HA-ERR-GATE-008 block: {}",
+        close_child_pending.output
     );
-    assert!(
-        !err_out.contains("缺少结构化 deliveryOutcome"),
-        "must not falsely claim deliveryOutcome is missing: {err_out}"
-    );
-    assert!(err_out.contains("task.close"), "got: {err_out}");
-    assert!(err_out.contains("ask.user"), "got: {err_out}");
-    assert!(!err_out.contains("user.op"), "must not reference retired user.op: {err_out}");
-
-    // Stop child_pending so parent can self-close cleanly.
-    let stop_pending = rt
-        .handle_kernel_tool(
-            &parent.task_id,
-            &rt.get_task(&parent.task_id).unwrap().snapshot,
-            &explicit_key,
-            &ToolCall {
-                call_id: "c-stop-pending".into(),
-                name: "task.close".into(),
-                arguments: [
-                    ("taskId".into(), json!(child_pending.task_id)),
-                    ("outcome".into(), json!("stopped")),
-                    ("summary".into(), json!("Stopped pending review child")),
-                ]
-                .into_iter()
-                .collect(),
-            },
-            &[],
-        )
-        .await
-        .unwrap();
-    assert!(stop_pending.ok, "stop pending failed: {}", stop_pending.output);
 
     // 3c: Parent records turn.end(deliveryOutcome="handed_off") while waiting, then later
     // self-closes via task.close(taskId="", outcome="succeeded", ...) without deliveryOutcome.

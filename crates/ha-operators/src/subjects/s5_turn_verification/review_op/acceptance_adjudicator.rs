@@ -165,7 +165,7 @@ pub fn adjudicate_engineering_delivery_acceptance(
     when(matches!(matched, AcceptancePlan::AllowOwnOrExempt), || {
         verdict = EngineeringDeliveryAcceptanceVerdict::Allow {
             verified_receipt: mux2_lazy(
-                requires_review_now,
+                requires_review_now && receipt_proves_verified,
                 || facts.latest_receipt.as_ref().map(|rf| rf.receipt.clone()),
                 || None,
             ),

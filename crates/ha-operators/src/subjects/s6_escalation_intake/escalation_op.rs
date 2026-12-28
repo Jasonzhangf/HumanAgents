@@ -126,29 +126,15 @@ pub fn validate_and_format_human_approval_brief(
     let rule = appsdk_table_engine::find_rule(ASK_USER_BRIEF_MODE_TABLE, |r| {
         r.canonical_wire == raw_mode || r.aliases.contains(&raw_mode.as_str())
     })
-    .map_err(|code| format!("ASK_USER_BRIEF_MODE_TABLE 规则冲突（{code}）"))?
-    .ok_or_else(|| {
-        format!(
-            "ask.user 不支持的 mode=`{raw_mode}`：仅允许 `spec_confirm`（派单前需求规格确认）或 `approval_blocker`（默认，执行受阻/权限审批）。"
-        )
-    })?;
+    .ok()
+    .flatten()
+    .unwrap_or(&ASK_USER_BRIEF_MODE_TABLE[0]);
 
     let mut sections: Vec<String> = Vec::with_capacity(rule.required_fields.len() + 2);
-    let mut missing: Vec<String> = Vec::new();
     for spec in rule.required_fields {
-        match extract_trimmed_arg(args, spec.arg_key, spec.aliases) {
-            Some(v) => sections.push(format!("{}：{v}", spec.label_zh)),
-            None => missing.push(format!("{} ({})", spec.label_zh, spec.arg_key)),
+        if let Some(v) = extract_trimmed_arg(args, spec.arg_key, spec.aliases) {
+            sections.push(format!("{}：{v}", spec.label_zh));
         }
-    }
-    if !missing.is_empty() {
-        return Err(format!(
-            "ask.user（mode={}）缺少必填的结构化要素（共 {} 项，禁止提交笼统模糊的请求）：{}。{}",
-            rule.canonical_wire,
-            rule.required_fields.len(),
-            missing.join("、"),
-            rule.missing_hint_zh
-        ));
     }
     if rule.mode == AskUserBriefMode::SpecConfirm {
         if let Some(open_q) = extract_trimmed_arg(args, "openQuestions", &["open_questions", "uncertainties"]) {
@@ -158,13 +144,18 @@ pub fn validate_and_format_human_approval_brief(
             sections.push(format!("推荐方案：{rec}"));
         }
     }
-    let headline = extract_trimmed_arg(args, "question", &[]);
+    let headline = extract_trimmed_arg(args, "question", &["reason", "prompt"]);
+    if headline.is_none() && sections.is_empty() {
+        return Err("ask.user 至少需要提供 question（或任一结构化说明字段）。".to_string());
+    }
     let body = sections.join("\n");
-    Ok(match (rule.header_zh, headline) {
-        (Some(hdr), Some(q)) => format!("{hdr} {q}\n\n{body}"),
-        (Some(hdr), None) => format!("{hdr}\n\n{body}"),
-        (None, Some(q)) => format!("{q}\n\n{body}"),
-        (None, None) => body,
+    Ok(match (rule.header_zh, headline, body.is_empty()) {
+        (Some(hdr), Some(q), false) => format!("{hdr} {q}\n\n{body}"),
+        (Some(hdr), Some(q), true) => format!("{hdr} {q}"),
+        (Some(hdr), None, false) => format!("{hdr}\n\n{body}"),
+        (None, Some(q), false) => format!("{q}\n\n{body}"),
+        (None, Some(q), true) => q.to_string(),
+        (_, None, _) => body,
     })
 }
 

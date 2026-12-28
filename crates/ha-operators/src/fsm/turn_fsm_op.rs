@@ -19,7 +19,7 @@ use crate::retry_op::{MAX_TRANSIENT_RETRIES, TRANSIENT_RETRIES_BEFORE_FAILOVER};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = 5;
-pub const MAX_AUTHORITY_NUDGES: u8 = 2;
+pub const MAX_AUTHORITY_NUDGES: u8 = 1;
 
 #[derive(Clone, Copy)]
 struct EmptyRetryRule {
@@ -36,9 +36,9 @@ const EMPTY_RETRIES: &[EmptyRetryRule] = &[
     EmptyRetryRule { attempt: 4, delay_secs: 8, append_nudge: false },
 ];
 
-pub const EMPTY_RESPONSE_NUDGE_TEXT: &str = "你上一轮返回了空响应（无正文且无工具调用），严禁在未完成目标时静默停止。请立即继续调用工具完成本轮任务，或调用 turn.end / task.close / ask.user 合法收口。";
-pub const NON_EXPLICIT_EXIT_NUDGE_TEXT: &str = "严禁静默停机或原地等待：非显式 Agent / Sub-Agent 遇到任何情况只能「往下传」或「往上传」，不能纯文本停下来！请立即调用合同工具：1) 继续拆派子单用 task.create；2) 已完成用 turn.end(outcome=\"succeeded\", summary=\"<必填结果与证据>\") 交还派发者；3) 遇阻塞/需补充信息用 ask.agent(question=\"<阻塞原因与需补充信息>\") 或 permission.request(reason=\"<阻塞原因>\") 向上游派发者提交问题报告。";
-pub const EXPLICIT_EXIT_NUDGE_TEXT: &str = "执行权守恒约束：当前任务尚未关闭且没有任何在途子任务或接收方，执行权仍在你手中，你不能仅靠纯文本停下来。请立即选择合法出口之一：1) 调用 task.create / task.handoff 移交执行权；2) 若需用户确认/验收/授权，调用 ask.user(question, options=[...]) 移交执行权给用户；3) 若已完全收口无需确认，调用 task.close 正式关闭任务。";
+pub const EMPTY_RESPONSE_NUDGE_TEXT: &str = "你上一轮返回了空响应（无正文且无工具调用）。若任务尚未完成，请继续调用工具推进，或使用 turn.end / task.close / ask.user 收口。";
+pub const NON_EXPLICIT_EXIT_NUDGE_TEXT: &str = "提示：非显式 Agent 建议显式交接或汇报（已完成用 turn.end、继续派单用 task.create、需要上游协助用 ask.agent）；若本轮已说明结论，下一轮将自动按纯文本交回上游。";
+pub const EXPLICIT_EXIT_NUDGE_TEXT: &str = "提示：如需继续委派请用 task.create，需用户确认请用 ask.user，已完全收口请用 task.close；若本轮已是直接答复，下一轮将自动按待命回复收拢。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -351,9 +351,11 @@ pub fn evaluate_turn_model_output_with_tunables(
                         },
                     }
                 } else {
-                    TurnStepDecision::FailMissingExitContract {
-                        for_non_explicit: worker,
-                    }
+                    TurnStepDecision::CompletePlainText(if worker {
+                        OutputEffect::ReturnToCreator
+                    } else {
+                        OutputEffect::DisplayShared
+                    })
                 }
             }
             effect => TurnStepDecision::CompletePlainText(effect),

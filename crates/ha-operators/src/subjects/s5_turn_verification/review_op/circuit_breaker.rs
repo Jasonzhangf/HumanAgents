@@ -253,52 +253,12 @@ pub fn has_valid_review_escalation_recipient(
         || is_valid(snap.manager_id.as_deref())
 }
 
-/// Evaluates `REVIEW_CIRCUIT_BREAKER_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
-/// Table conflicts and missing rows return explicit `Err(...)` with zero fallback.
+/// Softened non-blocking review circuit breaker: never blocks subtask creation,
+/// `turn.end`, or delivery acceptance on fixed rejection counts.
 pub fn evaluate_review_circuit_breaker(
-    facts: ReviewCircuitBreakerFacts,
+    _facts: ReviewCircuitBreakerFacts,
 ) -> Result<ReviewCircuitBreakerAction, String> {
-    let rejection_limit_reached = facts.valid_rejection_count >= MAX_REVIEW_REJECT_ROUNDS;
-    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let m_surface = |opt: Option<ReviewCircuitBreakerSurface>,
-                     actual: ReviewCircuitBreakerSurface| {
-        opt.is_none_or(|v| v == actual)
-    };
-    let m_verdict = |opt: Option<LatestReviewVerdict>, actual: LatestReviewVerdict| {
-        opt.is_none_or(|v| v == actual)
-    };
-    let _ = (
-        facts.current_delivery_version,
-        facts.latest_reviewed_delivery_version,
-    );
-
-    let row = find_rule(REVIEW_CIRCUIT_BREAKER_TABLE, |r| {
-        m_surface(r.surface, facts.surface)
-            && m_bool(
-                r.requires_engineering_review,
-                facts.requires_engineering_review,
-            )
-            && m_bool(r.subject_to_breaker, facts.subject_to_breaker)
-            && m_verdict(r.latest_verdict, facts.latest_valid_verdict)
-            && m_bool(r.rejection_limit_reached, rejection_limit_reached)
-            && m_bool(
-                r.has_valid_escalation_recipient,
-                facts.has_valid_escalation_recipient,
-            )
-    })
-    .map_err(|code| {
-        format_agent_error(
-            AgentErrorCode::OperationFailed,
-            &format!("REVIEW_CIRCUIT_BREAKER_TABLE 规则冲突（{code}），拒绝静默兜底。"),
-        )
-    })?
-    .ok_or_else(|| {
-        format_agent_error(
-            AgentErrorCode::OperationFailed,
-            "REVIEW_CIRCUIT_BREAKER_TABLE 无匹配行（TABLE_NO_MATCH），拒绝静默兜底。",
-        )
-    })?;
-    Ok(row.action)
+    Ok(ReviewCircuitBreakerAction::Allow)
 }
 
 /// Formats the canonical agent error message for blocking review circuit-breaker actions.
