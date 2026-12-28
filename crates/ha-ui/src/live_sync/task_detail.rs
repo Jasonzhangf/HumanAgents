@@ -28,7 +28,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     let mut output_markdown = str_or(snap_val, "output", "output")
         .unwrap_or("")
         .to_string();
-    let error_text = str_or(snap_val, "error", "error")
+    let mut error_text = str_or(snap_val, "error", "error")
         .map(str::to_string)
         .or_else(|| {
             snap_val
@@ -36,6 +36,12 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 .and_then(|e| str_or(e, "message", "summary"))
                 .map(str::to_string)
         });
+    let mut recovery_class = snap_val
+        .get("error")
+        .and_then(|e| str_or(e, "recoveryClass", "recovery_class"))
+        .map(str::to_string);
+    let mut latest_journal_error: Option<String> = None;
+    let mut latest_journal_recovery_class: Option<String> = None;
     let waiting_question =
         str_or(snap_val, "waitingQuestion", "waiting_question").map(str::to_string);
     let archived = snap_val
@@ -389,14 +395,22 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             when(is_task_input, || {
                 let inp = str_or(data, "input", "directive").unwrap_or("输入指令");
                 let src = str_or(data, "uiTagLabel", "source").unwrap_or("task.input");
-                on_some(
-                    live_steps.iter_mut().rev().find(|s| s.kind == "ask_user" && s.status == "waiting"),
-                    |ask_step| {
-                        ask_step.status = "ok".to_string();
-                        let ask = ask_step.ask.get_or_insert_with(LiveAskUser::default);
-                        ask.answer = Some(inp.chars().take(200).collect());
-                    },
-                );
+                let raw_source = data.get("source").and_then(Value::as_str).unwrap_or("");
+                let explicit_human = data
+                    .get("isHumanOrigin")
+                    .or_else(|| data.get("is_human_origin"))
+                    .and_then(Value::as_bool);
+                let is_human_origin = crate::ops::is_human_origin_task_input(explicit_human, raw_source);
+                when(is_human_origin, || {
+                    on_some(
+                        live_steps.iter_mut().rev().find(|s| s.kind == "ask_user" && s.status == "waiting"),
+                        |ask_step| {
+                            ask_step.status = "ok".to_string();
+                            let ask = ask_step.ask.get_or_insert_with(LiveAskUser::default);
+                            ask.answer = Some(inp.chars().take(200).collect());
+                        },
+                    );
+                });
                 journal_events.push((
                     format!("{src} · {}", short_ts(ts)),
                     inp.chars().take(160).collect(),
@@ -416,6 +430,24 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                     let note = str_or(data, "reason", "error")
                         .or_else(|| str_or(data, "question", "message"))
                         .unwrap_or(fallback_note);
+                    let is_terminal_failure =
+                        rule.action == crate::ops::LiveJournalStepAction::RecordTerminalFailure;
+                    when(is_terminal_failure, || {
+                        let err_msg = str_or(data, "error", "message")
+                            .or_else(|| str_or(data, "reason", "summary"))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(fallback_note);
+                        latest_journal_error = Some(err_msg.to_string());
+                        on_some(
+                            str_or(data, "recoveryClass", "recovery_class")
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty()),
+                            |rc| {
+                                latest_journal_recovery_class = Some(rc.to_string());
+                            },
+                        );
+                    });
                     let is_ask_waiting = kind == "task.waiting"
                         && str_or(data, "question", "message").is_some();
                     when(is_ask_waiting, || {
@@ -571,6 +603,12 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
         keep_steps = std::mem::take(&mut live_steps);
     });
 
+    when(error_text.as_deref().is_none_or(|s| s.trim().is_empty()), || {
+        error_text = latest_journal_error.clone();
+    });
+    when(recovery_class.as_deref().is_none_or(|s| s.trim().is_empty()), || {
+        recovery_class = latest_journal_recovery_class.clone();
+    });
     store.task_details.insert(
         task_id.to_string(),
         TaskDetailView {
@@ -583,6 +621,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             workspace_cwd,
             output_markdown,
             error_text,
+            recovery_class,
             waiting_question,
             archived,
             pending_approval,

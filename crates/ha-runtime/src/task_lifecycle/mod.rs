@@ -28,76 +28,134 @@ enum QueueCommitOutcome {
     Unchanged,
 }
 
+pub(crate) const DELIVERY_CAS_MAX_ATTEMPTS: usize = 3;
+
+pub(crate) fn run_delivery_cas_retry<C, T>(
+    rt: &KernelRuntime,
+    ctx: &mut C,
+    task_id: &str,
+    context: &str,
+    mut op: impl FnMut(&mut C, usize) -> Result<T, KernelError>,
+    mut on_conflict: impl FnMut(&mut C),
+) -> Result<T, KernelError> {
+    let mut last_cas_err: Option<KernelError> = None;
+    for attempt in 1..=DELIVERY_CAS_MAX_ATTEMPTS {
+        match op(ctx, attempt) {
+            Ok(val) => return Ok(val),
+            Err(err @ KernelError::CasConflict { .. }) => {
+                on_conflict(ctx);
+                if attempt < DELIVERY_CAS_MAX_ATTEMPTS {
+                    eprintln!(
+                        "[ha-runtime][delivery_cas] retrying {context} for {task_id} after CAS conflict (attempt {attempt}/{DELIVERY_CAS_MAX_ATTEMPTS}): {err}"
+                    );
+                    last_cas_err = Some(err);
+                    continue;
+                }
+                let msg = format!(
+                    "{context} CAS exhausted for {task_id} after {DELIVERY_CAS_MAX_ATTEMPTS} attempts: {err}"
+                );
+                eprintln!("ERROR: {msg}");
+                rt.broadcast_update(
+                    "task.state_anomaly",
+                    json!({
+                        "taskId": task_id,
+                        "reason": "delivery_cas_exhausted",
+                        "message": msg,
+                    }),
+                );
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_cas_err.unwrap_or_else(|| {
+        KernelError::Invalid(format!("{context} CAS retry loop exited unexpectedly for {task_id}"))
+    }))
+}
+
 fn commit_queue_transition(
     rt: &KernelRuntime,
     st: &mut TaskSchedulerState,
     id: &str,
 ) -> Result<bool, KernelError> {
-    let cached = st.tasks.get(id).ok_or_else(|| KernelError::UnknownTask(id.into()))?;
-    let pending = st.pending_requeue.contains(id);
-    // Boot normalization and local pause/archival may already prohibit scheduling.
-    if !pending {
-        let ctx = TaskOpContext {
-            is_paused: KernelRuntime::is_task_inference_paused_in_state(st, cached),
-            ..Default::default()
-        };
-        if evaluate_task_transition(cached, TaskOp::Enqueue, &ctx).is_err() {
-            return Ok(false);
-        }
-    }
-    let outcome = rt.store.with_task_journal(id, |journal| {
-        let current = journal.rebuild_task_snapshot(id)
-            .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
-        let epoch_changed = current.owner_epoch != cached.owner_epoch;
-        if epoch_changed {
-            match ha_operators::fsm::evaluate_queue_epoch_mismatch(
-                current.current_owner == cached.current_owner,
-                current.owner_epoch > cached.owner_epoch,
-                current.status,
-                current.stage,
-            ) {
-                ha_operators::fsm::QueueEpochMismatchDisposition::RejectCasConflict => {
-                    return Err(KernelError::CasConflict {
-                        task_id: id.into(),
-                        expected: cached.owner_epoch,
-                        actual: current.owner_epoch,
-                    });
+    let outcome = run_delivery_cas_retry(
+        rt,
+        st,
+        id,
+        "queue_transition",
+        |st, _| {
+            let cached = st.tasks.get(id).ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+            let pending = st.pending_requeue.contains(id);
+            // Boot normalization and local pause/archival may already prohibit scheduling.
+            if !pending {
+                let ctx = TaskOpContext {
+                    is_paused: KernelRuntime::is_task_inference_paused_in_state(st, cached),
+                    ..Default::default()
+                };
+                if evaluate_task_transition(cached, TaskOp::Enqueue, &ctx).is_err() {
+                    return Ok(QueueCommitOutcome::Unchanged);
                 }
-                ha_operators::fsm::QueueEpochMismatchDisposition::AbsorbAlreadyQueued => {
-                    return Ok(QueueCommitOutcome::Queued(current));
-                }
-                ha_operators::fsm::QueueEpochMismatchDisposition::ReconcileWithCurrent => {}
             }
-        }
-        let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
-        let plan = if pending {
-            let Some(plan) = pending_wake_plan(
-                &current,
-                KernelRuntime::is_shared_main_session_task(&current),
-                rt.has_unconsumed_midturn_input(id),
-                paused,
-            ).map_err(KernelError::Invalid)? else {
-                return Ok(if epoch_changed {
-                    QueueCommitOutcome::RefreshedNotQueueable(current)
+            rt.store.with_task_journal(id, |journal| {
+                let current = journal.rebuild_task_snapshot(id)
+                    .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
+                let epoch_changed = current.owner_epoch != cached.owner_epoch;
+                if epoch_changed {
+                    match ha_operators::fsm::evaluate_queue_epoch_mismatch(
+                        current.current_owner == cached.current_owner,
+                        current.owner_epoch > cached.owner_epoch,
+                        current.status,
+                        current.stage,
+                    ) {
+                        ha_operators::fsm::QueueEpochMismatchDisposition::RejectCasConflict => {
+                            return Err(KernelError::CasConflict {
+                                task_id: id.into(),
+                                expected: cached.owner_epoch,
+                                actual: current.owner_epoch,
+                            });
+                        }
+                        ha_operators::fsm::QueueEpochMismatchDisposition::AbsorbAlreadyQueued => {
+                            return Ok(QueueCommitOutcome::Queued(current));
+                        }
+                        ha_operators::fsm::QueueEpochMismatchDisposition::ReconcileWithCurrent => {}
+                    }
+                }
+                let paused = KernelRuntime::is_task_inference_paused_in_state(st, &current);
+                let plan = if pending {
+                    let Some(plan) = pending_wake_plan(
+                        &current,
+                        KernelRuntime::is_shared_main_session_task(&current),
+                        rt.has_unconsumed_midturn_input(id),
+                        paused,
+                    ).map_err(KernelError::Invalid)? else {
+                        return Ok(if epoch_changed {
+                            QueueCommitOutcome::RefreshedNotQueueable(current)
+                        } else {
+                            QueueCommitOutcome::Unchanged
+                        });
+                    };
+                    plan
                 } else {
-                    QueueCommitOutcome::Unchanged
-                });
-            };
-            plan
-        } else {
-            let ctx = TaskOpContext { is_paused: paused, ..Default::default() };
-            let Ok(plan) = evaluate_task_transition(&current, TaskOp::Enqueue, &ctx) else {
-                return Ok(if epoch_changed {
-                    QueueCommitOutcome::RefreshedNotQueueable(current)
-                } else {
-                    QueueCommitOutcome::Unchanged
-                });
-            };
-            plan
-        };
-        append_queue_plan(journal, id, plan, "pending_requeue_after_turn")
-            .map(QueueCommitOutcome::Queued)
-    })??;
+                    let ctx = TaskOpContext { is_paused: paused, ..Default::default() };
+                    let Ok(plan) = evaluate_task_transition(&current, TaskOp::Enqueue, &ctx) else {
+                        return Ok(if epoch_changed {
+                            QueueCommitOutcome::RefreshedNotQueueable(current)
+                        } else {
+                            QueueCommitOutcome::Unchanged
+                        });
+                    };
+                    plan
+                };
+                append_queue_plan(journal, id, plan, "pending_requeue_after_turn")
+                    .map(QueueCommitOutcome::Queued)
+            })?
+        },
+        |st| {
+            if let Some(fresh) = rt.store.rebuild_task_snapshot(id) {
+                st.tasks.insert(id.into(), Arc::new(fresh));
+            }
+        },
+    )?;
     st.pending_requeue.remove(id);
     match outcome {
         QueueCommitOutcome::Queued(queued) => {
@@ -2062,3 +2120,151 @@ pub fn admit_dead_upstream_cleanup_handoff(
 }
 
 pub use s4_execution_impl::*;
+
+#[cfg(test)]
+mod cas_retry_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{agent_key_for_project, ConsoleAgentRole};
+    use std::path::PathBuf;
+
+    fn make_test_rt(label: &str) -> (PathBuf, Arc<KernelRuntime>, String, String) {
+        let base = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from(ha_types::test_tmp_root())
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let dir = base.join(format!("cas_retry_ut_{label}_{}", uuid::Uuid::new_v4().simple()));
+        let ws = dir.join("ws");
+        ha_store::ensure_dir_exists(&ws).expect("create ws");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let created_ws = rt.create_workspace_with_machine("CAS", ws.to_str().unwrap(), None, None);
+        let proj_id = created_ws.projects[0].id.clone();
+        let explicit = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "CAS retry test".into(),
+                    directive: "work".into(),
+                    agent_key: Some(explicit.clone()),
+                    project_id: Some(proj_id),
+                    workspace_cwd: Some(ws.to_str().unwrap().into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create task")
+            .snapshot;
+        (dir, rt, task.task_id, explicit)
+    }
+
+    #[test]
+    fn delivery_cas_retry_succeeds_after_transient_conflict_and_refreshes_snapshot() {
+        let (dir, rt, tid, _) = make_test_rt("transient");
+        let mut rx = rt.subscribe_events();
+        let mut ctx = (0usize, 0usize);
+        let res = run_delivery_cas_retry(
+            &rt,
+            &mut ctx,
+            &tid,
+            "test_delivery",
+            |(attempts, _), attempt| {
+                *attempts = attempt;
+                if attempt == 1 {
+                    Err(KernelError::CasConflict {
+                        task_id: tid.clone(),
+                        expected: 1,
+                        actual: 2,
+                    })
+                } else {
+                    Ok("delivered")
+                }
+            },
+            |(_, refreshed)| *refreshed += 1,
+        );
+        let (attempts, refreshed) = ctx;
+        assert_eq!(res.unwrap(), "delivered");
+        assert_eq!(attempts, 2);
+        assert_eq!(refreshed, 1);
+        let mut anomalies = 0usize;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.kind == "task.state_anomaly" {
+                anomalies += 1;
+            }
+        }
+        assert_eq!(anomalies, 0);
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn delivery_cas_retry_exhaustion_broadcasts_task_state_anomaly() {
+        let (dir, rt, tid, _) = make_test_rt("exhausted");
+        let mut rx = rt.subscribe_events();
+        let mut ctx = (0usize, 0usize);
+        let res: Result<(), KernelError> = run_delivery_cas_retry(
+            &rt,
+            &mut ctx,
+            &tid,
+            "test_delivery",
+            |(attempts, _), attempt| {
+                *attempts = attempt;
+                Err(KernelError::CasConflict {
+                    task_id: tid.clone(),
+                    expected: attempt as u64,
+                    actual: (attempt + 1) as u64,
+                })
+            },
+            |(_, refreshed)| *refreshed += 1,
+        );
+        let (attempts, refreshed) = ctx;
+        assert!(matches!(res, Err(KernelError::CasConflict { .. })));
+        assert_eq!(attempts, DELIVERY_CAS_MAX_ATTEMPTS);
+        assert_eq!(refreshed, DELIVERY_CAS_MAX_ATTEMPTS);
+        let mut saw_exhausted = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame.kind == "task.state_anomaly" {
+                let payload: Value = serde_json::from_slice(&frame.json_bytes).expect("json");
+                if payload["data"]["taskId"] == tid
+                    && payload["data"]["reason"] == "delivery_cas_exhausted"
+                {
+                    saw_exhausted = true;
+                }
+            }
+        }
+        assert!(saw_exhausted, "must broadcast task.state_anomaly with delivery_cas_exhausted");
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn commit_queue_transition_retries_stale_owner_epoch_and_queues() {
+        let (dir, rt, tid, explicit) = make_test_rt("queue_cas");
+        // Advance journal owner_epoch with a different owner so cached snapshot triggers RejectCasConflict.
+        let mut handoff = BTreeMap::new();
+        handoff.insert("toOwner".into(), json!(explicit));
+        handoff.insert("ownerEpoch".into(), json!(5));
+        handoff.insert("stage".into(), json!("executing"));
+        rt.store
+            .append(&rt.store.journal_path(&tid), "task.handoff", handoff)
+            .expect("append handoff");
+
+        let queued = {
+            let mut st = rt.write_scheduler();
+            let cached = Arc::make_mut(st.tasks.get_mut(&tid).expect("task in cache"));
+            cached.current_owner = Some("stale-owner".into());
+            cached.owner_epoch = 1;
+            commit_queue_transition(&rt, &mut st, &tid).expect("retry must succeed")
+        };
+        assert!(queued, "task should be queued after refreshing epoch from journal");
+        let after = rt.get_task(&tid).expect("task after queue").snapshot;
+        assert_eq!(after.status, TaskStatus::Queued);
+        assert_eq!(after.owner_epoch, 5);
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
+    }
+}

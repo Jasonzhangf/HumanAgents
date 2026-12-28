@@ -409,6 +409,10 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
                 code: str_or(ev, "code", "code").unwrap_or("ERR").to_string(),
                 message: msg.to_string(),
                 retryable: ev.get("retryable").and_then(Value::as_bool).unwrap_or(false),
+                recovery_class: ev
+                    .get("recoveryClass")
+                    .or_else(|| ev.get("recovery_class"))
+                    .and_then(ha_types::parse_error_recovery_class),
             })
         }),
         waiting_question,

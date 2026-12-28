@@ -97,6 +97,8 @@ pub struct StreamCanvasViewModel<'a> {
     pub task_live_telemetry: &'a std::collections::BTreeMap<String, TaskLiveTelemetry>,
     pub task_details: &'a std::collections::BTreeMap<String, TaskDetailView>,
     pub task_live_reasoning_stream: &'a std::collections::BTreeMap<String, String>,
+    pub task_anomalies: &'a std::collections::BTreeMap<String, String>,
+    pub is_disconnected: bool,
 }
 
 fn clean_role_tab_label(raw_name: &str, raw_role: &str) -> String {
@@ -461,6 +463,8 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         task_live_telemetry: &store.task_live_telemetry,
         task_details: &store.task_details,
         task_live_reasoning_stream: &store.task_live_reasoning_stream,
+        task_anomalies: &store.task_anomalies,
+        is_disconnected: store.conn.last_probe_ok == Some(false),
     })
 }
 
@@ -1002,6 +1006,7 @@ fn render_live_inline_telemetry_html(
     task: &TaskSnapshot,
     tele: Option<&TaskLiveTelemetry>,
     detail: Option<&TaskDetailView>,
+    is_disconnected: bool,
 ) -> String {
     let started_at = tele
         .map(|t| t.started_at.as_str())
@@ -1025,7 +1030,10 @@ fn render_live_inline_telemetry_html(
         .or_else(|| (!task.created_at.trim().is_empty()).then_some(task.created_at.trim()))
         .unwrap_or("");
     let mut items: Vec<String> = Vec::new();
-    items.extend((!started_at.is_empty()).then(|| {
+    items.extend(is_disconnected.then(|| {
+        r#"<span class="v2-live-meta-item v2-live-disconnected" style="color:var(--status-danger);">连接已断开 · 状态待同步</span>"#.to_string()
+    }));
+    items.extend((!is_disconnected && !started_at.is_empty()).then(|| {
         format!(
             r#"<span class="v2-live-meta-item" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
             escape_html(started_at)
@@ -1458,12 +1466,44 @@ fn render_live_inline_turn_html(
         .find(|s| s.status == "transient_error")
         .filter(|_| task.status.is_live() && task.status != ha_types::TaskStatus::ReadyForReview);
     let waiting_question = detail.and_then(|d| d.waiting_question.as_ref());
+    let is_failed = task.status == ha_types::TaskStatus::Failed;
+    let is_abnormal = matches!(
+        task.status,
+        ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
+    );
+    let anomaly_msg = vm
+        .task_anomalies
+        .get(&task.task_id)
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let error_text_opt = task
+        .error
+        .as_ref()
+        .map(|e| e.message.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            detail
+                .and_then(|d| d.error_text.as_deref())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or(anomaly_msg);
+    let show_error_card = is_failed
+        || task.error.is_some()
+        || anomaly_msg.is_some()
+        || (error_text_opt.is_some()
+            && !matches!(
+                task.status,
+                ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Stopped
+            ));
+    let is_disconnected = vm.is_disconnected && task.status.is_live();
     let empty_turn = !task.status.is_live()
         && task.plan_steps.is_empty()
         && prose.is_empty()
         && thinking.is_empty()
         && steps.is_empty()
         && transient_err.is_none()
+        && !show_error_card
+        && !is_disconnected
         && task.pending_ask.is_none()
         && waiting_question.is_none();
     mux::mux2_lazy(
@@ -1473,14 +1513,10 @@ fn render_live_inline_turn_html(
         |_| {
     let tid = escape_html(&task.task_id);
     let is_running = task.status == ha_types::TaskStatus::Running;
-    let is_abnormal = matches!(
-        task.status,
-        ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
-    );
     let head_visual = crate::ops::resolve_live_stream_head_visual(
-        transient_err.is_some(),
+        transient_err.is_some() || is_disconnected || anomaly_msg.is_some(),
         is_abnormal,
-        is_running,
+        is_running && !is_disconnected,
     );
     let head_icon = render_live_step_svg(head_visual.icon_kind, head_visual.icon_spinning);
     let pending_ask: Option<AskUserCard> = mux::mux2_lazy(
@@ -1547,72 +1583,94 @@ fn render_live_inline_turn_html(
     let running_step = visible_steps.iter().rev().find(|s| s.status == "running").copied();
     let latest_visible_step = visible_steps.last().copied();
     let thinking_active = is_running
+        && !is_disconnected
         && (streaming_reasoning
             || (running_step.is_none()
                 && transient_err.is_none()
+                && anomaly_msg.is_none()
                 && last_step.is_some_and(|s| s.kind == "reasoning")));
-    let headline = mux::mux_opt_lazy(
-        transient_err,
-        |step| {
-            let err_text = mux::mux2(
-                step.detail.trim().is_empty(),
-                step.title.as_str(),
-                step.detail.as_str(),
-            );
-            err_text.trim().to_string()
-        },
-        || {
-            mux::mux2_lazy(
-                pending_ask.is_some(),
-                (),
-                |_| "等待您的确认".to_string(),
-                |_| {
+    let headline = mux::mux2_lazy(
+        is_disconnected,
+        (),
+        |_| "连接已断开 · 状态待同步".to_string(),
+        |_| {
+            mux::mux_opt_lazy(
+                transient_err,
+                |step| {
+                    let err_text = mux::mux2(
+                        step.detail.trim().is_empty(),
+                        step.title.as_str(),
+                        step.detail.as_str(),
+                    );
+                    err_text.trim().to_string()
+                },
+                || {
                     mux::mux_opt_lazy(
-                        running_step.or(latest_visible_step),
-                        |step| step.title.clone(),
+                        anomaly_msg.filter(|_| is_running),
+                        |msg| msg.trim().to_string(),
                         || {
-                            let detail_headline = detail
-                                .map(|d| d.latest_headline.trim())
-                                .unwrap_or("");
-                            let generic_model_progress =
-                                detail_headline.starts_with("请求模型推理");
-                            let status_fallback = mux::mux2_lazy(
-                                is_running,
-                                (),
-                                |_| "正在请求模型推理…".to_string(),
-                                |_| {
-                                    mux::mux2_lazy(
-                                        matches!(
-                                            task.status,
-                                            ha_types::TaskStatus::Created
-                                                | ha_types::TaskStatus::Queued
-                                        ),
-                                        (),
-                                        |_| "排队等待执行…".to_string(),
-                                        |_| task_status_short_label(task).to_string(),
-                                    )
-                                },
-                            );
-                            let fallback = mux::mux2_lazy(
-                                detail_headline.is_empty()
-                                    || detail_headline == "继续处理任务中"
-                                    || generic_model_progress,
-                                (),
-                                |_| status_fallback,
-                                |_| detail_headline.to_string(),
-                            );
                             mux::mux2_lazy(
-                                thinking.is_empty(),
+                                is_failed,
                                 (),
+                                |_| error_text_opt.unwrap_or("执行失败").to_string(),
                                 |_| {
                                     mux::mux2_lazy(
-                                        thinking_active,
+                                        pending_ask.is_some(),
                                         (),
-                                        |_| "思考中".to_string(),
-                                        |_| fallback,
+                                        |_| "等待您的确认".to_string(),
+                                        |_| {
+                                            mux::mux_opt_lazy(
+                                                running_step.or(latest_visible_step),
+                                                |step| step.title.clone(),
+                                                || {
+                                                    let detail_headline = detail
+                                                        .map(|d| d.latest_headline.trim())
+                                                        .unwrap_or("");
+                                                    let generic_model_progress =
+                                                        detail_headline.starts_with("请求模型推理");
+                                                    let status_fallback = mux::mux2_lazy(
+                                                        is_running,
+                                                        (),
+                                                        |_| "正在请求模型推理…".to_string(),
+                                                        |_| {
+                                                            mux::mux2_lazy(
+                                                                matches!(
+                                                                    task.status,
+                                                                    ha_types::TaskStatus::Created
+                                                                        | ha_types::TaskStatus::Queued
+                                                                ),
+                                                                (),
+                                                                |_| "排队等待执行…".to_string(),
+                                                                |_| task_status_short_label(task).to_string(),
+                                                            )
+                                                        },
+                                                    );
+                                                    let fallback = mux::mux2_lazy(
+                                                        detail_headline.is_empty()
+                                                            || detail_headline == "继续处理任务中"
+                                                            || generic_model_progress,
+                                                        (),
+                                                        |_| status_fallback,
+                                                        |_| detail_headline.to_string(),
+                                                    );
+                                                    mux::mux2_lazy(
+                                                        thinking.is_empty(),
+                                                        (),
+                                                        |_| {
+                                                            mux::mux2_lazy(
+                                                                thinking_active,
+                                                                (),
+                                                                |_| "思考中".to_string(),
+                                                                |_| fallback,
+                                                            )
+                                                        },
+                                                        |_| latest_thinking_line(thinking),
+                                                    )
+                                                },
+                                            )
+                                        },
                                     )
                                 },
-                                |_| latest_thinking_line(thinking),
                             )
                         },
                     )
@@ -1621,7 +1679,7 @@ fn render_live_inline_turn_html(
         },
     );
     let dot_cls = mux::mux2_lazy(
-        is_abnormal,
+        is_abnormal || is_disconnected,
         (),
         |_| "v2-live-breathe-dot is-alert",
         |_| {
@@ -1642,6 +1700,49 @@ fn render_live_inline_turn_html(
         task,
         vm.task_live_telemetry.get(&task.task_id),
         detail,
+        is_disconnected,
+    );
+    let error_card_html = mux::mux2_lazy(
+        show_error_card,
+        (),
+        |_| {
+            let err_body = error_text_opt.unwrap_or("任务执行失败，请查看轨迹了解详情。");
+            let retryable = task.error.as_ref().is_some_and(|e| e.retryable);
+            let recovery_class = detail
+                .and_then(|d| d.recovery_class.as_deref())
+                .or_else(|| {
+                    task.error
+                        .as_ref()
+                        .and_then(|e| e.recovery_class.map(ha_types::ErrorRecoveryClass::as_str))
+                });
+            let recovery_hint = crate::ops::resolve_error_recovery_hint(retryable, recovery_class);
+            let badge_lbl = mux::mux2(
+                is_failed,
+                "执行失败",
+                mux::mux2(
+                    task.status == ha_types::TaskStatus::Blocked,
+                    "任务受阻",
+                    "状态异常",
+                ),
+            );
+            format!(
+                r#"<div class="v2-live-error-card" data-inline-error-task="{tid}" style="margin-top:6px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid var(--edge);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}</div><div style="font-size:13px;line-height:1.45;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">{}</div><div style="font-size:12px;line-height:1.4;color:var(--text-muted);margin-top:4px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-task-act="resume" data-tid="{tid}" style="background:var(--primary, var(--text));color:var(--on-primary, var(--bg));border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;">恢复继续</button><button type="button" class="mini-pill-action" data-drill-task="{tid}" style="background:var(--surface-raised);color:var(--text);border-radius:6px;padding:5px 10px;font-size:12px;">查看轨迹 ›</button></div></div>"#,
+                render_dot_label(DotSemantic::Abnormal, badge_lbl, true),
+                escape_html(err_body),
+                escape_html(recovery_hint),
+            )
+        },
+        |_| String::new(),
+    );
+    let stop_btn_html = mux::mux2_lazy(
+        task.status.is_live(),
+        (),
+        |_| {
+            format!(
+                r#"<button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button>"#
+            )
+        },
+        |_| String::new(),
     );
     let plan_card_html = render_live_plan_card_html(task, detail, vm.folds);
     let fold_key = format!("live_stream:{}", task.task_id);
@@ -1714,16 +1815,6 @@ fn render_live_inline_turn_html(
         },
         String::new,
     );
-    let stop_btn_html = mux::mux2_lazy(
-        is_terminal,
-        (),
-        |_| String::new(),
-        |_| {
-            format!(
-                r#"<button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button>"#
-            )
-        },
-    );
     let effective_headline = mux::mux2_lazy(
         is_terminal && transient_err.is_none() && pending_ask.is_none(),
         (),
@@ -1731,7 +1822,7 @@ fn render_live_inline_turn_html(
         |_| headline.clone(),
     );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{role_pill}{stop_btn_html}<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{role_pill}{stop_btn_html}<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{error_card_html}{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
@@ -1755,11 +1846,46 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
             )
         },
     );
-    let live: Vec<&TaskSnapshot> = tasks
+    let mut live: Vec<&TaskSnapshot> = tasks
         .iter()
         .copied()
         .filter(|task| !task.archived && task.status.is_live())
         .collect();
+    let latest_succeeded_ts = vm
+        .session_worker_tasks
+        .iter()
+        .copied()
+        .filter(|t| !t.archived && t.status == ha_types::TaskStatus::Succeeded)
+        .map(|t| t.updated_at.as_str())
+        .max();
+    let latest_failed_inline = vm
+        .session_worker_tasks
+        .iter()
+        .copied()
+        .filter(|t| {
+            let has_anomaly = vm.task_anomalies.contains_key(&t.task_id);
+            let is_failed_or_blocked = matches!(
+                t.status,
+                ha_types::TaskStatus::Failed | ha_types::TaskStatus::Blocked
+            );
+            let not_closed_history = t.stage != Some(ha_types::TaskStage::Closed)
+                || t.error.is_some()
+                || has_anomaly;
+            let not_superseded = has_anomaly
+                || latest_succeeded_ts.is_none_or(|succ_ts| t.updated_at.as_str() >= succ_ts);
+            !t.archived
+                && !live.iter().any(|l| l.task_id == t.task_id)
+                && (has_anomaly || (is_failed_or_blocked && not_closed_history))
+                && not_superseded
+        })
+        .max_by(|a, b| {
+            a.updated_at
+                .cmp(&b.updated_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+    ha_types::circuit_ops::on_some(latest_failed_inline, |failed_task| {
+        live.push(failed_task);
+    });
     let trees = build_session_hierarchy_trees(vm, &live);
     mux::mux2_lazy(
         live.is_empty(),
