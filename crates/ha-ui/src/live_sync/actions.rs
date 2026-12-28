@@ -2112,6 +2112,17 @@ pub fn ingest_sse_event(
                         &format!("chat:{ak}"),
                         &chat_history_url(&ak, Some(&store.active_session_id), SESSION_INITIAL_TAIL_LIMIT),
                     );
+                    push_get_effect(
+                        store,
+                        "state_snapshot",
+                        "api/state/snapshot?activeLimit=150",
+                    );
+                    push_get_effect(
+                        store,
+                        "runtime_status",
+                        "api/runtime/status?includeTasks=true&limit=150",
+                    );
+                    queue_active_session_live_journal(store);
                 });
             });
         });
