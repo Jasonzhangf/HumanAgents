@@ -98,17 +98,19 @@ fn setup_running_task(label: &str) -> (TempRunDir, Arc<KernelRuntime>, String, S
 }
 
 #[test]
-fn diagnose_exposes_inactivity_and_absolute_turn_timeout_knobs() {
+fn diagnose_reports_rigid_timeout_kill_disabled() {
     let (_tmp, rt, _tid, _key) = setup_running_task("diag_knobs");
     let diag = rt.diagnose_task_anomalies_readonly();
     assert_eq!(
-        diag["deadlineGuard"]["turnHardTimeoutSecs"].as_u64(),
-        Some(1_800)
+        diag["deadlineGuard"]["rigidTimeoutKillEnabled"].as_bool(),
+        Some(false),
+        "diagnose_task_anomalies_readonly must report rigidTimeoutKillEnabled=false: {diag}"
     );
+    assert!(diag["deadlineGuard"].get("turnHardTimeoutSecs").is_none());
+    assert!(diag["deadlineGuard"].get("turnAbsoluteMaxSecs").is_none());
     assert_eq!(
-        diag["deadlineGuard"]["turnAbsoluteMaxSecs"].as_u64(),
-        Some(14_400),
-        "diagnose_task_anomalies_readonly must expose turnAbsoluteMaxSecs=14400: {diag}"
+        diag["deadlineGuard"]["internalApprovalEscalateSecs"].as_u64(),
+        Some(1_800)
     );
 }
 

@@ -1,56 +1,63 @@
-//! Exhaustive whitebox truth-table tests for `ACTIVE_TURN_TIMEOUT_POLICY_TABLE`
-//! and `evaluate_active_turn_timeout`.
+//! Exhaustive whitebox truth-table tests proving `DEADLINE_GUARD_TABLE`
+//! contains ZERO rigid task-killing actions across all non-human-wait kinds.
 
 use ha_operators::fsm::{
-    evaluate_active_turn_timeout, ActiveTurnTimeoutDisposition, ActiveTurnTimeoutFacts,
-    ACTIVE_TURN_TIMEOUT_POLICY_TABLE,
+    evaluate_deadline_guard, DeadlineGuardAction, DeadlineGuardFacts, DeadlineGuardKind,
+    DEADLINE_GUARD_TABLE,
 };
 
 #[test]
-fn active_turn_timeout_table_is_complete_and_inactivity_first() {
-    assert!(!ACTIVE_TURN_TIMEOUT_POLICY_TABLE.is_empty());
+fn deadline_guard_table_contains_zero_kill_actions() {
+    assert!(!DEADLINE_GUARD_TABLE.is_empty());
 
-    // Ongoing progress (idle 10s < 1800s) past old total wall-clock limit (1807s) MUST keep running.
+    for kind in [
+        DeadlineGuardKind::ActiveTurn,
+        DeadlineGuardKind::ReadyForReview,
+        DeadlineGuardKind::ReadyForReviewParentBusy,
+        DeadlineGuardKind::InternalApprovalWait,
+        DeadlineGuardKind::OrphanedWait,
+    ] {
+        assert_eq!(
+            evaluate_deadline_guard(DeadlineGuardFacts {
+                kind,
+                threshold_reached: true,
+                escalation_stage: 0,
+            }),
+            DeadlineGuardAction::KeepWaiting,
+            "deadline guard must never kill {kind:?}"
+        );
+    }
+
     assert_eq!(
-        evaluate_active_turn_timeout(ActiveTurnTimeoutFacts {
-            inactivity_elapsed_secs: 10,
-            inactivity_limit_secs: 1_800,
-            total_elapsed_secs: 1_807,
-            absolute_limit_secs: 14_400,
+        evaluate_deadline_guard(DeadlineGuardFacts {
+            kind: DeadlineGuardKind::HumanWait,
+            threshold_reached: true,
+            escalation_stage: 0,
         }),
-        ActiveTurnTimeoutDisposition::KeepRunning
+        DeadlineGuardAction::EscalateHumanWaitFirst
     );
-
-    // True silence reaching 1800s triggers FailInactivityTimeout even below 4h ceiling.
     assert_eq!(
-        evaluate_active_turn_timeout(ActiveTurnTimeoutFacts {
-            inactivity_elapsed_secs: 1_800,
-            inactivity_limit_secs: 1_800,
-            total_elapsed_secs: 1_807,
-            absolute_limit_secs: 14_400,
+        evaluate_deadline_guard(DeadlineGuardFacts {
+            kind: DeadlineGuardKind::HumanWait,
+            threshold_reached: true,
+            escalation_stage: 1,
         }),
-        ActiveTurnTimeoutDisposition::FailInactivityTimeout
+        DeadlineGuardAction::EscalateHumanWaitSecond
     );
-
-    // Still making progress at 4h absolute ceiling triggers FailAbsoluteTurnCeiling.
     assert_eq!(
-        evaluate_active_turn_timeout(ActiveTurnTimeoutFacts {
-            inactivity_elapsed_secs: 10,
-            inactivity_limit_secs: 1_800,
-            total_elapsed_secs: 14_400,
-            absolute_limit_secs: 14_400,
+        evaluate_deadline_guard(DeadlineGuardFacts {
+            kind: DeadlineGuardKind::HumanWait,
+            threshold_reached: true,
+            escalation_stage: 2,
         }),
-        ActiveTurnTimeoutDisposition::FailAbsoluteTurnCeiling
+        DeadlineGuardAction::KeepWaiting
     );
-
-    // Both limits reached -> inactivity takes precedence cleanly.
     assert_eq!(
-        evaluate_active_turn_timeout(ActiveTurnTimeoutFacts {
-            inactivity_elapsed_secs: 1_800,
-            inactivity_limit_secs: 1_800,
-            total_elapsed_secs: 14_400,
-            absolute_limit_secs: 14_400,
+        evaluate_deadline_guard(DeadlineGuardFacts {
+            kind: DeadlineGuardKind::RootInternalApprovalWait,
+            threshold_reached: true,
+            escalation_stage: 0,
         }),
-        ActiveTurnTimeoutDisposition::FailInactivityTimeout
+        DeadlineGuardAction::EscalateInternalApprovalToHuman
     );
 }

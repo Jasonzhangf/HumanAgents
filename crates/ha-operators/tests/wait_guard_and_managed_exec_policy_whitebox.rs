@@ -56,7 +56,7 @@ fn deadline_guard_declares_unresolved_wait_admission_table_and_evaluator() {
             threshold_reached: true,
             escalation_stage: 0,
         }),
-        DeadlineGuardAction::FailOrphanedWaitTimeout
+        DeadlineGuardAction::KeepWaiting
     );
 }
 
@@ -163,7 +163,7 @@ fn unresolved_wait_admission_table_covers_every_rule_and_protection() {
         DeadlineGuardAction::KeepWaiting
     );
 
-    // 11. Non-root internal approval fails deterministically when threshold reached
+    // 11. Non-root internal approval stays waiting (never killed by rigid wall-clock timer)
     let mut f_int = base_wait_facts();
     f_int.has_internal_approval = true;
     f_int.is_user_root = false;
@@ -173,10 +173,10 @@ fn unresolved_wait_admission_table_covers_every_rule_and_protection() {
     );
     assert_eq!(
         evaluate_unresolved_wait_guard(f_int, true),
-        DeadlineGuardAction::FailInternalApprovalTimeout
+        DeadlineGuardAction::KeepWaiting
     );
 
-    // 12. Genuine orphaned wait fails deterministically when threshold reached
+    // 12. Unprotected idle wait stays waiting (never killed by rigid wall-clock timer)
     let f_orphan = base_wait_facts();
     assert_eq!(
         evaluate_unresolved_wait_disposition(f_orphan),
@@ -184,14 +184,14 @@ fn unresolved_wait_admission_table_covers_every_rule_and_protection() {
     );
     assert_eq!(
         evaluate_unresolved_wait_guard(f_orphan, true),
-        DeadlineGuardAction::FailOrphanedWaitTimeout
+        DeadlineGuardAction::KeepWaiting
     );
     assert_eq!(
         evaluate_unresolved_wait_guard(f_orphan, false),
         DeadlineGuardAction::KeepWaiting
     );
 
-    // Exhaustive sweep over all 5 wait-target bits for OrphanedWait
+    // Exhaustive sweep over all 5 wait-target bits for OrphanedWait -> always KeepWaiting
     for mask in 0u8..32 {
         let mut f = base_wait_facts();
         f.has_live_descendants = (mask & 1) != 0;
@@ -199,14 +199,9 @@ fn unresolved_wait_admission_table_covers_every_rule_and_protection() {
         f.has_live_outgoing_tickets = (mask & 4) != 0;
         f.has_pending_timers = (mask & 8) != 0;
         f.has_pending_managed_execs = (mask & 16) != 0;
-        let expected = if mask == 0 {
-            DeadlineGuardAction::FailOrphanedWaitTimeout
-        } else {
-            DeadlineGuardAction::KeepWaiting
-        };
         assert_eq!(
             evaluate_unresolved_wait_guard(f, true),
-            expected,
+            DeadlineGuardAction::KeepWaiting,
             "wait-target mask={mask:05b}"
         );
     }
@@ -244,6 +239,56 @@ fn managed_exec_fsm_declares_status_and_pending_policy_tables() {
         evaluate_managed_exec_transition(ManagedExecStatus::Running, ManagedExecStatus::Cancelled)
             .expect("Running -> Cancelled must remain legal"),
         ManagedExecStatus::Cancelled
+    );
+}
+
+#[test]
+fn deadline_guard_never_kills_on_silence_or_wall_clock() {
+    for kind in [
+        DeadlineGuardKind::ActiveTurn,
+        DeadlineGuardKind::ReadyForReview,
+        DeadlineGuardKind::ReadyForReviewParentBusy,
+        DeadlineGuardKind::InternalApprovalWait,
+        DeadlineGuardKind::OrphanedWait,
+    ] {
+        for threshold_reached in [false, true] {
+            for stage in [0u8, 1, 2] {
+                assert_eq!(
+                    evaluate_deadline_guard(DeadlineGuardFacts {
+                        kind,
+                        threshold_reached,
+                        escalation_stage: stage,
+                    }),
+                    DeadlineGuardAction::KeepWaiting,
+                    "rigid timer must never kill or close {kind:?} (threshold={threshold_reached}, stage={stage})"
+                );
+            }
+        }
+    }
+
+    assert_eq!(
+        evaluate_deadline_guard(DeadlineGuardFacts {
+            kind: DeadlineGuardKind::HumanWait,
+            threshold_reached: true,
+            escalation_stage: 0,
+        }),
+        DeadlineGuardAction::EscalateHumanWaitFirst
+    );
+    assert_eq!(
+        evaluate_deadline_guard(DeadlineGuardFacts {
+            kind: DeadlineGuardKind::HumanWait,
+            threshold_reached: true,
+            escalation_stage: 1,
+        }),
+        DeadlineGuardAction::EscalateHumanWaitSecond
+    );
+    assert_eq!(
+        evaluate_deadline_guard(DeadlineGuardFacts {
+            kind: DeadlineGuardKind::RootInternalApprovalWait,
+            threshold_reached: true,
+            escalation_stage: 0,
+        }),
+        DeadlineGuardAction::EscalateInternalApprovalToHuman
     );
 }
 

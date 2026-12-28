@@ -706,5 +706,94 @@ fn resume_action_dispatches_reopen_for_failed_and_resume_for_waiting() {
         Some("task.resume"),
         "resuming a Waiting root task must dispatch HTTP resume, got: {wait_resp}"
     );
-    assert!(wait_req["bodyJson"].as_str().unwrap_or("").contains("resume"));
+    assert!(
+        wait_req["bodyJson"].as_str().unwrap_or("").contains("resume"),
+        "expected resume body"
+    );
+}
+
+#[test]
+fn reopened_running_task_clears_stale_turn_hard_timeout_error_card() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [{
+            "taskId": "task-reopened-1",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "长耗时本地推理",
+            "status": "running",
+            "stage": "executing",
+            "createdAt": "2026-12-28T04:00:00Z",
+            "updatedAt": "2026-12-28T05:00:00Z"
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    let detail = json!({
+        "task": {
+            "taskId": "task-reopened-1",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "长耗时本地推理",
+            "status": "running",
+            "stage": "executing",
+            "createdAt": "2026-12-28T04:00:00Z",
+            "updatedAt": "2026-12-28T05:00:00Z"
+        },
+        "journal": [
+            {
+                "kind": "task.failed",
+                "ts": "2026-12-28T04:30:00Z",
+                "data": {
+                    "code": "turn_hard_timeout",
+                    "reason": "turn_hard_timeout",
+                    "message": "任务连续无真实进展超过静默超时上限 1800 秒"
+                }
+            },
+            {
+                "kind": "task.reopened",
+                "ts": "2026-12-28T04:31:00Z",
+                "data": { "reason": "user reopen" }
+            },
+            {
+                "kind": "task.started",
+                "ts": "2026-12-28T04:31:02Z",
+                "data": {}
+            },
+            {
+                "kind": "model.reasoning",
+                "ts": "2026-12-28T04:31:10Z",
+                "data": { "text": "继续分析..." }
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "task_detail:task-reopened-1",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": detail.to_string()
+        }
+    }));
+    let c3 = render_c3();
+    assert!(
+        !c3.contains("静默超时上限 1800 秒"),
+        "reopened running task must clear stale turn_hard_timeout error message: {c3}"
+    );
+    assert!(
+        !c3.contains("turn_hard_timeout"),
+        "reopened running task must clear stale turn_hard_timeout step: {c3}"
+    );
 }

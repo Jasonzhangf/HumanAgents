@@ -74,7 +74,6 @@ impl KernelRuntime {
         let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
         let mut turn_tool_calls_used: usize = 0;
         let mut turn_tool_trace: Vec<String> = Vec::new();
-        let mut tool_progress = Vec::new();
         let mut committed = TurnStepCounters { used_failover, ..Default::default() };
         let _turn_started_at = std::time::Instant::now();
         let mut last_failed_tool: Option<String> = None;
@@ -471,7 +470,7 @@ impl KernelRuntime {
                                                             cache_key.as_deref(), session_id.as_deref(),
                                                             &debug_path,
                                                             role, layout, &mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace,
-                                                            &mut tool_progress, &mut last_failed_tool,
+                                                            &mut last_failed_tool,
                                                             &mut consecutive_tool_failures, &mut repeat_tool_chain,
                                                             &mut readonly_exploration_state,
                                                             &mut compaction_pressure_state,
@@ -704,7 +703,6 @@ impl KernelRuntime {
         turn_file_changes: &mut Vec<FileChangeRecord>,
         turn_tool_calls_used: &mut usize,
         turn_tool_trace: &mut Vec<String>,
-        tool_progress: &mut Vec<ha_operators::fsm::turn_fsm_op::ToolExecution>,
         last_failed_tool: &mut Option<String>,
         consecutive_tool_failures: &mut u8,
         repeat_tool_chain: &mut ha_operators::fsm::RepeatToolChain,
@@ -998,7 +996,6 @@ impl KernelRuntime {
                             turn_file_changes: std::mem::take(turn_file_changes),
                             turn_tool_calls_used: *turn_tool_calls_used,
                             turn_tool_trace: std::mem::take(turn_tool_trace),
-                            progress: std::mem::take(tool_progress),
                             last_failed_tool: last_failed_tool.take(),
                             consecutive_tool_failures: *consecutive_tool_failures,
                             repeat_tool_chain: std::mem::take(repeat_tool_chain),
@@ -1019,7 +1016,6 @@ impl KernelRuntime {
                 *turn_file_changes = batch_outcome.state.turn_file_changes;
                 *turn_tool_calls_used = batch_outcome.state.turn_tool_calls_used;
                 *turn_tool_trace = batch_outcome.state.turn_tool_trace;
-                *tool_progress = batch_outcome.state.progress;
                 *last_failed_tool = batch_outcome.state.last_failed_tool;
                 *consecutive_tool_failures = batch_outcome.state.consecutive_tool_failures;
                 *repeat_tool_chain = batch_outcome.state.repeat_tool_chain;

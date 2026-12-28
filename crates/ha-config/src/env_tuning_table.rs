@@ -56,19 +56,7 @@ pub const ENV_TUNING_POLICY_TABLE: &[EnvTuningPolicyRule] = &[
         max: 86_400,
     },
     EnvTuningPolicyRule {
-        key: "HA_TURN_HARD_TIMEOUT_SECS",
-        default_value: 1_800,
-        min: 60,
-        max: 86_400,
-    },
-    EnvTuningPolicyRule {
-        key: "HA_TURN_ABSOLUTE_MAX_SECS",
-        default_value: 14_400,
-        min: 1_800,
-        max: 86_400,
-    },
-    EnvTuningPolicyRule {
-        key: "HA_READY_FOR_REVIEW_TIMEOUT_SECS",
+        key: "HA_INTERNAL_APPROVAL_ESCALATE_SECS",
         default_value: 1_800,
         min: 60,
         max: 86_400,

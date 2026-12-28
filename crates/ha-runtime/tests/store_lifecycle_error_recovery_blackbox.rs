@@ -307,13 +307,12 @@ async fn corrupted_waiting_user_without_artifacts_times_out_for_both_implicit_an
         let future = chrono::Utc::now() + chrono::Duration::seconds(2400);
         let acted = rt.enforce_deterministic_deadlines_at(future);
         assert!(
-            acted.contains(&task.task_id),
-            "corrupted WaitingUser task {} ({label}) must be reaped as orphaned wait: acted={acted:?}",
+            !acted.contains(&task.task_id),
+            "corrupted WaitingUser task {} ({label}) must NOT be killed by rigid 1800s timer: acted={acted:?}",
             task.task_id
         );
         let snap = rt.get_task(&task.task_id).expect("after").snapshot;
-        assert_eq!(snap.status, TaskStatus::Failed, "{label} must close as Failed");
-        assert_eq!(snap.stage, Some(TaskStage::Closed), "{label} must transition to Closed");
+        assert_eq!(snap.status, TaskStatus::Waiting, "{label} must remain Waiting without rigid kill");
         while let Ok(frame) = rx.try_recv() {
             assert_ne!(
                 frame.kind, "task.human_wait_reminder",

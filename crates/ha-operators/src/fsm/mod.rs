@@ -144,12 +144,10 @@ pub use design_fsm_op::{
     DesignOp, DesignRoundOp,
 };
 pub use deadline_guard_op::{
-    evaluate_active_turn_timeout, evaluate_deadline_guard, evaluate_unresolved_wait_disposition,
-    evaluate_unresolved_wait_guard, ActiveTurnTimeoutDisposition, ActiveTurnTimeoutFacts,
-    ActiveTurnTimeoutRule, DeadlineGuardAction, DeadlineGuardFacts, DeadlineGuardKind,
+    evaluate_deadline_guard, evaluate_unresolved_wait_disposition,
+    evaluate_unresolved_wait_guard, DeadlineGuardAction, DeadlineGuardFacts, DeadlineGuardKind,
     DeadlineGuardRule, UnresolvedWaitAdmissionRule, UnresolvedWaitDisposition,
-    UnresolvedWaitFacts, ACTIVE_TURN_TIMEOUT_POLICY_TABLE, DEADLINE_GUARD_TABLE,
-    UNRESOLVED_WAIT_ADMISSION_TABLE,
+    UnresolvedWaitFacts, DEADLINE_GUARD_TABLE, UNRESOLVED_WAIT_ADMISSION_TABLE,
 };
 pub use dispatch_policy_op::{
     build_collab_delivery_event_id, dispatch_next_action_hint, evaluate_dispatch_kind_admission,
@@ -396,12 +394,11 @@ pub use ticket_fsm_op::{
     TICKET_RECONCILE_TABLE,
 };
 pub use turn_fsm_op::{
-    check_anti_spin_breaker, classify_turn_error_kind,
-    detect_runaway_tool_spin, enabled_turn_operations, evaluate_empty_response_retry,
+    classify_turn_error_kind, enabled_turn_operations, evaluate_empty_response_retry,
     is_turn_op_enabled,
     evaluate_turn_model_output, TurnErrorDecision, TurnErrorKind,
     TurnLoopState, TurnModelOutputContext, TurnOp, TurnStepCounters, TurnStepDecision,
-    ANTI_SPIN_MAX_STARTS, ANTI_SPIN_WINDOW_MS, MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
+    MAX_AUTHORITY_NUDGES, MAX_EMPTY_RESPONSE_RETRIES,
 };
 pub use turn_tool_policy_op::{
     authorize_turn_tool_calls, resolve_role_tool_definitions,

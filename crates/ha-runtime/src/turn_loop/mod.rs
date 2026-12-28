@@ -32,7 +32,6 @@ pub(super) mod tool_fold;
 
 pub use context::AgentDebugContextProjection;
 pub(crate) use context::task_input_spec;
-pub use ha_operators::fsm::check_anti_spin_breaker;
 
 impl KernelRuntime {
     pub(crate) async fn run_task(self: &Arc<Self>, task_id: &str) {
@@ -146,9 +145,6 @@ impl KernelRuntime {
         epoch: u64,
         abort: &watch::Receiver<bool>,
     ) -> Result<Option<(TaskSnapshot, String)>, (StartFailure, KernelError)> {
-        let has_new_input = self.has_unconsumed_midturn_input(id);
-        let live = self.config.provider_mode != "fake";
-
         // Step 1: Short write-lock pre-check and active reservation/validation
         let (cached_approved_paths, cached_owner) = {
             let st = self.write_scheduler();
@@ -160,12 +156,7 @@ impl KernelRuntime {
             (cached.approved_extra_paths.clone(), cached.current_owner.clone())
         };
 
-        let mut history = {
-            let st = self.read_scheduler();
-            st.recent_turn_starts.get(id).cloned().unwrap_or_default()
-        };
-
-        // Step 2: Unlocked task journal I/O, rebuild snapshot, anti-spin check, and start op
+        // Step 2: Unlocked task journal I/O, rebuild snapshot, and start op
         let journal_result = self.store.with_task_journal(id, |journal| {
             let current = journal.rebuild_task_snapshot(id)
                 .ok_or_else(|| (StartFailure::Admission, KernelError::UnknownTask(id.into())))?;
@@ -190,20 +181,6 @@ impl KernelRuntime {
                             },
                         ));
                     }
-                }
-            }
-            if live {
-                let tunables = self.bedrock_tunables().turn_loop;
-                let window_ms = tunables.anti_spin_window_ms as i64;
-                let max_starts = tunables.anti_spin_max_starts;
-                if let Some(count) = check_anti_spin_breaker(
-                    &mut history, chrono::Utc::now().timestamp_millis(),
-                    window_ms, max_starts, has_new_input,
-                ) {
-                    return Err((StartFailure::Spin, KernelError::Invalid(format!(
-                        "任务 {id} 在 {} 秒内连续启动 {count} 次，已触发防空转熔断。",
-                        window_ms / 1000
-                    ))));
                 }
             }
             let is_paused_val = {
@@ -266,9 +243,6 @@ impl KernelRuntime {
         match journal_result {
             Ok(Some((holder, started))) => {
                 st.tasks.insert(id.into(), Arc::new(started.clone()));
-                if live {
-                    st.recent_turn_starts.insert(id.into(), history);
-                }
                 drop(st);
                 self.error_storm_tracker
                     .lock()
@@ -301,7 +275,6 @@ impl KernelRuntime {
                     let failed_snap = match fail_res {
                         Ok((_, failed)) => {
                             st.tasks.insert(id.into(), Arc::new(failed.clone()));
-                            st.recent_turn_starts.remove(id);
                             failed
                         }
                         Err(write) => {
@@ -321,9 +294,6 @@ impl KernelRuntime {
                     self.dispatch_table_driven_outcome_notification(&failed_snap);
                 } else if let Some(latest) = self.store.rebuild_task_snapshot(id) {
                     st.tasks.insert(id.into(), Arc::new(latest));
-                    if live && has_new_input {
-                        st.recent_turn_starts.insert(id.into(), history);
-                    }
                 }
                 Err((failure, err))
             }
@@ -346,31 +316,6 @@ impl KernelRuntime {
             Ok(None) => return,
             Err((failure, err)) => {
                 self.report_admission_error(task_id, failure, &err);
-                if failure == StartFailure::Spin {
-                    let spin_target = self
-                        .get_task(task_id)
-                        .and_then(|t| t.snapshot.project_id)
-                        .map(|p| p.trim().to_string())
-                        .filter(|p| !p.is_empty() && !ha_types::is_global_project(p))
-                        .map(|p| ha_types::default_explicit_agent_for_project(&p))
-                        .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
-                    if let Err(send) = self.send_agent_comm(
-                        "framework-monitor", &spin_target,
-                        "防空转熔断终止通知", &err.to_string(),
-                    ) {
-                        eprintln!(
-                            "task {task_id}: failed to deliver anti-spin notice to {spin_target}: {send}"
-                        );
-                        self.broadcast_update(
-                            "task.state_anomaly",
-                            json!({
-                                "taskId": task_id,
-                                "reason": "anti_spin_notice_failed",
-                                "message": send.to_string(),
-                            }),
-                        );
-                    }
-                }
                 return;
             }
         };

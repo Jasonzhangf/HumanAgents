@@ -901,10 +901,31 @@ impl KernelRuntime {
 
         for parent in &snapshots {
             let parent_id = &parent.snap.task_id;
-            let Some(direct_children) = children_by_parent.get(parent_id) else {
-                continue;
-            };
-            if direct_children.is_empty() {
+            let mut supervised: Vec<&TaskRecoverySnapshot> = children_by_parent
+                .get(parent_id)
+                .map(|v| v.iter().collect())
+                .unwrap_or_default();
+            if Self::is_shared_main_session_task(&parent.snap) {
+                if let Some(parent_agent_key) = parent.snap.agent_key.as_deref() {
+                    let mut seen_ids: std::collections::HashSet<&str> = supervised
+                        .iter()
+                        .map(|c| c.snap.task_id.as_str())
+                        .collect();
+                    for peer in &snapshots {
+                        if peer.snap.parent_task_id.is_none()
+                            && peer.snap.task_id != *parent_id
+                            && !peer.snap.archived
+                            && peer.snap.stage != Some(TaskStage::Closed)
+                            && peer.snap.creator_id.as_deref() == Some(parent_agent_key)
+                            && peer.snap.project_id == parent.snap.project_id
+                            && seen_ids.insert(peer.snap.task_id.as_str())
+                        {
+                            supervised.push(peer);
+                        }
+                    }
+                }
+            }
+            if supervised.is_empty() {
                 continue;
             }
             let parent_is_waiting = parent.eff_status == TaskStatus::Waiting && !parent.is_active_or_queued;
@@ -917,7 +938,7 @@ impl KernelRuntime {
             let mut admitted_keys: Vec<String> = Vec::new();
             let mut wake_parent = false;
 
-            for child in direct_children {
+            for child in supervised {
                 let cid = &child.snap.task_id;
                 let branch_epoch_matches = child
                     .snap
@@ -948,7 +969,7 @@ impl KernelRuntime {
                             title: child.snap.title.clone(),
                             trigger: ManagerSupervisionTrigger::ChildStalled,
                             status_label: "running".to_string(),
-                            detail: format!("长时间无进展（超过 {} 秒）", crate::DEFAULT_STALL_SUSPECT_SECS),
+                            detail: format!("已持续 {} 秒无新事件（请 Manager 结合上下文语义自行核查，切勿误杀）", crate::DEFAULT_STALL_SUSPECT_SECS),
                             recovery_class: None,
                             journal_tail_hint: hint,
                         },
@@ -1087,7 +1108,7 @@ impl KernelRuntime {
                     "taskId": parent_id,
                     "childIds": child_ids,
                     "triggers": triggers,
-                    "summary": format!("检测到 {} 个子任务异常，已通知 Manager 检查处置", admitted_reports.len()),
+                    "summary": format!("提醒 Lead 核查 {} 个在途任务的执行状态（框架不强杀）", admitted_reports.len()),
                 }),
             );
             if wake_parent {

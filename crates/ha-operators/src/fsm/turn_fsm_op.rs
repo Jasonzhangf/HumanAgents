@@ -5,7 +5,6 @@
 //! 1. `enabled_turn_operations(state)` — which runtime step operations are legal in each turn phase
 //! 2. `evaluate_turn_model_output(counters, ctx)` — pure deterministic step transition after a model response
 //! 3. `TurnStepCounters::error_plan` — submission retry budget and per-step provider selection
-//! 4. Pure safety circuit breakers (`check_anti_spin_breaker`, `detect_runaway_tool_spin`)
 //!
 //! Zero IO, zero async, zero KV-cache mutations. Preserves append-only messages and fixed per-turn tool prefix.
 
@@ -18,28 +17,9 @@ use super::table_engine::{
 use super::EnabledOp;
 use crate::retry_op::{MAX_TRANSIENT_RETRIES, TRANSIENT_RETRIES_BEFORE_FAILOVER};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TurnFsmPolicy {
-    pub anti_spin_window_ms: i64,
-    pub anti_spin_max_starts: usize,
-    pub max_empty_response_retries: u8,
-    pub max_authority_nudges: u8,
-}
-
-// @table:decisions object=TurnFsmPolicy module=turn_fsm_op
-pub const TURN_FSM_POLICY_TABLE: &[TurnFsmPolicy] = &[TurnFsmPolicy {
-    anti_spin_window_ms: 120_000,
-    anti_spin_max_starts: 6,
-    max_empty_response_retries: 5,
-    max_authority_nudges: 2,
-}];
-
-pub const ANTI_SPIN_WINDOW_MS: i64 = TURN_FSM_POLICY_TABLE[0].anti_spin_window_ms;
-pub const ANTI_SPIN_MAX_STARTS: usize = TURN_FSM_POLICY_TABLE[0].anti_spin_max_starts;
-pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = TURN_FSM_POLICY_TABLE[0].max_empty_response_retries;
-pub const MAX_AUTHORITY_NUDGES: u8 = TURN_FSM_POLICY_TABLE[0].max_authority_nudges;
+pub const MAX_EMPTY_RESPONSE_RETRIES: u8 = 5;
+pub const MAX_AUTHORITY_NUDGES: u8 = 2;
 
 #[derive(Clone, Copy)]
 struct EmptyRetryRule {
@@ -795,84 +775,6 @@ impl TurnStepCounters {
             .ok_or_else(|| format!("无效模型输出状态 {:?}", self.phase))?.3;
         op.map_or(Ok(()), |op| self.transition(op))
     }
-}
-/// Pure framework-level anti-spin circuit breaker: trips if the same task starts >= `max_starts`
-/// times within `window_ms`.
-pub fn check_anti_spin_breaker(
-    timestamps: &mut VecDeque<i64>,
-    now_ms: i64,
-    window_ms: i64,
-    max_starts: usize,
-    has_new_facts: bool,
-) -> Option<usize> {
-    if has_new_facts {
-        timestamps.clear();
-        timestamps.push_back(now_ms);
-        return None;
-    }
-    let cutoff = now_ms.saturating_sub(window_ms);
-    while timestamps.front().copied().is_some_and(|ts| ts < cutoff) {
-        timestamps.pop_front();
-    }
-    timestamps.push_back(now_ms);
-    if timestamps.len() >= max_starts {
-        Some(timestamps.len())
-    } else {
-        None
-    }
-}
-
-/// One completed call. Display text, provider call IDs and error prose are not work identity.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolExecution {
-    operation: &'static str,
-    target: std::collections::BTreeMap<String, serde_json::Value>,
-    ok: bool,
-}
-
-impl ToolExecution {
-    pub fn participates(name: &str) -> bool {
-        ha_config::lookup_op_contract(name)
-            .is_some_and(|row| SPIN_PAIRS.iter().any(|pair| pair.0 == row.name))
-    }
-
-    pub fn from_call(call: &ha_types::ToolCall, ok: bool) -> Option<Self> {
-        let operation = ha_config::lookup_op_contract(&call.name)?.name;
-        let target = if Self::participates(operation) {
-            call.arguments.iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "purpose" | "summary"))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        } else {
-            Default::default()
-        };
-        Some(Self { operation, target, ok })
-    }
-
-    pub fn record(window: &mut Vec<Self>, event: Option<Self>) {
-        if let Some(event) = event.filter(|e| Self::participates(e.operation)) {
-            if window.len() == SPIN_WINDOW {
-                window.remove(0);
-            }
-            window.push(event);
-        } else {
-            window.clear();
-        }
-    }
-}
-
-const SPIN_PAIRS: &[(&str, &str)] = &[
-    ("swarm.spawn", "task.close"),
-    ("task.close", "swarm.spawn"),
-];
-const SPIN_WINDOW: usize = 6;
-
-/// Three identical cycles (including outcomes) in either direction, within one turn.
-pub fn detect_runaway_tool_spin(events: &[ToolExecution]) -> Option<String> {
-    let tail = events.get(events.len().checked_sub(SPIN_WINDOW)?..)?;
-    let pair = (tail[0].operation, tail[1].operation);
-    (appsdk_table_engine::find_rule(SPIN_PAIRS, |p| *p == pair).expect("unique table rule").is_some() && tail.as_chunks::<2>().0.iter().all(|chunk| chunk == &tail[..2]))
-        .then(|| "检测到单轮内连续 3 轮 task.create ↔ task.close 空转死循环，框架已触发熔断并终止本轮执行，防止无限消耗 token。".to_string())
 }
 
 #[cfg(test)]

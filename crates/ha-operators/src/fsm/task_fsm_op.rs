@@ -759,7 +759,6 @@ pub enum StartFailure {
     Conflict,
     Admission,
     Authority,
-    Spin,
     Started,
     Requeue,
 }
@@ -769,7 +768,6 @@ const START_FAILURES: &[(StartFailure, &str, bool)] = &[
     (StartFailure::Conflict, "runtime.start_conflict", false),
     (StartFailure::Admission, "runtime.start_denied", false),
     (StartFailure::Authority, "runtime.write_authority_denied", true),
-    (StartFailure::Spin, "runtime.anti_spin_breaker", true),
     (StartFailure::Started, "runtime.start_commit_failed", false),
     (StartFailure::Requeue, "runtime.requeue_failed", false),
 ];
