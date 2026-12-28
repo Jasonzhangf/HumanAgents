@@ -1777,22 +1777,63 @@ pub fn ingest_sse_event(
                 });
             });
         });
-        let is_terminal_task = !is_reasoning_delta
-            && matches!(
-                kind,
-                "task.succeeded" | "task.failed" | "task.stopped" | "task.completed"
-            );
-        when(is_terminal_task, || {
-            let ev_tid = inline_task_id
-                .clone()
-                .or_else(|| str_or(&val, "taskId", "task_id").map(str::to_string))
-                .or_else(|| {
-                    val.get("data")
-                        .and_then(|d| str_or(d, "taskId", "task_id"))
-                        .map(str::to_string)
+        let anomaly_rule = (!is_reasoning_delta)
+            .then(|| crate::ops::resolve_task_anomaly_event(kind))
+            .flatten();
+        let ev_tid_owned = inline_task_id
+            .clone()
+            .or_else(|| str_or(&val, "taskId", "task_id").map(str::to_string))
+            .or_else(|| {
+                val.get("data")
+                    .and_then(|d| str_or(d, "taskId", "task_id"))
+                    .map(str::to_string)
+            });
+        let clears_reasoning = anomaly_rule.is_some_and(|r| r.clears_reasoning_stream);
+        when(clears_reasoning, || {
+            on_some(ev_tid_owned.as_deref(), |tid| {
+                store.task_live_reasoning_stream.remove(tid);
+            });
+        });
+        let is_anomaly_event = anomaly_rule.is_some_and(|r| r.is_anomaly);
+        when(is_anomaly_event, || {
+            on_some(ev_tid_owned.as_deref(), |tid| {
+                on_some(anomaly_rule, |rule| {
+                    let d = val.get("data").unwrap_or(&val);
+                    let raw_msg = str_or(d, "message", "error")
+                        .or_else(|| str_or(d, "reason", "summary"))
+                        .or_else(|| str_or(&val, "message", "error"))
+                        .or_else(|| str_or(&val, "reason", "summary"))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(rule.fallback_message);
+                    let recovery_cls = str_or(d, "recoveryClass", "recovery_class")
+                        .or_else(|| str_or(&val, "recoveryClass", "recovery_class"))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let msg: String = raw_msg.chars().take(400).collect();
+                    let evict_oldest =
+                        !store.task_anomalies.contains_key(tid) && store.task_anomalies.len() >= 128;
+                    when(evict_oldest, || {
+                        let first_key = store.task_anomalies.keys().next().cloned();
+                        on_some(first_key, |k| {
+                            store.task_anomalies.remove(&k);
+                        });
+                    });
+                    store.task_anomalies.insert(tid.to_string(), msg);
+                    on_some(recovery_cls, |rc| {
+                        on_some(store.task_details.get_mut(tid), |detail| {
+                            detail.recovery_class = Some(rc.to_string());
+                        });
+                    });
                 });
-            on_some(ev_tid, |tid| {
-                store.task_live_reasoning_stream.remove(&tid);
+            });
+        });
+        let clears_anomaly = !is_reasoning_delta
+            && (anomaly_rule.is_some_and(|r| r.clears_anomaly)
+                || inline_task_status == Some(TaskStatus::Succeeded));
+        when(clears_anomaly, || {
+            on_some(ev_tid_owned.as_deref(), |tid| {
+                store.task_anomalies.remove(tid);
             });
         });
         when(kind == "zterm.auth_changed", || {
@@ -2065,6 +2106,7 @@ pub fn ingest_sse_event(
         when(is_task, || {
             when(
                 inline_task_id.is_none()
+                    || is_anomaly_event
                     || matches!(
                         kind,
                         "task.created"
@@ -2098,7 +2140,8 @@ pub fn ingest_sse_event(
             on_some(
                 ev_tid
                     .filter(|id| {
-                        top_live.iter().any(|t| t == id)
+                        is_anomaly_event
+                            || top_live.iter().any(|t| t == id)
                             || store.active_drill_task_id.as_deref() == Some(*id)
                     })
                     .map(str::to_string)
@@ -2118,19 +2161,20 @@ pub fn ingest_sse_event(
                 .as_ref()
                 .is_some_and(|p| p.agent_key == ak);
             when(
-                matches!(
-                    inline_task_status,
-                    Some(TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::Waiting)
-                ) || matches!(
-                    kind,
-                    "task.created"
-                        | "task.started"
-                        | "task.stopped"
-                        | "task.succeeded"
-                        | "task.failed"
-                        | "task.waiting"
-                        | "task.completed"
-                ) || pending_for_ak,
+                is_anomaly_event
+                    || matches!(
+                        inline_task_status,
+                        Some(TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::Waiting)
+                    ) || matches!(
+                        kind,
+                        "task.created"
+                            | "task.started"
+                            | "task.stopped"
+                            | "task.succeeded"
+                            | "task.failed"
+                            | "task.waiting"
+                            | "task.completed"
+                    ) || pending_for_ak,
                 || {
                     let sid = store.active_session_id.clone();
                     push_get_effect(

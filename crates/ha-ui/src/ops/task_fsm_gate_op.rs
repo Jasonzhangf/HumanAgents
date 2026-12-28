@@ -243,6 +243,8 @@ pub struct LiveJournalTransientStepRule {
 pub const LIVE_JOURNAL_TRANSIENT_STEP_TABLE: &[LiveJournalTransientStepRule] = &[
     LiveJournalTransientStepRule { kind: "task.retry",                action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "正在退避重试" },
     LiveJournalTransientStepRule { kind: "task.empty_response_retry", action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "空响应自动重试" },
+    LiveJournalTransientStepRule { kind: "task.stalled",              action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "任务长时间无进展" },
+    LiveJournalTransientStepRule { kind: "task.error",                action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "推理执行失败" },
     LiveJournalTransientStepRule { kind: "task.failed",               action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "执行失败" },
     LiveJournalTransientStepRule { kind: "task.waiting",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "等待外部回复" },
     LiveJournalTransientStepRule { kind: "turn.started",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "开始新一轮推理" },
@@ -268,6 +270,81 @@ pub const TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE: &[&str] = &["running", "qu
 
 pub fn task_status_allows_transient_error(status_label: &str) -> bool {
     TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE.contains(&status_label)
+}
+
+pub const NON_HUMAN_TASK_INPUT_SOURCES_TABLE: &[&str] = &[
+    "managed_exec",
+    "task_outcome",
+    "ticket_wakeup",
+];
+
+pub fn is_human_origin_task_input(explicit_human: Option<bool>, source: &str) -> bool {
+    explicit_human.unwrap_or(!NON_HUMAN_TASK_INPUT_SOURCES_TABLE.contains(&source))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorRecoveryHintRule {
+    pub recovery_class: Option<&'static str>,
+    pub retryable: Option<bool>,
+    pub hint: &'static str,
+}
+
+// @table:decisions object=ErrorRecoveryHint module=task_fsm_gate_op
+pub const ERROR_RECOVERY_HINT_TABLE: &[ErrorRecoveryHintRule] = &[
+    ErrorRecoveryHintRule { recovery_class: Some("recoverable_infra"),               retryable: None,       hint: "临时网络或服务波动，可点击「恢复继续」从断点续跑。" },
+    ErrorRecoveryHintRule { recovery_class: Some("recoverable_with_provider_switch"), retryable: None,       hint: "当前模型或供应商不可用，建议切换模型后点击「恢复继续」。" },
+    ErrorRecoveryHintRule { recovery_class: Some("requires_user_decision"),          retryable: None,       hint: "需要凭证或人工确认后才能继续处理。" },
+    ErrorRecoveryHintRule { recovery_class: Some("terminal_logic"),                  retryable: None,       hint: "触发执行保护或契约异常，请先查看轨迹定位原因再决定是否恢复。" },
+    ErrorRecoveryHintRule { recovery_class: None,                                    retryable: Some(true), hint: "该错误支持重试，可点击「恢复继续」从断点续跑。" },
+    ErrorRecoveryHintRule { recovery_class: None,                                    retryable: Some(false), hint: "可点击「恢复继续」从断点续跑，或查看轨迹排查原因。" },
+];
+
+pub fn resolve_error_recovery_hint(retryable: bool, recovery_class: Option<&str>) -> &'static str {
+    let norm = recovery_class
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let refs: Vec<&ErrorRecoveryHintRule> = ERROR_RECOVERY_HINT_TABLE.iter().collect();
+    appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            r.recovery_class.is_none_or(|c| norm == Some(c))
+                && r.retryable.is_none_or(|b| b == retryable)
+        },
+        |r| Ok(*r),
+    )
+    .expect("ERROR_RECOVERY_HINT_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .expect("ERROR_RECOVERY_HINT_TABLE covers fallback rows")
+    .hint
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskAnomalyFallbackRule {
+    pub kind: &'static str,
+    pub fallback_message: &'static str,
+    pub clears_anomaly: bool,
+    pub clears_reasoning_stream: bool,
+    pub is_anomaly: bool,
+}
+
+// @table:decisions object=TaskAnomalyFallback module=task_fsm_gate_op
+pub const TASK_ANOMALY_EVENT_TABLE: &[TaskAnomalyFallbackRule] = &[
+    TaskAnomalyFallbackRule { kind: "task.state_anomaly", fallback_message: "任务状态异常",     clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: true  },
+    TaskAnomalyFallbackRule { kind: "task.error",         fallback_message: "推理执行失败",     clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: true  },
+    TaskAnomalyFallbackRule { kind: "task.stalled",       fallback_message: "任务长时间无进展", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: true  },
+    TaskAnomalyFallbackRule { kind: "task.failed",        fallback_message: "执行失败",         clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.stopped",       fallback_message: "",                 clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.started",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.succeeded",     fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.completed",     fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: true,  is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.closed",        fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+];
+
+pub fn resolve_task_anomaly_event(kind: &str) -> Option<&'static TaskAnomalyFallbackRule> {
+    appsdk_table_engine::find_rule(TASK_ANOMALY_EVENT_TABLE, |r| r.kind == kind)
+        .expect("TASK_ANOMALY_EVENT_TABLE must not contain duplicate kinds")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -943,11 +1020,30 @@ mod tests {
 
     #[test]
     fn live_journal_transient_step_and_head_visual_tables_are_exhaustive() {
-        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 13);
+        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 15);
         for row in LIVE_JOURNAL_TRANSIENT_STEP_TABLE {
             assert_eq!(resolve_live_journal_transient_step(row.kind), Some(row));
         }
+        let err_rule = resolve_live_journal_transient_step("task.error").unwrap();
+        assert_eq!(err_rule.action, LiveJournalStepAction::RecordTerminalFailure);
+        assert_eq!(err_rule.status_step_status, "fail");
+        assert_eq!(err_rule.fallback_note, "推理执行失败");
+        let stall_rule = resolve_live_journal_transient_step("task.stalled").unwrap();
+        assert_eq!(stall_rule.action, LiveJournalStepAction::SetTransientError);
+        assert_eq!(stall_rule.status_step_status, "transient_error");
+        assert_eq!(stall_rule.fallback_note, "任务长时间无进展");
+        assert!(resolve_error_recovery_hint(false, Some("recoverable_with_provider_switch")).contains("切换模型"));
+        assert!(resolve_error_recovery_hint(true, None).contains("支持重试"));
+        assert!(resolve_error_recovery_hint(false, None).contains("恢复继续"));
+        assert!(!is_human_origin_task_input(None, "managed_exec"));
+        assert!(!is_human_origin_task_input(None, "task_outcome"));
+        assert!(!is_human_origin_task_input(None, "ticket_wakeup"));
+        assert!(!is_human_origin_task_input(Some(false), "chat"));
+        assert!(is_human_origin_task_input(Some(true), "managed_exec"));
+        assert!(is_human_origin_task_input(None, "chat"));
         assert_eq!(resolve_live_journal_transient_step("task.unknown_event"), None);
+        assert_eq!(resolve_task_anomaly_event("task.error").unwrap().clears_reasoning_stream, true);
+        assert_eq!(resolve_task_anomaly_event("task.started").unwrap().clears_anomaly, true);
         assert!(task_status_allows_transient_error("running"));
         assert!(task_status_allows_transient_error("queued"));
         assert!(task_status_allows_transient_error("created"));

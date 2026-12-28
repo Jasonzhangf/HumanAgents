@@ -87,6 +87,7 @@
     let activeServerBootId = '';
     let lastSseSeq = 0;
     let sseReconnectTimer = 0;
+    let sseDisconnectPending = false;
     let liveConnectionReported = null;
     let endpointFailoverInFlight = false;
     let endpointHealthInFlight = false;
@@ -552,7 +553,9 @@
           if (activeSseBaseUrl && (!activeSse || activeSse.readyState === 2)) ensureSseConnected(activeSseBaseUrl);
         } else {
           endpointHealthFailures += 1;
-          if (endpointHealthFailures >= 2) reportLiveConnection(false);
+          if (endpointHealthFailures >= 2 || (sseDisconnectPending && endpointHealthFailures >= 1)) {
+            reportLiveConnection(false);
+          }
           if (endpointHealthFailures >= 3 || (forceFailover && endpointHealthFailures >= 1)) void tryAutoFailoverEndpoint();
         }
       } finally {
@@ -825,6 +828,10 @@
       if (document.visibilityState === 'hidden') return;
       const now = Date.now();
       for (const el of document.querySelectorAll('[data-live-started-at]')) {
+        if (liveConnectionReported === false) {
+          if (el.textContent !== '连接断开，暂停计时') el.textContent = '连接断开，暂停计时';
+          continue;
+        }
         const raw = el.getAttribute('data-live-started-at') || '';
         const ms = Date.parse(raw);
         if (!Number.isFinite(ms)) continue;
@@ -1930,8 +1937,13 @@
         activeSse = es;
         es.onopen = () => {
           if (activeSse !== es) return;
+          const reconnected = sseDisconnectPending;
+          sseDisconnectPending = false;
           endpointHealthFailures = 0;
           reportLiveConnection(true);
+          if (reconnected && wasmExports) {
+            dispatchAction({ act: 'refresh_live_state' }, true);
+          }
         };
         const onFrame = (eventName) => (ev) => {
           if (activeSse === es) {
@@ -1978,14 +1990,16 @@
         es.addEventListener('update', onFrame('update'));
         es.onmessage = onFrame('message');
         es.onerror = () => {
+          sseDisconnectPending = true;
+          void probeLiveConnectionNow(false);
           if (es.readyState === 2 && activeSse === es) {
             activeSse = null;
             if (!sseReconnectTimer) {
               sseReconnectTimer = setTimeout(() => {
                 sseReconnectTimer = 0;
-                const hadCursor = lastSseSeq > 0;
+                sseDisconnectPending = true;
                 if (activeSseBaseUrl) ensureSseConnected(activeSseBaseUrl);
-                if (!hadCursor) dispatchAction({ act: 'refresh_live_state' }, true);
+                dispatchAction({ act: 'refresh_live_state' }, true);
               }, 1500);
             }
           }
