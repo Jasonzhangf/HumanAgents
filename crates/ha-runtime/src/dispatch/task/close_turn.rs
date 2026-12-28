@@ -7,8 +7,8 @@ use ha_operators::{
         derive_task_resource_ledger, evaluate_pre_close_checklist_gate, extract_closeout_metadata,
         format_closeout_resource_reminder, has_side_effect_tool_since_last_checkpoint,
         is_delivery_outcome_exempt, is_role_daemon_exempt, is_role_exempt,
-        note_acknowledges_resource_state, PreCloseChecklistDecision, PreCloseChecklistGateInput,
-        PRE_CLOSE_PROMPTED_EVENT_KIND,
+        merge_child_resource_ledger, note_acknowledges_resource_state,
+        PreCloseChecklistDecision, PreCloseChecklistGateInput, PRE_CLOSE_PROMPTED_EVENT_KIND,
     },
     fsm::AgentErrorCode,
     subjects::s5_close_turn_execution_plan::{
@@ -69,9 +69,30 @@ fn maybe_nudge_pre_close_checklist(
     let delivery_outcome_exempt =
         is_delivery_outcome_exempt(delivery_outcome.map(|d| d.as_str()));
     let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
-    let ledger = derive_task_resource_ledger(&entries);
-    let had_side_effect_tools =
+    let mut ledger = derive_task_resource_ledger(&entries);
+    let mut had_side_effect_tools =
         has_side_effect_tool_since_last_checkpoint(&entries, !ctx.turn_file_changes.is_empty());
+    if ctx.snap.subagent_role.is_none() {
+        for child in ctx.rt.list_tasks(ctx.snap.project_id.as_deref()) {
+            let is_direct_exec_child = child.snapshot.parent_task_id.as_deref() == Some(ctx.task_id)
+                && !matches!(
+                    child.snapshot.subagent_role,
+                    Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+                );
+            if !is_direct_exec_child {
+                continue;
+            }
+            let child_entries = ctx
+                .rt
+                .store
+                .replay(&ctx.rt.store.journal_path(&child.snapshot.task_id));
+            let child_ledger = derive_task_resource_ledger(&child_entries);
+            if child_ledger.has_any_open_tracked() || child_ledger.has_soft_unverifiable() {
+                merge_child_resource_ledger(&mut ledger, &child.snapshot.task_id, &child_ledger);
+                had_side_effect_tools = true;
+            }
+        }
+    }
     let already_prompted_this_epoch = already_prompted_for_epoch(&entries, ctx.snap.owner_epoch);
     let retention_noted = note_acknowledges_resource_state(closeout.note.as_deref());
     let decision = evaluate_pre_close_checklist_gate(&PreCloseChecklistGateInput {

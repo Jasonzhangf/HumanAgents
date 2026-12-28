@@ -209,6 +209,32 @@ impl TaskResourceLedger {
             || !self.soft_unverifiable.is_empty()
     }
 
+    /// Merges open resources and side-effect flags from a direct child worker's WAL ledger
+    /// into the parent/Lead ledger so terminal closeout surfaces uncleaned child resources.
+    pub fn merge_child_ledger(&mut self, child_task_id: &str, child: &TaskResourceLedger) {
+        let merge_list = |dst: &mut Vec<TrackedResource>, src: &[TrackedResource]| {
+            for r in src {
+                upsert_resource(
+                    dst,
+                    TrackedResource {
+                        kind: r.kind,
+                        key: format!("child:{child_task_id}:{}", r.key),
+                        label: format!("[child:{child_task_id}] {}", r.label),
+                        unverifiable: r.unverifiable,
+                    },
+                );
+            }
+        };
+        merge_list(&mut self.open_browsers, &child.open_browsers);
+        merge_list(&mut self.open_worktrees, &child.open_worktrees);
+        merge_list(&mut self.open_exec_jobs, &child.open_exec_jobs);
+        merge_list(&mut self.soft_unverifiable, &child.soft_unverifiable);
+        self.used_standalone_chrome_or_playwright |= child.used_standalone_chrome_or_playwright;
+        self.used_direct_gh_pr_merge_with_open_worktree |=
+            child.used_direct_gh_pr_merge_with_open_worktree;
+        self.used_forbidden_worktree_path |= child.used_forbidden_worktree_path;
+    }
+
     /// Compact comma-separated summary of concrete open tracked resources
     /// (browsers, worktrees, detached exec jobs).
     pub fn compact_open_summary(&self) -> Option<String> {
@@ -699,6 +725,15 @@ fn cmd_creates_temp_artifact(cmd: &str) -> bool {
         }
     }
     false
+}
+
+/// Pure helper folding a direct child worker's `TaskResourceLedger` into its parent/Lead ledger.
+pub fn merge_child_resource_ledger(
+    parent: &mut TaskResourceLedger,
+    child_task_id: &str,
+    child: &TaskResourceLedger,
+) {
+    parent.merge_child_ledger(child_task_id, child);
 }
 
 /// Pure WAL-derived task resource ledger scanning the ENTIRE task journal chronologically.
@@ -1988,5 +2023,34 @@ mod tests {
         i.has_open_browser = true;
         i.already_prompted_this_epoch = true;
         assert_eq!(evaluate_pre_close_checklist_gate(&i), PreCloseChecklistDecision::Allow);
+    }
+
+    #[test]
+    fn merge_child_resource_ledger_surfaces_uncleaned_child_browser_and_worktree() {
+        let child_entries = vec![
+            tool_call_with_id(
+                1,
+                "c1",
+                "exec_command",
+                json!({ "command": "ego-browser nodejs -e 'await createTaskSpace(\"child-qa\");'" }),
+            ),
+            tool_call_with_id(
+                2,
+                "c2",
+                "exec_command",
+                json!({ "command": "wt-new tmp-child" }),
+            ),
+        ];
+        let child_ledger = derive_task_resource_ledger(&child_entries);
+        assert!(child_ledger.has_open_browser());
+
+        let mut parent_ledger = TaskResourceLedger::default();
+        merge_child_resource_ledger(&mut parent_ledger, "task-child-1", &child_ledger);
+        assert!(parent_ledger.has_open_browser());
+        let summary = parent_ledger.compact_open_summary().expect("merged summary");
+        assert!(summary.contains("[child:task-child-1]"), "{summary}");
+        assert!(summary.contains("ego-browser:child-qa"), "{summary}");
+        let reminder = format_closeout_resource_reminder(&parent_ledger, true);
+        assert!(reminder.contains("[child:task-child-1]"), "{reminder}");
     }
 }

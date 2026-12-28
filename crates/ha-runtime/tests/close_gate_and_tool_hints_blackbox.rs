@@ -405,3 +405,152 @@ async fn swarm_read_unknown_task_and_ticket_guide_caller_to_list() {
     assert!(bad_ticket.output.contains("HA-ERR-INPUT-003"), "got: {}", bad_ticket.output);
     assert!(bad_ticket.output.contains("ticket_list"), "got: {}", bad_ticket.output);
 }
+
+#[tokio::test]
+async fn lead_closeout_nudges_once_for_uncleaned_child_worker_browser_resource() {
+    let tmp = TempRunDir::new("ha-child-ledger-closeout");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("demo", tmp.ws_dir.to_str().unwrap(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = format!("{proj_id}:explicit");
+    let implicit_key = format!("{proj_id}:implicit");
+
+    let lead = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Lead DAG".into(),
+                directive: "Coordinate workers".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                task_kind: Some(TaskKind::Work),
+                workspace_cwd: Some(tmp.ws_dir.to_str().unwrap().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let worker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Browser worker".into(),
+                directive: "Open QA browser".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(lead.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::Worker),
+                task_kind: Some(TaskKind::Work),
+                workspace_cwd: Some(tmp.ws_dir.to_str().unwrap().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    rt.store
+        .append(
+            &rt.store.journal_path(&worker.task_id),
+            "tool.call",
+            [
+                ("callId".into(), json!("c-ego")),
+                ("name".into(), json!("exec_command")),
+                (
+                    "arguments".into(),
+                    json!({ "command": "ego-browser nodejs -e 'await createTaskSpace(\"child-qa\");'" }),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+    // Mark worker finished without closing its ego-browser TaskSpace so Lead reaches terminal closeout.
+    rt.store
+        .append(
+            &rt.store.journal_path(&worker.task_id),
+            "task.closed",
+            [
+                ("status".into(), json!("succeeded")),
+                ("outcome".into(), json!("succeeded")),
+                ("deliveryOutcome".into(), json!("investigated_only")),
+                ("summary".into(), json!("Finished QA")),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+    let replayed = rt.store.rebuild_task_snapshot(&worker.task_id).unwrap();
+    rt.cache_task_snapshot(&worker.task_id, replayed);
+
+    // First Lead closeout attempt without cleanup/note nudges once citing child task + resource.
+    let first = rt
+        .handle_kernel_tool(
+            &lead.task_id,
+            &rt.get_task(&lead.task_id).unwrap().snapshot,
+            &implicit_key,
+            &ToolCall {
+                call_id: "c-lead-end-1".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), json!("succeeded")),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                    ("summary".into(), json!("All workers complete")),
+                    (
+                        "closeoutChecklist".into(),
+                        json!({"goalsDone": true, "verified": true, "resourcesCleaned": true}),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!first.ok, "expected Lead closeout nudge on uncleaned child resource, got: {}", first.output);
+    assert!(
+        first.output.contains(&worker.task_id) && first.output.contains("ego-browser:child-qa"),
+        "nudge must identify child worker and resource: {}",
+        first.output
+    );
+
+    // Second attempt with explicit retention note passes cleanly.
+    let second = rt
+        .handle_kernel_tool(
+            &lead.task_id,
+            &rt.get_task(&lead.task_id).unwrap().snapshot,
+            &implicit_key,
+            &ToolCall {
+                call_id: "c-lead-end-2".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), json!("succeeded")),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                    ("summary".into(), json!("All workers complete")),
+                    ("note".into(), json!("kept child-qa browser open intentionally for human inspection")),
+                    (
+                        "closeoutChecklist".into(),
+                        json!({"goalsDone": true, "verified": true, "resourcesCleaned": true}),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(second.ok, "expected second attempt with retention note to pass: {}", second.output);
+}

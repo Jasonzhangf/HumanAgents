@@ -171,3 +171,48 @@ where
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_tier_policy_distinguishes_l0_docs_and_small_edits_from_l1_multifile_and_l2_high_risk() {
+        let s = |list: &[&str]| list.iter().map(|p| (*p).to_string()).collect::<Vec<_>>();
+        // Empty paths -> L1ConsolidatedRoot
+        assert_eq!(
+            classify_review_tier_from_paths(&[], true).unwrap(),
+            ReviewTier::L1ConsolidatedRoot
+        );
+        // <= 3 non-high-risk code files -> L0MechanicalExempt
+        assert_eq!(
+            classify_review_tier_from_paths(&s(&["app/a.rs", "app/b.rs", "app/c.rs"]), true)
+                .unwrap(),
+            ReviewTier::L0MechanicalExempt
+        );
+        // 4+ non-high-risk code files -> L1ConsolidatedRoot (final pre-delivery Reviewer)
+        assert_eq!(
+            classify_review_tier_from_paths(
+                &s(&["app/a.rs", "app/b.rs", "app/c.rs", "app/d.rs"]),
+                true
+            )
+            .unwrap(),
+            ReviewTier::L1ConsolidatedRoot
+        );
+        // 4+ docs-only files -> L0MechanicalExempt
+        assert_eq!(
+            classify_review_tier_from_paths(
+                &s(&["docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md"]),
+                true
+            )
+            .unwrap(),
+            ReviewTier::L0MechanicalExempt
+        );
+        // Any high-risk surface -> L2MandatoryFull
+        assert_eq!(
+            classify_review_tier_from_paths(&s(&["crates/ha-store/src/journal.rs"]), true)
+                .unwrap(),
+            ReviewTier::L2MandatoryFull
+        );
+    }
+}

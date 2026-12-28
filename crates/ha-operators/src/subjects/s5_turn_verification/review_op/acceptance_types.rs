@@ -146,10 +146,11 @@ pub struct ReviewTierPolicyRule {
     pub tier: ReviewTier,
 }
 
-// Single authoritative risk-based review tier classifier:
+// Single authoritative risk-based review tier classifier (mutually-exclusive total partition):
 // - High-risk surfaces (chips, rule tables, store, security/auth/permission, cross-machine/OTA, Cargo/build) -> L2MandatoryFull
-// - Routine non-high-risk changes with recorded paths -> L0MechanicalExempt (closes directly without mandatory Reviewer)
-// - Missing recorded paths -> L1ConsolidatedRoot
+// - Pure docs / minor config changes (no high-risk surface) -> L0MechanicalExempt
+// - Non-high-risk code changes with <= 3 files -> L0MechanicalExempt
+// - Non-high-risk multi-file code changes (> 3 files) or missing recorded paths -> L1ConsolidatedRoot (single final pre-delivery Reviewer)
 // @table:decisions object=ReviewTierPolicy module=review_op
 pub const REVIEW_TIER_POLICY_TABLE: &[ReviewTierPolicyRule] = &[
     ReviewTierPolicyRule {
@@ -163,10 +164,26 @@ pub const REVIEW_TIER_POLICY_TABLE: &[ReviewTierPolicyRule] = &[
     ReviewTierPolicyRule {
         touches_high_risk_surface: Some(false),
         has_recorded_paths: Some(true),
-        is_docs_or_config_only: None,
+        is_docs_or_config_only: Some(true),
         changed_file_count_le_3: None,
         has_mechanical_verification: None,
         tier: ReviewTier::L0MechanicalExempt,
+    },
+    ReviewTierPolicyRule {
+        touches_high_risk_surface: Some(false),
+        has_recorded_paths: Some(true),
+        is_docs_or_config_only: Some(false),
+        changed_file_count_le_3: Some(true),
+        has_mechanical_verification: None,
+        tier: ReviewTier::L0MechanicalExempt,
+    },
+    ReviewTierPolicyRule {
+        touches_high_risk_surface: Some(false),
+        has_recorded_paths: Some(true),
+        is_docs_or_config_only: Some(false),
+        changed_file_count_le_3: Some(false),
+        has_mechanical_verification: None,
+        tier: ReviewTier::L1ConsolidatedRoot,
     },
     ReviewTierPolicyRule {
         touches_high_risk_surface: Some(false),
