@@ -106,25 +106,9 @@ impl KernelRuntime {
                         {
                             sink.append_note(&err_msg).await;
                             let prev = sink.finish_preview().await;
-                            rt.complete_managed_exec_job(
-                                &jid,
-                                ManagedExecStatus::Failed,
-                                None,
-                                0,
-                                prev,
-                                Some(err_msg),
-                                0,
-                            );
+                            rt.complete_managed_exec_job(ManagedExecCompletionInput { job_id: &jid, next_status: ManagedExecStatus::Failed, exit_code: None, duration_ms: 0, output_preview: prev, error: Some(err_msg), file_changes_recorded: 0 });
                         } else {
-                            rt.complete_managed_exec_job(
-                                &jid,
-                                ManagedExecStatus::Failed,
-                                None,
-                                0,
-                                None,
-                                Some(err_msg),
-                                0,
-                            );
+                            rt.complete_managed_exec_job(ManagedExecCompletionInput { job_id: &jid, next_status: ManagedExecStatus::Failed, exit_code: None, duration_ms: 0, output_preview: None, error: Some(err_msg), file_changes_recorded: 0 });
                         }
                     });
                     let payload = Self::build_managed_detach_payload(
@@ -371,15 +355,15 @@ impl KernelRuntime {
                                     preview
                                 }
                             });
-                            rt.complete_managed_exec_job(
-                                &job_id_owned,
-                                next_status,
-                                exit_code,
-                                t0.elapsed().as_millis() as u64,
-                                clean_preview,
-                                err,
-                                0,
-                            );
+                            rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                job_id: &job_id_owned,
+                                next_status: next_status,
+                                exit_code: exit_code,
+                                duration_ms: t0.elapsed().as_millis() as u64,
+                                output_preview: clean_preview,
+                                error: err,
+                                file_changes_recorded: 0,
+                            });
                         }
                         Err((next_status, reason)) => {
                             out_pump.abort();
@@ -396,15 +380,15 @@ impl KernelRuntime {
                             sink.append_note(&format!("\n[terminated] {safe_reason}\n"))
                                 .await;
                             let preview = sink.finish_preview().await;
-                            rt.complete_managed_exec_job(
-                                &job_id_owned,
-                                next_status,
-                                None,
-                                t0.elapsed().as_millis() as u64,
-                                preview,
-                                Some(safe_reason),
-                                0,
-                            );
+                            rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                job_id: &job_id_owned,
+                                next_status: next_status,
+                                exit_code: None,
+                                duration_ms: t0.elapsed().as_millis() as u64,
+                                output_preview: preview,
+                                error: Some(safe_reason),
+                                file_changes_recorded: 0,
+                            });
                         }
                     }
                 });

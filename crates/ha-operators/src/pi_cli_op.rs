@@ -152,23 +152,37 @@ pub fn pi_prompt_template(
         r.is_native_mode.is_none_or(|v| v == (mode == "native"))
             && r.subagent_role.is_none_or(|v| v == role)
             && r.is_readonly_role.is_none_or(|v| v == readonly)
-    }).expect("unique table rule")
+    })
+    .expect("unique table rule")
     .expect("PI prompt requires one template per mode and role")
     .template
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_pi_prompt_payload(
-    prompt_mode: &str,
-    subagent_role: Option<SubagentRole>,
-    is_readonly_role: bool,
-    task_id: &str,
-    holder: &str,
-    cwd_display: &str,
-    port: u16,
-    system_prompt: &str,
-    user_context_prompt: &str,
-) -> String {
+/// Inputs for rendering one Pi turn prompt payload.
+pub struct PiPromptPayloadInput<'a> {
+    pub prompt_mode: &'a str,
+    pub subagent_role: Option<SubagentRole>,
+    pub is_readonly_role: bool,
+    pub task_id: &'a str,
+    pub holder: &'a str,
+    pub cwd_display: &'a str,
+    pub port: u16,
+    pub system_prompt: &'a str,
+    pub user_context_prompt: &'a str,
+}
+
+pub fn build_pi_prompt_payload(input: PiPromptPayloadInput<'_>) -> String {
+    let PiPromptPayloadInput {
+        prompt_mode,
+        subagent_role,
+        is_readonly_role,
+        task_id,
+        holder,
+        cwd_display,
+        port,
+        system_prompt,
+        user_context_prompt,
+    } = input;
     match pi_prompt_template(prompt_mode, subagent_role, is_readonly_role) {
         PiPromptTemplateKind::HumanAgentFullSystem => {
             if system_prompt.trim().is_empty() {
@@ -254,16 +268,27 @@ fn push_session_flags(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_pi_checkpoint_rpc_args(
-    model: &str,
-    effort: Option<&str>,
-    is_readonly_role: bool,
-    controller_ext_path: &str,
-    system_prompt_file: &str,
-    session_id: Option<&str>,
-    session_dir: Option<&str>,
-) -> Vec<String> {
+/// Inputs for building Pi checkpoint RPC CLI arguments.
+pub struct PiCheckpointRpcArgsInput<'a> {
+    pub model: &'a str,
+    pub effort: Option<&'a str>,
+    pub is_readonly_role: bool,
+    pub controller_ext_path: &'a str,
+    pub system_prompt_file: &'a str,
+    pub session_id: Option<&'a str>,
+    pub session_dir: Option<&'a str>,
+}
+
+pub fn build_pi_checkpoint_rpc_args(input: PiCheckpointRpcArgsInput<'_>) -> Vec<String> {
+    let PiCheckpointRpcArgsInput {
+        model,
+        effort,
+        is_readonly_role,
+        controller_ext_path,
+        system_prompt_file,
+        session_id,
+        session_dir,
+    } = input;
     let mut args = vec!["--mode".to_string(), "rpc".to_string()];
     push_hermetic_isolation_flags(&mut args, true);
     args.push("-e".to_string());

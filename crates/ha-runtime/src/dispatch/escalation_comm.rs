@@ -1,20 +1,26 @@
-use std::sync::Arc;
-use super::{err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
+use super::{
+    err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx,
+};
 use crate::CreateTrustLevel;
+use crate::{ChatPresentationsAppendInput, EscalateBlockedOptionsInput, RecordTaskInput};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{TaskStage, DEFAULT_CEO_AGENT_KEY};
 use serde_json::json;
+use std::sync::Arc;
 
 pub(super) fn op_qqbot_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         let meta = ctx
             .rt
             .qqbot_sender_meta_for(Some(ctx.holder), None, Some(ctx.task_id));
-        let normalized_text = ctx.args.str("text").map(|raw| match meta.address.as_deref() {
-            Some(addr) => ha_operators::qqbot_op::ensure_qq_sender_header(raw, addr),
-            None => raw.to_string(),
-        });
+        let normalized_text = ctx
+            .args
+            .str("text")
+            .map(|raw| match meta.address.as_deref() {
+                Some(addr) => ha_operators::qqbot_op::ensure_qq_sender_header(raw, addr),
+                None => raw.to_string(),
+            });
         ctx.rt
             .qqbot_send_with_meta(
                 normalized_text.as_deref(),
@@ -420,15 +426,15 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ha_operators::fsm::SwarmSendTaskAction::QueueBehindActiveTurn
                 | ha_operators::fsm::SwarmSendTaskAction::SteerRunning => {
                     ctx.rt
-                        .record_task_input_with_event_id(
-                            target_tid,
-                            msg,
-                            SWARM_DIRECTED_INPUT,
-                            None,
-                            &[],
-                            false,
-                            ev_id.as_deref(),
-                        )
+                        .record_task_input_with_event_id(RecordTaskInput {
+                            task_id: target_tid,
+                            text: msg,
+                            source: SWARM_DIRECTED_INPUT,
+                            raw_user_text: None,
+                            images: &[],
+                            use_directive_field: false,
+                            delivery_event_id: ev_id.as_deref(),
+                        })
                         .map_err(|e| e.to_string())?;
                     let deferred = ctx.rt.defer_requeue_if_active(target_tid);
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
@@ -451,15 +457,15 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 }
                 ha_operators::fsm::SwarmSendTaskAction::AppendAndEnsureQueued => {
                     ctx.rt
-                        .record_task_input_with_event_id(
-                            target_tid,
-                            msg,
-                            SWARM_DIRECTED_INPUT,
-                            None,
-                            &[],
-                            false,
-                            ev_id.as_deref(),
-                        )
+                        .record_task_input_with_event_id(RecordTaskInput {
+                            task_id: target_tid,
+                            text: msg,
+                            source: SWARM_DIRECTED_INPUT,
+                            raw_user_text: None,
+                            images: &[],
+                            use_directive_field: false,
+                            delivery_event_id: ev_id.as_deref(),
+                        })
                         .map_err(|e| e.to_string())?;
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
                         ctx.rt
@@ -487,15 +493,15 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     }
                     let appended = ctx
                         .rt
-                        .record_task_input_with_event_id(
-                            target_tid,
-                            msg,
-                            SWARM_DIRECTED_INPUT,
-                            None,
-                            &[],
-                            false,
-                            ev_id.as_deref(),
-                        )
+                        .record_task_input_with_event_id(RecordTaskInput {
+                            task_id: target_tid,
+                            text: msg,
+                            source: SWARM_DIRECTED_INPUT,
+                            raw_user_text: None,
+                            images: &[],
+                            use_directive_field: false,
+                            delivery_event_id: ev_id.as_deref(),
+                        })
                         .map_err(|e| e.to_string())?;
                     if appended.is_some() {
                         ctx.rt
@@ -512,15 +518,15 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ha_operators::fsm::SwarmSendTaskAction::ResumeLive => {
                     let appended = ctx
                         .rt
-                        .record_task_input_with_event_id(
-                            target_tid,
-                            msg,
-                            SWARM_DIRECTED_INPUT,
-                            None,
-                            &[],
-                            false,
-                            ev_id.as_deref(),
-                        )
+                        .record_task_input_with_event_id(RecordTaskInput {
+                            task_id: target_tid,
+                            text: msg,
+                            source: SWARM_DIRECTED_INPUT,
+                            raw_user_text: None,
+                            images: &[],
+                            use_directive_field: false,
+                            delivery_event_id: ev_id.as_deref(),
+                        })
                         .map_err(|e| e.to_string())?;
                     if appended.is_some() {
                         ctx.rt
@@ -536,15 +542,15 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 }
                 ha_operators::fsm::SwarmSendTaskAction::RecordInputOnly => {
                     ctx.rt
-                        .record_task_input_with_event_id(
-                            target_tid,
-                            msg,
-                            SWARM_DIRECTED_INPUT,
-                            None,
-                            &[],
-                            false,
-                            ev_id.as_deref(),
-                        )
+                        .record_task_input_with_event_id(RecordTaskInput {
+                            task_id: target_tid,
+                            text: msg,
+                            source: SWARM_DIRECTED_INPUT,
+                            raw_user_text: None,
+                            images: &[],
+                            use_directive_field: false,
+                            delivery_event_id: ev_id.as_deref(),
+                        })
                         .map_err(|e| e.to_string())?;
                     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(target_tid) {
                         ctx.rt
@@ -824,15 +830,15 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 .map_err(|e| format!("唤醒等待态目标会话失败：{e}"))?;
                         } else {
                             ctx.rt
-                                .record_task_input_with_event_id(
-                                    &existing_tid,
-                                    &directive,
-                                    "comm_send",
-                                    None,
-                                    &[],
-                                    false,
-                                    resolved_delivery_id.as_deref(),
-                                )
+                                .record_task_input_with_event_id(RecordTaskInput {
+                                    task_id: &existing_tid,
+                                    text: &directive,
+                                    source: "comm_send",
+                                    raw_user_text: None,
+                                    images: &[],
+                                    use_directive_field: false,
+                                    delivery_event_id: resolved_delivery_id.as_deref(),
+                                })
                                 .map_err(|e| format!("消息写入目标会话失败：{e}"))?;
                             if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&existing_tid)
                             {
@@ -1095,15 +1101,16 @@ pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     } else {
         batch.prose_text.as_str()
     };
-    ctx.rt.append_chat_with_presentations(
-        "assistant",
-        content_for_chat,
-        Some(ctx.holder),
-        Some(ctx.task_id),
-        &[],
-        presentations_json,
-        batch.hide_fallback_content,
-    );
+    ctx.rt
+        .append_chat_with_presentations(ChatPresentationsAppendInput {
+            role: "assistant",
+            content: content_for_chat,
+            agent_key: Some(ctx.holder),
+            task_id: Some(ctx.task_id),
+            images: &[],
+            presentations: presentations_json,
+            hide_fallback_content: batch.hide_fallback_content,
+        });
     ctx.rt.maybe_stamp_charter_explore_on_user_output(
         ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
         ctx.snap.subagent_role.is_some() || ctx.snap.is_tech_master_mode(),
@@ -1235,25 +1242,27 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     } else {
         batch.fallback_text.as_str()
     };
-    ctx.rt.append_chat_with_presentations(
-        "assistant",
-        content_for_chat,
-        Some(ctx.holder),
-        Some(ctx.task_id),
-        &[],
-        presentations_json,
-        batch.hide_fallback_content,
-    );
-    let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
-        .then(|| {
-            ctx.rt.trigger_user_correction_memory_analysis(
-                ctx.snap,
-                ctx.holder,
-                "user.reply",
-                Some(content_for_chat),
-            )
-        })
-        .flatten();
+    ctx.rt
+        .append_chat_with_presentations(ChatPresentationsAppendInput {
+            role: "assistant",
+            content: content_for_chat,
+            agent_key: Some(ctx.holder),
+            task_id: Some(ctx.task_id),
+            images: &[],
+            presentations: presentations_json,
+            hide_fallback_content: batch.hide_fallback_content,
+        });
+    let user_correction_memory_task_id =
+        super::parse_needs_user_correction_flag(&ctx.call.arguments)
+            .then(|| {
+                ctx.rt.trigger_user_correction_memory_analysis(
+                    ctx.snap,
+                    ctx.holder,
+                    "user.reply",
+                    Some(content_for_chat),
+                )
+            })
+            .flatten();
     ok_payload(json!({
         "replied": true,
         "kind": kind,
@@ -1325,26 +1334,27 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         .args
         .alias_bool_or(&["multiSelect", "isMultiSelect", "multi_select"], false);
     ctx.rt
-        .escalate_task_blocked_with_options_ex(
-            ctx.task_id,
-            ha_types::ApprovalKind::Feedback,
-            &formatted_q,
-            &options,
-            ctx.holder,
-            multi_select,
-            None,
-        )
-        .map_err(|e| e.to_string())?;
-    let user_correction_memory_task_id = super::parse_needs_user_correction_flag(&ctx.call.arguments)
-        .then(|| {
-            ctx.rt.trigger_user_correction_memory_analysis(
-                ctx.snap,
-                ctx.holder,
-                "ask.user",
-                Some(&formatted_q),
-            )
+        .escalate_task_blocked_with_options_ex(EscalateBlockedOptionsInput {
+            task_id: ctx.task_id,
+            kind: ha_types::ApprovalKind::Feedback,
+            reason: &formatted_q,
+            options: &options,
+            requested_by: ctx.holder,
+            multi_select: multi_select,
+            capability: None,
         })
-        .flatten();
+        .map_err(|e| e.to_string())?;
+    let user_correction_memory_task_id =
+        super::parse_needs_user_correction_flag(&ctx.call.arguments)
+            .then(|| {
+                ctx.rt.trigger_user_correction_memory_analysis(
+                    ctx.snap,
+                    ctx.holder,
+                    "ask.user",
+                    Some(&formatted_q),
+                )
+            })
+            .flatten();
     ok_payload(json!({
         "waiting": true,
         "question": formatted_q,

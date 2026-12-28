@@ -4,6 +4,7 @@
 //! - Real requirements goal, real node-count progress, strict passive `needsAttention`
 //! - Dual Member status (`businessStatus` vs `runtimeStatus`), Graph decomposition vs dependency edges + deadProducer
 //! - `GET /api/system/ui-schema` `projectCenterTabs` + dual member status metadata
+use ha_runtime::EscalateBlockedOptionsInput;
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
@@ -494,15 +495,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         )
         .unwrap()
         .snapshot;
-    rt.escalate_task_blocked_with_options_ex(
-        &explicit_ask.task_id,
-        ApprovalKind::Feedback,
-        "请确认是否启用增量发布？",
-        &["立即启用".into(), "暂缓".into()],
-        &explicit,
-        false,
-        None,
-    )
+    rt.escalate_task_blocked_with_options_ex(EscalateBlockedOptionsInput { task_id: &explicit_ask.task_id, kind: ApprovalKind::Feedback, reason: "请确认是否启用增量发布？", options: &["立即启用".into(), "暂缓".into()], requested_by: &explicit, multi_select: false, capability: None })
     .unwrap();
 
     // 9. Paused-for-human Design session -> MUST enter needsAttention as design_paused_for_human!

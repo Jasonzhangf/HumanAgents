@@ -1,4 +1,5 @@
 use super::*;
+use crate::bugs::BugCreateChipInput;
 use crate::CreateTrustLevel;
 use ha_operators::memory_lifecycle_op::{
     extract_embedded_json_object, fold_reconcile_journal, is_supported_ontology_rule_ext,
@@ -478,17 +479,17 @@ impl KernelRuntime {
                 if let Some(ref n) = note_clean {
                     desc.push_str(&format!("\n- 用户裁决备注：{n}"));
                 }
-                let bug = self.create_bug(
-                    Some(&pid),
-                    BugKind::Bug,
-                    &title,
-                    &desc,
-                    Some(sev),
-                    Some("memory_reconcile"),
-                    vec!["ontology-conflict".to_string()],
-                    vec![conflict.reality_summary.clone()],
-                    "user",
-                )?;
+                let bug = self.create_bug(BugCreateChipInput {
+                    project_id: Some(&pid),
+                    kind: BugKind::Bug,
+                    title: &title,
+                    description: &desc,
+                    severity: Some(sev),
+                    source: Some("memory_reconcile"),
+                    tags: vec!["ontology-conflict".to_string()],
+                    evidence: vec![conflict.reality_summary.clone()],
+                    created_by: "user",
+                })?;
                 (next_state.as_str().to_string(), Some(bug.bug_id), None)
             }
             ha_operators::fsm::MemoryConflictOp::UpdateMemory => {

@@ -921,7 +921,25 @@ impl KernelRuntime {
         max_entries: usize,
         max_bytes: u64,
     ) -> Vec<ha_types::JournalEntry> {
-        self.store
-            .replay_tail(&self.agent_debug_trace_path(agent_key), max_entries, max_bytes)
+        self.store.replay_tail(
+            &self.agent_debug_trace_path(agent_key),
+            max_entries,
+            max_bytes,
+        )
     }
 }
+
+pub use escalation::EscalateBlockedOptionsInput;
+pub(crate) use escalation::ResolveApprovalInput;
+pub(crate) use projection::ChatDeliveryAppendInput;
+pub use projection::ChatPresentationsAppendInput;
+pub use review_gate::ReviewReturnReportInput;
+pub(crate) use task_lifecycle::RecordTaskInput;
+pub use turn_loop::{SingleTurnCancellableInput, SingleTurnOptionsInput};
+pub use workspace::EffectivePermissionInput;
+pub use zterm_bridge::ZtermExecDirectInput;
+
+pub use bugs::{BugCreateChipInput, UpdateBugChipInput};
+pub use intake::{ReceiveChatMcpInput, ReceiveChatProviderInput};
+pub use plugins::{CliTurnOutputSettlementInput, PluginCheckpointRotationInput};
+pub use tickets::StructuredTicketCreateInput;

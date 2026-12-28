@@ -20,10 +20,21 @@ use ha_operators::zterm_bridge_op::{
     ZTERM_SSE_EVENT_TOPIC, ZTERM_SSE_SUB_TOPIC,
 };
 use ha_types::{ConsoleAgentRole, KernelError};
+use pipeline_runtime::operators::parse_gate;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
-use pipeline_runtime::operators::parse_gate;
+
+/// Inputs for one direct zterm remote execution request.
+pub struct ZtermExecDirectInput<'a> {
+    pub device: &'a str,
+    pub raw_cmd: &'a str,
+    pub session: Option<&'a str>,
+    pub cwd: Option<&'a str>,
+    pub ttl: Option<&'a str>,
+    pub timeout_secs: Option<u64>,
+    pub use_sudo: bool,
+}
 
 impl KernelRuntime {
     pub(crate) fn build_zterm_app_metadata(&self) -> Value {
@@ -552,43 +563,51 @@ impl KernelRuntime {
         if stdout.is_empty() {
             return Ok(json!({ "ok": true, "deviceId": dev, "sessions": [] }));
         }
-        serde_json::from_str::<Value>(&stdout)
-            .map_err(|e| format!("failed to parse zterm session list JSON on `{dev}`: {e}; raw={stdout}"))
+        serde_json::from_str::<Value>(&stdout).map_err(|e| {
+            format!("failed to parse zterm session list JSON on `{dev}`: {e}; raw={stdout}")
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn zterm_exec_direct(
         self: &Arc<Self>,
-        device: &str,
-        raw_cmd: &str,
-        session: Option<&str>,
-        cwd: Option<&str>,
-        ttl: Option<&str>,
-        timeout_secs: Option<u64>,
-        use_sudo: bool,
+        input: ZtermExecDirectInput<'_>,
     ) -> Result<Value, String> {
+        let ZtermExecDirectInput {
+            device,
+            raw_cmd,
+            session,
+            cwd,
+            ttl,
+            timeout_secs,
+            use_sudo,
+        } = input;
         let dev = device.trim();
         let cmd = raw_cmd.trim();
         if dev.is_empty() || cmd.is_empty() {
             return Err("zterm.exec requires non-empty `device` and `command`".to_string());
         }
         if let Some(reason) = ha_operators::tool_ops::detect_dangerous_shell_command(cmd) {
-            return Err(format!("turbo safety guard blocked remote command: {reason}"));
+            return Err(format!(
+                "turbo safety guard blocked remote command: {reason}"
+            ));
         }
         let daemon_available = self.load_scoped_zterm_runtime().is_some();
         let bin = resolve_zterm_cli_bin();
         let cli_available = is_zterm_cli_binary_available(&bin);
         let listing = self.zterm_list_machines().await;
-        let matched_machine = listing.get("machines").and_then(Value::as_array).and_then(|arr| {
-            arr.iter().find(|m| {
-                m.get("deviceId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s.eq_ignore_ascii_case(dev))
-                    || m.get("deviceName")
+        let matched_machine = listing
+            .get("machines")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find(|m| {
+                    m.get("deviceId")
                         .and_then(Value::as_str)
                         .is_some_and(|s| s.eq_ignore_ascii_case(dev))
-            })
-        });
+                        || m.get("deviceName")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.eq_ignore_ascii_case(dev))
+                })
+            });
         let target_device_id = matched_machine
             .and_then(|m| m.get("deviceId").and_then(Value::as_str))
             .unwrap_or(dev)

@@ -4,8 +4,8 @@
 //! duplicating a separate inference loop.
 //! Maintains one living shared Markdown document (`~/.humanagent/designs/<design_id>/design.md`),
 //! per-round unified diffs (`revisions/v{k}.diff`), and a human-readable countersignature changelog.
+use crate::bugs::BugCreateChipInput;
 
-use std::sync::Arc;
 use super::*;
 use ha_operators::design_op::{
     build_author_prompts, build_reviewer_prompts, normalize_round_budget,
@@ -711,17 +711,17 @@ impl KernelRuntime {
                 tags,
                 evidence,
             } => {
-                let bug = self.create_bug(
-                    Some(body.session_ref.project().as_str()),
-                    kind,
-                    &bug_title,
-                    &bug_desc,
-                    severity.as_deref(),
-                    Some("design-council"),
-                    tags,
-                    evidence,
-                    "design-council",
-                )?;
+                let bug = self.create_bug(BugCreateChipInput {
+                    project_id: Some(body.session_ref.project().as_str()),
+                    kind: kind,
+                    title: &bug_title,
+                    description: &bug_desc,
+                    severity: severity.as_deref(),
+                    source: Some("design-council"),
+                    tags: tags,
+                    evidence: evidence,
+                    created_by: "design-council",
+                })?;
                 session.delivered_bug_id = Some(bug.bug_id.clone());
                 session.delivered_bug_kind = Some(kind_label.to_string());
                 session.updated_at = chrono::Utc::now().to_rfc3339();

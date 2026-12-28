@@ -4,6 +4,7 @@
 //! `ha_config::ha_ontology()` via `Catalog::bind`, eliminating `enum KernelToolHandler`
 //! and linear dispatch scans while guaranteeing 1:1 bijection with `OPERATION_CONTRACT_TABLE`.
 
+use crate::managed_exec::{LocalShellExecutionInput, ManagedExecCompletionInput};
 use crate::KernelRuntime;
 use ha_types::{FileChangeRecord, TaskSnapshot, ToolCall, ToolResult, DEFAULT_GLOBAL_PROJECT_ID};
 use pipeline_runtime::catalog::{checked, Catalog, Operation};
@@ -441,17 +442,7 @@ impl KernelRuntime {
                 action,
                 semantic_meta,
             }) => {
-                self.execute_local_shell_unified(
-                    task_id,
-                    holder,
-                    &lowered,
-                    action,
-                    semantic_meta,
-                    ws_root,
-                    &sandbox,
-                    false,
-                    &mut abort_rx,
-                )
+                self.execute_local_shell_unified(LocalShellExecutionInput { task_id: task_id, holder: holder, call: &lowered, action: action, semantic_meta: semantic_meta, ws_root: ws_root, sandbox: &sandbox, is_runtime_data_root: false, turn_abort_rx: &mut abort_rx })
                 .await
             }
             Err(err) => ToolResult {

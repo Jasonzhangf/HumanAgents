@@ -1,9 +1,11 @@
 // @evolution:slow-bedrock
-use std::sync::Arc;
 use super::*;
+use crate::managed_exec::LocalShellExecutionInput;
+use crate::EffectivePermissionInput;
 use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::turn_tool_policy_op::{tool_turn_still_running, ToolJournalFailure};
 use pipeline_runtime::ontology::CompositeChip;
+use std::sync::Arc;
 
 /// Waits until `abort_rx` observes `true`. If the sender is dropped before signalling `true`,
 /// parks cleanly (`pending()`) instead of busy-spinning or falsely cancelling an active tool.
@@ -1009,17 +1011,7 @@ impl KernelRuntime {
                             );
                             if is_shell_action {
                                 let res = self
-                                    .execute_local_shell_unified(
-                                        task_id,
-                                        holder,
-                                        call,
-                                        action,
-                                        semantic_meta,
-                                        ws_root,
-                                        &effective_sandbox,
-                                        is_runtime_data_root,
-                                        abort_rx,
-                                    )
+                                    .execute_local_shell_unified(LocalShellExecutionInput { task_id: task_id, holder: holder, call: call, action: action, semantic_meta: semantic_meta, ws_root: ws_root, sandbox: &effective_sandbox, is_runtime_data_root: is_runtime_data_root, turn_abort_rx: abort_rx })
                                     .await;
                                 if *abort_rx.borrow() {
                                     turn_ended = true;
@@ -1563,15 +1555,15 @@ fn admit_tool_exec_gate(
         s5_tool_exec_gate, ToolExecGateRequest, DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
     };
     use pipeline_runtime::ontology::CompositeChip;
-    let view = rt.resolve_effective_permission_view(
-        snap.agent_key.as_deref().or(Some(holder)),
-        snap.project_id.as_deref(),
-        Some(ws_root),
-        snap.policy_subagent_role(),
-        tool_policy.is_design_agent,
-        &snap.write_scope,
-        &snap.approved_extra_paths,
-    );
+    let view = rt.resolve_effective_permission_view(EffectivePermissionInput {
+        agent_key: snap.agent_key.as_deref().or(Some(holder)),
+        project_id: snap.project_id.as_deref(),
+        workspace_cwd_override: Some(ws_root),
+        subagent_role: snap.policy_subagent_role(),
+        is_design_agent: tool_policy.is_design_agent,
+        write_scope: &snap.write_scope,
+        approved_extra_paths: &snap.approved_extra_paths,
+    });
     s5_tool_exec_gate().run(
         &DEFAULT_S5_TOOL_EXEC_GATE_POLICY_TABLE,
         ToolExecGateRequest {

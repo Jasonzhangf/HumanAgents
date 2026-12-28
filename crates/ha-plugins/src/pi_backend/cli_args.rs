@@ -1,7 +1,7 @@
 pub use ha_operators::pi_cli_op::{
     build_pi_checkpoint_rpc_args, build_pi_native_turn_args, build_pi_prompt_payload,
     build_pi_single_turn_args, map_pi_tool_for_sandbox_guard, normalize_pi_usage,
-    parse_pi_endpoint_marker,
+    parse_pi_endpoint_marker, PiCheckpointRpcArgsInput, PiPromptPayloadInput,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};

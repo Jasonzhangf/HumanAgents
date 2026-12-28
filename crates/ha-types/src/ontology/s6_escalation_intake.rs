@@ -73,21 +73,36 @@ pub struct AdmittedInboxIntake {
     pub action: InboxIntakeAction,
 }
 
+/// Inputs for validating and constructing an `AdmittedInboxIntake`.
+pub struct AdmittedInboxIntakeInput<'a> {
+    pub target_agent_key: &'a str,
+    pub project: Option<ProjectScopeId>,
+    pub category: InboxCategory,
+    pub priority: InboxPriority,
+    pub title: &'a str,
+    pub summary: &'a str,
+    pub source: &'a str,
+    pub dedupe_key: Option<&'a str>,
+    pub ref_task_id: Option<&'a str>,
+    pub ref_ticket_id: Option<&'a str>,
+    pub action: InboxIntakeAction,
+}
+
 impl AdmittedInboxIntake {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        target_agent_key: &str,
-        project: Option<ProjectScopeId>,
-        category: InboxCategory,
-        priority: InboxPriority,
-        title: &str,
-        summary: &str,
-        source: &str,
-        dedupe_key: Option<&str>,
-        ref_task_id: Option<&str>,
-        ref_ticket_id: Option<&str>,
-        action: InboxIntakeAction,
-    ) -> Result<Self, String> {
+    pub fn new(input: AdmittedInboxIntakeInput<'_>) -> Result<Self, String> {
+        let AdmittedInboxIntakeInput {
+            target_agent_key,
+            project,
+            category,
+            priority,
+            title,
+            summary,
+            source,
+            dedupe_key,
+            ref_task_id,
+            ref_ticket_id,
+            action,
+        } = input;
         let target = non_empty(target_agent_key, "targetAgentKey")?;
         if target == "human" {
             return Err("inbox intake targets agent task bars only, not human".to_string());

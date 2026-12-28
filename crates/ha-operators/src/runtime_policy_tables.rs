@@ -998,16 +998,27 @@ const PROMPT_OVERRIDE_RENDER_TABLE: &[PromptOverrideRenderRule] = &[
     },
 ];
 
-#[allow(clippy::too_many_arguments)]
-pub fn render_prompt_override_prompt(
-    mode: PromptOverrideMode,
-    dry_run: bool,
-    base_prompt: &str,
-    role_id: &str,
-    ver: &str,
-    body: &str,
-    header: &str,
-) -> String {
+/// Inputs for rendering a hot prompt override template.
+pub struct PromptOverrideRenderInput<'a> {
+    pub mode: PromptOverrideMode,
+    pub dry_run: bool,
+    pub base_prompt: &'a str,
+    pub role_id: &'a str,
+    pub ver: &'a str,
+    pub body: &'a str,
+    pub header: &'a str,
+}
+
+pub fn render_prompt_override_prompt(input: PromptOverrideRenderInput<'_>) -> String {
+    let PromptOverrideRenderInput {
+        mode,
+        dry_run,
+        base_prompt,
+        role_id,
+        ver,
+        body,
+        header,
+    } = input;
     let template = find_rule(PROMPT_OVERRIDE_RENDER_TABLE, |rule| {
         rule.mode == mode && rule.dry_run == dry_run
     })

@@ -14,14 +14,13 @@
 //! 5. `S5CheckpointRotationCommitPlan`:
 //!    `EvaluatePostRotationFinalBudget -> SplitDisplacedRetainedStepsOrPublish`
 
-pub mod context_op;
 pub mod checkpoint_tree_op;
-
+pub mod context_op;
 
 use crate::checkpoint_op::CommitCheckpointInput;
 use crate::context_op::budget::{
-    estimate, eval_messages_with_cursor, excerpt_work, Action, Budget, BudgetStepPlan, PlanAction,
-    RotationReason, Stage, TokenCursor,
+    estimate, eval_messages_with_cursor, excerpt_work, Action, Budget, BudgetMessagesEvalInput,
+    BudgetStepPlan, PlanAction, RotationReason, Stage, TokenCursor,
 };
 use crate::context_op::layers::{
     completion_boundary_for_session, input_source, resume_for_session, turn_sections, InputSource,

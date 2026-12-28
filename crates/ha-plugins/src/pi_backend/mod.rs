@@ -27,9 +27,11 @@ mod cli_args;
 mod controller_ext;
 mod native_json;
 
-use checkpoint_rpc::PiCheckpointRpcHostExt;
+use checkpoint_rpc::{PiCheckpointRpcHostExt, PiCheckpointRpcTurnInput};
 pub use cli_args::*;
+use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};
 use native_json::PiNativeJsonHostExt;
+use native_json::PiNativeJsonTurnInput;
 
 pub(super) fn create_stdin_stdio_for_text(text: &str) -> Result<Stdio, String> {
     create_unlinked_stdin_stdio("ha-pi-stdin", "txt", "pi", text)
@@ -81,6 +83,19 @@ pub fn classify_pi_error(err: &KernelError, aborted: bool) -> RetryError {
     ha_operators::pi_cli_op::classify_pi_error_message(&err.to_string(), aborted)
 }
 
+/// Inputs for executing one Pi turn against the selected prompt mode.
+pub(crate) struct PiRunTurnInput<'a> {
+    pub task_id: &'a str,
+    pub snap: &'a TaskSnapshot,
+    pub holder: &'a str,
+    pub provider_id: &'a str,
+    pub endpoint: &'a ModelEndpointConfig,
+    pub prompt_mode: &'a str,
+    pub effort: Option<&'a str>,
+    pub request: &'a PiRequest,
+    pub abort_rx: &'a mut tokio::sync::watch::Receiver<bool>,
+}
+
 pub(crate) trait PiHostExt {
     fn flush_pi_step_text(
         &self,
@@ -88,18 +103,9 @@ pub(crate) trait PiHostExt {
         buf: &mut String,
         pending_model_timing: &mut Option<Value>,
     );
-    #[allow(clippy::too_many_arguments)]
     async fn run_pi_turn(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        endpoint: &ModelEndpointConfig,
-        prompt_mode: &str,
-        effort: Option<&str>,
-        request: &PiRequest,
-        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+        input: PiRunTurnInput<'_>,
     ) -> Result<PiTurnOutput, KernelError>;
     async fn invoke_pi_single_turn(
         &self,
@@ -132,45 +138,47 @@ impl PiHostExt for KernelRuntime {
         self.flush_ext_cli_step_text("pi", task_id, buf, pending_model_timing);
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_pi_turn(
         self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        endpoint: &ModelEndpointConfig,
-        prompt_mode: &str,
-        effort: Option<&str>,
-        request: &PiRequest,
-        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+        input: PiRunTurnInput<'_>,
     ) -> Result<PiTurnOutput, KernelError> {
+        let PiRunTurnInput {
+            task_id,
+            snap,
+            holder,
+            provider_id,
+            endpoint,
+            prompt_mode,
+            effort,
+            request,
+            abort_rx,
+        } = input;
         let bin = resolve_pi_binary().map_err(KernelError::Invalid)?;
         let (out, context_tokens) = if prompt_mode.eq_ignore_ascii_case("native") {
-            self.run_pi_native_json_turn(
-                &bin,
-                task_id,
-                snap,
-                holder,
-                provider_id,
-                &endpoint.model,
-                effort,
-                request,
-                abort_rx,
-            )
+            self.run_pi_native_json_turn(PiNativeJsonTurnInput {
+                bin: &bin,
+                task_id: task_id,
+                snap: snap,
+                holder: holder,
+                provider_id: provider_id,
+                model: &endpoint.model,
+                effort: effort,
+                request: request,
+                abort_rx: abort_rx,
+            })
             .await?
         } else {
-            self.run_pi_checkpoint_rpc_turn(
-                &bin,
-                task_id,
-                snap,
-                holder,
-                provider_id,
-                endpoint,
-                effort,
-                request,
-                abort_rx,
-            )
+            self.run_pi_checkpoint_rpc_turn(PiCheckpointRpcTurnInput {
+                bin: &bin,
+                task_id: task_id,
+                snap: snap,
+                holder: holder,
+                provider_id: provider_id,
+                endpoint: endpoint,
+                effort: effort,
+                request: request,
+                abort_rx: abort_rx,
+            })
             .await?
         };
 
@@ -728,17 +736,17 @@ impl ha_runtime::plugins::ExecutionBackend for PiCliBackendPlugin {
                             format!("{system_prompt}\n\n{timer_hint}")
                         };
                     }
-                    let built = build_pi_prompt_payload(
-                        mode,
-                        snap.subagent_role,
-                        readonly,
-                        task_id,
-                        holder,
-                        &cwd_name,
-                        rt.config.port,
-                        &system_prompt,
-                        &user_prompt,
-                    );
+                    let built = build_pi_prompt_payload(PiPromptPayloadInput {
+                        prompt_mode: mode,
+                        subagent_role: snap.subagent_role,
+                        is_readonly_role: readonly,
+                        task_id: task_id,
+                        holder: holder,
+                        cwd_display: &cwd_name,
+                        port: rt.config.port,
+                        system_prompt: &system_prompt,
+                        user_context_prompt: &user_prompt,
+                    });
                     if built.contains("[HumanAgent 定时回调能力提示]") {
                         built
                     } else {
@@ -803,21 +811,25 @@ impl ha_runtime::plugins::ExecutionBackend for PiCliBackendPlugin {
             };
             let pi_started = std::time::Instant::now();
             let pi_exec_res = rt
-                .run_pi_turn(
-                    task_id,
-                    snap,
-                    holder,
-                    resolved_provider_id,
-                    endpoint,
-                    &pi_prompt_mode,
-                    pi_effort.as_deref(),
-                    request,
-                    abort_rx,
-                )
+                .run_pi_turn(PiRunTurnInput {
+                    task_id: task_id,
+                    snap: snap,
+                    holder: holder,
+                    provider_id: resolved_provider_id,
+                    endpoint: endpoint,
+                    prompt_mode: &pi_prompt_mode,
+                    effort: pi_effort.as_deref(),
+                    request: request,
+                    abort_rx: abort_rx,
+                })
                 .await
                 .map_err(|err| classify_pi_error(&err, *abort_rx.borrow()));
             let outcome = pi_exec_res.map(|out| {
-                (out.response_text, out.file_changes, out.terminal_outcome_committed)
+                (
+                    out.response_text,
+                    out.file_changes,
+                    out.terminal_outcome_committed,
+                )
             });
             crate::ext_cli_common::finish_ext_cli_stream_result(
                 rt,

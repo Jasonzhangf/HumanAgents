@@ -77,15 +77,7 @@ fn spawn_detached_watcher(
                     work_handle.abort();
                     let note = format!("[cancelled] managed tool `{command_label}` cancelled\n");
                     let preview = write_managed_tool_log(&log_path, &note).await;
-                    rt.complete_managed_exec_job(
-                        &job_id,
-                        ManagedExecStatus::Cancelled,
-                        None,
-                        t0.elapsed().as_millis() as u64,
-                        preview,
-                        Some("cancelled".to_string()),
-                        0,
-                    );
+                    rt.complete_managed_exec_job(ManagedExecCompletionInput { job_id: &job_id, next_status: ManagedExecStatus::Cancelled, exit_code: None, duration_ms: t0.elapsed().as_millis() as u64, output_preview: preview, error: Some("cancelled".to_string()), file_changes_recorded: 0 });
                     break;
                 }
                 joined = &mut work_handle => {
@@ -94,41 +86,17 @@ fn spawn_detached_watcher(
                         Ok(Ok(out)) => {
                             let preview = write_managed_tool_log(&log_path, &out).await;
                             let preview = preview.map(|p| pipeline_runtime::operators::parse_gate::truncate_chars(&p, 2_000, "").0);
-                            rt.complete_managed_exec_job(
-                                &job_id,
-                                ManagedExecStatus::Succeeded,
-                                Some(0),
-                                elapsed_ms,
-                                preview,
-                                None,
-                                0,
-                            );
+                            rt.complete_managed_exec_job(ManagedExecCompletionInput { job_id: &job_id, next_status: ManagedExecStatus::Succeeded, exit_code: Some(0), duration_ms: elapsed_ms, output_preview: preview, error: None, file_changes_recorded: 0 });
                         }
                         Ok(Err(err)) => {
                             let preview = write_managed_tool_log(&log_path, &err).await;
                             let preview = preview.map(|p| pipeline_runtime::operators::parse_gate::truncate_chars(&p, 2_000, "").0);
-                            rt.complete_managed_exec_job(
-                                &job_id,
-                                ManagedExecStatus::Failed,
-                                Some(1),
-                                elapsed_ms,
-                                preview,
-                                Some(err),
-                                0,
-                            );
+                            rt.complete_managed_exec_job(ManagedExecCompletionInput { job_id: &job_id, next_status: ManagedExecStatus::Failed, exit_code: Some(1), duration_ms: elapsed_ms, output_preview: preview, error: Some(err), file_changes_recorded: 0 });
                         }
                         Err(join_err) => {
                             let msg = format!("managed async tool panicked/cancelled: {join_err}");
                             let preview = write_managed_tool_log(&log_path, &msg).await;
-                            rt.complete_managed_exec_job(
-                                &job_id,
-                                ManagedExecStatus::Failed,
-                                None,
-                                elapsed_ms,
-                                preview,
-                                Some(msg),
-                                0,
-                            );
+                            rt.complete_managed_exec_job(ManagedExecCompletionInput { job_id: &job_id, next_status: ManagedExecStatus::Failed, exit_code: None, duration_ms: elapsed_ms, output_preview: preview, error: Some(msg), file_changes_recorded: 0 });
                         }
                     }
                     break;
@@ -140,15 +108,7 @@ fn spawn_detached_watcher(
                     );
                     let note = format!("[timed_out] {msg}\n");
                     let preview = write_managed_tool_log(&log_path, &note).await;
-                    rt.complete_managed_exec_job(
-                        &job_id,
-                        ManagedExecStatus::TimedOut,
-                        None,
-                        t0.elapsed().as_millis() as u64,
-                        preview,
-                        Some(msg),
-                        0,
-                    );
+                    rt.complete_managed_exec_job(ManagedExecCompletionInput { job_id: &job_id, next_status: ManagedExecStatus::TimedOut, exit_code: None, duration_ms: t0.elapsed().as_millis() as u64, output_preview: preview, error: Some(msg), file_changes_recorded: 0 });
                     break;
                 }
                 changed = timeout_rx.changed(), if timeout_rx_open => {

@@ -240,11 +240,8 @@ pub fn format_goal_trajectory_context(
 /// Renders the `<goal-update-check>` reminder block, embedding the task's `[Root Goal -> Steering Path]`
 /// when available and enforcing the "Think Thrice" (`三思`) Root-Goal protection discipline.
 pub fn format_goal_update_check_block(trajectory_context: Option<&str>) -> String {
-    let prefix = trajectory_context
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|ctx| format!("{ctx}\n"))
-        .unwrap_or_default();
+    let trimmed_ctx = trajectory_context.map(str::trim).unwrap_or("");
+    let prefix = if trimmed_ctx.is_empty() { String::new() } else { format!("{trimmed_ctx}\n") };
     format!(
         "<goal-update-check>\n{prefix}【目标更新三思铁律】通常用户的追问 / Steering 只是在当前大目标下做局部微调或子分支纠偏，并未改变原始大目标：\n1. 大目标未变时严禁覆盖总目标：普通局部纠偏/答疑无需调用 update_goal，直接在原始大目标下修好局部问题后必须继续推进原始大目标直至全部收口；确需持久化局部子约束时仅用 task.op(action=\"update_goal\", mode=\"append\", goal=\"...\")（保留原任务总标题）。\n2. 每次考虑 update_goal 前必须三思：通盘审视上方【原始大目标锚点 -> 已生效目标补丁链 -> 历次用户 Steering 全路径 -> 本次最新输入】的整体路径，严禁只看最近一条输入就把整个大目标丢掉或替换成局部小目标！\n3. 仅当通盘复核全路径后确认用户确实要推翻/切换整个大目标（吃不准时先 ask.user 确认）时，才允许传 task.op(action=\"update_goal\", mode=\"replace\", confirmFullGoalPivot=true, goal=\"...\", title=\"...\")；更新后会自动返回在途任务与活跃资源供你协调停留。\n</goal-update-check>"
     )

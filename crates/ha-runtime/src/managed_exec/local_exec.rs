@@ -1,22 +1,37 @@
-use std::sync::Arc;
-use super::*;
 use super::capture::*;
 use super::exec_types::*;
+use super::*;
+use std::sync::Arc;
+
+/// Inputs for executing one admitted local shell tool call.
+pub(crate) struct LocalShellExecutionInput<'a> {
+    pub task_id: &'a str,
+    pub holder: &'a str,
+    pub call: &'a ToolCall,
+    pub action: AdmittedToolAction,
+    pub semantic_meta: AdmittedToolSemanticMeta,
+    pub ws_root: &'a std::path::Path,
+    pub sandbox: &'a SandboxConfig,
+    pub is_runtime_data_root: bool,
+    pub turn_abort_rx: &'a mut watch::Receiver<bool>,
+}
 
 impl KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_local_shell_unified(
         self: &Arc<Self>,
-        task_id: &str,
-        holder: &str,
-        call: &ToolCall,
-        action: AdmittedToolAction,
-        semantic_meta: AdmittedToolSemanticMeta,
-        ws_root: &std::path::Path,
-        sandbox: &SandboxConfig,
-        is_runtime_data_root: bool,
-        turn_abort_rx: &mut watch::Receiver<bool>,
+        input: LocalShellExecutionInput<'_>,
     ) -> ToolResult {
+        let LocalShellExecutionInput {
+            task_id,
+            holder,
+            call,
+            action,
+            semantic_meta,
+            ws_root,
+            sandbox,
+            is_runtime_data_root,
+            turn_abort_rx,
+        } = input;
         let explicit_managed = call
             .arguments
             .get("managed")
@@ -100,21 +115,24 @@ impl KernelRuntime {
                     let rt = Arc::clone(self);
                     tokio::spawn(async move {
                         let t0 = std::time::Instant::now();
-                        let sink = match LiveOutputCapture::create_with_log_file(&log_path, Vec::new()).await {
-                            Ok(s) => s,
-                            Err(err) => {
-                                rt.complete_managed_exec_job(
-                                    &job_id,
-                                    ManagedExecStatus::Failed,
-                                    None,
-                                    t0.elapsed().as_millis() as u64,
-                                    None,
-                                    Some(err),
-                                    0,
-                                );
-                                return;
-                            }
-                        };
+                        let sink =
+                            match LiveOutputCapture::create_with_log_file(&log_path, Vec::new())
+                                .await
+                            {
+                                Ok(s) => s,
+                                Err(err) => {
+                                    rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                        job_id: &job_id,
+                                        next_status: ManagedExecStatus::Failed,
+                                        exit_code: None,
+                                        duration_ms: t0.elapsed().as_millis() as u64,
+                                        output_preview: None,
+                                        error: Some(err),
+                                        file_changes_recorded: 0,
+                                    });
+                                    return;
+                                }
+                            };
                         let res = ha_operators::tool_ops::run_readonly_plan(
                             &plan,
                             &plan.repo_root,
@@ -127,15 +145,15 @@ impl KernelRuntime {
                             Ok(out) => {
                                 sink.append_note(&out).await;
                                 let preview = sink.finish_preview().await;
-                                rt.complete_managed_exec_job(
-                                    &job_id,
-                                    ManagedExecStatus::Succeeded,
-                                    Some(0),
-                                    duration_ms,
-                                    preview,
-                                    None,
-                                    0,
-                                );
+                                rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                    job_id: &job_id,
+                                    next_status: ManagedExecStatus::Succeeded,
+                                    exit_code: Some(0),
+                                    duration_ms: duration_ms,
+                                    output_preview: preview,
+                                    error: None,
+                                    file_changes_recorded: 0,
+                                });
                             }
                             Err(err) => {
                                 sink.append_note(&err).await;
@@ -147,15 +165,15 @@ impl KernelRuntime {
                                 } else {
                                     ManagedExecStatus::Failed
                                 };
-                                rt.complete_managed_exec_job(
-                                    &job_id,
-                                    next_status,
-                                    None,
-                                    duration_ms,
-                                    preview,
-                                    Some(err),
-                                    0,
-                                );
+                                rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                    job_id: &job_id,
+                                    next_status: next_status,
+                                    exit_code: None,
+                                    duration_ms: duration_ms,
+                                    output_preview: preview,
+                                    error: Some(err),
+                                    file_changes_recorded: 0,
+                                });
                             }
                         }
                     });
@@ -272,15 +290,15 @@ impl KernelRuntime {
                                     } else {
                                         Some(out.chars().take(1800).collect())
                                     };
-                                    rt.complete_managed_exec_job(
-                                        &job_id,
-                                        ManagedExecStatus::Succeeded,
-                                        Some(0),
-                                        t0.elapsed().as_millis() as u64,
-                                        preview,
-                                        None,
-                                        0,
-                                    );
+                                    rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                        job_id: &job_id,
+                                        next_status: ManagedExecStatus::Succeeded,
+                                        exit_code: Some(0),
+                                        duration_ms: t0.elapsed().as_millis() as u64,
+                                        output_preview: preview,
+                                        error: None,
+                                        file_changes_recorded: 0,
+                                    });
                                 }
                                 Ok((Err(err), aborted)) => {
                                     let preview = if let Some(ref s) = sink {
@@ -296,26 +314,26 @@ impl KernelRuntime {
                                     } else {
                                         ManagedExecStatus::Failed
                                     };
-                                    rt.complete_managed_exec_job(
-                                        &job_id,
-                                        next_status,
-                                        None,
-                                        t0.elapsed().as_millis() as u64,
-                                        preview,
-                                        Some(err),
-                                        0,
-                                    );
+                                    rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                        job_id: &job_id,
+                                        next_status: next_status,
+                                        exit_code: None,
+                                        duration_ms: t0.elapsed().as_millis() as u64,
+                                        output_preview: preview,
+                                        error: Some(err),
+                                        file_changes_recorded: 0,
+                                    });
                                 }
                                 Err(e) => {
-                                    rt.complete_managed_exec_job(
-                                        &job_id,
-                                        ManagedExecStatus::Failed,
-                                        None,
-                                        t0.elapsed().as_millis() as u64,
-                                        None,
-                                        Some(format!("readonly plan join error: {e}")),
-                                        0,
-                                    );
+                                    rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                        job_id: &job_id,
+                                        next_status: ManagedExecStatus::Failed,
+                                        exit_code: None,
+                                        duration_ms: t0.elapsed().as_millis() as u64,
+                                        output_preview: None,
+                                        error: Some(format!("readonly plan join error: {e}")),
+                                        file_changes_recorded: 0,
+                                    });
                                 }
                             }
                         });
@@ -546,20 +564,22 @@ impl KernelRuntime {
                                             )),
                                         )
                                     };
-                                    rt.complete_managed_exec_job(
-                                        &job_id_owned,
-                                        next_status,
-                                        exit_code,
-                                        duration_ms,
-                                        preview,
-                                        err,
-                                        0,
-                                    );
+                                    rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                        job_id: &job_id_owned,
+                                        next_status: next_status,
+                                        exit_code: exit_code,
+                                        duration_ms: duration_ms,
+                                        output_preview: preview,
+                                        error: err,
+                                        file_changes_recorded: 0,
+                                    });
                                 }
                                 Err((next_status, reason)) => {
                                     out_pump.abort();
                                     err_pump.abort();
-                                    if let Err(err) = stop_process_group(&mut child, child_pid).await {
+                                    if let Err(err) =
+                                        stop_process_group(&mut child, child_pid).await
+                                    {
                                         if !err.contains("No such process") {
                                             eprintln!("[ha-runtime][managed_exec] detached local stop_process_group failed: {err}");
                                         }
@@ -567,15 +587,15 @@ impl KernelRuntime {
                                     sink.append_note(&format!("\n[terminated] {reason}\n"))
                                         .await;
                                     let preview = sink.finish_preview().await;
-                                    rt.complete_managed_exec_job(
-                                        &job_id_owned,
-                                        next_status,
-                                        None,
-                                        t0.elapsed().as_millis() as u64,
-                                        preview,
-                                        Some(reason),
-                                        0,
-                                    );
+                                    rt.complete_managed_exec_job(ManagedExecCompletionInput {
+                                        job_id: &job_id_owned,
+                                        next_status: next_status,
+                                        exit_code: None,
+                                        duration_ms: t0.elapsed().as_millis() as u64,
+                                        output_preview: preview,
+                                        error: Some(reason),
+                                        file_changes_recorded: 0,
+                                    });
                                 }
                             }
                         });

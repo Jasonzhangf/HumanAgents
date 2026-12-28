@@ -3,11 +3,36 @@
 //! `run_live_turn` composes `backend_dispatch` and `http_sse` for backend execution.
 //! Returns turn context to the parent loop; protocol decoding stays in `ha-operators`
 //! and task finalization stays in the parent turn lifecycle.
-use std::sync::Arc;
 use super::*;
+use std::sync::Arc;
 
 mod backend_dispatch;
 mod http_sse;
+
+/// Inputs for one non-loop single-turn model invocation.
+pub struct SingleTurnOptionsInput<'a> {
+    pub req: &'a ModelRequest,
+    pub provider_id: &'a str,
+    pub purpose: &'a str,
+    pub bypass_startup_gate: bool,
+    pub budget_stage: Option<ha_operators::context_op::budget::Stage>,
+    pub record_health: bool,
+    pub retry_budget: Option<&'a mut RetryBudget>,
+    pub on_text_delta: &'a mut (dyn FnMut(&str) + Send),
+}
+
+/// Inputs for one cancellable non-loop single-turn model invocation.
+pub struct SingleTurnCancellableInput<'a> {
+    pub req: &'a ModelRequest,
+    pub provider_id: &'a str,
+    pub purpose: &'a str,
+    pub bypass_startup_gate: bool,
+    pub budget_stage: Option<ha_operators::context_op::budget::Stage>,
+    pub record_health: bool,
+    pub retry_budget: Option<&'a mut RetryBudget>,
+    pub abort_rx: Option<&'a mut watch::Receiver<bool>>,
+    pub on_text_delta: &'a mut (dyn FnMut(&str) + Send),
+}
 
 impl KernelRuntime {
     fn record_turn_retry(
@@ -53,16 +78,16 @@ impl KernelRuntime {
         purpose: &str,
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
         let mut retries = RetryBudget::default();
-        self.invoke_model_single_turn_with_options(
-            req,
-            provider_id,
-            purpose,
-            purpose == "intake",
-            Some(ha_operators::context_op::budget::Stage::Auxiliary),
-            true,
-            Some(&mut retries),
-            &mut |_| {},
-        )
+        self.invoke_model_single_turn_with_options(SingleTurnOptionsInput {
+            req: req,
+            provider_id: provider_id,
+            purpose: purpose,
+            bypass_startup_gate: purpose == "intake",
+            budget_stage: Some(ha_operators::context_op::budget::Stage::Auxiliary),
+            record_health: true,
+            retry_budget: Some(&mut retries),
+            on_text_delta: &mut |_| {},
+        })
         .await
     }
 
@@ -114,19 +139,11 @@ impl KernelRuntime {
     /// All standalone/single-turn model calls (`boot_graph`, `intake`, `codex_oauth` probe)
     /// route here so startup gate, transport dispatch (`agy://` vs HTTP), budget enforcement,
     /// SSE/delta accumulation, retry budget, and `provider_health` recording share one owner.
-    #[allow(clippy::too_many_arguments)]
     pub async fn invoke_model_single_turn_with_options(
         &self,
-        req: &ModelRequest,
-        provider_id: &str,
-        purpose: &str,
-        bypass_startup_gate: bool,
-        budget_stage: Option<ha_operators::context_op::budget::Stage>,
-        record_health: bool,
-        retry_budget: Option<&mut RetryBudget>,
-        on_text_delta: &mut (dyn FnMut(&str) + Send),
+        input: SingleTurnOptionsInput<'_>,
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
-        self.invoke_model_single_turn_cancellable(
+        let SingleTurnOptionsInput {
             req,
             provider_id,
             purpose,
@@ -134,25 +151,37 @@ impl KernelRuntime {
             budget_stage,
             record_health,
             retry_budget,
-            None,
             on_text_delta,
-        )
+        } = input;
+        self.invoke_model_single_turn_cancellable(SingleTurnCancellableInput {
+            req,
+            provider_id,
+            purpose,
+            bypass_startup_gate,
+            budget_stage,
+            record_health,
+            retry_budget,
+            abort_rx: None,
+            on_text_delta,
+        })
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn invoke_model_single_turn_cancellable(
         &self,
-        req: &ModelRequest,
-        provider_id: &str,
-        purpose: &str,
-        bypass_startup_gate: bool,
-        budget_stage: Option<ha_operators::context_op::budget::Stage>,
-        record_health: bool,
-        retry_budget: Option<&mut RetryBudget>,
-        abort_rx: Option<&mut watch::Receiver<bool>>,
-        on_text_delta: &mut (dyn FnMut(&str) + Send),
+        input: SingleTurnCancellableInput<'_>,
     ) -> Result<(String, Option<ModelUsage>), RetryError> {
+        let SingleTurnCancellableInput {
+            req,
+            provider_id,
+            purpose,
+            bypass_startup_gate,
+            budget_stage,
+            record_health,
+            retry_budget,
+            abort_rx,
+            on_text_delta,
+        } = input;
         use ha_operators::subjects::s10_provider_routing::{
             resolve_single_turn_transport, SingleTurnTransportRoute,
         };

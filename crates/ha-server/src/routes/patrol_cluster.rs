@@ -4,6 +4,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ha_runtime::ZtermExecDirectInput;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -306,7 +307,15 @@ pub async fn post_zterm_exec(State(st): State<AppState>, Json(body): Json<Value>
         .unwrap_or(false);
     match st
         .runtime
-        .zterm_exec_direct(&device, &command, session, cwd, ttl, timeout_secs, use_sudo)
+        .zterm_exec_direct(ZtermExecDirectInput {
+            device: &device,
+            raw_cmd: &command,
+            session: session,
+            cwd: cwd,
+            ttl: ttl,
+            timeout_secs: timeout_secs,
+            use_sudo: use_sudo,
+        })
         .await
     {
         Ok(val) => {

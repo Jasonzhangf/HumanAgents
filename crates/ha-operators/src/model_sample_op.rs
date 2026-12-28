@@ -125,18 +125,21 @@ fn set_owner_only(path: &Path) {
     }
 }
 
+/// Inputs for persisting a redacted model request/response sample.
+pub struct ModelSampleWriteInput<'a> {
+    pub base_dir: &'a Path,
+    pub protocol: &'a str,
+    pub url: &'a str,
+    pub model: &'a str,
+    pub cache_key: Option<&'a str>,
+    pub headers: &'a [(String, String)],
+    pub request_body: &'a Value,
+    pub response: ModelSampleResponse,
+}
+
 /// Persists a redacted request/response sample to `base_dir/YYYY-MM-DD/<ts_ms>-<seq>-<key>.json`.
-#[allow(clippy::too_many_arguments)]
-pub fn write_model_sample(
-    base_dir: &Path,
-    protocol: &str,
-    url: &str,
-    model: &str,
-    cache_key: Option<&str>,
-    headers: &[(String, String)],
-    request_body: &Value,
-    response: ModelSampleResponse,
-) -> Option<PathBuf> {
+pub fn write_model_sample(input: ModelSampleWriteInput<'_>) -> Option<PathBuf> {
+    let ModelSampleWriteInput { base_dir, protocol, url, model, cache_key, headers, request_body, response } = input;
     let now = chrono::Utc::now();
     let ts = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let ts_ms = now.timestamp_millis();
@@ -192,7 +195,16 @@ pub fn capture_model_sample_if_enabled(
     response: ModelSampleResponse,
 ) -> Option<PathBuf> {
     let dir = resolve_sample_capture_dir()?;
-    write_model_sample(&dir, protocol, url, model, cache_key, headers, request_body, response)
+    write_model_sample(ModelSampleWriteInput {
+        base_dir: &dir,
+        protocol,
+        url,
+        model,
+        cache_key,
+        headers,
+        request_body,
+        response,
+    })
 }
 
 struct NormalizedSample {
@@ -522,19 +534,11 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             { "role": "user", "content": "[Turn 1 / Step 1 | 2026-12-05 15:00 UTC]" }
         ]
     });
-    let _sample_file = write_model_sample(
-        out_dir,
-        "codex-responses",
-        "https://chatgpt.com/backend-api/codex/responses",
-        "gpt-6.2-sol",
-        Some(&ck),
-        &[
+    let _sample_file = write_model_sample(ModelSampleWriteInput { base_dir: out_dir, protocol: "codex-responses", url: "https://chatgpt.com/backend-api/codex/responses", model: "gpt-6.2-sol", cache_key: Some(&ck), headers: &[
             ("authorization".into(), "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig".into()),
             ("session-id".into(), ck.clone()),
             ("thread-id".into(), ck.clone()),
-        ],
-        &req1,
-        ModelSampleResponse {
+        ], request_body: &req1, response: ModelSampleResponse {
             status: 200,
             response_turn_state: Some("sticky-turn-1".into()),
             usage: Some(ModelUsage {
@@ -545,8 +549,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             }),
             finish_reason: Some("tool_calls".into()),
             error: None,
-        },
-    );
+        } });
 
     // Turn 1, Step 2 (append-only after tool call + tool error)
     let req2 = json!({
@@ -565,18 +568,10 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             { "type": "function_call_output", "call_id": "c1", "output": "[tool=shell ok=false] test failed" }
         ]
     });
-    let _sample_file = write_model_sample(
-        out_dir,
-        "codex-responses",
-        "https://chatgpt.com/backend-api/codex/responses",
-        "gpt-6.2-sol",
-        Some(&ck),
-        &[
+    let _sample_file = write_model_sample(ModelSampleWriteInput { base_dir: out_dir, protocol: "codex-responses", url: "https://chatgpt.com/backend-api/codex/responses", model: "gpt-6.2-sol", cache_key: Some(&ck), headers: &[
             ("session-id".into(), ck.clone()),
             ("x-codex-turn-state".into(), "sticky-turn-1".into()),
-        ],
-        &req2,
-        ModelSampleResponse {
+        ], request_body: &req2, response: ModelSampleResponse {
             status: 200,
             response_turn_state: Some("sticky-turn-1".into()),
             usage: Some(ModelUsage {
@@ -587,8 +582,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             }),
             finish_reason: Some("completed".into()),
             error: None,
-        },
-    );
+        } });
 
     // Turn 2, Step 1 (new checkpoint c2 appended — tools + instructions + memory + directive + c1 must stay byte-identical)
     let ckpt_t2 = build_checkpoints_reference_message(&[c1, c2]).unwrap_or_default();
@@ -606,18 +600,10 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             { "role": "user", "content": "[Turn 2 / Step 1 | 2026-12-05 15:05 UTC]" }
         ]
     });
-    let _sample_file = write_model_sample(
-        out_dir,
-        "codex-responses",
-        "https://chatgpt.com/backend-api/codex/responses",
-        "gpt-6.2-sol",
-        Some(&ck),
-        &[
+    let _sample_file = write_model_sample(ModelSampleWriteInput { base_dir: out_dir, protocol: "codex-responses", url: "https://chatgpt.com/backend-api/codex/responses", model: "gpt-6.2-sol", cache_key: Some(&ck), headers: &[
             ("session-id".into(), ck.clone()),
             ("x-codex-turn-state".into(), "sticky-turn-1".into()),
-        ],
-        &req3,
-        ModelSampleResponse {
+        ], request_body: &req3, response: ModelSampleResponse {
             status: 200,
             response_turn_state: Some("sticky-turn-1".into()),
             usage: Some(ModelUsage {
@@ -628,8 +614,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             }),
             finish_reason: Some("completed".into()),
             error: None,
-        },
-    );
+        } });
 
     analyze_sample_dir(out_dir)
 }

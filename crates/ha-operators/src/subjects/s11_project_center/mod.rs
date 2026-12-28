@@ -460,27 +460,54 @@ pub struct ProjectCenterReadContext {
     topology_memo: OnceLock<IndexedProjectTopology>,
 }
 
+/// Inputs for building a `ProjectCenterReadContext` snapshot.
+pub struct ProjectCenterReadContextInput {
+    pub project_id: String,
+    pub project_name: String,
+    pub viewer_agent_key: String,
+    pub root_filter: Option<String>,
+    pub boot_check: bool,
+    pub history_limit: usize,
+    pub history_offset: usize,
+    pub done_limit: usize,
+    pub done_offset: usize,
+    pub deliverables_limit: usize,
+    pub active_set: HashSet<String>,
+    pub agent_live_map: HashMap<String, bool>,
+    pub tasks: Vec<ProjectCenterTaskEntry>,
+    pub design_sessions: Vec<DesignSession>,
+    pub requirements_goal_probe: Option<(String, String)>,
+}
+
 impl ProjectCenterReadContext {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        project_id: String,
-        project_name: String,
-        viewer_agent_key: String,
-        root_filter: Option<String>,
-        boot_check: bool,
-        history_limit: usize,
-        history_offset: usize,
-        done_limit: usize,
-        done_offset: usize,
-        deliverables_limit: usize,
-        active_set: HashSet<String>,
-        agent_live_map: HashMap<String, bool>,
-        tasks: Vec<ProjectCenterTaskEntry>,
-        design_sessions: Vec<DesignSession>,
-        requirements_goal_probe: Option<(String, String)>,
-    ) -> Self {
-        let default_explicit = mux2_lazy(is_global_project(&project_id), || { DEFAULT_CEO_AGENT_KEY.to_string() }, || { ha_types::default_explicit_agent_for_project(&project_id) });
-        let default_implicit = mux2_lazy(is_global_project(&project_id), || { DEFAULT_CEO_AGENT_KEY.to_string() }, || { ha_types::default_implicit_agent_for_project(&project_id) });
+    pub fn new(input: ProjectCenterReadContextInput) -> Self {
+        let ProjectCenterReadContextInput {
+            project_id,
+            project_name,
+            viewer_agent_key,
+            root_filter,
+            boot_check,
+            history_limit,
+            history_offset,
+            done_limit,
+            done_offset,
+            deliverables_limit,
+            active_set,
+            agent_live_map,
+            tasks,
+            design_sessions,
+            requirements_goal_probe,
+        } = input;
+        let default_explicit = mux2_lazy(
+            is_global_project(&project_id),
+            || DEFAULT_CEO_AGENT_KEY.to_string(),
+            || ha_types::default_explicit_agent_for_project(&project_id),
+        );
+        let default_implicit = mux2_lazy(
+            is_global_project(&project_id),
+            || DEFAULT_CEO_AGENT_KEY.to_string(),
+            || ha_types::default_implicit_agent_for_project(&project_id),
+        );
         let snaps_by_id: HashMap<String, Arc<TaskSnapshot>> = tasks
             .iter()
             .map(|t| (t.snapshot.task_id.clone(), Arc::new(t.snapshot.clone())))

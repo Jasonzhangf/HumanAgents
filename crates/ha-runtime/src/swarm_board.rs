@@ -1,14 +1,15 @@
 use crate::KernelRuntime;
+use crate::RecordTaskInput;
 use ha_operators::project_center_op::{
     evaluate_swarm_board_wake, evaluate_swarm_model_switch, is_board_interrupt_kind,
     SwarmBoardWakeAction, SwarmBoardWakeFacts, SwarmModelSwitchAction, SwarmModelSwitchFacts,
 };
 use ha_types::{KernelError, TaskSnapshot, TaskStage, TaskStatus};
+use pipeline_runtime::operators::parse_gate;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use pipeline_runtime::operators::parse_gate;
 
 fn sanitize_board_token(raw: &str) -> String {
     raw.chars()
@@ -293,20 +294,23 @@ impl KernelRuntime {
             match action {
                 SwarmBoardWakeAction::Ignore => {}
                 SwarmBoardWakeAction::DeferRequeueIfRunning => {
-                    if let Ok(Some(_)) = self.record_task_input_with_event_id(
-                        &member.task_id,
-                        &wake_msg,
-                        "swarm_board",
-                        None,
-                        &[],
-                        false,
-                        Some(&ev_id),
-                    ) {
+                    if let Ok(Some(_)) = self.record_task_input_with_event_id(RecordTaskInput {
+                        task_id: &member.task_id,
+                        text: &wake_msg,
+                        source: "swarm_board",
+                        raw_user_text: None,
+                        images: &[],
+                        use_directive_field: false,
+                        delivery_event_id: Some(&ev_id),
+                    }) {
                         let _deferred = self.defer_requeue_if_active(&member.task_id);
                         match self.append_task_board_cursor_journal(&member.task_id, entry.seq) {
                             Ok(true) => cursor_updates.push((member.task_id.clone(), entry.seq)),
                             Ok(false) => {}
-                            Err(err) => eprintln!("[swarm-board] record_task_board_cursor {}: {err}", member.task_id),
+                            Err(err) => eprintln!(
+                                "[swarm-board] record_task_board_cursor {}: {err}",
+                                member.task_id
+                            ),
                         }
                         queued_task_ids.push(member.task_id.clone());
                     }

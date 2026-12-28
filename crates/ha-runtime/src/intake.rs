@@ -290,6 +290,44 @@ struct RealIntakeRun<'a> {
     explicit_model_override: Option<&'a str>,
 }
 
+/// Inputs for receiving a chat message with explicit provider selection and delivery id.
+pub struct ReceiveChatProviderInput<'a> {
+    pub text: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub images: Vec<ImageAttachment>,
+    pub provider_id: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub delivery_event_id: Option<&'a str>,
+}
+
+/// Inputs for receiving a chat message with selected MCP servers and delivery id.
+pub struct ReceiveChatMcpInput<'a> {
+    pub text: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub images: Vec<ImageAttachment>,
+    pub provider_id: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub delivery_event_id: Option<&'a str>,
+    pub selected_mcp_servers: Vec<String>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
+}
+
+/// Inputs for admitting a chat intake route within a session.
+pub struct AdmitChatIntakeRouteInput<'a> {
+    pub text: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub provider_id: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub delivery_event_id: Option<&'a str>,
+    pub is_replay_cutoff: bool,
+    pub allow_slash_commands: bool,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
+}
+
 impl KernelRuntime {
     pub(crate) fn intake_log_path(&self) -> PathBuf {
         self.config.data_root.join("intake-log.jsonl")
@@ -585,15 +623,15 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let images_ref = task_input.images.clone();
         let provider_ref = task_input.provider_id.clone();
-        self.append_chat_with_delivery_id_and_provider(
-            "user",
-            forwarded_user_chat,
-            Some(target_explicit_agent),
-            None,
-            &images_ref,
-            None,
-            provider_ref.as_deref(),
-        )?;
+        self.append_chat_with_delivery_id_and_provider(crate::projection::ChatDeliveryAppendInput {
+            role: "user",
+            content: forwarded_user_chat,
+            agent_key: Some(target_explicit_agent),
+            task_id: None,
+            images: &images_ref,
+            delivery_event_id: None,
+            provider_id: provider_ref.as_deref(),
+        })?;
         let created = self.create_task(task_input, true, CreateTrustLevel::Internal)?;
         self.append_chat_with_delivery_id(
             "system",
@@ -692,17 +730,7 @@ impl KernelRuntime {
                 "deduplicated": true
             }),
             intake_op::UserFifoAckAction::DispatchNow => {
-                self.receive_chat_with_mcp_and_delivery_id(
-                    &item.text,
-                    Some(&item.agent_key),
-                    item.task_id.as_deref(),
-                    item.images,
-                    item.provider_id.as_deref(),
-                    Some("steer"),
-                    Some(&ev_id),
-                    item.selected_mcp_servers,
-                    item.interactive_mode,
-                )
+                self.receive_chat_with_mcp_and_delivery_id(ReceiveChatMcpInput { text: &item.text, agent_key: Some(&item.agent_key), task_id: item.task_id.as_deref(), images: item.images, provider_id: item.provider_id.as_deref(), mode: Some("steer"), delivery_event_id: Some(&ev_id), selected_mcp_servers: item.selected_mcp_servers, interactive_mode: item.interactive_mode })
                 .await?
             }
             other => {
@@ -805,17 +833,7 @@ impl KernelRuntime {
             }
             let ev_id = Self::user_fifo_delivery_event_id(&front.id);
             let delivered = self
-                .receive_chat_with_mcp_and_delivery_id(
-                    &front.text,
-                    Some(agent_key),
-                    front.task_id.as_deref(),
-                    front.images.clone(),
-                    front.provider_id.as_deref(),
-                    Some("flush"),
-                    Some(&ev_id),
-                    front.selected_mcp_servers.clone(),
-                    front.interactive_mode,
-                )
+                .receive_chat_with_mcp_and_delivery_id(ReceiveChatMcpInput { text: &front.text, agent_key: Some(agent_key), task_id: front.task_id.as_deref(), images: front.images.clone(), provider_id: front.provider_id.as_deref(), mode: Some("flush"), delivery_event_id: Some(&ev_id), selected_mcp_servers: front.selected_mcp_servers.clone(), interactive_mode: front.interactive_mode })
                 .await;
             match delivered {
                 Ok(_) => {
@@ -900,30 +918,16 @@ impl KernelRuntime {
         provider_id: Option<&str>,
         mode: Option<&str>,
     ) -> Result<Value, KernelError> {
-        self.receive_chat_with_provider_and_delivery_id(
-            text,
-            agent_key,
-            task_id,
-            images,
-            provider_id,
-            mode,
-            None,
-        )
+        self.receive_chat_with_provider_and_delivery_id(ReceiveChatProviderInput { text: text, agent_key: agent_key, task_id: task_id, images: images, provider_id: provider_id, mode: mode, delivery_event_id: None })
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn receive_chat_with_provider_and_delivery_id(
         self: &Arc<Self>,
-        text: &str,
-        agent_key: Option<&str>,
-        task_id: Option<&str>,
-        images: Vec<ImageAttachment>,
-        provider_id: Option<&str>,
-        mode: Option<&str>,
-        delivery_event_id: Option<&str>,
+        input: ReceiveChatProviderInput<'_>,
     ) -> Result<Value, KernelError> {
-        self.receive_chat_with_mcp_and_delivery_id(
+        let ReceiveChatProviderInput { text, agent_key, task_id, images, provider_id, mode, delivery_event_id } = input;
+        self.receive_chat_with_mcp_and_delivery_id(ReceiveChatMcpInput {
             text,
             agent_key,
             task_id,
@@ -931,37 +935,28 @@ impl KernelRuntime {
             provider_id,
             mode,
             delivery_event_id,
-            Vec::new(),
-            None,
-        )
+            selected_mcp_servers: Vec::new(),
+            interactive_mode: None,
+        })
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub async fn receive_chat_with_mcp_and_delivery_id(
         self: &Arc<Self>,
-        text: &str,
-        agent_key: Option<&str>,
-        task_id: Option<&str>,
-        images: Vec<ImageAttachment>,
-        provider_id: Option<&str>,
-        mode: Option<&str>,
-        delivery_event_id: Option<&str>,
-        selected_mcp_servers: Vec<String>,
-        interactive_mode: Option<ha_types::InteractiveMode>,
+        input: ReceiveChatMcpInput<'_>,
     ) -> Result<Value, KernelError> {
         self.receive_chat_with_session(ChatReceiveRequest {
-            text,
-            agent_key,
+            text: input.text,
+            agent_key: input.agent_key,
             session_id: None,
-            task_id,
-            images,
-            provider_id,
+            task_id: input.task_id,
+            images: input.images,
+            provider_id: input.provider_id,
             model_override: None,
-            mode,
-            interactive_mode,
-            delivery_event_id,
-            selected_mcp_servers,
+            mode: input.mode,
+            interactive_mode: input.interactive_mode,
+            delivery_event_id: input.delivery_event_id,
+            selected_mcp_servers: input.selected_mcp_servers,
             confirm_transfer_ingress: false,
         })
         .await
@@ -1359,18 +1354,7 @@ impl KernelRuntime {
             images,
         );
 
-        let admitted = self.admit_chat_intake_route_in_session(
-            text,
-            agent_key,
-            Some(&resolved_session_id),
-            task_id,
-            provider_id,
-            mode,
-            normalized_delivery_id.as_deref(),
-            cutoff.is_some(),
-            cutoff.is_none(),
-            interactive_mode,
-        )?;
+        let admitted = self.admit_chat_intake_route_in_session(AdmitChatIntakeRouteInput { text: text, agent_key: agent_key, session_id: Some(&resolved_session_id), task_id: task_id, provider_id: provider_id, mode: mode, delivery_event_id: normalized_delivery_id.as_deref(), is_replay_cutoff: cutoff.is_some(), allow_slash_commands: cutoff.is_none(), interactive_mode: interactive_mode })?;
         if interactive_mode.is_some_and(|im| !im.supports_agent_role(admitted.agent.role)) {
             return Err(KernelError::Invalid(
                 "agentMode=tech_master 仅支持交互 Agent（global:ceo / <project>:explicit）".into(),
@@ -1682,16 +1666,16 @@ impl KernelRuntime {
                     None => text.clone(),
                 };
                 match self
-                    .resolve_task_approval_with_images_and_delivery_id(
-                        &waiting_tid,
-                        "approve",
-                        "human",
-                        Some(&resume_text),
+                    .resolve_task_approval_with_images_and_delivery_id(crate::escalation::ResolveApprovalInput {
+                        task_id: &waiting_tid,
+                        decision: "approve",
+                        actor: "human",
+                        note: Some(&resume_text),
                         images,
-                        ha_types::ApprovalChannel::Human,
-                        delivery_event_id.as_deref(),
-                        Vec::new(),
-                    )
+                        channel: ha_types::ApprovalChannel::Human,
+                        delivery_event_id: delivery_event_id.as_deref(),
+                        grant_write_scope: Vec::new(),
+                    })
                     .await
                 {
                     Ok(resolved) => {
@@ -2314,17 +2298,17 @@ impl KernelRuntime {
                 };
                 let t0 = std::time::Instant::now();
                     let call_res = self
-                        .invoke_model_single_turn_cancellable(
-                            &req,
-                            &live_provider_id,
-                            "intake",
-                            true,
-                            None,
-                            false,
-                            None,
-                            Some(intake_abort_rx),
-                            &mut |_| {},
-                        )
+                        .invoke_model_single_turn_cancellable(crate::SingleTurnCancellableInput {
+                            req: &req,
+                            provider_id: &live_provider_id,
+                            purpose: "intake",
+                            bypass_startup_gate: true,
+                            budget_stage: None,
+                            record_health: false,
+                            retry_budget: None,
+                            abort_rx: Some(intake_abort_rx),
+                            on_text_delta: &mut |_| {},
+                        })
                         .await;
                     drop(congestion_permit);
                     let elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -2575,16 +2559,16 @@ impl KernelRuntime {
                 conversation_id: None,
             };
             let rep_res = self
-                .invoke_model_single_turn_with_options(
-                    &req,
-                    &live_provider_id,
-                    "intake_repair",
-                    true,
-                    None,
-                    true,
-                    None,
-                    &mut |_| {},
-                )
+                .invoke_model_single_turn_with_options(crate::SingleTurnOptionsInput {
+                    req: &req,
+                    provider_id: &live_provider_id,
+                    purpose: "intake_repair",
+                    bypass_startup_gate: true,
+                    budget_stage: None,
+                    record_health: true,
+                    retry_budget: None,
+                    on_text_delta: &mut |_| {},
+                })
                 .await;
             if let Ok((repaired_text, rep_usage)) = rep_res {
                 parsed = ha_operators::intake_op::parse_intake_result(&repaired_text, text);
@@ -2858,20 +2842,22 @@ impl KernelRuntime {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn admit_chat_intake_route_in_session(
         &self,
-        text: &str,
-        agent_key: Option<&str>,
-        session_id: Option<&str>,
-        task_id: Option<&str>,
-        provider_id: Option<&str>,
-        mode: Option<&str>,
-        delivery_event_id: Option<&str>,
-        is_replay_cutoff: bool,
-        allow_slash_commands: bool,
-        interactive_mode: Option<ha_types::InteractiveMode>,
+        input: AdmitChatIntakeRouteInput<'_>,
     ) -> Result<ha_types::AdmittedChatIntakeRoute, ha_types::KernelError> {
+        let AdmitChatIntakeRouteInput {
+            text,
+            agent_key,
+            session_id,
+            task_id,
+            provider_id,
+            mode,
+            delivery_event_id,
+            is_replay_cutoff,
+            allow_slash_commands,
+            interactive_mode,
+        } = input;
         use pipeline_runtime::ontology::CompositeChip;
 
         let parsed_agent = ha_operators::intake_op::chat_agent(

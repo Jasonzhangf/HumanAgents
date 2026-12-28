@@ -1,6 +1,17 @@
-use std::sync::Arc;
 use super::*;
 pub(crate) use ha_operators::escalation_op::normalize_manager_approver;
+use std::sync::Arc;
+
+/// Inputs for escalating a blocked task with explicit options.
+pub struct EscalateBlockedOptionsInput<'a> {
+    pub task_id: &'a str,
+    pub kind: ApprovalKind,
+    pub reason: &'a str,
+    pub options: &'a [String],
+    pub requested_by: &'a str,
+    pub multi_select: bool,
+    pub capability: Option<ha_types::BlockedCapability>,
+}
 
 impl KernelRuntime {
     /// Resolve the canonical root lineage key & title for a task (root `ticket_id` if present
@@ -227,9 +238,15 @@ impl KernelRuntime {
         options: &[String],
         requested_by: &str,
     ) -> Result<ProjectedTask, KernelError> {
-        self.escalate_task_blocked_with_options_ex(
-            task_id, kind, reason, options, requested_by, false, None,
-        )
+        self.escalate_task_blocked_with_options_ex(EscalateBlockedOptionsInput {
+            task_id: task_id,
+            kind: kind,
+            reason: reason,
+            options: options,
+            requested_by: requested_by,
+            multi_select: false,
+            capability: None,
+        })
     }
     pub fn escalate_task_agent_ask(
         self: &Arc<Self>,
@@ -246,17 +263,19 @@ impl KernelRuntime {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn escalate_task_blocked_with_options_ex(
         self: &Arc<Self>,
-        task_id: &str,
-        kind: ApprovalKind,
-        reason: &str,
-        options: &[String],
-        requested_by: &str,
-        multi_select: bool,
-        capability: Option<ha_types::BlockedCapability>,
+        input: EscalateBlockedOptionsInput<'_>,
     ) -> Result<ProjectedTask, KernelError> {
+        let EscalateBlockedOptionsInput {
+            task_id,
+            kind,
+            reason,
+            options,
+            requested_by,
+            multi_select,
+            capability,
+        } = input;
         self.escalate_task_blocked_internal(
             task_id,
             (kind, reason, options),

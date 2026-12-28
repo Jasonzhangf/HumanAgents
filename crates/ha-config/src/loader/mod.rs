@@ -21,7 +21,7 @@ pub use parse_toml::{canonical_provider_id, parse_simple_toml, serialize_simple_
 pub use persist::*;
 
 use parse_toml::expand_home_path;
-use provider_pool::{hydrate_providers, load_provider_sections};
+use provider_pool::{hydrate_providers, load_provider_sections, ProviderSectionsLoadInput};
 
 pub const SUBAGENT_ROLE_KEYS: &[&str] = &[
     "worker",
@@ -576,23 +576,23 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             }
         }
 
-        load_provider_sections(
-            &toml,
-            st.protocol,
-            &st.rcc_base_url,
-            &st.model,
-            st.timeout_ms,
-            st.default_project_high_concurrency,
-            st.default_project_max_concurrency,
-            st.default_project_berserk_mode,
-            st.max_concurrent_tasks,
-            &mut named_providers,
-            &mut provider_pool,
-            &mut provider_max_inflight,
-            &mut subagent_defaults,
-            &mut project_concurrency,
-            &mut project_provider_overrides,
-        );
+        load_provider_sections(ProviderSectionsLoadInput {
+            toml: &toml,
+            protocol: st.protocol,
+            rcc_base_url: &st.rcc_base_url,
+            model: &st.model,
+            timeout_ms: st.timeout_ms,
+            default_project_high_concurrency: st.default_project_high_concurrency,
+            default_project_max_concurrency: st.default_project_max_concurrency,
+            default_project_berserk_mode: st.default_project_berserk_mode,
+            max_concurrent_tasks: st.max_concurrent_tasks,
+            named_providers: &mut named_providers,
+            provider_pool: &mut provider_pool,
+            provider_max_inflight: &mut provider_max_inflight,
+            subagent_defaults: &mut subagent_defaults,
+            project_concurrency: &mut project_concurrency,
+            project_provider_overrides: &mut project_provider_overrides,
+        });
     }
 
     // Read-only RCC ~/.rcc/config.json defaultModel probe when no explicit override is set

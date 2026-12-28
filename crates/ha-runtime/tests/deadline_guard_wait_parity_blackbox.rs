@@ -1,5 +1,6 @@
 //! Blackbox empirical tests for `deadline_guard` unresolved-wait parity and
 //! `exec.cancel` -> `turn.end` delivery settlement.
+use ha_runtime::StructuredTicketCreateInput;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -220,19 +221,7 @@ async fn waiting_task_with_live_outgoing_ticket_not_killed_after_1800s() {
 
     let explicit = create_explicit_main_task(&rt, &proj_id, &explicit_key, &tmp.ws_dir, "Ticket origin");
     let (ticket, _woken) = rt
-        .create_structured_ticket_with_wakeup_status_admitted(
-            &proj_b,
-            "simple",
-            "Cross-project SLA",
-            "Do cross-project check",
-            None,
-            &explicit_key,
-            Some(&explicit.task_id),
-            &[],
-            None,
-            false,
-            None,
-        )
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_b, kind: "simple", title: "Cross-project SLA", description: "Do cross-project check", requested_assignee: None, from_agent_key: &explicit_key, from_task_id: Some(&explicit.task_id), bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None })
         .expect("create outgoing ticket");
     assert!(!ticket.ticket_id.is_empty());
 

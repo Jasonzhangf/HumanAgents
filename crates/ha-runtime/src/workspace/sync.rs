@@ -34,6 +34,17 @@ pub struct EnqueuePromptRequest<'a> {
     pub interactive_mode: Option<ha_types::InteractiveMode>,
 }
 
+/// Inputs for resolving the effective agent permission view.
+pub struct EffectivePermissionInput<'a> {
+    pub agent_key: Option<&'a str>,
+    pub project_id: Option<&'a str>,
+    pub workspace_cwd_override: Option<&'a std::path::Path>,
+    pub subagent_role: Option<ha_types::SubagentRole>,
+    pub is_design_agent: bool,
+    pub write_scope: &'a [String],
+    pub approved_extra_paths: &'a [String],
+}
+
 impl KernelRuntime {
     pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
@@ -855,17 +866,19 @@ impl KernelRuntime {
     /// `APPROVAL_AUTHORITY_TABLE`, ephemeral `RuntimePolicyTableOverride`, and live `sandbox_mode`.
     /// Consumed identically by `S5_TOOL_EXEC_GATE`, `policy.manage(inspect)`,
     /// `GET /api/agents/{key}/paths`, and `GET /api/agents/{key}/console`.
-    #[allow(clippy::too_many_arguments)]
     pub fn resolve_effective_permission_view(
         &self,
-        agent_key: Option<&str>,
-        project_id: Option<&str>,
-        workspace_cwd_override: Option<&std::path::Path>,
-        subagent_role: Option<ha_types::SubagentRole>,
-        is_design_agent: bool,
-        write_scope: &[String],
-        approved_extra_paths: &[String],
+        input: EffectivePermissionInput<'_>,
     ) -> EffectivePermissionView {
+        let EffectivePermissionInput {
+            agent_key,
+            project_id,
+            workspace_cwd_override,
+            subagent_role,
+            is_design_agent,
+            write_scope,
+            approved_extra_paths,
+        } = input;
         let role = agent_key
             .map(ha_types::ConsoleAgentRole::from_agent_key)
             .unwrap_or(ha_types::ConsoleAgentRole::Implicit);

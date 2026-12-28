@@ -4,6 +4,7 @@
 //!
 //! Keeps `ha-runtime` core 100% free of concrete third-party bot/CLI/peripheral implementations and
 //! independent of `ha-plugins` at the Cargo dependency level.
+use crate::ResolveApprovalInput;
 
 use crate::patrol_jobs::{CreatePatrolJobParams, PatrolTriggerPayload, UpdatePatrolJobParams};
 use crate::KernelRuntime;
@@ -528,6 +529,31 @@ pub fn exec_read_image_tool(
     call: &ToolCall,
 ) -> (ToolResult, Option<(ImageAttachment, String)>) {
     crate::turn_loop::tool_exec::exec_read_image_tool(ws_root, data_root, task_id, call)
+}
+
+/// Inputs for committing a rotated checkpoint from a plugin turn.
+pub struct PluginCheckpointRotationInput<'a> {
+    pub task_id: &'a str,
+    pub snap: &'a TaskSnapshot,
+    pub holder: &'a String,
+    pub role: ConsoleAgentRole,
+    pub endpoint: &'a ModelEndpointConfig,
+    pub tools: &'a [ToolDefinition],
+    pub turn_file_changes: &'a [FileChangeRecord],
+    pub rot: PendingCheckpointRotation,
+    pub summary_text: &'a str,
+    pub prompt: Option<&'a TransientPrompt>,
+}
+
+/// Inputs for settling a completed external-CLI turn output.
+pub struct CliTurnOutputSettlementInput<'a> {
+    pub task_id: &'a str,
+    pub initial_snap: &'a TaskSnapshot,
+    pub latest_snap: &'a TaskSnapshot,
+    pub holder: &'a str,
+    pub response_text: &'a str,
+    pub process_note: &'a str,
+    pub turn_file_changes: &'a [FileChangeRecord],
 }
 
 impl KernelRuntime {
@@ -1147,16 +1173,16 @@ impl KernelRuntime {
         }
 
         let outcome = self
-            .resolve_task_approval_with_images_and_delivery_id(
-                &task_id,
-                decision,
-                "human",
-                Some(&note_text),
-                local_images,
-                ha_types::ApprovalChannel::Human,
-                payload.batch_id.as_deref(),
-                Vec::new(),
-            )
+            .resolve_task_approval_with_images_and_delivery_id(ResolveApprovalInput {
+                task_id: &task_id,
+                decision: decision,
+                actor: "human",
+                note: Some(&note_text),
+                images: local_images,
+                channel: ha_types::ApprovalChannel::Human,
+                delivery_event_id: payload.batch_id.as_deref(),
+                grant_write_scope: Vec::new(),
+            })
             .await;
         let ok = outcome.is_ok();
         let reply = match outcome {
@@ -1499,20 +1525,22 @@ impl KernelRuntime {
         self.prepare_step_context_budget(task_id, snap, layout, request, prompt, keep)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn commit_rotated_checkpoint_and_rebuild_context_for_plugin(
         &self,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &String,
-        role: ConsoleAgentRole,
-        endpoint: &ModelEndpointConfig,
-        tools: &[ToolDefinition],
-        turn_file_changes: &[FileChangeRecord],
-        rot: PendingCheckpointRotation,
-        summary_text: &str,
-        prompt: Option<&TransientPrompt>,
+        input: PluginCheckpointRotationInput<'_>,
     ) -> Result<RotationResult, RetryError> {
+        let PluginCheckpointRotationInput {
+            task_id,
+            snap,
+            holder,
+            role,
+            endpoint,
+            tools,
+            turn_file_changes,
+            rot,
+            summary_text,
+            prompt,
+        } = input;
         self.commit_rotated_checkpoint_and_rebuild_context(
             crate::turn_loop::context::RotatedCheckpointCommitParams {
                 task_id,
@@ -1593,17 +1621,19 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn settle_completed_cli_turn_output(
         self: &Arc<Self>,
-        task_id: &str,
-        initial_snap: &TaskSnapshot,
-        latest_snap: &TaskSnapshot,
-        holder: &str,
-        response_text: &str,
-        process_note: &str,
-        turn_file_changes: &[FileChangeRecord],
+        input: CliTurnOutputSettlementInput<'_>,
     ) {
+        let CliTurnOutputSettlementInput {
+            task_id,
+            initial_snap,
+            latest_snap,
+            holder,
+            response_text,
+            process_note,
+            turn_file_changes,
+        } = input;
         use ha_operators::fsm::object_coupling_table::{OutputContract, OutputFacts};
         let effect = OutputFacts::from_task(
             latest_snap,

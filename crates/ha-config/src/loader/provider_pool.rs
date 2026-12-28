@@ -77,24 +77,43 @@ fn parse_subagent_default_section(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn load_provider_sections(
-    toml: &BTreeMap<String, Value>,
-    protocol: ProviderProtocol,
-    rcc_base_url: &str,
-    model: &str,
-    timeout_ms: u64,
-    default_project_high_concurrency: bool,
-    default_project_max_concurrency: usize,
-    default_project_berserk_mode: bool,
-    max_concurrent_tasks: usize,
-    named_providers: &mut BTreeMap<String, ModelEndpointConfig>,
-    provider_pool: &mut BTreeMap<String, ProviderPoolEntry>,
-    provider_max_inflight: &mut BTreeMap<String, usize>,
-    subagent_defaults: &mut BTreeMap<String, SubagentDefaultConfig>,
-    project_concurrency: &mut BTreeMap<String, ProjectConcurrencyConfig>,
-    project_provider_overrides: &mut BTreeMap<String, ProjectProviderOverrideConfig>,
-) {
+/// Inputs and mutable output maps for loading provider sections.
+pub(super) struct ProviderSectionsLoadInput<'a> {
+    pub toml: &'a BTreeMap<String, Value>,
+    pub protocol: ProviderProtocol,
+    pub rcc_base_url: &'a str,
+    pub model: &'a str,
+    pub timeout_ms: u64,
+    pub default_project_high_concurrency: bool,
+    pub default_project_max_concurrency: usize,
+    pub default_project_berserk_mode: bool,
+    pub max_concurrent_tasks: usize,
+    pub named_providers: &'a mut BTreeMap<String, ModelEndpointConfig>,
+    pub provider_pool: &'a mut BTreeMap<String, ProviderPoolEntry>,
+    pub provider_max_inflight: &'a mut BTreeMap<String, usize>,
+    pub subagent_defaults: &'a mut BTreeMap<String, SubagentDefaultConfig>,
+    pub project_concurrency: &'a mut BTreeMap<String, ProjectConcurrencyConfig>,
+    pub project_provider_overrides: &'a mut BTreeMap<String, ProjectProviderOverrideConfig>,
+}
+
+pub(super) fn load_provider_sections(input: ProviderSectionsLoadInput<'_>) {
+    let ProviderSectionsLoadInput {
+        toml,
+        protocol,
+        rcc_base_url,
+        model,
+        timeout_ms,
+        default_project_high_concurrency,
+        default_project_max_concurrency,
+        default_project_berserk_mode,
+        max_concurrent_tasks,
+        named_providers,
+        provider_pool,
+        provider_max_inflight,
+        subagent_defaults,
+        project_concurrency,
+        project_provider_overrides,
+    } = input;
     for (sec_name, sec_val) in toml {
         let Value::Object(sec) = sec_val else {
             continue;

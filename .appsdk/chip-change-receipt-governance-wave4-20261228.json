@@ -1,0 +1,76 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/governance-wave4-allow-zero-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0183",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/loader/mod.rs",
+    "crates/ha-config/src/loader/provider_pool.rs",
+    "crates/ha-config/src/ontology_table.rs",
+    "crates/ha-operators/src/pi_cli_op.rs",
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/mod.rs",
+    "crates/ha-operators/src/subjects/s3_commitment.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/rotation_commit.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/step_budget.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/inbox_intake.rs",
+    "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs",
+    "crates/ha-runtime/src/dispatch/mod.rs",
+    "crates/ha-server/src/routes/resource_op.rs",
+    "crates/ha-types/src/ontology/s6_escalation_intake.rs",
+    "crates/ha-types/src/ontology/s7_patrol_telemetry.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "grep -q 'allow(clippy::too_many_arguments)' crates/ha-runtime/src/bugs.rs",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T15:22:51Z"
+  },
+  "blackbox_repro": {
+    "cmd": "grep -q 'allow(clippy::too_many_arguments)' crates/ha-operators/src/pi_cli_op.rs",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T15:22:51Z"
+  },
+  "whitebox_green": {
+    "cmd": "test $(grep -r '#\\[allow(clippy::too_many_arguments)\\]' crates | wc -l | tr -d ' ') -eq 0 && node scripts/quality-gates.mjs && CHIP_NETLIST_PATH=$PWD/scripts/tools/chip-netlist.py node scripts/check-chip-docs-drift.mjs",
+    "exit_code": 0,
+    "stdout_tail": "[quality] inventory\n  swallow: 0 sites across 0 files\n  panics: 0 sites across 0 files\n  allows: 2 sites across 2 files\n  fsEffects: 60 sites across 10 files\n  gitDeps: 0 problem(s)\n[quality] ok — no new silent-swallow / panic / allow / fs-effector / git-dependency / slow-bedrock violations\n[chip-docs-drift] docs/chip-netlist.md and docs/chip-diagrams.md are in sync\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-28T15:23:08Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-config && cargo test -p ha-operators --test wasm_chips_blackbox && python3 scripts/tools/chip-netlist.py build --root . --strict --require-registry --enforce-reuse --enforce-zero-branch > /dev/null",
+    "exit_code": 0,
+    "stdout_tail": "s\ntest explicit_deny_effect_and_ambiguous_rules_are_not_silently_allowed ... ok\ntest permission_matrix_denies_unknown_and_cross_channel_targets ... ok\ntest permission_matrix_allows_known_channels_and_prefix_targets ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest task_reject_documents_first_decision_and_replay_reason_rules ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 6 tests\ntest sse_decode_and_hygiene_chips_operate_end_to_end ... ok\ntest sealed_wasm_modules_load_pure_with_v1_abi_and_fail_closed_boundaries ... ok\ntest zero_dom_wire_encode_covers_anthropic_cache_breakpoints_and_codex_routing ... ok\ntest wire_encode_covers_four_protocol_headers_body_retention_and_anthropic_ttl ... ok\ntest wire_encode_adapts_reasoning_effort_for_deepseek_and_responses_models ... ok\ntest cold_table_swap_changes_behavior_and_cursor_matches_full_rescan ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "-------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.31s\n     Running tests/wasm_chips_blackbox.rs (target/debug/deps/wasm_chips_blackbox-08772b732194b507)\n",
+    "ran_at": "2026-12-28T15:23:44Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 612,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T15:23:48Z",
+  "bug_bound_at": "2026-12-28T15:22:51Z",
+  "verified_at": "2026-12-28T15:23:48Z"
+}

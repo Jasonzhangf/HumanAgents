@@ -1,20 +1,21 @@
 use super::cli_args::{
     build_pi_checkpoint_rpc_args, extract_pi_message_text, map_pi_tool_for_sandbox_guard,
-    normalize_pi_usage, PiTurnOutput,
+    normalize_pi_usage, PiCheckpointRpcArgsInput, PiTurnOutput,
 };
 use super::controller_ext::{
     build_pi_kernel_tool_descriptors, ensure_pi_step_controller_extension,
 };
+use super::PiHostExt;
 use super::{
     extract_pi_tool_result_preview, stop_failure_error, unsettled_difference_error, PiRequest,
     CANCELLED_REASON, SNAPSHOT_DISABLED_NOTE,
 };
-use ha_runtime::plugins::{RotationResult, StepBudgetPlan, TurnLayout};
-use super::PiHostExt;
-use ha_runtime::KernelRuntime;
 use ha_operators::subjects::s5_tool_sandbox::{
     s5_tool_sandbox_plan, AdmittedToolExecution, ToolSandboxContext, ToolSandboxRequest,
 };
+use ha_runtime::plugins::{RotationResult, StepBudgetPlan, TurnLayout};
+use ha_runtime::KernelRuntime;
+use ha_runtime::PluginCheckpointRotationInput;
 use ha_types::{
     ConsoleAgentRole, FileChangeRecord, KernelError, MessageRole, ModelEndpointConfig,
     ModelMessage, ModelRequest, SandboxConfig, SandboxMode, TaskSnapshot, ToolCall, ToolDefinition,
@@ -249,15 +250,29 @@ async fn read_http_post_json(
     Ok((path, token, body))
 }
 
+/// Owned inputs for serving one loopback Pi controller HTTP request.
+pub(super) struct PiCtrlHttpInput {
+    pub stream: TcpStream,
+    pub expected_token: String,
+    pub state: Arc<Mutex<RpcControllerState>>,
+    pub abort_rx: watch::Receiver<bool>,
+}
+
+/// Inputs for executing one Pi checkpoint RPC turn.
+pub(super) struct PiCheckpointRpcTurnInput<'a> {
+    pub bin: &'a Path,
+    pub task_id: &'a str,
+    pub snap: &'a TaskSnapshot,
+    pub holder: &'a str,
+    pub provider_id: &'a str,
+    pub endpoint: &'a ModelEndpointConfig,
+    pub effort: Option<&'a str>,
+    pub request: &'a PiRequest,
+    pub abort_rx: &'a mut watch::Receiver<bool>,
+}
+
 pub(super) trait PiCheckpointRpcHostExt {
-    #[allow(clippy::too_many_arguments)]
-    async fn handle_pi_ctrl_http(
-        self: Arc<Self>,
-        stream: TcpStream,
-        expected_token: String,
-        state: Arc<Mutex<RpcControllerState>>,
-        abort_rx: watch::Receiver<bool>,
-    );
+    async fn handle_pi_ctrl_http(self: Arc<Self>, input: PiCtrlHttpInput);
     async fn execute_pi_workspace_tool(
         &self,
         task_id: &str,
@@ -272,39 +287,26 @@ pub(super) trait PiCheckpointRpcHostExt {
         abort_rx: &watch::Receiver<bool>,
         body: &Value,
     ) -> Value;
-    #[allow(clippy::too_many_arguments)]
     async fn run_pi_checkpoint_rpc_turn(
         self: &Arc<Self>,
-        bin: &Path,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        endpoint: &ModelEndpointConfig,
-        effort: Option<&str>,
-        request: &PiRequest,
-        abort_rx: &mut watch::Receiver<bool>,
+        input: PiCheckpointRpcTurnInput<'_>,
     ) -> Result<(PiTurnOutput, u64), KernelError>;
 }
 
 impl PiCheckpointRpcHostExt for KernelRuntime {
-    #[allow(clippy::too_many_arguments)]
-    async fn handle_pi_ctrl_http(
-        self: Arc<Self>,
-        mut stream: TcpStream,
-        expected_token: String,
-        state: Arc<Mutex<RpcControllerState>>,
-        abort_rx: watch::Receiver<bool>,
-    ) {
+    async fn handle_pi_ctrl_http(self: Arc<Self>, input: PiCtrlHttpInput) {
+        let PiCtrlHttpInput {
+            stream,
+            expected_token,
+            state,
+            abort_rx,
+        } = input;
+        let mut stream = stream;
         let (path, token, body) = match read_http_post_json(&mut stream).await {
             Ok(req) => req,
             Err(err) => {
-                send_http_json_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    &json!({ "error": err }),
-                )
-                .await;
+                send_http_json_response(&mut stream, "400 Bad Request", &json!({ "error": err }))
+                    .await;
                 return;
             }
         };
@@ -910,16 +912,18 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                 let mut published = None;
                 for _ in 0..4 {
                     match self.commit_rotated_checkpoint_and_rebuild_context_for_plugin(
-                        &task_id,
-                        &latest_snap,
-                        &holder,
-                        role_snapshot,
-                        &endpoint_snapshot,
-                        &tools_snapshot,
-                        &changes_snapshot,
-                        rot.clone(),
-                        &summary_text,
-                        None,
+                        PluginCheckpointRotationInput {
+                            task_id: &task_id,
+                            snap: &latest_snap,
+                            holder: &holder,
+                            role: role_snapshot,
+                            endpoint: &endpoint_snapshot,
+                            tools: &tools_snapshot,
+                            turn_file_changes: &changes_snapshot,
+                            rot: rot.clone(),
+                            summary_text: &summary_text,
+                            prompt: None,
+                        },
                     ) {
                         Ok(RotationResult::ExpandSummary(next_rot)) => {
                             rot = next_rot;
@@ -986,19 +990,21 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_pi_checkpoint_rpc_turn(
         self: &Arc<Self>,
-        bin: &Path,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider_id: &str,
-        endpoint: &ModelEndpointConfig,
-        effort: Option<&str>,
-        request: &PiRequest,
-        abort_rx: &mut watch::Receiver<bool>,
+        input: PiCheckpointRpcTurnInput<'_>,
     ) -> Result<(PiTurnOutput, u64), KernelError> {
+        let PiCheckpointRpcTurnInput {
+            bin,
+            task_id,
+            snap,
+            holder,
+            provider_id,
+            endpoint,
+            effort,
+            request,
+            abort_rx,
+        } = input;
         let cwd = &request.cwd;
         let role = ConsoleAgentRole::from_agent_key(holder);
         let effective_sandbox = self.prepare_ext_cli_sandbox(snap, holder, cwd)?;
@@ -1031,15 +1037,15 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
             .session_dir
             .as_ref()
             .map(|p| p.to_string_lossy().to_string());
-        let args = build_pi_checkpoint_rpc_args(
-            &endpoint.model,
-            effort,
-            request.readonly,
-            &controller_ext_path.to_string_lossy(),
-            &sys_file_path.to_string_lossy(),
-            request.session_id.as_deref(),
-            session_dir_str.as_deref(),
-        );
+        let args = build_pi_checkpoint_rpc_args(PiCheckpointRpcArgsInput {
+            model: &endpoint.model,
+            effort: effort,
+            is_readonly_role: request.readonly,
+            controller_ext_path: &controller_ext_path.to_string_lossy(),
+            system_prompt_file: &sys_file_path.to_string_lossy(),
+            session_id: request.session_id.as_deref(),
+            session_dir: session_dir_str.as_deref(),
+        });
 
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -1097,7 +1103,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                                 let tok = token_clone.clone();
                                 let ab = abort_clone.clone();
                                 tokio::spawn(async move {
-                                    rt.handle_pi_ctrl_http(stream, tok, st, ab).await;
+                                    rt.handle_pi_ctrl_http(PiCtrlHttpInput { stream: stream, expected_token: tok, state: st, abort_rx: ab }).await;
                                 });
                             }
                             Err(_) => break,

@@ -27,6 +27,18 @@ struct TaskJournalInputPayload<'a> {
     delivery_event_id: Option<&'a str>,
 }
 
+/// Inputs for resolving a pending task approval with images and delivery id.
+pub(crate) struct ResolveApprovalInput<'a> {
+    pub task_id: &'a str,
+    pub decision: &'a str,
+    pub actor: &'a str,
+    pub note: Option<&'a str>,
+    pub images: Vec<ImageAttachment>,
+    pub channel: ApprovalChannel,
+    pub delivery_event_id: Option<&'a str>,
+    pub grant_write_scope: Vec<String>,
+}
+
 impl KernelRuntime {
     /// Resolve a pending approval or escalation and return the structured decision outcome:
     /// - `approve`: grant permission / feedback and resume execution on the same taskId.
@@ -60,16 +72,16 @@ impl KernelRuntime {
         grant_write_scope: Vec<String>,
         channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
-        self.resolve_task_approval_with_images_and_delivery_id(
-            task_id,
-            decision,
-            actor,
-            note,
-            Vec::new(),
-            channel,
-            None,
-            grant_write_scope,
-        )
+        self.resolve_task_approval_with_images_and_delivery_id(ResolveApprovalInput {
+            task_id: task_id,
+            decision: decision,
+            actor: actor,
+            note: note,
+            images: Vec::new(),
+            channel: channel,
+            delivery_event_id: None,
+            grant_write_scope: grant_write_scope,
+        })
         .await
     }
 
@@ -183,18 +195,20 @@ impl KernelRuntime {
         Ok(Some(handoff_snap))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve_task_approval_with_images_and_delivery_id(
         self: &Arc<Self>,
-        task_id: &str,
-        decision: &str,
-        actor: &str,
-        note: Option<&str>,
-        images: Vec<ImageAttachment>,
-        channel: ApprovalChannel,
-        delivery_event_id: Option<&str>,
-        grant_write_scope: Vec<String>,
+        input: ResolveApprovalInput<'_>,
     ) -> Result<ApprovalResolution, KernelError> {
+        let ResolveApprovalInput {
+            task_id,
+            decision,
+            actor,
+            note,
+            images,
+            channel,
+            delivery_event_id,
+            grant_write_scope,
+        } = input;
         struct EscalateChainEffect {
             snap: TaskSnapshot,
             rebuilt: Option<TaskSnapshot>,

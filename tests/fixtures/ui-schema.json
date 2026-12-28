@@ -12305,6 +12305,10 @@
                 ],
                 "type": "string"
               },
+              "confirmFullGoalPivot": {
+                "description": "For update_goal mode=\"replace\": true ONLY after reviewing full [Root Goal -> all Steerings] path and confirming user pivots the entire Big Goal.",
+                "type": "boolean"
+              },
               "content": {
                 "type": "string"
               },
@@ -12316,9 +12320,11 @@
                 "type": "string"
               },
               "goal": {
+                "description": "For update_goal: distilled sub-constraint (append) or full new goal (replace). Minor steering fixes need NO update_goal.",
                 "type": "string"
               },
               "mode": {
+                "description": "For update_goal: append=local steering sub-constraint keeping Root Goal; replace=full overarching goal pivot (requires confirmFullGoalPivot=true).",
                 "enum": [
                   "append",
                   "replace"
@@ -12724,17 +12730,21 @@
         "id": "task.update_goal",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Update or refine task goal.",
+          "description": "Update or refine task goal (Root Goal stays anchored on minor steering).",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
             "properties": {
+              "confirmFullGoalPivot": {
+                "description": "Required true ONLY for mode=\"replace\" after reviewing [Root Goal -> all prior Steerings -> latest input] and confirming user truly abandons/pivots the overarching Big Goal.",
+                "type": "boolean"
+              },
               "goal": {
-                "description": "Distilled detail (append) or full synthesized goal (replace), NOT raw user transcript.",
+                "description": "Distilled sub-constraint (append, keeping Root Goal intact) or full new goal (replace), NOT raw user transcript.",
                 "type": "string"
               },
               "mode": {
-                "description": "append=add distilled detail; replace=rewrite full understood goal combining original+new input.",
+                "description": "append=add local sub-constraint under unchanged Root Goal; replace=full Root Goal pivot (requires confirmFullGoalPivot=true after reviewing full [Root Goal -> all Steerings] path).",
                 "enum": [
                   "append",
                   "replace"
@@ -12745,7 +12755,7 @@
                 "type": "string"
               },
               "title": {
-                "description": "Optional updated task title (8-24 chars).",
+                "description": "Optional updated task title (8-24 chars; ignored on append once root title is set).",
                 "type": "string"
               }
             },

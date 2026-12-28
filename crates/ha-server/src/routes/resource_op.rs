@@ -5,9 +5,10 @@
 //! `chat_queue`, `node`, `vault`, `daemon`, `cluster`, `qqbot`, `provider`, `stats`, `runtime`,
 //! `config`, `fs`, `zterm`), driven by the compile-time checked `RESOURCE_OP_CATALOG_ROWS`
 //! bound once against `ha_ontology()` via `pipeline_runtime::catalog::{Catalog, Operation}`.
+use ha_runtime::{BugCreateChipInput, UpdateBugChipInput, ZtermExecDirectInput};
 
-use super::api_error;
 use super::api::compact_projected_task;
+use super::api_error;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
@@ -336,33 +337,43 @@ fn op_bug_reopen((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
         let reason = req_str(&body, "reason")?;
         let source = opt_str(&body, "source").or(Some("user"));
-        st.runtime.reopen_bug(&id, reason, opt_str(&body, "evidence"), source, "user").map(wrap_bug).map_err(err_str)
+        st.runtime
+            .reopen_bug(&id, reason, opt_str(&body, "evidence"), source, "user")
+            .map(wrap_bug)
+            .map_err(err_str)
     })())
 }
 
 fn op_bug_review((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok(st.runtime.create_bug_review_task(&id, opt_str(&body, "focus")).map(wrap_task_json))
+    sync_ok(
+        st.runtime
+            .create_bug_review_task(&id, opt_str(&body, "focus"))
+            .map(wrap_task_json),
+    )
 }
 
 fn op_bug_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     sync_ok((|| -> Result<Value, String> {
         let status = match opt_trimmed(&body, "status") {
-            Some(raw) => Some(ha_types::BugStatus::parse_loose(raw).ok_or_else(|| format!("unknown bug status: `{raw}`"))?),
+            Some(raw) => Some(
+                ha_types::BugStatus::parse_loose(raw)
+                    .ok_or_else(|| format!("unknown bug status: `{raw}`"))?,
+            ),
             None => None,
         };
         let discard = opt_bool(&body, "discard", false);
-        ha_runtime::bugs::update_bug_via_chip(
-            &st.runtime,
-            &id,
-            status,
-            opt_str(&body, "note"),
-            opt_str(&body, "evidence"),
-            opt_str(&body, "resolution"),
-            opt_str(&body, "linkedTicketId"),
-            discard,
-            None,
-            "user",
-        )
+        ha_runtime::bugs::update_bug_via_chip(UpdateBugChipInput {
+            rt: &st.runtime,
+            bug_id: &id,
+            status: status,
+            note: opt_str(&body, "note"),
+            evidence: opt_str(&body, "evidence"),
+            resolution: opt_str(&body, "resolution"),
+            linked_ticket_id: opt_str(&body, "linkedTicketId"),
+            discard: discard,
+            actor_task_id: None,
+            updated_by: "user",
+        })
         .map(wrap_bug)
         .map_err(err_str)
     })())
@@ -1637,15 +1648,15 @@ fn op_zterm_exec((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
             .unwrap_or(false);
         let res = st
             .runtime
-            .zterm_exec_direct(
-                &device,
-                &command,
-                session.as_deref(),
-                cwd.as_deref(),
-                ttl.as_deref(),
-                timeout_secs,
-                use_sudo,
-            )
+            .zterm_exec_direct(ZtermExecDirectInput {
+                device: &device,
+                raw_cmd: &command,
+                session: session.as_deref(),
+                cwd: cwd.as_deref(),
+                ttl: ttl.as_deref(),
+                timeout_secs: timeout_secs,
+                use_sudo: use_sudo,
+            })
             .await;
         match res {
             Ok(val) => {
@@ -2359,7 +2370,17 @@ fn op_bug_create_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     let evidence = str_vec(&body, "evidence");
     sync_ok(
         st.runtime
-            .create_bug(pid, kind, title, description, severity, source, tags, evidence, "user")
+            .create_bug(BugCreateChipInput {
+                project_id: pid,
+                kind: kind,
+                title: title,
+                description: description,
+                severity: severity,
+                source: source,
+                tags: tags,
+                evidence: evidence,
+                created_by: "user",
+            })
             .map(|bug| json!({ "ok": true, "bug": ha_operators::fsm::project_bug_with_ops(&bug) }))
             .map_err(err_str),
     )

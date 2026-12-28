@@ -1,9 +1,9 @@
 // @chip:circuit-pure
+use super::context_op::budget::BudgetMessagesEvalInput;
+use super::*;
 use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, mux};
-use super::*;
-
 
 // ---------------------------------------------------------------------------
 // 8. Chip #5: S5CheckpointRotationCommitPlan
@@ -62,17 +62,17 @@ fn split_displaced_retained_steps_or_publish(
             let fixed = port
                 .after_tokens
                 .saturating_sub(ctx.budget.tokens(ctx.retained) - ctx.budget.tokens(&[]));
-            let decision = eval_messages_with_cursor(
-                &ctx.budget.policy(0, port.retained_steps - 1),
-                Stage::Folded,
-                TokenCursor::default(),
-                true,
-                0,
-                0,
-                fixed,
-                ctx.retained,
-                None,
-            )
+            let decision = eval_messages_with_cursor(BudgetMessagesEvalInput {
+                policy: &ctx.budget.policy(0, port.retained_steps - 1),
+                stage: Stage::Folded,
+                cursor: TokenCursor::default(),
+                force_rescan: true,
+                frozen_len: 0,
+                steps_since_checkpoint: 0,
+                tools_tokens: fixed,
+                messages: ctx.retained,
+                prompt: None,
+            })
             .map(|split_plan| {
                 mux::mux2_lazy(
                     cmp::eq(split_plan.action, PlanAction::RotateCheckpoint),

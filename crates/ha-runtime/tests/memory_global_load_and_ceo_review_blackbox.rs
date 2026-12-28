@@ -1,3 +1,4 @@
+use ha_runtime::ChatPresentationsAppendInput;
 use ha_runtime::KernelRuntime;
 use ha_types::{
     ConsoleAgentRole, MemoryAuditTriggerMode, MemoryTargetScope, TaskCategory, ToolCall,
@@ -269,15 +270,7 @@ async fn non_git_daily_audit_captures_user_corrections_and_updates_watermark() {
     rt.pause_project(&proj_id).await;
     rt.set_memory_audit_trigger_mode(MemoryAuditTriggerMode::Daily);
 
-    rt.append_chat_with_presentations(
-        "user",
-        "账号和密码都有固定脚本，不要再提示人工登录",
-        Some(&explicit_key),
-        None,
-        &[],
-        None,
-        false,
-    );
+    rt.append_chat_with_presentations(ChatPresentationsAppendInput { role: "user", content: "账号和密码都有固定脚本，不要再提示人工登录", agent_key: Some(&explicit_key), task_id: None, images: &[], presentations: None, hide_fallback_content: false });
 
     let created = rt.run_daily_memory_audit();
     assert!(!created.is_empty(), "user correction messages must trigger daily audit for non-git project");
@@ -515,15 +508,7 @@ async fn needs_user_correction_flag_wakes_memory_agent_on_demand_and_dedupes() {
     assert_eq!(count_after_false, 0, "needsUserCorrection=false must not wake Memory Agent");
 
     // 2. Angry user message + needsUserCorrection=true => wakes global:memory immediately
-    rt.append_chat_with_presentations(
-        "user",
-        "怎么又让我手动登录，明明有自动脚本！",
-        Some(&explicit_key),
-        Some(&snap1.task_id),
-        &[],
-        None,
-        false,
-    );
+    rt.append_chat_with_presentations(ChatPresentationsAppendInput { role: "user", content: "怎么又让我手动登录，明明有自动脚本！", agent_key: Some(&explicit_key), task_id: Some(&snap1.task_id), images: &[], presentations: None, hide_fallback_content: false });
     let mut args_true = BTreeMap::new();
     args_true.insert("message".into(), Value::String("马上修正，直接跑自动登录脚本。".into()));
     args_true.insert("needsUserCorrection".into(), Value::Bool(true));
