@@ -1090,6 +1090,10 @@ fn order_cascade_close_descendants(
                         cmp::ge(&t.created_at, &parent.created_at),
                     ),
                 );
+                let same_session = cmp::eq(
+                    ha_types::normalize_session_id(t.session_id.as_deref()),
+                    ha_types::normalize_session_id(parent.session_id.as_deref()),
+                );
                 let owned_detached = logic::all(&[
                     logic::not(t.archived),
                     cmp::ne(t.task_id.as_str(), ctx.parent_task_id),
@@ -1100,6 +1104,7 @@ fn order_cascade_close_descendants(
                         t.project_id.as_deref().map(canonical_project_id),
                         parent_proj,
                     ),
+                    same_session,
                     owned_by_parent,
                     outcome_eligible_on_success,
                     settle_state_ready,

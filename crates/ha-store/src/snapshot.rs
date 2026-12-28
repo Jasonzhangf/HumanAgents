@@ -1224,12 +1224,16 @@ fn reduce_failed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         s,
         TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Failed, s.status),
     );
+    let retryable = d.get("retryable").and_then(Value::as_bool).unwrap_or(false);
+    when(!retryable, || {
+        s.stage = Some(TaskStage::Closed);
+    });
     s.error = Some(TaskErrorInfo {
         code: str_field(d, "code").unwrap_or_else(|| entry.kind.clone()),
         message: str_field(d, "message")
             .or_else(|| str_field(d, "error"))
             .unwrap_or_else(|| "unknown error".to_string()),
-        retryable: d.get("retryable").and_then(Value::as_bool).unwrap_or(false),
+        retryable,
         recovery_class: d
             .get("recoveryClass")
             .or_else(|| d.get("recovery_class"))
@@ -1988,7 +1992,11 @@ fn reduce_manager_accepted(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         s,
         TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ManagerAccepted, s.status),
     );
-    s.stage = Some(TaskStage::Executing);
+    s.stage = Some(mux::mux2(
+        s.status == TaskStatus::Succeeded,
+        TaskStage::Closed,
+        TaskStage::Executing,
+    ));
     s.proxy_agent = None;
     s.waiting_question = None;
     s.pending_ask = None;

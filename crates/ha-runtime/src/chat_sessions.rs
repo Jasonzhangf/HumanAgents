@@ -1082,6 +1082,170 @@ impl KernelRuntime {
         }))
     }
 
+    fn repoint_agent_session_pointers_locked(
+        ledger: &mut ChatSessionLedger,
+        agent_key: &str,
+        archived_sid: &str,
+    ) {
+        if ledger.last_active_by_agent.get(agent_key).map(String::as_str) == Some(archived_sid) {
+            let replacement = ledger
+                .sessions
+                .values()
+                .filter(|r| r.agent_key == agent_key && !r.archived)
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .map(|r| r.session_id.clone());
+            match replacement {
+                Some(next) => {
+                    ledger.last_active_by_agent.insert(agent_key.to_string(), next);
+                }
+                None => {
+                    ledger.last_active_by_agent.remove(agent_key);
+                }
+            }
+        }
+        if ledger
+            .external_ingress_by_agent
+            .get(agent_key)
+            .map(String::as_str)
+            == Some(archived_sid)
+        {
+            let replacement = ledger
+                .sessions
+                .values()
+                .filter(|r| r.agent_key == agent_key && !r.archived)
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .map(|r| r.session_id.clone());
+            match replacement {
+                Some(next) => {
+                    ledger
+                        .external_ingress_by_agent
+                        .insert(agent_key.to_string(), next);
+                }
+                None => {
+                    ledger.external_ingress_by_agent.remove(agent_key);
+                }
+            }
+        }
+    }
+
+    /// Auto-archive dedicated `#tkt-*` sub-sessions once the ticket settles (resolved/rejected).
+    pub(crate) fn archive_ticket_sub_sessions_if_settled(&self, project_id: &str, ticket_id: &str) {
+        let sid = ha_types::ticket_session_id(ticket_id);
+        let targets = [
+            ha_types::default_explicit_agent_for_project(project_id),
+            ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Implicit),
+        ];
+        let mut archived_events: Vec<(String, String)> = Vec::new();
+        {
+            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+            let now = chrono::Utc::now().to_rfc3339();
+            for ak in &targets {
+                let key = session_ledger_key(ak, &sid);
+                let mut changed = false;
+                if let Some(rec) = ledger.sessions.get_mut(&key) {
+                    if !rec.archived {
+                        rec.archived = true;
+                        rec.updated_at = now.clone();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    Self::repoint_agent_session_pointers_locked(&mut ledger, ak, &sid);
+                    archived_events.push((ak.clone(), sid.clone()));
+                }
+            }
+            if !archived_events.is_empty() {
+                if let Err(err) = save_chat_session_ledger(&self.config.data_root, &ledger) {
+                    eprintln!("[chat_sessions] archive_ticket_sub_sessions save failed: {err}");
+                }
+            }
+        }
+        for (ak, archived_sid) in archived_events {
+            self.broadcast_update(
+                "session.updated",
+                json!({
+                    "agentKey": ak,
+                    "sessionId": archived_sid,
+                    "action": "archived",
+                    "reason": "ticket_settled",
+                }),
+            );
+        }
+    }
+
+    /// Archives settled `#tkt-*` sub-sessions and stale 0-message sub-sessions older than 10 minutes.
+    pub(crate) fn reconcile_stale_sub_sessions(
+        &self,
+        tickets: &[ha_types::TicketRecord],
+        live_session_slots: &HashSet<String>,
+    ) -> usize {
+        let active_ticket_sids: HashSet<String> = tickets
+            .iter()
+            .filter(|t| !ha_operators::fsm::is_ticket_terminal(t.status))
+            .map(|t| ha_types::ticket_session_id(&t.ticket_id))
+            .collect();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let stale_cutoff_ms = now_ms - 10 * 60 * 1000;
+        let now_rfc = chrono::Utc::now().to_rfc3339();
+        let mut archived_events: Vec<(String, String, &'static str)> = Vec::new();
+        {
+            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<String> = ledger.sessions.keys().cloned().collect();
+            for key in keys {
+                let reason = match ledger.sessions.get(&key) {
+                    Some(rec) if !rec.archived && !rec.is_main => {
+                        let slot = effective_session_slot_key(&rec.agent_key, Some(&rec.session_id));
+                        if live_session_slots.contains(&slot) {
+                            None
+                        } else if rec.session_id.starts_with("tkt-")
+                            && !active_ticket_sids.contains(&rec.session_id)
+                        {
+                            Some("ticket_settled_reconcile")
+                        } else if rec.is_sub_session && rec.message_count == 0 {
+                            let updated_ms = chrono::DateTime::parse_from_rfc3339(&rec.updated_at)
+                                .ok()
+                                .map(|dt| dt.timestamp_millis())
+                                .unwrap_or(0);
+                            (updated_ms <= stale_cutoff_ms).then_some("empty_sub_session_reconcile")
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    let (ak, sid) = if let Some(rec) = ledger.sessions.get_mut(&key) {
+                        rec.archived = true;
+                        rec.updated_at = now_rfc.clone();
+                        (rec.agent_key.clone(), rec.session_id.clone())
+                    } else {
+                        continue;
+                    };
+                    Self::repoint_agent_session_pointers_locked(&mut ledger, &ak, &sid);
+                    archived_events.push((ak, sid, reason));
+                }
+            }
+            if !archived_events.is_empty() {
+                if let Err(err) = save_chat_session_ledger(&self.config.data_root, &ledger) {
+                    eprintln!("[chat_sessions] reconcile_stale_sub_sessions save failed: {err}");
+                }
+            }
+        }
+        let count = archived_events.len();
+        for (ak, sid, reason) in archived_events {
+            self.broadcast_update(
+                "session.updated",
+                json!({
+                    "agentKey": ak,
+                    "sessionId": sid,
+                    "action": "archived",
+                    "reason": reason,
+                }),
+            );
+        }
+        count
+    }
+
     /// Restore (unarchive) an archived session back into the active sidebar list.
     /// Preserves the single External Ingress owner unless none exists for this agent.
     pub fn restore_chat_session(

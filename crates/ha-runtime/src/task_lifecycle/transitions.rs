@@ -517,6 +517,69 @@ impl KernelRuntime {
         let mut seen: HashSet<String> = root_ids.iter().cloned().collect();
         let mut bfs: VecDeque<String> = root_ids.iter().cloned().collect();
         let mut descendants = Vec::new();
+        let is_live_descendant = |t: &TaskSnapshot| {
+            let resume_admitted = ha_operators::fsm::evaluate_task_transition(
+                t,
+                ha_operators::fsm::TaskOp::Resume,
+                &ha_operators::fsm::TaskOpContext::default(),
+            )
+            .is_ok();
+            let scheduled = st.active.contains(&t.task_id)
+                || st.queue.iter().any(|q| q == &t.task_id);
+            let live_status = matches!(
+                t.status,
+                TaskStatus::Running
+                    | TaskStatus::Queued
+                    | TaskStatus::Created
+                    | TaskStatus::Waiting
+                    | TaskStatus::Blocked
+            );
+            resume_admitted && (scheduled || live_status)
+        };
+        for root_id in root_ids {
+            let Some(parent) = st.tasks.get(root_id) else {
+                continue;
+            };
+            let is_top_level_user_facing = parent.parent_task_id.is_none()
+                && parent.agent_key.as_deref().is_some_and(|k| {
+                    matches!(
+                        ha_types::ConsoleAgentRole::from_agent_key(k),
+                        ha_types::ConsoleAgentRole::Explicit
+                            | ha_types::ConsoleAgentRole::Ceo
+                            | ha_types::ConsoleAgentRole::TechMaster
+                    )
+                });
+            if !is_top_level_user_facing {
+                continue;
+            }
+            let parent_proj = parent.project_id.as_deref().map(ha_types::canonical_project_id);
+            let parent_sid = ha_types::normalize_session_id(parent.session_id.as_deref());
+            for t in st.tasks.values() {
+                if t.archived
+                    || t.stage == Some(TaskStage::Closed)
+                    || t.parent_task_id.is_some()
+                    || t.task_id == *root_id
+                    || !t.task_category.is_standard()
+                {
+                    continue;
+                }
+                let same_proj =
+                    t.project_id.as_deref().map(ha_types::canonical_project_id) == parent_proj;
+                let same_sid =
+                    ha_types::normalize_session_id(t.session_id.as_deref()) == parent_sid;
+                let not_same_agent = t.agent_key.as_deref() != parent.agent_key.as_deref();
+                let owned_by_parent = not_same_agent
+                    && (t.creator_id.as_deref() == parent.agent_key.as_deref()
+                        || t.manager_id.as_deref() == parent.agent_key.as_deref())
+                    && parent.agent_key.is_some();
+                if same_proj && same_sid && owned_by_parent && seen.insert(t.task_id.clone()) {
+                    if is_live_descendant(t) {
+                        descendants.push(t.task_id.clone());
+                    }
+                    bfs.push_back(t.task_id.clone());
+                }
+            }
+        }
         while let Some(pid) = bfs.pop_front() {
             for t in st.tasks.values() {
                 if t.archived || t.stage == Some(TaskStage::Closed) {
@@ -525,26 +588,7 @@ impl KernelRuntime {
                 if t.parent_task_id.as_deref() == Some(pid.as_str())
                     && seen.insert(t.task_id.clone())
                 {
-                    // Descendant liveness and resume terminality share the single Task FSM
-                    // `Resume` decision: a descendant is live only when the FSM still admits
-                    // `Resume` for it and the scheduler holds it (active / queued / live status).
-                    let resume_admitted = ha_operators::fsm::evaluate_task_transition(
-                        t,
-                        ha_operators::fsm::TaskOp::Resume,
-                        &ha_operators::fsm::TaskOpContext::default(),
-                    )
-                    .is_ok();
-                    let scheduled = st.active.contains(&t.task_id)
-                        || st.queue.iter().any(|q| q == &t.task_id);
-                    let live_status = matches!(
-                        t.status,
-                        TaskStatus::Running
-                            | TaskStatus::Queued
-                            | TaskStatus::Created
-                            | TaskStatus::Waiting
-                            | TaskStatus::Blocked
-                    );
-                    if resume_admitted && (scheduled || live_status) {
+                    if is_live_descendant(t) {
                         descendants.push(t.task_id.clone());
                     }
                     bfs.push_back(t.task_id.clone());
@@ -792,6 +836,7 @@ impl KernelRuntime {
             let mut exec_pool = self.write_exec_pool();
             st.queue.retain(|id| !id_set.contains(id));
             for id in &live_descendants {
+                st.active.remove(id);
                 st.pending_requeue.remove(id);
                 Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, id);
                 removed_any_timer |= Self::cancel_timers_for_task_in_state(&mut exec_pool, id);
@@ -873,6 +918,7 @@ impl KernelRuntime {
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(tid) {
                 self.cache_task_snapshot(tid, rebuilt);
             }
+            self.write_scheduler().active.remove(tid);
             self.reconcile_plan_steps_on_terminal(tid, "stopped");
             self.broadcast_update(
                 "task.stopped",

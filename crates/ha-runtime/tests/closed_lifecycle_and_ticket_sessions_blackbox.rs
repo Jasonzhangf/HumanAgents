@@ -1,0 +1,390 @@
+use ha_operators::task_ops::TaskCreateInput;
+use ha_runtime::{CreateTrustLevel, KernelRuntime, StructuredTicketCreateInput};
+use ha_store::JsonlStore;
+use ha_types::{DeliveryOutcome, JournalEntry, SubagentRole, TaskStage, TaskStatus, ToolCall};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn make_temp_runtime(tag: &str) -> (Arc<KernelRuntime>, PathBuf) {
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from(ha_types::test_tmp_root())
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = temp_root.join(format!(
+        "ha-closed-lifecycle-{tag}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp data root");
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    (KernelRuntime::new(cfg, false), dir)
+}
+
+fn to_args(v: Value) -> BTreeMap<String, Value> {
+    v.as_object().cloned().expect("object args").into_iter().collect()
+}
+
+#[tokio::test]
+async fn explicit_close_cascades_stops_live_detached_implicit_and_workers() {
+    let (rt, dir) = make_temp_runtime("explicit-cascade");
+    let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let exp_ak = format!("{pid}:explicit");
+    let imp_ak = format!("{pid}:implicit");
+
+    let exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Root Explicit".into(),
+                directive: "Coordinate feature".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(exp_ak.clone()),
+                agent_key: Some(exp_ak.clone()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create explicit")
+        .snapshot;
+
+    let imp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Detached Implicit".into(),
+                directive: "Execute feature".into(),
+                project_id: Some(pid.clone()),
+                parent_task_id: None,
+                creator_id: Some(exp_ak.clone()),
+                manager_id: Some(exp_ak.clone()),
+                initial_owner: Some(imp_ak.clone()),
+                agent_key: Some(imp_ak.clone()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create detached implicit")
+        .snapshot;
+    rt.store
+        .append(
+            &rt.store.journal_path(&imp.task_id),
+            "task.updated",
+            BTreeMap::from([
+                ("status".into(), json!("waiting")),
+                ("deliveryOutcome".into(), json!("handed_off")),
+            ]),
+        )
+        .expect("mark implicit waiting handed_off");
+    rt.commit_task_state_and_broadcast(&imp.task_id, "task.updated", json!({}))
+        .expect("refresh implicit snapshot");
+
+    let worker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Running Worker".into(),
+                directive: "Work".into(),
+                project_id: Some(pid.clone()),
+                parent_task_id: Some(imp.task_id.clone()),
+                creator_id: Some(imp_ak.clone()),
+                manager_id: Some(imp_ak.clone()),
+                initial_owner: Some(imp_ak.clone()),
+                agent_key: Some(imp_ak.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create worker")
+        .snapshot;
+    rt.store
+        .append(&rt.store.journal_path(&worker.task_id), "task.started", BTreeMap::new())
+        .expect("mark worker started");
+    rt.commit_task_state_and_broadcast(&worker.task_id, "task.updated", json!({}))
+        .expect("refresh worker snapshot");
+    rt.mark_task_active_for_test(&worker.task_id);
+
+    let exp_now = rt.get_task(&exp.task_id).unwrap().snapshot;
+    let res = rt
+        .handle_kernel_tool(
+            &exp.task_id,
+            &exp_now,
+            &exp_ak,
+            &ToolCall {
+                call_id: "c-close-exp".into(),
+                name: "task.close".into(),
+                arguments: to_args(json!({
+                    "taskId": "",
+                    "outcome": "succeeded",
+                    "summary": "Done delivering",
+                    "userReply": "Feature delivered cleanly.",
+                    "needsUserCorrection": false
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("task.close explicit");
+    assert!(res.ok, "explicit close failed: {}", res.output);
+
+    let imp_after = rt.get_task(&imp.task_id).unwrap().snapshot;
+    let worker_after = rt.get_task(&worker.task_id).unwrap().snapshot;
+    assert_eq!(
+        imp_after.stage,
+        Some(TaskStage::Closed),
+        "detached implicit must close when explicit closes, got status={:?} stage={:?}",
+        imp_after.status,
+        imp_after.stage
+    );
+    assert_eq!(
+        worker_after.stage,
+        Some(TaskStage::Closed),
+        "live worker under detached implicit must close when explicit closes, got status={:?} stage={:?}",
+        worker_after.status,
+        worker_after.stage
+    );
+    assert!(worker_after.status.is_terminal());
+    assert!(!rt.is_task_active(&worker.task_id));
+}
+
+#[tokio::test]
+async fn implicit_return_handoff_closes_lingering_children() {
+    let (rt, dir) = make_temp_runtime("implicit-return");
+    let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let exp_ak = format!("{pid}:explicit");
+    let imp_ak = format!("{pid}:implicit");
+
+    let imp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit Lead".into(),
+                directive: "Run wave".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some(exp_ak.clone()),
+                manager_id: Some(exp_ak.clone()),
+                initial_owner: Some(imp_ak.clone()),
+                agent_key: Some(imp_ak.clone()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let worker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Lingering Worker".into(),
+                directive: "Leftover".into(),
+                project_id: Some(pid.clone()),
+                parent_task_id: Some(imp.task_id.clone()),
+                creator_id: Some(imp_ak.clone()),
+                manager_id: Some(imp_ak.clone()),
+                initial_owner: Some(imp_ak.clone()),
+                agent_key: Some(imp_ak.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    rt.store
+        .append(&rt.store.journal_path(&worker.task_id), "task.started", BTreeMap::new())
+        .unwrap();
+    rt.commit_task_state_and_broadcast(&worker.task_id, "task.updated", json!({}))
+        .expect("refresh worker snapshot");
+    rt.mark_task_active_for_test(&worker.task_id);
+
+    let imp_now = rt.get_task(&imp.task_id).unwrap().snapshot;
+    let res = rt
+        .handle_kernel_tool(
+            &imp.task_id,
+            &imp_now,
+            &imp_ak,
+            &ToolCall {
+                call_id: "c-imp-ret".into(),
+                name: "turn.end".into(),
+                arguments: to_args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": "verified_delivered",
+                    "summary": "All work complete",
+                    "userSummary": "All work complete"
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("implicit turn.end");
+    assert!(res.ok, "implicit turn.end failed: {}", res.output);
+
+    let worker_after = rt.get_task(&worker.task_id).unwrap().snapshot;
+    assert_eq!(
+        worker_after.stage,
+        Some(TaskStage::Closed),
+        "lingering worker must close when implicit returns verified_delivered, got status={:?} stage={:?}",
+        worker_after.status,
+        worker_after.stage
+    );
+    assert!(!rt.is_task_active(&worker.task_id));
+}
+
+#[test]
+fn snapshot_failed_and_accepted_converge_stage_to_closed() {
+    let entry = |seq: u64, kind: &str, data: Value| JournalEntry {
+        seq,
+        ts: format!("2026-12-28T00:00:0{seq}Z"),
+        kind: kind.into(),
+        data: data.as_object().cloned().unwrap().into_iter().collect(),
+    };
+    let failed = JsonlStore::task_snapshot_from_entries(
+        "t-fail",
+        &[
+            entry(1, "task.created", json!({"title": "T"})),
+            entry(2, "task.failed", json!({"code": "fatal", "message": "boom", "retryable": false})),
+        ],
+    )
+    .expect("fold failed");
+    assert_eq!(failed.status, TaskStatus::Failed);
+    assert_eq!(failed.stage, Some(TaskStage::Closed), "non-retryable task.failed must converge stage=Closed");
+
+    let accepted = JsonlStore::task_snapshot_from_entries(
+        "t-acc",
+        &[
+            entry(1, "task.created", json!({"title": "T"})),
+            entry(2, "task.accepted", json!({})),
+        ],
+    )
+    .expect("fold accepted");
+    assert_eq!(accepted.status, TaskStatus::Succeeded);
+    assert_eq!(accepted.stage, Some(TaskStage::Closed), "task.accepted(succeeded) must converge stage=Closed");
+}
+
+#[tokio::test]
+async fn explicit_turn_end_conclusion_closes_task() {
+    let (rt, dir) = make_temp_runtime("explicit-turn-end-close");
+    let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let exp_ak = format!("{pid}:explicit");
+
+    let exp = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Readonly Q&A".into(),
+                directive: "Answer user".into(),
+                project_id: Some(pid),
+                creator_id: Some("user".into()),
+                initial_owner: Some(exp_ak.clone()),
+                agent_key: Some(exp_ak.clone()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let res = rt
+        .handle_kernel_tool(
+            &exp.task_id,
+            &exp,
+            &exp_ak,
+            &ToolCall {
+                call_id: "c-exp-end".into(),
+                name: "turn.end".into(),
+                arguments: to_args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": DeliveryOutcome::InvestigatedOnly.as_str(),
+                    "summary": "Investigation complete",
+                    "userSummary": "Investigation complete and reported to user.",
+                    "needsUserCorrection": false
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("explicit turn.end");
+    assert!(res.ok, "explicit turn.end failed: {}", res.output);
+    let after = rt.get_task(&exp.task_id).unwrap().snapshot;
+    assert_eq!(
+        after.stage,
+        Some(TaskStage::Closed),
+        "explicit turn.end emitting conclusion card must close task stage=Closed, got status={:?} stage={:?}",
+        after.status,
+        after.stage
+    );
+}
+
+#[tokio::test]
+async fn settled_ticket_auto_archives_sub_session_and_reconcile_cleans_stale_empty_subs() {
+    let (rt, dir) = make_temp_runtime("ticket-auto-archive");
+    let ws_a = rt.create_workspace_with_machine("FlClash", dir.to_str().unwrap(), None, None);
+    let ws_b = rt.create_workspace_with_machine("zterm", dir.to_str().unwrap(), None, None);
+    let pid_a = ws_a.projects[0].id.clone();
+    let pid_b = ws_b.projects[0].id.clone();
+    let exp_a = format!("{pid_a}:explicit");
+    let exp_b = format!("{pid_b}:explicit");
+
+    let (tkt, created) = rt
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput {
+            target_proj: &pid_b,
+            kind: "feature",
+            title: "Provide OTA route".into(),
+            description: "Need endpoint".into(),
+            requested_assignee: Some(&exp_b),
+            from_agent_key: &exp_a,
+            from_task_id: None,
+            bug_ids: &[],
+            remote_origin: None,
+            suppress_explicit_wakeup: false,
+            pre_admitted: None,
+        })
+        .expect("create cross-project ticket");
+    assert!(created);
+    let sid = ha_types::ticket_session_id(&tkt.ticket_id);
+    assert!(
+        rt.list_sessions_for_agent(&exp_b, false, Some(20))
+            .iter()
+            .any(|s| s.session_id == sid),
+        "ticket sub-session must exist while open"
+    );
+
+    rt.resolve_or_reject_ticket_with_outcome(
+        &tkt.ticket_id,
+        &exp_b,
+        false,
+        "Delivered endpoint",
+        Some(DeliveryOutcome::VerifiedDelivered),
+    )
+    .expect("resolve ticket");
+
+    assert!(
+        !rt.list_sessions_for_agent(&exp_b, false, Some(20))
+            .iter()
+            .any(|s| s.session_id == sid),
+        "resolved ticket sub-session must be auto-archived"
+    );
+    assert!(
+        rt.list_sessions_for_agent(&exp_b, true, Some(20))
+            .iter()
+            .any(|s| s.session_id == sid && s.archived),
+        "resolved ticket sub-session must remain readable as archived history"
+    );
+}

@@ -3635,7 +3635,7 @@ impl UiV2AppStore {
         is_live: bool,
         is_active: bool,
     ) -> bool {
-        if is_live || is_active {
+        if is_live || is_active || session_id.starts_with("tkt-") {
             return false;
         }
         let slot = ha_types::effective_session_slot_key(agent_key, Some(session_id));

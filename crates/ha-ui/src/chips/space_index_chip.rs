@@ -726,9 +726,15 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     let total_sessions: usize = vm
         .projects
         .iter()
-        .map(|p| p.sessions.len() + p.tech_master_sessions.len())
+        .map(|p| {
+            p.sessions.iter().filter(|s| !s.archived).count()
+                + p.tech_master_sessions.iter().filter(|s| !s.archived).count()
+        })
         .sum::<usize>()
-        + vm.ceo.as_ref().map(|c| c.sessions.len()).unwrap_or(0);
+        + vm.ceo
+            .as_ref()
+            .map(|c| c.sessions.iter().filter(|s| !s.archived).count())
+            .unwrap_or(0);
     let mut out = String::with_capacity(6400);
     out.push_str(r#"<aside class="ha-space-index space-rail ha-sessions-sidebar" aria-label="Sessions"><div class="sb-top"><div class="brand"><span class="brand-mark">H</span><span>HumanAgent</span></div>"#);
     let brake_short = mux::mux2(vm.global_paused, "已暂停", "暂停");
@@ -2114,5 +2120,79 @@ mod tests {
         let read_html = session_row_html(read_row);
         assert!(unread_html.contains(r#"<span class="dot unread" aria-label="未读更新"></span>"#), "{unread_html}");
         assert!(read_html.contains(r#"<span class="session-age tabular">5d</span>"#), "{read_html}");
+    }
+
+    #[test]
+    fn ticket_sub_sessions_never_mark_unread_and_archived_excluded_from_count() {
+        let mut store = UiV2AppStore::demo(1280);
+        store.boot_now_ms = UiV2AppStore::parse_timestamp_ms("2026-12-28T12:00:00Z").unwrap();
+        store.sessions_by_agent.insert(
+            "humanagent:explicit".to_string(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "main".to_string(),
+                    title: "主会话".to_string(),
+                    is_main: true,
+                    is_sub_session: false,
+                    updated_at: "2026-12-28T11:50:00Z".to_string(),
+                    last_message_preview: "主线".to_string(),
+                    accepts_external_ingress: true,
+                    has_live_task: false,
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "tkt-proj-abc-0001".to_string(),
+                    title: "[来自 Foo] OTA".to_string(),
+                    is_main: false,
+                    is_sub_session: true,
+                    updated_at: "2026-12-28T11:55:00Z".to_string(),
+                    last_message_preview: "机对机工单".to_string(),
+                    accepts_external_ingress: false,
+                    has_live_task: false,
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "tkt-proj-abc-0002".to_string(),
+                    title: "[来自 Foo] Old".to_string(),
+                    is_main: false,
+                    is_sub_session: true,
+                    updated_at: "2026-12-28T11:00:00Z".to_string(),
+                    last_message_preview: "已归档".to_string(),
+                    accepts_external_ingress: false,
+                    has_live_task: false,
+                    archived: true,
+                },
+            ],
+        );
+        let vm = project_space_index_vm(&store).unwrap();
+        let proj = vm.projects.iter().find(|p| p.id == "humanagent").unwrap();
+        let tkt_row = proj
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "tkt-proj-abc-0001")
+            .unwrap();
+        assert!(!tkt_row.has_unreviewed, "ticket sub-session must never mark unread");
+        assert!(tkt_row.is_history, "idle ticket sub-session must fold into history");
+
+        let html = emit_space_index_html(vm).unwrap();
+        let expected_count: usize = project_space_index_vm(&store)
+            .unwrap()
+            .projects
+            .iter()
+            .map(|p| {
+                p.sessions.iter().filter(|s| !s.archived).count()
+                    + p.tech_master_sessions.iter().filter(|s| !s.archived).count()
+            })
+            .sum::<usize>()
+            + project_space_index_vm(&store)
+                .unwrap()
+                .ceo
+                .as_ref()
+                .map(|c| c.sessions.iter().filter(|s| !s.archived).count())
+                .unwrap_or(0);
+        assert!(
+            html.contains(&format!(r#"<span class="sb-session-count">{expected_count}</span>"#)),
+            "sidebar count must exclude archived sessions (expected {expected_count})"
+        );
     }
 }
