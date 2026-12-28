@@ -701,7 +701,7 @@ model = "claude-sonnet-4-6"
         assert!(ceo_prompt.contains("global:implicit"));
         assert!(ceo_prompt.contains("ask.user(mode=\"spec_confirm\""));
         assert!(ceo_prompt.contains("swarm.spawn("));
-        assert!(ceo_prompt.contains("code.search"));
+        assert!(ceo_prompt.contains("code.op(action=\"search\")"));
         let imp_tools = allowed_tools_for_role(ha_types::ConsoleAgentRole::Implicit);
         assert!(imp_tools.contains(&"permission.request") && !imp_tools.contains(&"task.close"));
         assert!(!imp_tools.contains(&"mcp.list_servers") && !imp_tools.contains(&"mcp.call"));
