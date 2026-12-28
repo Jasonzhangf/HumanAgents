@@ -633,4 +633,126 @@ mod tests {
             "fast-failing explicit_managed tool must not register a background job"
         );
     }
+
+    #[tokio::test]
+    async fn repeated_same_turn_exec_status_returns_soft_yield_reminder_and_resets_next_turn() {
+        let (_tmp, rt, task_id, holder) = make_test_rt("ha-me-poll-", 60);
+        let snap = rt.store.rebuild_task_snapshot(&task_id).unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path(&task_id),
+                "task.started",
+                BTreeMap::new(),
+            )
+            .unwrap();
+
+        let launch_res = rt
+            .execute_managed_async_tool(
+                ManagedAsyncToolRequest {
+                    task_id: &task_id,
+                    holder: &holder,
+                    kind: ManagedExecKind::ImageGenerate,
+                    command_label: "sleep(poll)".into(),
+                    device: None,
+                    cwd: "image".into(),
+                    purpose: Some("poll-reminder".into()),
+                    explicit_managed: true,
+                    wake_policy: ManagedExecWakePolicy::Each,
+                    default_timeout_secs: 60,
+                    explicit_timeout_secs: None,
+                },
+                async {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    Ok(r#"{"done":true}"#.to_string())
+                },
+            )
+            .await
+            .expect("managed tool launched");
+        let launch_val: Value = serde_json::from_str(&launch_res).unwrap();
+        let job_id = launch_val["jobId"].as_str().unwrap().to_string();
+
+        let call_status = |cid: &str| {
+            let mut args = BTreeMap::new();
+            args.insert("jobId".into(), json!(job_id));
+            ToolCall {
+                call_id: cid.into(),
+                name: "exec.status".into(),
+                arguments: args,
+            }
+        };
+
+        // 1st exec.status in current turn -> ok, pollingDetected=false, no yieldReminder.
+        let first = rt
+            .handle_kernel_tool(&task_id, &snap, &holder, &call_status("c-poll-1"), &[])
+            .await
+            .expect("exec.status handled");
+        let first_val: Value = serde_json::from_str(&first.output).unwrap();
+        assert_eq!(first_val["ok"], json!(true));
+        assert_eq!(first_val["pollingDetected"], json!(false));
+        assert!(first_val.get("yieldReminder").is_none());
+
+        // Record the 1st tool.call into the journal (as turn_loop does).
+        rt.store
+            .append(
+                &rt.store.journal_path(&task_id),
+                "tool.call",
+                [
+                    ("callId".into(), json!("c-poll-1")),
+                    ("name".into(), json!("exec.status")),
+                    ("args".into(), json!({"jobId": job_id})),
+                ]
+                .into_iter()
+                .collect(),
+            )
+            .unwrap();
+
+        // 2nd exec.status in same turn -> ok=true, pollingDetected=true, yieldReminder present.
+        let second = rt
+            .handle_kernel_tool(&task_id, &snap, &holder, &call_status("c-poll-2"), &[])
+            .await
+            .expect("exec.status handled");
+        let second_val: Value = serde_json::from_str(&second.output).unwrap();
+        assert_eq!(second_val["ok"], json!(true));
+        assert_eq!(second_val["pollingDetected"], json!(true));
+        assert!(
+            second_val["yieldReminder"]
+                .as_str()
+                .is_some_and(|s| s.contains("turn.end")),
+            "expected soft yieldReminder, got: {second_val}"
+        );
+
+        // New turn boundary (`task.started`) resets repeat detection.
+        rt.store
+            .append(
+                &rt.store.journal_path(&task_id),
+                "task.started",
+                BTreeMap::new(),
+            )
+            .unwrap();
+        let next_turn = rt
+            .handle_kernel_tool(&task_id, &snap, &holder, &call_status("c-poll-3"), &[])
+            .await
+            .expect("exec.status handled");
+        let next_val: Value = serde_json::from_str(&next_turn.output).unwrap();
+        assert_eq!(next_val["ok"], json!(true));
+        assert_eq!(next_val["pollingDetected"], json!(false));
+        assert!(next_val.get("yieldReminder").is_none());
+
+        // Cleanup launched managed job.
+        let mut cancel_args = BTreeMap::new();
+        cancel_args.insert("jobId".into(), json!(job_id));
+        let _ = rt
+            .handle_kernel_tool(
+                &task_id,
+                &snap,
+                &holder,
+                &ToolCall {
+                    call_id: "c-cancel".into(),
+                    name: "exec.cancel".into(),
+                    arguments: cancel_args,
+                },
+                &[],
+            )
+            .await;
+    }
 }

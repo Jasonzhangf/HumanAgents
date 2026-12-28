@@ -194,11 +194,18 @@ pub fn evaluate_swarm_send_task_admission(
         directly_owns_target,
     );
     let Some(()) = (leaf_verdict == ExplicitLeafSteerVerdict::Allow).then_some(()) else {
+        let direct_parent_hint = target_snap
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|pid| format!("其直属协调者任务（taskId={pid}）"))
+            .unwrap_or_else(|| "其直属协调者（implicit）".to_string());
         return Err(format_agent_error(
             AgentErrorCode::CrossProjectAccessDenied,
             &format!(
-                "分层监督边界红线：Explicit 禁止越级直接 steer/干预非其直接创建的叶 Worker 子任务（{}）。请改向其直属协调者（implicit）发送指令。",
-                target_snap.task_id
+                "分层监督边界红线：Explicit 禁止越级直接 steer/干预非其直接创建的叶 Worker 子任务（{}）。请改向{}发送指令。",
+                target_snap.task_id, direct_parent_hint
             ),
         ));
     };

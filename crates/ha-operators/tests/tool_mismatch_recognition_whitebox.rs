@@ -581,3 +581,59 @@ fn worker_mcp_tools_masked_when_disabled_and_implicit_footer_shows_swarm_slots()
     );
     assert!(footer.contains("swarm槽位=7/7(满槽勿再spawn)"), "footer={footer}");
 }
+
+#[test]
+fn denied_and_unknown_tool_hints_exclude_tool_help_and_suggest_exposed_alternatives() {
+    let worker_policy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+        role: ConsoleAgentRole::Implicit,
+        subagent_role: Some(SubagentRole::Worker),
+        is_design_agent: false,
+        write_scope: &[],
+        is_active_ceo_node: false,
+        project_has_inflight_execution: false,
+        has_enabled_mcp_servers: false,
+    });
+    let worker_comm = ToolCall {
+        call_id: "w-comm".into(),
+        name: "comm.send".into(),
+        arguments: BTreeMap::new(),
+    };
+    let worker_decisions = authorize_turn_tool_calls(&[worker_comm], &worker_policy, &[]);
+    let TurnToolAuthDecision::Denied(worker_err) = &worker_decisions[0].1 else {
+        panic!("worker comm.send must be denied");
+    };
+    assert!(worker_err.output.contains("HA-ERR-PERM-001"), "{}", worker_err.output);
+    assert!(!worker_err.output.contains("tool.help"), "{}", worker_err.output);
+    assert!(
+        worker_err.output.contains("escalate.op(action=\"ask_agent\", ...)"),
+        "{}",
+        worker_err.output
+    );
+
+    let explicit_policy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+        role: ConsoleAgentRole::Explicit,
+        subagent_role: None,
+        is_design_agent: false,
+        write_scope: &[],
+        is_active_ceo_node: false,
+        project_has_inflight_execution: false,
+        has_enabled_mcp_servers: false,
+    });
+    let explicit_unknown = ToolCall {
+        call_id: "e-unk".into(),
+        name: "totally_nonexistent_tool".into(),
+        arguments: BTreeMap::new(),
+    };
+    let explicit_decisions =
+        authorize_turn_tool_calls(&[explicit_unknown], &explicit_policy, &[]);
+    let TurnToolAuthDecision::Denied(unk_res) = &explicit_decisions[0].1 else {
+        panic!("expected unknown tool denial");
+    };
+    assert!(unk_res.output.contains("HA-ERR-INPUT-002"), "{}", unk_res.output);
+    assert!(!unk_res.output.contains("tool.help"), "{}", unk_res.output);
+    assert!(
+        unk_res.output.contains("swarm.send") || unk_res.output.contains("escalate.op"),
+        "{}",
+        unk_res.output
+    );
+}
