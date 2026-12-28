@@ -1430,7 +1430,21 @@ impl KernelRuntime {
         };
 
         let (parsed, guard) = match admitted.dispatch {
-            ha_types::ChatIntakeDispatchKind::SlashCommand { .. } => unreachable!(),
+            ha_types::ChatIntakeDispatchKind::SlashCommand { kind, args, .. } => {
+                return Ok(PreparedChatIntake {
+                    agent,
+                    session_id: eff_session_id,
+                    text: text.to_string(),
+                    images,
+                    chosen_provider,
+                    chosen_model,
+                    delivery_event_id: normalized_delivery_id,
+                    selected_mcp_servers: Vec::new(),
+                    interactive_mode,
+                    action: PreparedIntakeAction::SlashCommand { kind, args },
+                    guard: None,
+                });
+            }
             ha_types::ChatIntakeDispatchKind::ResumeWaiting { waiting_task_id } => {
                 guard.update_stage("routing", 0, Some(&waiting_task_id), None);
                 return Ok(PreparedChatIntake {

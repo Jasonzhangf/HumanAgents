@@ -26,7 +26,7 @@
 //!         ],
 //!     )
 //! }
-//! let _ = broken_port_wiring();
+//! let _chain = broken_port_wiring();
 //! ```
 //!
 //! An adjacent Rust output/input type mismatch also fails to compile:
@@ -50,7 +50,7 @@
 //!         ],
 //!     )
 //! }
-//! let _ = broken_type_wiring();
+//! let _chain = broken_type_wiring();
 //! ```
 pub mod s1_governance;
 pub mod s2_archive;

@@ -496,30 +496,36 @@ pub fn build_mcp_initialized_notification() -> Value {
     })
 }
 
+fn build_mcp_jsonrpc_request(id: Option<u64>, method: &str, params: Map<String, Value>) -> Value {
+    let mut request = Map::new();
+    request.insert("jsonrpc".to_string(), json!("2.0"));
+    if let Some(id) = id {
+        request.insert("id".to_string(), json!(id));
+    }
+    request.insert("method".to_string(), json!(method));
+    request.insert("params".to_string(), Value::Object(params));
+    Value::Object(request)
+}
+
 pub fn build_mcp_cancelled_notification(request_id: u64, reason: Option<&str>) -> Value {
     let mut params = Map::new();
     params.insert("requestId".to_string(), json!(request_id));
     if let Some(r) = parse_gate::first_non_empty(&[reason]) {
         params.insert("reason".to_string(), Value::String(r.to_string()));
     }
-    json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/cancelled",
-        "params": Value::Object(params),
-    })
+    build_mcp_jsonrpc_request(None, "notifications/cancelled", params)
 }
 
-pub fn build_mcp_events_list_request(id: u64, cursor: Option<&str>) -> Value {
+pub fn build_mcp_paginated_list_request(id: u64, method: &str, cursor: Option<&str>) -> Value {
     let mut params = Map::new();
     if let Some(c) = parse_gate::first_non_empty(&[cursor]) {
         params.insert("cursor".to_string(), Value::String(c.to_string()));
     }
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "events/list",
-        "params": Value::Object(params),
-    })
+    build_mcp_jsonrpc_request(Some(id), method, params)
+}
+
+pub fn build_mcp_events_list_request(id: u64, cursor: Option<&str>) -> Value {
+    build_mcp_paginated_list_request(id, "events/list", cursor)
 }
 
 pub fn build_mcp_events_stream_request(
@@ -625,16 +631,7 @@ pub fn build_mcp_events_unsubscribe_request(
 }
 
 pub fn build_mcp_tools_list_request(id: u64, cursor: Option<&str>) -> Value {
-    let mut params = Map::new();
-    if let Some(c) = parse_gate::first_non_empty(&[cursor]) {
-        params.insert("cursor".to_string(), Value::String(c.to_string()));
-    }
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "tools/list",
-        "params": Value::Object(params),
-    })
+    build_mcp_paginated_list_request(id, "tools/list", cursor)
 }
 
 pub fn build_mcp_tools_call_request(id: u64, tool: &str, arguments: &Value) -> Value {
@@ -655,16 +652,7 @@ pub fn build_mcp_tools_call_request(id: u64, tool: &str, arguments: &Value) -> V
 }
 
 pub fn build_mcp_resources_list_request(id: u64, cursor: Option<&str>) -> Value {
-    let mut params = Map::new();
-    if let Some(c) = parse_gate::first_non_empty(&[cursor]) {
-        params.insert("cursor".to_string(), Value::String(c.to_string()));
-    }
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "method": "resources/list",
-        "params": Value::Object(params),
-    })
+    build_mcp_paginated_list_request(id, "resources/list", cursor)
 }
 
 pub fn build_mcp_resources_read_request(id: u64, uri: &str) -> Value {
@@ -857,7 +845,7 @@ fn format_mcp_image_content_block(block: &Value) -> Option<String> {
     Some(format!("[image content: {mime}]"))
 }
 
-// @table:protocols object=McpContentBlockFormat module=mcp_op
+// @table:protocols object=McpContentBlockFormat module=mcp_op dir=decode
 pub const MCP_CONTENT_BLOCK_TABLE: &[(&'static str, fn(&Value) -> Option<String>)] = &[
     ("text", format_mcp_text_content_block),
     ("resource", format_mcp_resource_content_block),
@@ -1331,6 +1319,7 @@ pub enum McpEventSubscriptionOp {
     Start,
     Activated,
     TransientFailure,
+    FatalFailure,
     ServerTerminated,
     Pause,
     Resume,
@@ -1344,10 +1333,11 @@ pub struct McpEventSubscriptionTransitionRow {
     pub to: McpEventSubscriptionStatus,
 }
 
-// @table:transitions object=McpEventSubscription module=mcp_op
+// @table:transitions object=McpEventSubscription module=mcp_op initial=Connecting
 pub const MCP_EVENT_SUBSCRIPTION_TRANSITION_TABLE: &[McpEventSubscriptionTransitionRow] = &[
     // From Connecting
     McpEventSubscriptionTransitionRow { from: McpEventSubscriptionStatus::Connecting, op: McpEventSubscriptionOp::Activated, to: McpEventSubscriptionStatus::Active },
+    McpEventSubscriptionTransitionRow { from: McpEventSubscriptionStatus::Connecting, op: McpEventSubscriptionOp::FatalFailure, to: McpEventSubscriptionStatus::Error },
     McpEventSubscriptionTransitionRow { from: McpEventSubscriptionStatus::Connecting, op: McpEventSubscriptionOp::TransientFailure, to: McpEventSubscriptionStatus::Reconnecting },
     McpEventSubscriptionTransitionRow { from: McpEventSubscriptionStatus::Connecting, op: McpEventSubscriptionOp::ServerTerminated, to: McpEventSubscriptionStatus::Terminated },
     McpEventSubscriptionTransitionRow { from: McpEventSubscriptionStatus::Connecting, op: McpEventSubscriptionOp::Pause, to: McpEventSubscriptionStatus::Paused },
@@ -1391,6 +1381,16 @@ pub fn evaluate_mcp_event_subscription_transition(
             from.as_wire_str()
         )
     })
+}
+
+/// Single-owner FSM state mutator for `McpEventSubscriptionStatus`.
+pub fn apply_mcp_event_subscription_transition(
+    slot: &mut McpEventSubscriptionStatus,
+    op: McpEventSubscriptionOp,
+) -> Result<McpEventSubscriptionStatus, String> {
+    let next = evaluate_mcp_event_subscription_transition(*slot, op)?;
+    *slot = next;
+    Ok(next)
 }
 
 // --- Reconnect backoff table ---

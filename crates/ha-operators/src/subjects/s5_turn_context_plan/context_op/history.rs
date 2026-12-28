@@ -373,11 +373,10 @@ pub(crate) fn append_abandoned_branches_tail_with_cap(
             (Some(a), Some(b)) => format!(" · trace seq {a}..={b}"),
             _ => String::new(),
         };
-        let _ = write!(
-            out,
+        out.push_str(&format!(
             "\n- [已废弃{} | ref:{}{}] {} — {}",
             anchor_note, n.checkpoint_id, seq_note, n.title, lesson
-        );
+        ));
     }
     out.push_str("\n</abandoned-branches>");
 }

@@ -290,7 +290,9 @@ impl PiHostExt for KernelRuntime {
 
         async fn wait_abort(rx: Option<&mut tokio::sync::watch::Receiver<bool>>) {
             if let Some(r) = rx {
-                let _ = r.wait_for(|v| *v).await;
+                if r.wait_for(|v| *v).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
             } else {
                 std::future::pending::<()>().await;
             }
@@ -300,7 +302,9 @@ impl PiHostExt for KernelRuntime {
         loop {
             tokio::select! {
                 _ = &mut abort_fut => {
-                    let _ = child.kill().await;
+                    if let Err(err) = child.kill().await {
+                        eprintln!("[pi] abort kill notice: {err}");
+                    }
                     return Err(RetryError {
                         code: "task.aborted".into(),
                         message: "请求已取消".into(),

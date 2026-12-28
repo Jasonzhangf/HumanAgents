@@ -2623,7 +2623,7 @@ pub fn on_generic_backend_op(
                     .iter_mut()
                     .find(|it| it.request_id == req_id),
                 |item| {
-                    item.status = "approved".to_string();
+                    crate::ops::task_fsm_gate_op::set_ui_optimistic_status(&mut item.status, "approved");
                     item.auto_promote_low_risk = auto_promote;
                 },
             );
@@ -2653,7 +2653,7 @@ pub fn on_generic_backend_op(
                     .iter_mut()
                     .find(|it| it.request_id == req_id),
                 |item| {
-                    item.status = "rejected".to_string();
+                    crate::ops::task_fsm_gate_op::set_ui_optimistic_status(&mut item.status, "rejected");
                     when(!reason.is_empty(), || {
                         item.reject_reason = Some(reason.to_string());
                     });

@@ -67,7 +67,9 @@ pub fn install_builtin_skills(data_root: &Path) {
         let existing = fs::read_to_string(&path).ok();
         let desired = format!("{}\n", content.trim_end());
         if existing.as_deref() != Some(desired.as_str()) {
-            let _ = fs::write(path, desired);
+            if let Err(err) = fs::write(&path, desired) {
+                eprintln!("[ha-config] write builtin skill {} failed: {err}", path.display());
+            }
         }
     };
     for (name, content) in builtin_skills {

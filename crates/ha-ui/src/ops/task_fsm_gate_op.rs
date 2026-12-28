@@ -1454,3 +1454,8 @@ mod tests {
         );
     }
 }
+
+/// Single-owner optimistic view-model status string setter for UI live-sync projections.
+pub fn set_ui_optimistic_status(slot: &mut String, next: &str) {
+    *slot = next.to_string();
+}

@@ -91,15 +91,7 @@ pub fn on_prompt_submitted(
 }
 
 pub fn on_chat_session_selected(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
-    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    push_op_json(
-        store,
-        &format!("op:agent.session_select:{agent_key}"),
-        "agent",
-        agent_key,
-        "session_select",
-        &format!("\"sessionId\":{}", q(session_id)),
-    );
+    dispatch_agent_session_mutation(store, agent_key, "session_select", session_id);
     queue_session_hydration(store, agent_key);
 }
 
@@ -120,40 +112,33 @@ pub fn on_chat_session_created(store: &mut UiV2AppStore, agent_key: &str, kind: 
     );
 }
 
-pub fn on_chat_session_archived(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
+fn dispatch_agent_session_mutation(
+    store: &mut UiV2AppStore,
+    agent_key: &str,
+    op_name: &str,
+    session_id: &str,
+) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     push_op_json(
         store,
-        &format!("op:agent.session_archive:{agent_key}"),
+        &format!("op:agent.{op_name}:{agent_key}"),
         "agent",
         agent_key,
-        "session_archive",
+        op_name,
         &format!("\"sessionId\":{}", q(session_id)),
     );
+}
+
+pub fn on_chat_session_archived(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
+    dispatch_agent_session_mutation(store, agent_key, "session_archive", session_id);
 }
 
 pub fn on_chat_session_deleted(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
-    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    push_op_json(
-        store,
-        &format!("op:agent.session_delete:{agent_key}"),
-        "agent",
-        agent_key,
-        "session_delete",
-        &format!("\"sessionId\":{}", q(session_id)),
-    );
+    dispatch_agent_session_mutation(store, agent_key, "session_delete", session_id);
 }
 
 pub fn on_chat_session_restored(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
-    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    push_op_json(
-        store,
-        &format!("op:agent.session_restore:{agent_key}"),
-        "agent",
-        agent_key,
-        "session_restore",
-        &format!("\"sessionId\":{}", q(session_id)),
-    );
+    dispatch_agent_session_mutation(store, agent_key, "session_restore", session_id);
 }
 
 pub fn on_chat_session_revived(

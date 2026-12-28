@@ -48,7 +48,7 @@ pub fn resolve_pi_checkpoint_tools_allowlist(is_readonly_role: bool) -> &'static
         .checkpoint_tools_allowlist
 }
 
-// @table:protocols object=PiGuardToolMapping module=pi_cli_op
+// @table:protocols object=PiGuardToolMapping module=pi_cli_op dir=alias
 pub const PI_GUARD_TOOL_MAPPING_TABLE: &[(&'static str, &'static str)] = &[
     ("read", "file.read"),
     ("write", "file.write"),

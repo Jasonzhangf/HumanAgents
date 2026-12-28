@@ -266,7 +266,7 @@ pub const SWARM_DISPATCH_ADMISSION_TABLE: &[SwarmDispatchAdmissionRow] = &[
     },
 ];
 
-// @table:protocols protocol=dispatch_wire_kind_alias module=task_dispatch
+// @table:protocols protocol=dispatch_wire_kind_alias module=task_dispatch dir=alias
 pub const DISPATCH_WIRE_KIND_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
     ("simple", "simple"),
     ("fast", "fast"),
@@ -280,7 +280,7 @@ pub const DISPATCH_WIRE_KIND_ALIAS_TABLE: &[(&'static str, &'static str)] = &[
     ("work", "work"),
 ];
 
-// @table:protocols protocol=dispatch_gate_tier module=task_dispatch
+// @table:protocols protocol=dispatch_gate_tier module=task_dispatch dir=classify
 pub const GATE_TIER_TABLE: &[(&'static str, TaskKind)] = &[
     ("fast", TaskKind::Fast),
     ("simple", TaskKind::Simple),

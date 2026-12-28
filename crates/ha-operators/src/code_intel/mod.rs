@@ -49,7 +49,9 @@ pub fn execute_with_logging_sandboxed(
         .unwrap_or(0);
 
     if let Some(dir) = logs_root {
-        let _ = fs::create_dir_all(dir);
+        if let Err(err) = fs::create_dir_all(dir) {
+            eprintln!("[code-intel] create_dir_all {} failed: {err}", dir.display());
+        }
         let mut record = serde_json::json!({
             "ts": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "taskId": task_id,
@@ -73,7 +75,9 @@ pub fn execute_with_logging_sandboxed(
                 .append(true)
                 .open(dir.join("code-intel.jsonl"))
             {
-                let _ = writeln!(f, "{line}");
+                if let Err(err) = writeln!(f, "{line}") {
+                    eprintln!("[code-intel] append log line failed: {err}");
+                }
             }
         }
     }

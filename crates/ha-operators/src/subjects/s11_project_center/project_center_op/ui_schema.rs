@@ -84,7 +84,7 @@ pub struct MemberStatusUiMetaRow {
     pub healthy: bool,
 }
 
-// @table:protocols object=MemberBusinessStatus kind=member_business_status_ui module=project_center_op
+// @table:protocols object=MemberBusinessStatus kind=member_business_status_ui module=project_center_op dir=ui
 pub const MEMBER_BUSINESS_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     MemberStatusUiMetaRow {
         key: "executing",
@@ -130,7 +130,7 @@ pub const MEMBER_BUSINESS_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     },
 ];
 
-// @table:protocols object=MemberRuntimeStatus kind=member_runtime_status_ui module=project_center_op
+// @table:protocols object=MemberRuntimeStatus kind=member_runtime_status_ui module=project_center_op dir=ui
 pub const MEMBER_RUNTIME_STATUS_UI_TABLE: &[MemberStatusUiMetaRow] = &[
     MemberStatusUiMetaRow {
         key: "running",

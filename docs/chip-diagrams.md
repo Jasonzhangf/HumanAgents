@@ -8,7 +8,9 @@ stateDiagram-v2
     M_HeldInputs_S_Holding --> M_HeldInputs_S_Holding: "HeldInputs.PopMoreUp"
     M_HeldInputs_S_Idle --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
     M_HeldInputs_S_Holding --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
+    [*] --> M_McpEventSubscription_S_Connecting
     M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Active: "McpEventSubscription.Activated"
+    M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Error: "McpEventSubscription.FatalFailure"
     M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Reconnecting: "McpEventSubscription.TransientFailure"
     M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Terminated: "McpEventSubscription.ServerTerminated"
     M_McpEventSubscription_S_Connecting --> M_McpEventSubscription_S_Paused: "McpEventSubscription.Pause"

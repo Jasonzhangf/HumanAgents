@@ -9,7 +9,7 @@ pub enum DispatchDeliveryMode {
     Steer,
 }
 
-// @table:protocols protocol=dispatch_delivery_mode module=task_dispatch
+// @table:protocols protocol=dispatch_delivery_mode module=task_dispatch dir=alias
 pub const DISPATCH_DELIVERY_MODE_TABLE: &[(&'static str, DispatchDeliveryMode)] = &[
     ("parallel", DispatchDeliveryMode::Parallel),
     ("queue", DispatchDeliveryMode::Queue),

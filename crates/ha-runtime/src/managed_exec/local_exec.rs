@@ -439,12 +439,12 @@ impl KernelRuntime {
                         )
                     }
                     Phase1WaitOutcome::TimedOut | Phase1WaitOutcome::WaitError(_) => {
-                        let reason = match phase1 {
-                            Phase1WaitOutcome::TimedOut => format!(
+                        let reason = if let Phase1WaitOutcome::WaitError(e) = phase1 {
+                            e
+                        } else {
+                            format!(
                                 "shell timed out after {total_timeout_ms}ms (effective timeoutSecs={timeout_secs_for_record}, defaultTimeoutSecs={DEFAULT_MANAGED_EXEC_TIMEOUT_SECS}, maxTimeoutSecs={MAX_MANAGED_EXEC_TIMEOUT_SECS}; pass timeoutSecs to extend)"
-                            ),
-                            Phase1WaitOutcome::WaitError(e) => e,
-                            _ => unreachable!(),
+                            )
                         };
                         out_pump.abort();
                         err_pump.abort();

@@ -969,7 +969,7 @@ pub const ANDROID_BRIDGE_DEFAULT_LOOPBACK_URL: &str = "http://127.0.0.1:10088";
 pub const ANDROID_BRIDGE_TOKEN_FILENAME: &str = "android-bridge-token";
 pub const ANDROID_BRIDGE_TOKEN_HEADER: &str = "X-HA-Android-Bridge-Token";
 
-// @table:protocols object=A11yActionClass module=mobile_device_op
+// @table:protocols object=A11yActionClass module=mobile_device_op dir=classify
 pub const A11Y_ACTION_CLASS_TABLE: &[(&str, MobileActionClass)] = &[
     ("observe_tree", MobileActionClass::ObserveTree),
     ("find_elements", MobileActionClass::ObserveTree),

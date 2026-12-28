@@ -110,7 +110,7 @@ fn reduce_design_task_error(acc: &mut DesignTurnFoldAcc, e: &JournalEntry) {
         .for_each(|m| acc.last_error = Some(m.to_string()));
 }
 
-// @table:protocols module=design object=DesignTurnOutput
+// @table:protocols module=design object=DesignTurnOutput dir=reducer
 static DESIGN_TURN_JOURNAL_REDUCER_TABLE: &[(&'static str, fn(&mut DesignTurnFoldAcc, &JournalEntry))] = &[
     ("tool.call", reduce_design_tool_boundary),
     ("tool.result", reduce_design_tool_boundary),

@@ -79,16 +79,7 @@ pub fn validate_dispatch_archive_facts(
                         ArchiveRequirement::ActiveFeature
                     ),
                     || "同项目有效未关闭的 Feature（FEAT-...）",
-                    || {
-                        mux2_lazy(
-                            matches!(
-                                admission.archive_requirement,
-                                ArchiveRequirement::ActiveBugOrFeature
-                            ),
-                            || "同项目有效未关闭的 Bug 或 Feature（BUG-... / FEAT-...）",
-                            || unreachable!("requires_archive implies non-None archive requirement"),
-                        )
-                    },
+                    || "同项目有效未关闭的 Bug 或 Feature（BUG-... / FEAT-...）",
                 )
             },
         );

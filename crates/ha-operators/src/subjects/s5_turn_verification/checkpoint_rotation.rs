@@ -101,7 +101,7 @@ fn checkpoint_rotation_action_from_turn_decision(
             } = decision
             else {
                 let TurnStepDecision::FailTerminalEmptyResponse { max_retries } = decision else {
-                    unreachable!("unexpected empty response decision");
+                    break 'out CheckpointRotationAction::FailTerminalEmptySummary { max_retries: 0 };
                 };
                 break 'out CheckpointRotationAction::FailTerminalEmptySummary { max_retries };
             };

@@ -670,10 +670,7 @@ pub fn resolve_lineage_return_target(
     .expect("LINEAGE_RETURN_TARGET_TABLE must include its terminal CEO row");
     match candidate_for_tier(row.tier) {
         Some(candidate) => candidate.trim().to_string(),
-        None if row.tier == LineageReturnTierKind::GlobalCeoFallback => {
-            proj_explicit.unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string())
-        }
-        None => unreachable!("non-terminal lineage tier must have a candidate"),
+        None => proj_explicit.unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string()),
     }
 }
 

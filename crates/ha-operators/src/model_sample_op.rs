@@ -119,7 +119,9 @@ fn set_owner_only(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        if let Err(err) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            eprintln!("[model-sample] chmod 0600 {} failed: {err}", path.display());
+        }
     }
 }
 
@@ -456,7 +458,9 @@ pub fn analyze_sample_dir(dir: &Path) -> SampleCacheAuditReport {
 /// payloads using HumanAgent's real context operators, writes them as samples under `out_dir`,
 /// and audits prefix stability with `analyze_sample_dir`.
 pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
-    let _ = std::fs::create_dir_all(out_dir);
+    if let Err(err) = std::fs::create_dir_all(out_dir) {
+        eprintln!("[model-sample] create_dir_all {} failed: {err}", out_dir.display());
+    }
     let ck = build_prompt_cache_key(
         Some("proj-dryrun"),
         ConsoleAgentRole::Explicit,
@@ -518,7 +522,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             { "role": "user", "content": "[Turn 1 / Step 1 | 2026-12-05 15:00 UTC]" }
         ]
     });
-    let _ = write_model_sample(
+    let _sample_file = write_model_sample(
         out_dir,
         "codex-responses",
         "https://chatgpt.com/backend-api/codex/responses",
@@ -561,7 +565,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             { "type": "function_call_output", "call_id": "c1", "output": "[tool=shell ok=false] test failed" }
         ]
     });
-    let _ = write_model_sample(
+    let _sample_file = write_model_sample(
         out_dir,
         "codex-responses",
         "https://chatgpt.com/backend-api/codex/responses",
@@ -602,7 +606,7 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
             { "role": "user", "content": "[Turn 2 / Step 1 | 2026-12-05 15:05 UTC]" }
         ]
     });
-    let _ = write_model_sample(
+    let _sample_file = write_model_sample(
         out_dir,
         "codex-responses",
         "https://chatgpt.com/backend-api/codex/responses",

@@ -308,7 +308,9 @@ pub fn ensure_default_control_layout(data_root: &Path, session_root: &Path, logs
         data_root.join("security"),
         data_root.join("user"),
     ] {
-        let _ = fs::create_dir_all(dir);
+        if let Err(err) = fs::create_dir_all(&dir) {
+            eprintln!("[ha-config] create_dir_all {} failed: {err}", dir.display());
+        }
     }
     let internal_path = data_root.join("internal.toml");
     if !internal_path.exists() {
@@ -319,7 +321,9 @@ pub fn ensure_default_control_layout(data_root: &Path, session_root: &Path, logs
             session_root.display(),
             data_root.join("plugins").join("manifest.json").display()
         );
-        let _ = fs::write(internal_path, content);
+        if let Err(err) = fs::write(&internal_path, content) {
+            eprintln!("[ha-config] write {} failed: {err}", internal_path.display());
+        }
     }
     install_builtin_skills(data_root);
 }

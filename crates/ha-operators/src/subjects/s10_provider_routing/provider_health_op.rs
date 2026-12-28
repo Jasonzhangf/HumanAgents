@@ -804,7 +804,7 @@ pub fn resolve_ordered_fallback_chain(
             }
         }
     }
-    let _ = (default_provider_id, default_model_id);
+    let _unused_defaults = (default_provider_id, default_model_id);
 
     // Partition: healthy/routable first, circuit-open last (preserving relative priority order)
     let mut routable = Vec::new();

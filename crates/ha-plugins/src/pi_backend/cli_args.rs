@@ -99,8 +99,10 @@ pub fn load_reusable_pi_session(
 }
 
 pub fn clear_pi_session(data_root: &Path, scope: PiSessionScope<'_>) {
-    let _ = std::fs::remove_file(pi_session_meta_path(data_root, scope));
-    let _ = std::fs::remove_dir_all(pi_session_dir(data_root, scope));
+    let meta = pi_session_meta_path(data_root, scope);
+    crate::ext_cli_common::remove_session_path(&meta, false, "pi", "session meta");
+    let dir = pi_session_dir(data_root, scope);
+    crate::ext_cli_common::remove_session_path(&dir, true, "pi", "session dir");
 }
 
 #[derive(Debug, Clone)]
