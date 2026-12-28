@@ -538,6 +538,19 @@ impl KernelRuntime {
         None
     }
 
+    /// Only non-Ticket `"main"` session tasks may automatically rename an unlocked project.
+    /// Cross-project Ticket triage tasks and sub-session tasks must never overwrite the target
+    /// project's display name.
+    pub fn can_auto_rename_project_from_task(snap: &ha_types::TaskSnapshot) -> bool {
+        snap.ticket_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+            && ha_types::is_main_session_id(&ha_types::normalize_session_id(
+                snap.session_id.as_deref(),
+            ))
+    }
+
     /// Automatically updates an unlocked non-global project's display name from
     /// conversation / checkpoint titles. Once the user manually renames a project,
     /// `name_locked` becomes `true` and automatic renaming will not overwrite it.
@@ -1636,6 +1649,16 @@ impl KernelRuntime {
             .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
             .find(|p| p.id == project_id)
             .map(|p| p.cwd.clone())
+    }
+
+    pub fn find_project_name(&self, project_id: &str) -> Option<String> {
+        let st = self.read_workspaces();
+        st.workspaces
+            .global_projects
+            .iter()
+            .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
+            .find(|p| p.id == project_id)
+            .map(|p| p.name.clone())
     }
 
     pub fn add_project_board_item(&self, agent_key: &str, item: &str, is_ticket: bool) -> bool {

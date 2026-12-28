@@ -77,7 +77,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.global_search_query.clear();
     store.global_search_hits.clear();
     store.global_search_loading = false;
-    store.project_local_search.clear();
+    store.global_search_project_id = None;
     store.expanded_history_projects.clear();
     store.search_highlight_session_id = None;
     store.scope_menu_open = false;
@@ -344,8 +344,8 @@ pub fn queue_session_search(store: &mut UiV2AppStore) {
         || "false",
     );
     let pid_opt = (store.global_search_scope == "current")
-        .then(|| store.active_project_id.trim())
-        .filter(|s| !s.is_empty());
+        .then(|| store.effective_global_search_project_id())
+        .flatten();
     let pid_qs = mux_opt_lazy(
         pid_opt,
         |pid| format!("&projectId={}", urlencode_component(pid)),

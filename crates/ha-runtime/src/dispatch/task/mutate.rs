@@ -590,14 +590,17 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         )
         .await?;
 
-        if let Some(proj_id) = ctx
-            .rt
-            .get_task(&tid)
-            .and_then(|t| t.snapshot.project_id)
-            .filter(|pid| !pid.trim().is_empty() && !ha_types::is_global_project(pid))
-        {
-            let preferred = session_title.as_deref().unwrap_or(&clean_title);
-            let _ignored = ctx.rt.auto_rename_project_if_unlocked(&proj_id, preferred);
+        if let Some(task) = ctx.rt.get_task(&tid) {
+            if crate::KernelRuntime::can_auto_rename_project_from_task(&task.snapshot) {
+                if let Some(proj_id) = task
+                    .snapshot
+                    .project_id
+                    .filter(|pid| !pid.trim().is_empty() && !ha_types::is_global_project(pid))
+                {
+                    let preferred = session_title.as_deref().unwrap_or(&clean_title);
+                    let _ignored = ctx.rt.auto_rename_project_if_unlocked(&proj_id, preferred);
+                }
+            }
         }
 
         ok_payload(json!({

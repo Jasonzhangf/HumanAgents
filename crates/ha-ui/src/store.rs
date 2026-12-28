@@ -1311,6 +1311,7 @@ pub enum UiV2Action {
     },
     OpenGlobalSearch {
         scope: Option<String>,
+        project_id: Option<String>,
     },
     CloseGlobalSearch,
     SetGlobalSearchQuery {
@@ -1323,10 +1324,6 @@ pub enum UiV2Action {
         kind: String,
     },
     ToggleGlobalSearchBody,
-    SetProjectLocalSearch {
-        project_id: String,
-        query: String,
-    },
     ToggleProjectHistoryExpand {
         project_id: String,
     },
@@ -1665,6 +1662,13 @@ impl UiV2Action {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string),
+                project_id: v
+                    .get("project_id")
+                    .or_else(|| v.get("projectId"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
             }),
             "close_global_search" => Ok(Self::CloseGlobalSearch),
             "set_global_search_query" => Ok(Self::SetGlobalSearchQuery {
@@ -1677,10 +1681,6 @@ impl UiV2Action {
                 kind: str_field("kind"),
             }),
             "toggle_global_search_body" => Ok(Self::ToggleGlobalSearchBody),
-            "set_project_local_search" => Ok(Self::SetProjectLocalSearch {
-                project_id: str_field("project_id"),
-                query: str_field("query"),
-            }),
             "toggle_project_history_expand" => Ok(Self::ToggleProjectHistoryExpand {
                 project_id: str_field("project_id"),
             }),
@@ -1722,11 +1722,11 @@ pub struct UiV2AppStore {
     pub global_search_open: bool,
     pub global_search_query: String,
     pub global_search_scope: String,
+    pub global_search_project_id: Option<String>,
     pub global_search_kind: String,
     pub global_search_include_body: bool,
     pub global_search_hits: Vec<SessionSearchHit>,
     pub global_search_loading: bool,
-    pub project_local_search: BTreeMap<String, String>,
     pub expanded_history_projects: BTreeSet<String>,
     pub search_highlight_session_id: Option<String>,
     pub boot_now_ms: i64,
@@ -1914,11 +1914,11 @@ impl UiV2AppStore {
             global_search_open: false,
             global_search_query: String::new(),
             global_search_scope: "all".to_string(),
+            global_search_project_id: None,
             global_search_kind: "all".to_string(),
             global_search_include_body: false,
             global_search_hits: Vec::new(),
             global_search_loading: false,
-            project_local_search: BTreeMap::new(),
             expanded_history_projects: BTreeSet::new(),
             search_highlight_session_id: None,
             boot_now_ms: 0,
@@ -2404,11 +2404,11 @@ impl UiV2AppStore {
             global_search_open: false,
             global_search_query: String::new(),
             global_search_scope: "all".to_string(),
+            global_search_project_id: None,
             global_search_kind: "all".to_string(),
             global_search_include_body: false,
             global_search_hits: Vec::new(),
             global_search_loading: false,
-            project_local_search: BTreeMap::new(),
             expanded_history_projects: BTreeSet::new(),
             search_highlight_session_id: None,
             boot_now_ms: 0,
@@ -3756,6 +3756,17 @@ impl UiV2AppStore {
 
     pub fn default_session_id_for_agent(&self, _agent_key: &str) -> String {
         ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
+    }
+
+    pub fn effective_global_search_project_id(&self) -> Option<&str> {
+        self.global_search_project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let active = self.active_project_id.trim();
+                (!active.is_empty()).then_some(active)
+            })
     }
 
     pub fn sessions_for_agent(&self, agent_key: &str) -> Vec<ChatSessionSummary> {
@@ -5747,7 +5758,7 @@ impl UiV2AppStore {
                     self.auth_issue = None;
                 }
             }
-            UiV2Action::OpenGlobalSearch { scope } => {
+            UiV2Action::OpenGlobalSearch { scope, project_id } => {
                 self.close_transient_popovers();
                 self.global_search_open = true;
                 if let Some(s) = scope {
@@ -5756,6 +5767,17 @@ impl UiV2AppStore {
                         _ => "all",
                     };
                     self.global_search_scope = norm.to_string();
+                }
+                if self.global_search_scope == "current" {
+                    self.global_search_project_id = project_id
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            (!self.active_project_id.trim().is_empty())
+                                .then(|| self.active_project_id.clone())
+                        });
+                } else {
+                    self.global_search_project_id = None;
                 }
                 live_sync::queue_session_search(self);
             }
@@ -5772,6 +5794,17 @@ impl UiV2AppStore {
                     "current" => "current".to_string(),
                     _ => "all".to_string(),
                 };
+                if self.global_search_scope == "all" {
+                    self.global_search_project_id = None;
+                } else if self
+                    .global_search_project_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+                {
+                    self.global_search_project_id = (!self.active_project_id.trim().is_empty())
+                        .then(|| self.active_project_id.clone());
+                }
                 live_sync::queue_session_search(self);
             }
             UiV2Action::SetGlobalSearchKind { kind } => {
@@ -5785,16 +5818,6 @@ impl UiV2AppStore {
             UiV2Action::ToggleGlobalSearchBody => {
                 self.global_search_include_body = !self.global_search_include_body;
                 live_sync::queue_session_search(self);
-            }
-            UiV2Action::SetProjectLocalSearch { project_id, query } => {
-                let pid = project_id.trim();
-                if !pid.is_empty() {
-                    if query.trim().is_empty() {
-                        self.project_local_search.remove(pid);
-                    } else {
-                        self.project_local_search.insert(pid.to_string(), query);
-                    }
-                }
             }
             UiV2Action::ToggleProjectHistoryExpand { project_id } => {
                 let pid = project_id.trim();

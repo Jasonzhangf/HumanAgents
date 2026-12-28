@@ -427,7 +427,7 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
             }
             let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) =
                 if plan.mint_cross_project_ticket {
-                    let admitted = crate::task_lifecycle::admit_task_create_via_chip(
+                    let _pre_admitted = crate::task_lifecycle::admit_task_create_via_chip(
                         ctx.rt,
                         &plan.task_input,
                         plan.auto_dispatch_on_create,
@@ -452,7 +452,64 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                         )
                         .map_err(|e| e.to_string())?;
                     let minted_tid = created_tkt.ticket_id;
+                    let ticket_sid = match ctx.rt.ensure_ticket_sub_session(
+                        &plan.assignee_agent_key,
+                        &minted_tid,
+                        ctx.holder,
+                        &plan.title,
+                        Some(&plan.effective_directive),
+                    ) {
+                        Ok(sid) => sid,
+                        Err(e) => {
+                            if newly_created {
+                                if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                    &minted_tid,
+                                    ctx.holder,
+                                    true,
+                                    &format!("跨项目子会话创建失败，自动回滚新建工单：{e}"),
+                                ) {
+                                    return err_outcome(
+                                        AgentErrorCode::OperationFailed,
+                                        &format!(
+                                            "跨项目子会话创建失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
+                                        ),
+                                    );
+                                }
+                            }
+                            return Err(e.to_string());
+                        }
+                    };
                     plan.task_input.ticket_id = Some(minted_tid.clone());
+                    plan.task_input.session_id = Some(ticket_sid);
+                    // Re-run admission with the dedicated Ticket sub-session ID so routing
+                    // never falls back to reusing the target project's `"main"` session.
+                    let admitted = match crate::task_lifecycle::admit_task_create_via_chip(
+                        ctx.rt,
+                        &plan.task_input,
+                        plan.auto_dispatch_on_create,
+                        CreateTrustLevel::Internal,
+                        true,
+                    ) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            if newly_created {
+                                if let Err(comp_err) = ctx.rt.close_sub_ticket(
+                                    &minted_tid,
+                                    ctx.holder,
+                                    true,
+                                    &format!("跨项目任务准入失败，自动回滚新建工单：{e}"),
+                                ) {
+                                    return err_outcome(
+                                        AgentErrorCode::OperationFailed,
+                                        &format!(
+                                            "跨项目任务准入失败（{e}），且新建工单 `{minted_tid}` 回滚补偿失败（{comp_err}）；工单 `{minted_tid}` 仍未回滚关闭，保留恢复责任，严禁视为已回滚。"
+                                        ),
+                                    );
+                                }
+                            }
+                            return Err(e.to_string());
+                        }
+                    };
                     match ctx.rt.persist_admitted_task_create(plan.task_input, &admitted) {
                         Ok(c) => (Some(minted_tid), newly_created, c),
                         Err(e) => {
