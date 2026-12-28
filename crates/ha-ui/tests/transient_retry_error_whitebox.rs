@@ -195,3 +195,66 @@ fn recovered_task_clears_transient_retry_error_from_live_stream() {
         "recovered task must display healthy progress headline: {html}"
     );
 }
+
+#[test]
+fn running_task_clears_stale_transient_error_after_live_sse_healthy_progress() {
+    let journal = json!([
+        {
+            "kind": "task.retry",
+            "ts": "2026-12-28T07:02:20Z",
+            "data": { "attempt": 1, "delayMs": 4520, "error": "model produced no valid response within 90000ms" }
+        },
+        {
+            "kind": "model.reasoning",
+            "ts": "2026-12-28T07:12:13Z",
+            "data": { "text": "继续检查 nn browser 参数" }
+        },
+        {
+            "kind": "tool.result",
+            "ts": "2026-12-28T07:12:42Z",
+            "data": { "ok": true, "output": "satisfied" }
+        }
+    ]);
+    let _ = render_with_journal("running", journal);
+
+    // Inject a live anomaly event (e.g. task.stalled), then a healthy SSE progress event.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "task.stalled",
+            "data_json": json!({
+                "taskId": "task-c0693522",
+                "message": "任务长时间无进展（超过 300 秒）"
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "model.reasoning",
+            "data_json": json!({
+                "taskId": "task-c0693522",
+                "text": "恢复推理中"
+            }).to_string()
+        }
+    }));
+
+    let html = dispatch(json!({
+        "cmd": "render_surface",
+        "surface": "c3"
+    }))["payload"]["html"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+
+    assert!(
+        !html.contains("任务长时间无进展（超过 300 秒）"),
+        "healthy model.reasoning SSE event must clear task.stalled anomaly banner: {html}"
+    );
+    assert!(
+        !html.contains("model produced no valid response within 90000ms"),
+        "running task with newer healthy steps must not show stale retry error: {html}"
+    );
+}

@@ -1461,10 +1461,8 @@ fn render_live_inline_turn_html(
     let empty_steps: &[crate::store::LiveJournalStep] = &[];
     let steps = detail.map(|d| d.live_steps.as_slice()).unwrap_or(empty_steps);
     let last_step = steps.last();
-    let transient_err = steps
-        .iter()
-        .rev()
-        .find(|s| s.status == "transient_error")
+    let transient_err = last_step
+        .filter(|s| s.status == "transient_error")
         .filter(|_| task.status.is_live() && task.status != ha_types::TaskStatus::ReadyForReview);
     let waiting_question = detail.and_then(|d| d.waiting_question.as_ref());
     let is_failed = task.status == ha_types::TaskStatus::Failed;

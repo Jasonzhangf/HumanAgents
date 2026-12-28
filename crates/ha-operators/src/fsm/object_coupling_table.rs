@@ -1455,6 +1455,14 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
             ..TaskInputSourceSpec::dflt()
         },
     TaskInputSourceSpec {
+        source: "manager_supervision",
+        live_delivery: true,
+        coalesce_notification: true,
+        model_tag_zh: "异常巡检处置",
+        ui_tag_label: "Manager 异常巡检",
+            ..TaskInputSourceSpec::dflt()
+        },
+    TaskInputSourceSpec {
         source: "ticket_wakeup",
         coalesce_notification: true,
         model_tag_zh: "持票唤醒",
