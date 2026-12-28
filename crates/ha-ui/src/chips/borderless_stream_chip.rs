@@ -1427,6 +1427,7 @@ fn render_live_inline_turn_html(
     parent_title: Option<&str>,
     is_last_child: bool,
     has_children: bool,
+    show_tile_collapse_btn: bool,
 ) -> String {
     let detail = vm.task_details.get(&task.task_id);
     let is_terminal = task.status.is_terminal() || task.stage == Some(ha_types::TaskStage::Closed);
@@ -1869,14 +1870,232 @@ fn render_live_inline_turn_html(
         |_| task_status_short_label(task).to_string(),
         |_| headline.clone(),
     );
+    let tile_collapse_html = mux::mux2_lazy(
+        show_tile_collapse_btn,
+        (),
+        |_| {
+            format!(
+                r#"<button type="button" class="v2-live-inline-collapse" data-toggle-fold="live_tile:{tid}" aria-expanded="true">收起 ▴</button>"#
+            )
+        },
+        |_| String::new(),
+    );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{role_pill}{stop_btn_html}<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{error_card_html}{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{role_pill}{stop_btn_html}{tile_collapse_html}<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{error_card_html}{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
         escape_html(&effective_headline),
     )
         },
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveTaskPresentation {
+    ForegroundExpanded,
+    AttentionExpanded,
+    HiddenDuringForeground,
+    ExpandedFromTile,
+    CompactTile,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LiveTaskPresentationRule {
+    pub is_foreground_main: Option<bool>,
+    pub is_interactive_outputting: Option<bool>,
+    pub needs_attention: Option<bool>,
+    pub is_user_expanded: Option<bool>,
+    pub mode: LiveTaskPresentation,
+}
+
+// @table:decisions object=UiV2LiveTaskPresentation kind=live_task_presentation module=borderless_stream_chip
+pub const LIVE_TASK_PRESENTATION_TABLE: &[LiveTaskPresentationRule] = &[
+    LiveTaskPresentationRule {
+        is_foreground_main: Some(true),
+        is_interactive_outputting: None,
+        needs_attention: None,
+        is_user_expanded: None,
+        mode: LiveTaskPresentation::ForegroundExpanded,
+    },
+    LiveTaskPresentationRule {
+        is_foreground_main: Some(false),
+        is_interactive_outputting: None,
+        needs_attention: Some(true),
+        is_user_expanded: None,
+        mode: LiveTaskPresentation::AttentionExpanded,
+    },
+    LiveTaskPresentationRule {
+        is_foreground_main: Some(false),
+        is_interactive_outputting: Some(true),
+        needs_attention: Some(false),
+        is_user_expanded: None,
+        mode: LiveTaskPresentation::HiddenDuringForeground,
+    },
+    LiveTaskPresentationRule {
+        is_foreground_main: Some(false),
+        is_interactive_outputting: Some(false),
+        needs_attention: Some(false),
+        is_user_expanded: Some(true),
+        mode: LiveTaskPresentation::ExpandedFromTile,
+    },
+    LiveTaskPresentationRule {
+        is_foreground_main: Some(false),
+        is_interactive_outputting: Some(false),
+        needs_attention: Some(false),
+        is_user_expanded: Some(false),
+        mode: LiveTaskPresentation::CompactTile,
+    },
+];
+
+pub fn resolve_live_task_presentation(
+    is_foreground_main: bool,
+    is_interactive_outputting: bool,
+    needs_attention: bool,
+    is_user_expanded: bool,
+) -> LiveTaskPresentation {
+    appsdk_table_engine::find_rule(LIVE_TASK_PRESENTATION_TABLE, |r| {
+        r.is_foreground_main.is_none_or(|v| v == is_foreground_main)
+            && r.is_interactive_outputting
+                .is_none_or(|v| v == is_interactive_outputting)
+            && r.needs_attention.is_none_or(|v| v == needs_attention)
+            && r.is_user_expanded.is_none_or(|v| v == is_user_expanded)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.mode)
+    .unwrap_or(LiveTaskPresentation::CompactTile)
+}
+
+fn is_foreground_interactive_task(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> bool {
+    task.parent_task_id.is_none()
+        && task.subagent_role.is_none()
+        && (task.agent_key.as_deref() == Some(vm.active_agent_key)
+            || task.current_owner.as_deref() == Some(vm.active_agent_key))
+}
+
+fn is_interactive_agent_outputting(
+    vm: &StreamCanvasViewModel<'_>,
+    live_tasks: &[&TaskSnapshot],
+) -> bool {
+    let trailing_unanswered_user = vm.turns.last().is_some_and(|t| {
+        t.turn_id.starts_with("turn-user-")
+            && !t.user_prompt.trim().is_empty()
+            && t.assistant_markdown.trim().is_empty()
+            && t.conclusion_outcome.is_none()
+            && t.pending_ask.is_none()
+    });
+    let foreground_live_output = live_tasks.iter().any(|t| {
+        is_foreground_interactive_task(vm, t)
+            && t.status.is_live()
+            && t.status != ha_types::TaskStatus::Waiting
+    });
+    vm.pending_submission.is_some()
+        || !vm.session_active_intakes.is_empty()
+        || foreground_live_output
+        || trailing_unanswered_user
+}
+
+fn live_task_needs_inline_attention(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> bool {
+    let detail = vm.task_details.get(&task.task_id);
+    let waiting_question =
+        task.status == ha_types::TaskStatus::Waiting && detail.is_some_and(|d| d.waiting_question.is_some());
+    let has_transient_error = task.status.is_live()
+        && task.status != ha_types::TaskStatus::ReadyForReview
+        && detail.is_some_and(|d| d.live_steps.iter().any(|s| s.status == "transient_error"));
+    task.pending_ask.is_some()
+        || waiting_question
+        || matches!(
+            task.status,
+            ha_types::TaskStatus::Failed | ha_types::TaskStatus::Blocked
+        )
+        || task.error.is_some()
+        || vm.task_anomalies.contains_key(&task.task_id)
+        || has_transient_error
+}
+
+fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
+    let tid = escape_html(&task.task_id);
+    let detail = vm.task_details.get(&task.task_id);
+    let is_running = task.status == ha_types::TaskStatus::Running;
+    let is_abnormal = matches!(
+        task.status,
+        ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
+    );
+    let dot_cls = mux::mux2(
+        is_abnormal,
+        "v2-live-breathe-dot is-alert",
+        mux::mux2(is_running, "v2-live-breathe-dot", "v2-live-breathe-dot is-idle"),
+    );
+    let state_mod = mux::mux2(
+        is_abnormal,
+        " is-alert",
+        mux::mux2(is_running, " is-live", ""),
+    );
+    let title = mux::mux2_lazy(
+        task.title.trim().is_empty(),
+        (),
+        |_| "执行中".to_string(),
+        |_| escape_html(task.title.trim()),
+    );
+    let (_, role_badge) = resolve_task_role_badge(task);
+    let task_steps_len = task
+        .plan_steps
+        .iter()
+        .filter(|s| s.status != ha_types::PlanStepStatus::Removed)
+        .count();
+    let task_steps_done = task
+        .plan_steps
+        .iter()
+        .filter(|s| {
+            s.status != ha_types::PlanStepStatus::Removed
+                && plan_step_visual_meta(crate::live_sync::plan_step_status_str(s.status)).is_done
+        })
+        .count();
+    let detail_plan_steps: &[(String, String)] = detail
+        .map(|d| d.plan_steps.as_slice())
+        .unwrap_or(&[]);
+    let (plan_done, plan_total) = mux::mux2_lazy(
+        task_steps_len > 0,
+        (),
+        |_| (task_steps_done, task_steps_len),
+        |_| {
+            let total = detail_plan_steps
+                .iter()
+                .filter(|(st, _)| !st.eq_ignore_ascii_case("removed"))
+                .count();
+            let done = detail_plan_steps
+                .iter()
+                .filter(|(st, _)| {
+                    !st.eq_ignore_ascii_case("removed") && plan_step_visual_meta(st).is_done
+                })
+                .count();
+            (done, total)
+        },
+    );
+    let step_count = vm
+        .task_live_telemetry
+        .get(&task.task_id)
+        .map(|t| t.step_count)
+        .filter(|&n| n > 0)
+        .or_else(|| detail.map(|d| d.live_steps.len() as u64).filter(|&n| n > 0));
+    let status_lbl = task_status_short_label(task);
+    let meta_text = mux::mux2_lazy(
+        plan_total > 0,
+        (),
+        |_| format!("{status_lbl} · {plan_done}/{plan_total}"),
+        |_| {
+            mux::mux_opt_lazy(
+                step_count,
+                |n| format!("{status_lbl} · {n} 步"),
+                || status_lbl.to_string(),
+            )
+        },
+    );
+    format!(
+        r#"<button type="button" class="v2-live-tile{state_mod}" data-toggle-fold="live_tile:{tid}" data-live-tile-task="{tid}" aria-expanded="false"><span class="v2-live-tile-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-tile-title">{title}</span><span class="v2-live-tile-role">{}</span></span><span class="v2-live-tile-meta"><span class="v2-live-tile-progress tabular">{}</span><span class="v2-live-tile-expand" aria-hidden="true">展开 ▸</span></span></button>"#,
+        escape_html(role_badge),
+        escape_html(&meta_text),
     )
 }
 
@@ -1935,6 +2154,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
     ha_types::circuit_ops::on_some(latest_failed_inline, |failed_task| {
         live.push(failed_task);
     });
+    let is_outputting = is_interactive_agent_outputting(vm, &live);
     let trees = build_session_hierarchy_trees(vm, &live);
     mux::mux2_lazy(
         live.is_empty(),
@@ -1990,21 +2210,79 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                     },
                 );
             }
-            let total_count = ordered.len();
-            let max_inline = 6usize;
-            let mut html = ordered
+            let max_tiles = 12usize;
+            let (foreground_cards, tile_items, expanded_from_tiles, hidden_count) = ordered
                 .into_iter()
-                .take(max_inline)
-                .map(|(task, depth, ptitle, is_last, has_kids)| {
-                    render_live_inline_turn_html(vm, task, depth, ptitle, is_last, has_kids)
-                })
-                .collect::<Vec<_>>()
-                .join("");
-            mux::mux2_lazy(total_count > max_inline, (), |_| (), |_| {
-                html.push_str(&format!(
-                    r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="workers">查看全部 {total_count} 个层级任务 ›</button>"#
-                ));
-            });
+                .fold(
+                    (Vec::new(), Vec::new(), Vec::new(), 0usize),
+                    |(mut fg, mut tiles, mut exp, mut hid), (task, depth, ptitle, is_last, has_kids)| {
+                        let is_fg = is_foreground_interactive_task(vm, task);
+                        let needs_attn = live_task_needs_inline_attention(vm, task);
+                        let is_user_expanded = vm.folds.is_open(&format!("live_tile:{}", task.task_id))
+                            || vm.folds.is_open(&format!("live_stream:{}", task.task_id));
+                        let mode = resolve_live_task_presentation(
+                            is_fg,
+                            is_outputting,
+                            needs_attn,
+                            is_user_expanded,
+                        );
+                        fg.extend(
+                            matches!(
+                                mode,
+                                LiveTaskPresentation::ForegroundExpanded
+                                    | LiveTaskPresentation::AttentionExpanded
+                            )
+                            .then(|| {
+                                render_live_inline_turn_html(
+                                    vm, task, depth, ptitle, is_last, has_kids, false,
+                                )
+                            }),
+                        );
+                        tiles.extend(
+                            (mode == LiveTaskPresentation::CompactTile)
+                                .then(|| render_live_compact_tile_html(vm, task)),
+                        );
+                        exp.extend(
+                            (mode == LiveTaskPresentation::ExpandedFromTile).then(|| {
+                                render_live_inline_turn_html(
+                                    vm, task, depth, ptitle, is_last, has_kids, true,
+                                )
+                            }),
+                        );
+                        hid += usize::from(mode == LiveTaskPresentation::HiddenDuringForeground);
+                        (fg, tiles, exp, hid)
+                    },
+                );
+            let _ = hidden_count;
+            let mut html = foreground_cards.join("");
+            let tile_total = tile_items.len();
+            let has_dock = tile_total > 0 || !expanded_from_tiles.is_empty();
+            html.push_str(&mux::mux2_lazy(
+                has_dock,
+                (),
+                |_| {
+                    let tiles_html = mux::mux2_lazy(
+                        tile_total > 0,
+                        (),
+                        |_| {
+                            let grid_items = tile_items.into_iter().take(max_tiles).collect::<Vec<_>>().join("");
+                            let overflow = mux::mux2_lazy(
+                                tile_total > max_tiles,
+                                (),
+                                |_| format!(r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="workers">查看全部 {tile_total} 个进行中任务 ›</button>"#),
+                                |_| String::new(),
+                            );
+                            format!(r#"<div class="v2-live-tile-grid">{grid_items}</div>{overflow}"#)
+                        },
+                        |_| String::new(),
+                    );
+                    let expanded_html = expanded_from_tiles.join("");
+                    format!(
+                        r#"<section class="v2-live-tile-dock" data-live-tile-dock="bottom" aria-label="进行中的任务">{tiles_html}{expanded_html}</section>"#
+                    )
+                },
+                |_| String::new(),
+            ));
             html
         },
     )
@@ -3204,7 +3482,9 @@ fn render_turn_block(
         },
     );
     let has_assistant = !turn.assistant_markdown.trim().is_empty();
-    let has_traces = !turn.tool_traces.is_empty();
+    let only_optimistic_send_trace = !turn.tool_traces.is_empty()
+        && turn.tool_traces.iter().all(|tr| tr.tool_name == "session.send");
+    let has_traces = !turn.tool_traces.is_empty() && !only_optimistic_send_trace;
     let has_deliverables = !turn.deliverables.is_empty();
     let live_inline_owns_ask = turn.turn_id.strip_prefix("task-").is_some_and(|tid| {
         let live_tasks: &[&TaskSnapshot] = mux::mux2_lazy(
@@ -4402,7 +4682,6 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
     for turn in vm.turns {
         out.push_str(&render_turn_block(vm, turn));
     }
-    out.push_str(&render_active_live_inline_turns(vm));
     for qp in vm.queued_prompts {
         let qid = escape_html(&qp.id);
         out.push_str(&format!(
@@ -4416,6 +4695,7 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
         render_inline_history_fold,
         |_| String::new(),
     ));
+    out.push_str(&render_active_live_inline_turns(vm));
     out
 }
 
@@ -4733,9 +5013,17 @@ mod tests {
         assert!(!proj_html.contains("v2-task-dock"));
         assert!(!proj_html.contains("[Worker]"));
         assert!(!proj_html.contains("(explicit)"));
-        assert!(proj_html.contains("v2-live-stream"), "active live task must always render inline progress: {proj_html}");
+        assert!(proj_html.contains(r#"data-live-tile-task="task-worker-chips""#), "stabilized worker renders as compact tile in steady state: {proj_html}");
         assert!(proj_html.contains("v2-live-breathe-dot"), "{proj_html}");
-        assert!(proj_html.contains("v2-live-step-svg is-spinning"), "{proj_html}");
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_tile:task-worker-chips".into(),
+            })
+            .unwrap();
+        let proj_expanded_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(proj_expanded_html.contains("v2-live-stream"), "expanded worker tile must render inline progress: {proj_expanded_html}");
+        assert!(proj_expanded_html.contains("v2-live-breathe-dot"), "{proj_expanded_html}");
+        assert!(proj_expanded_html.contains("v2-live-step-svg is-spinning"), "{proj_expanded_html}");
 
         store
             .apply_action(UiV2Action::DrillTask {
@@ -5222,8 +5510,23 @@ mod tests {
         assert!(html.contains("依赖: 修版层级实测"), "{html}");
         assert!(html.contains("被 1 个下游等待"), "{html}");
         assert!(html.contains("命中 90% · 24.0 tok/s"), "{html}");
-        assert!(html.contains("is-tree-child"), "{html}");
-        assert!(html.contains("└ 隶属：落地生产工作区"), "{html}");
+        // While `imp-root` is actively outputting in the foreground, stabilized background child `w-1` stays hidden;
+        // once `imp-root` settles to waiting, expanding `live_tile:w-1` shows tree lineage.
+        assert!(!html.contains(r#"data-live-turn-task="w-1""#), "{html}");
+        let mut imp_waiting = store.sse_store.get_task("imp-root").unwrap().clone();
+        imp_waiting.status = ha_types::TaskStatus::Waiting;
+        let _ = store.sse_store.upsert_task_snapshot(None, imp_waiting);
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_tile:w-1".into(),
+            })
+            .unwrap();
+        let expanded_child_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(expanded_child_html.contains("is-tree-child"), "{expanded_child_html}");
+        assert!(expanded_child_html.contains("└ 隶属：落地生产工作区"), "{expanded_child_html}");
+        let mut imp_running = store.sse_store.get_task("imp-root").unwrap().clone();
+        imp_running.status = ha_types::TaskStatus::Running;
+        let _ = store.sse_store.upsert_task_snapshot(None, imp_running);
 
         // Focus card shows parent, sibling, upstream dependsOn, and worker's own telemetry
         store.active_worker_focus = "w-2".into();
@@ -5658,7 +5961,7 @@ mod tests {
         let _outcome = store.sse_store.upsert_task_snapshot(None, snap.clone());
         store.folds.toggle("live_stream:task-inline-terminal");
         let vm = project_stream_vm(&store).expect("project stream vm");
-        let html = render_live_inline_turn_html(&vm, &snap, 0, None, true, false);
+        let html = render_live_inline_turn_html(&vm, &snap, 0, None, true, false, false);
         assert!(!html.contains(r#"data-task-act="stop""#), "terminal card must hide stop button: {html}");
         assert!(html.contains("AGY 最终结案总结：所有核验通过。"), "terminal card must fall back to checkpoint summary: {html}");
     }
