@@ -114,6 +114,19 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                     live_steps.retain(|s| s.status != "transient_error");
                 },
             );
+            when(
+                transient_rule.is_some_and(|r| {
+                    r.action == crate::ops::LiveJournalStepAction::ClearTransientError
+                }),
+                || {
+                    latest_journal_error = None;
+                    latest_journal_recovery_class = None;
+                    live_steps.retain(|s| {
+                        !(s.status == "fail"
+                            && (s.kind == "task.failed" || s.kind == "task.error"))
+                    });
+                },
+            );
             let is_status_step =
                 transient_rule.is_some_and(|r| !r.status_step_status.is_empty());
             let is_other_task = kind.starts_with("task.")
@@ -496,7 +509,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                             note.chars().take(160).collect(),
                         ));
                     });
-                    when(!is_ask_waiting, || {
+                    when(!is_ask_waiting && !step_status.is_empty(), || {
                         live_steps.push(LiveJournalStep {
                             id: format!("step-{idx}"),
                             kind: kind.to_string(),

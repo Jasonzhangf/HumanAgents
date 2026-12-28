@@ -2,7 +2,6 @@
 use std::sync::Arc;
 use super::*;
 use ha_operators::context_op::layers::TransientPrompt;
-use ha_operators::fsm::turn_fsm_op::ToolExecution;
 use ha_operators::fsm::turn_tool_policy_op::{tool_turn_still_running, ToolJournalFailure};
 use pipeline_runtime::ontology::CompositeChip;
 
@@ -25,7 +24,6 @@ pub(crate) struct TurnToolState {
     pub turn_file_changes: Vec<FileChangeRecord>,
     pub turn_tool_calls_used: usize,
     pub turn_tool_trace: Vec<String>,
-    pub progress: Vec<ToolExecution>,
     pub last_failed_tool: Option<String>,
     pub consecutive_tool_failures: u8,
     pub repeat_tool_chain: ha_operators::fsm::RepeatToolChain,
@@ -44,7 +42,7 @@ pub(crate) struct ToolBatchOutcome {
     pub prompt: Option<TransientPrompt>,
 }
 
-pub(crate) use ha_operators::fsm::{detect_runaway_tool_spin, TurnToolPolicy};
+pub(crate) use ha_operators::fsm::TurnToolPolicy;
 
 /// Deterministic row describing a high-risk external side-effect tool protected by WAL
 /// `tool.side_effect_committed` idempotency deduplication (ADR §5.3).
@@ -826,7 +824,6 @@ impl KernelRuntime {
         let trace_path = self.store.trace_path(task_id);
         let trace_path_display = trace_path.display().to_string();
         let journal_path = self.store.journal_path(task_id);
-        let mut spin_reason = None;
         let mut tool_failure_nudge: Option<String> = None;
         let mut repeat_tool_reminder: Option<String> = None;
         let messages_len_before_batch = state.messages.len();
@@ -1213,11 +1210,6 @@ impl KernelRuntime {
                 merge_bounded_turn_file_changes(&mut state.turn_file_changes, &semantic.file_changes);
             }
             state.turn_tool_trace.push(reduced.trace_label);
-            if !turn_ended {
-                ToolExecution::record(&mut state.progress, ToolExecution::from_call(call, tr.ok));
-                spin_reason = detect_runaway_tool_spin(&state.progress);
-                turn_ended = spin_reason.is_some();
-            }
 
             // Diagnostic write: log explicit warning on failure without breaking main commit.
             if let Err(err) = self
@@ -1453,55 +1445,6 @@ impl KernelRuntime {
                     last_msg.content.push_str(&reminder);
                 }
             }
-        }
-        if let Some(spin_reason) = spin_reason {
-            if let Err(err) = commit_checkpoint(
-                &self.store,
-                task_id,
-                CommitCheckpointInput {
-                    outcome: "failed".into(),
-                    summary: spin_reason.clone(),
-                    turn_count: snap.turn_count,
-                    compressed: Some(CompressedCheckpoint {
-                        summary: spin_reason.clone(),
-                        purpose: Some(snap.title.clone()),
-                        process: Some("触发单轮工具空转熔断器".into()),
-                        result: Some(spin_reason.clone()),
-                        key_facts: Vec::new(),
-                        artifacts: Vec::new(),
-                        file_changes: state.turn_file_changes.clone(),
-                    }),
-                    recovery_state: None,
-                },
-            ) {
-                self.report_checkpoint_failure(task_id, &err);
-                return ToolBatchOutcome {
-                    turn_ended,
-                    state,
-                    prompt: None,
-                };
-            }
-            let mut fm = BTreeMap::new();
-            fm.insert("code".into(), Value::String("runaway_tool_spin".into()));
-            fm.insert("message".into(), Value::String(spin_reason.clone()));
-            fm.insert("retryable".into(), Value::Bool(false));
-            if let Err(err) = self.store.append(&journal_path, "task.failed", fm) {
-                return self.stop_tool_batch(
-                    snap,
-                    ToolJournalFailure::TaskFailure,
-                    err,
-                    &[],
-                    state,
-                );
-            }
-            self.broadcast_update(
-                "task.state_anomaly",
-                json!({
-                    "taskId": task_id,
-                    "reason": "runaway_tool_spin",
-                    "message": spin_reason,
-                }),
-            );
         }
         let prompt = if !turn_ended {
             if let Some(nudge_text) = tool_failure_nudge {

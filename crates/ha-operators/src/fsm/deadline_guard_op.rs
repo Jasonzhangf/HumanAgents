@@ -1,10 +1,9 @@
 // @evolution:slow-bedrock
-//! Deterministic deadline policy for bounded fail-fast and explicit escalation.
+//! Non-destructive deadline policy for explicit human-wait reminders and
+//! root internal-approval escalation to human inbox.
 //!
-//! This module deliberately owns only finite, clock-based decisions. It never
-//! guesses progress, never re-enqueues stalled work, and never synthesizes a
-//! recovery prompt. Runtime shells supply elapsed time facts and execute the
-//! single returned action.
+//! The framework cannot judge semantics and never rigidly fails, closes, or
+//! kills tasks on silence timers, wall-clock ceilings, or idle durations.
 
 use ha_types::table_rule;
 use serde::{Deserialize, Serialize};
@@ -27,13 +26,9 @@ pub enum DeadlineGuardKind {
 #[serde(rename_all = "snake_case")]
 pub enum DeadlineGuardAction {
     KeepWaiting,
-    FailActiveTurnHardTimeout,
     EscalateHumanWaitFirst,
     EscalateHumanWaitSecond,
-    FailReadyForReviewTimeout,
-    FailInternalApprovalTimeout,
     EscalateInternalApprovalToHuman,
-    FailOrphanedWaitTimeout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,27 +51,21 @@ table_rule! {
 }
 
 // @table:decisions object=DeadlineGuard module=lifecycle-deadline
-/// Exact finite policy for deterministic deadlines. No rescue/re-enqueue row exists.
+/// Non-destructive deadline policy: zero task-killing actions exist.
+/// Only explicit human-wait QQ reminders and user-root internal approval
+/// escalations to human inbox are emitted.
 pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::ActiveTurn),
-        threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
-        rationale: "运行轮次未达硬超时阈值",
-            ..DeadlineGuardRule::dflt()
-        },
-    DeadlineGuardRule {
-        kind: Some(DeadlineGuardKind::ActiveTurn),
-        threshold_reached: Some(true),
-        action: DeadlineGuardAction::FailActiveTurnHardTimeout,
-        rationale: "运行轮次达到硬超时，确定性失败并由接力状态机通知父任务与下游依赖",
+        rationale: "框架不理解语义，运行轮次永不因静默或墙钟时长上限被强杀",
             ..DeadlineGuardRule::dflt()
         },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::HumanWait),
         threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
-        rationale: "人类等待未达首阶段超时阈值",
+        rationale: "人类等待未达首阶段提醒阈值",
             ..DeadlineGuardRule::dflt()
         },
     DeadlineGuardRule {
@@ -99,21 +88,13 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         kind: Some(DeadlineGuardKind::HumanWait),
         escalation_stage: Some(2),
         action: DeadlineGuardAction::KeepWaiting,
-        rationale: "两阶段超时升级已完成，保持等待人类/CEO 明确裁决，不循环打捞",
+        rationale: "两阶段提醒已完成，保持等待人类明确裁决，不循环打捞",
             ..DeadlineGuardRule::dflt()
         },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::ReadyForReview),
-        threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
-        rationale: "待验收未达超时阈值",
-            ..DeadlineGuardRule::dflt()
-        },
-    DeadlineGuardRule {
-        kind: Some(DeadlineGuardKind::ReadyForReview),
-        threshold_reached: Some(true),
-        action: DeadlineGuardAction::FailReadyForReviewTimeout,
-        rationale: "待验收超时确定性失败收敛，绝不伪造成功",
+        rationale: "框架不因待验收等待时长刚性判失败，由父任务或人类自行裁决",
             ..DeadlineGuardRule::dflt()
         },
     DeadlineGuardRule {
@@ -124,23 +105,15 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::InternalApprovalWait),
-        threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
-        rationale: "内部审批等待未达硬超时阈值",
-            ..DeadlineGuardRule::dflt()
-        },
-    DeadlineGuardRule {
-        kind: Some(DeadlineGuardKind::InternalApprovalWait),
-        threshold_reached: Some(true),
-        action: DeadlineGuardAction::FailInternalApprovalTimeout,
-        rationale: "内部审批等待超时，确定性失败并由父任务/发起者接手，不后台重发唤醒",
+        rationale: "框架不因内部审批等待时长刚性判失败，保留给父任务/人类裁决",
             ..DeadlineGuardRule::dflt()
         },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::RootInternalApprovalWait),
         threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
-        rationale: "用户根任务内部协调等待未达硬超时阈值",
+        rationale: "用户根任务内部协调等待未达升级提醒阈值",
             ..DeadlineGuardRule::dflt()
         },
     DeadlineGuardRule {
@@ -152,16 +125,8 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::OrphanedWait),
-        threshold_reached: Some(false),
         action: DeadlineGuardAction::KeepWaiting,
-        rationale: "无阻塞对象的等待未达硬超时阈值",
-            ..DeadlineGuardRule::dflt()
-        },
-    DeadlineGuardRule {
-        kind: Some(DeadlineGuardKind::OrphanedWait),
-        threshold_reached: Some(true),
-        action: DeadlineGuardAction::FailOrphanedWaitTimeout,
-        rationale: "无审批/提问/子任务/后台命令可等待的孤儿等待超时，确定性失败收口",
+        rationale: "框架不因等待空闲时长刚性判失败，由语义层或人类自行处置",
             ..DeadlineGuardRule::dflt()
         },
 ];
@@ -302,13 +267,13 @@ pub const UNRESOLVED_WAIT_ADMISSION_TABLE: &[UnresolvedWaitAdmissionRule] = &[
         has_internal_approval: Some(true),
         is_user_root: Some(false),
         disposition: UnresolvedWaitDisposition::Evaluate(DeadlineGuardKind::InternalApprovalWait),
-        rationale: "非根任务内部审批等待超时时确定性失败收口",
+        rationale: "非根任务内部审批等待保留等待态，不因墙钟超时强杀",
             ..UnresolvedWaitAdmissionRule::dflt()
         },
     UnresolvedWaitAdmissionRule {
         has_internal_approval: Some(false),
         disposition: UnresolvedWaitDisposition::Evaluate(DeadlineGuardKind::OrphanedWait),
-        rationale: "无任何有效等待对象的孤儿等待进入超时判定",
+        rationale: "空闲等待保留等待态，不因墙钟超时强杀",
             ..UnresolvedWaitAdmissionRule::dflt()
         },
 ];
@@ -360,72 +325,6 @@ pub fn evaluate_unresolved_wait_guard(
             escalation_stage: 0,
         }),
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActiveTurnTimeoutDisposition {
-    KeepRunning,
-    FailInactivityTimeout,
-    FailAbsoluteTurnCeiling,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ActiveTurnTimeoutFacts {
-    pub inactivity_elapsed_secs: u64,
-    pub inactivity_limit_secs: u64,
-    pub total_elapsed_secs: u64,
-    pub absolute_limit_secs: u64,
-}
-
-table_rule! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct ActiveTurnTimeoutRule {
-        pub inactivity_reached: Option<bool>,
-        pub absolute_reached: Option<bool>,
-        pub disposition: ActiveTurnTimeoutDisposition = ActiveTurnTimeoutDisposition::KeepRunning,
-        pub rationale: &'static str,
-    }
-}
-
-/// Ordered active-turn timeout policy: ongoing real progress keeps long turns alive until
-/// either inactivity reaches `inactivity_limit_secs` (default 1800s) or total turn runtime
-/// hits `absolute_limit_secs` (default 14400s / 4h).
-// @table:decisions object=ActiveTurnTimeoutPolicy module=deadline_guard_op
-pub const ACTIVE_TURN_TIMEOUT_POLICY_TABLE: &[ActiveTurnTimeoutRule] = &[
-    ActiveTurnTimeoutRule {
-        inactivity_reached: Some(true),
-        disposition: ActiveTurnTimeoutDisposition::FailInactivityTimeout,
-        rationale: "运行轮次连续无真实进展超过静默超时上限，确定性失败释放槽位",
-            ..ActiveTurnTimeoutRule::dflt()
-        },
-    ActiveTurnTimeoutRule {
-        inactivity_reached: Some(false),
-        absolute_reached: Some(true),
-        disposition: ActiveTurnTimeoutDisposition::FailAbsoluteTurnCeiling,
-        rationale: "运行轮次虽有零星进展但达到绝对兜底时长上限，确定性失败收口",
-            ..ActiveTurnTimeoutRule::dflt()
-        },
-    ActiveTurnTimeoutRule {
-        inactivity_reached: Some(false),
-        absolute_reached: Some(false),
-        disposition: ActiveTurnTimeoutDisposition::KeepRunning,
-        rationale: "运行轮次仍在持续产出真实进展且未达绝对上限，保持运行",
-            ..ActiveTurnTimeoutRule::dflt()
-        },
-];
-
-pub fn evaluate_active_turn_timeout(
-    facts: ActiveTurnTimeoutFacts,
-) -> ActiveTurnTimeoutDisposition {
-    let inactivity_reached = facts.inactivity_elapsed_secs >= facts.inactivity_limit_secs;
-    let absolute_reached = facts.total_elapsed_secs >= facts.absolute_limit_secs;
-    appsdk_table_engine::ordered(ACTIVE_TURN_TIMEOUT_POLICY_TABLE, |rule| {
-        matches(rule.inactivity_reached, inactivity_reached)
-            && matches(rule.absolute_reached, absolute_reached)
-    })
-        .map(|rule| rule.disposition)
-        .expect("ACTIVE_TURN_TIMEOUT_POLICY_TABLE is total")
 }
 
 table_rule! {

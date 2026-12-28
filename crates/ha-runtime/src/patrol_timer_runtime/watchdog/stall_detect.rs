@@ -221,7 +221,7 @@ impl KernelRuntime {
                     "taskId": tid,
                     "ownerEpoch": owner_epoch,
                     "stallThresholdSecs": stall_threshold_secs,
-                    "message": format!("任务长时间无进展（超过 {stall_threshold_secs} 秒）"),
+                    "message": format!("任务已持续 {stall_threshold_secs} 秒无新事件（仅观测提醒，框架不强杀）"),
                 }),
             );
             emitted.push(tid);

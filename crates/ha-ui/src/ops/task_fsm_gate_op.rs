@@ -249,6 +249,10 @@ pub const LIVE_JOURNAL_TRANSIENT_STEP_TABLE: &[LiveJournalTransientStepRule] = &
     LiveJournalTransientStepRule { kind: "task.auto_recovery",        action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "自动恢复核查" },
     LiveJournalTransientStepRule { kind: "task.manager_supervision",  action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "Manager 异常巡检处置" },
     LiveJournalTransientStepRule { kind: "task.waiting",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "等待外部回复" },
+    LiveJournalTransientStepRule { kind: "task.reopened",             action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "task.started",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "task.resumed",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "task.queued",               action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
     LiveJournalTransientStepRule { kind: "turn.started",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "开始新一轮推理" },
     LiveJournalTransientStepRule { kind: "tool.call",                 action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
     LiveJournalTransientStepRule { kind: "tool.result",               action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
@@ -1271,7 +1275,7 @@ mod tests {
 
     #[test]
     fn live_journal_transient_step_and_head_visual_tables_are_exhaustive() {
-        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 17);
+        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 21);
         assert_eq!(
             resolve_inline_error_card_mode(true, true, Some("recoverable_infra")),
             InlineErrorCardMode::SubduedChildNote

@@ -39,7 +39,7 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | Universal Direct Primitives (`tool-schema-v2`) | 通用直调工具原语面 | 20 个通用直调原语（已淘汰 `vdag.exec` 与 `edge.op` / `tool.help` 间接层） | 单轮微 DAG / 13 个 L1 热工具 |
 | Sync-to-Async Job Offloading | 同步转异步后台作业卸载 | `crates/ha-runtime/src/managed_exec/`（`>5s` 转 `ManagedExecJob` + `InterruptedByRestart` 对账） | 5s 自动脱管 |
 | Bounded Transient Backoff Retry | 有界暂态退避重试 | `RETRY_MAX_ATTEMPTS = 10`（同任务原地退避重试，严禁关单重建根任务） | 同单重试 |
-| Fail-Fast Heartbeat Gate & Explicit Stall Probe | 硬超时快速失败门与显式停滞探针 | `heartbeat_timeout_gate`、`s7_stall_deadlock_plan::InspectStall`（零启发式自动抢救） | 看门狗抢救 |
+| Non-Destructive Stall Probe & HITL Reminder | 非强杀停滞观测探针与人工提醒升级 | `s7_stall_deadlock_plan::InspectStall`、`DEADLINE_GUARD_TABLE`（零刚性强杀、零启发式自动抢救） | 看门狗抢救 / 刚性硬超时强杀 |
 
 ### 2.4 上下文工程与前缀缓存治理（Context Engineering & KV-Cache Governance）
 
@@ -97,7 +97,7 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 ## 3. 四大持久化运行不变量（Durability Invariants）
 
 1. **Storage Invariant（存储分层不变量）**：`JsonlStore` Append-Only WAL 是唯一权威写模型；内存 `Arc<TaskSnapshot>` COW 快照、增量折叠缓存与 `.pack.jsonl.idx` 月度冷归档字节偏移索引均为可随时丢弃重建的派生只读视图（Event Sourcing + CQRS）。
-2. **Liveness & Fencing Invariant（活性与租约围栏不变量）**：任何非终态 `Task` 始终有且仅有一个活跃持租方（`current_owner` + 单调 `owner_epoch` CAS 围栏）；依托 `Supervision Tree` 故障隔离与 `Poison Pill Quarantine`（超限或反复崩溃/不可收敛任务须隔离止损，禁阻塞健康任务）保障全局活性；外部写操作跨崩溃重放属 At-Least-Once，须遵守 `External Side-Effect Idempotency / Reconcile-Before-Act`；后台零启发式代填/抢救，仅通过确定性 SESE 启动对账、有界暂态退避重试、硬超时 Fail-Fast 与两阶段 HITL 超时升级保障全路径不死锁。
+2. **Liveness & Fencing Invariant（活性与租约围栏不变量）**：任何非终态 `Task` 始终有且仅有一个活跃持租方（`current_owner` + 单调 `owner_epoch` CAS 围栏）；依托 `Supervision Tree` 故障隔离与 `Poison Pill Quarantine`（超限或反复崩溃/不可收敛任务须隔离止损，禁阻塞健康任务）保障全局活性；外部写操作跨崩溃重放属 At-Least-Once，须遵守 `External Side-Effect Idempotency / Reconcile-Before-Act`；框架不因静默/墙钟/空转模式刚性强杀任务，仅通过确定性 SESE 启动对账、有界暂态退避重试、只读 `InspectStall` 观测与两阶段 HITL 提醒升级保障可见性与不死锁。
 3. **Context & Budget Invariant（上下文与自然水位不变量）**：运行期严禁人工工具调用次数或步数上限截断；仅受模型标准 `context_window_tokens × compact_threshold_percent` 触发 `Context-Pressure Checkpoint Rotation` 及 `max_tokens` 输出约束，一切运行期消息与 `$skill` 注入严格 `Append-Only` 以保护 BP1–BP4 KV-Cache 前缀；严格遵守 `Four-Tier Cognitive Memory` 四层归属（Procedural 层保持精简前缀锚定）与 `Prompt & Policy Replay Compatibility`（跨 OTA 改动须保障在途检查点兼容重放或版本钉扎）。
 4. **Control-Plane Invariant（控制面不变量）**：一切状态迁移与权限准入均由零 I/O PDP（`appsdk_table_engine` + `@chip:circuit-pure`）单点裁决；PEP 严禁绕表分支、静默吞错或未经 `ask.user` 伪造 `requiresHuman = true`。
 

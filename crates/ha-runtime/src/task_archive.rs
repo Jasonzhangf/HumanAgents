@@ -22,7 +22,6 @@ impl KernelRuntime {
         task_id: &str,
     ) {
         mailbox.last_notification_wake_at.remove(task_id);
-        sched.recent_turn_starts.remove(task_id);
         sched.task_error_backoff.remove(task_id);
         sched.approval_audits.remove(task_id);
         sched.done_notifies.remove(task_id);

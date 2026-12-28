@@ -540,7 +540,7 @@ pub enum ManagerSupervisionTrigger {
 
 // @table:protocols object=ManagerSupervisionTriggerMeta module=error_fsm_op dir=label
 pub const MANAGER_SUPERVISION_TRIGGER_META_TABLE: &[(ManagerSupervisionTrigger, (&str, &str))] = &[
-    (ManagerSupervisionTrigger::ChildStalled, ("stalled", "长时间无进展/卡滞")),
+    (ManagerSupervisionTrigger::ChildStalled, ("stalled", "长时间无新事件（待 Lead 核查）")),
     (ManagerSupervisionTrigger::ChildRepeatedRetry, ("repeated_retry", "连续重试异常")),
     (ManagerSupervisionTrigger::ChildUnresolvedFailed, ("unresolved_failed", "未收口失败")),
 ];
@@ -656,7 +656,7 @@ pub fn format_manager_supervision_prompt(
     items: &[ManagerSupervisionChildReport],
 ) -> String {
     let mut lines = vec![
-        format!("【Manager 主动异常巡检通知】主任务「{parent_title}」下检测到以下子任务异常，请立即排查并主动处置："),
+        format!("【Lead 进度核查提醒】主任务「{parent_title}」下以下负责的任务已有一段时间未产生新事件或需要关注，框架不做刚性强杀，请检查一下是否需要介入："),
     ];
     for item in items {
         let rc_suffix = item
@@ -681,11 +681,12 @@ pub fn format_manager_supervision_prompt(
         ));
     }
     lines.push(String::new());
-    lines.push("请按以下步骤主动检查并处置（不要静默挂起等待）：".to_string());
-    lines.push("1. 排查根因：调用 `checkpoint.op(action=\"trace\", taskId=\"<子任务ID>\")` 或 `checkpoint.op(action=\"read\", taskId=\"<子任务ID>\")` 查看卡滞点、报错与已完成产物。".to_string());
-    lines.push("2. 重试恢复：若是可恢复故障或瞬时超时，调用 `task.op(action=\"reopen\", taskId=\"<子任务ID>\")` 或 `task.op(action=\"resume\", taskId=\"<子任务ID>\")` 原地续跑。".to_string());
-    lines.push("3. 唤醒纠偏：若是活跃子任务卡滞或连续重试，调用 `swarm.send(targetTaskId=\"<子任务ID>\", message=\"...\", deliveryMode=\"steer\")` 唤醒并调整方向。".to_string());
-    lines.push("4. 关闭替换：若已确认僵死或不可恢复，调用 `swarm.stop(taskId=\"<子任务ID>\", reason=\"...\")` 与 `task.op(action=\"close\", taskId=\"<子任务ID>\", outcome=\"failed\"|\"stopped\", summary=\"...\")` 收口，并按需重新派发或向上汇报。".to_string());
+    lines.push("你的交付与监督义务：（1）最终交付责任在你；（2）绝不能假定派出去的任务一定会被完成或一定被正确完成。请结合语义核查真实执行状态并及时纠正：".to_string());
+    lines.push("0. 正常长耗时勿误杀：若核查确认仍在正常等待慢模型推理、长耗时构建或外部命令，保留运行即可，切勿误杀。".to_string());
+    lines.push("1. 排查根因：调用 `checkpoint.op(action=\"trace\", taskId=\"<任务ID>\")` 或 `checkpoint.op(action=\"read\", taskId=\"<任务ID>\")` 查看真实状态、卡滞点、报错与已完成产物。".to_string());
+    lines.push("2. 重试恢复：若是可恢复故障或瞬时中断，调用 `task.op(action=\"reopen\", taskId=\"<任务ID>\")` 或 `task.op(action=\"resume\", taskId=\"<任务ID>\")` 原地续跑。".to_string());
+    lines.push("3. 唤醒纠偏：若是活跃任务停滞或跑偏，调用 `swarm.send(targetTaskId=\"<任务ID>\", message=\"...\", deliveryMode=\"steer\")` 唤醒并及时纠正执行方向。".to_string());
+    lines.push("4. 关闭替换：若已确认僵死或不可恢复，调用 `swarm.stop(taskId=\"<任务ID>\", reason=\"...\")` 与 `task.op(action=\"close\", taskId=\"<任务ID>\", outcome=\"failed\"|\"stopped\", summary=\"...\")` 收口，并按需重新派发或向上汇报。".to_string());
     lines.join("\n")
 }
 

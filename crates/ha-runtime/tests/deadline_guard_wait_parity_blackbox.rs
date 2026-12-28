@@ -492,23 +492,12 @@ async fn non_interactive_implicit_orphaned_wait_still_fails_after_1800s() {
     let future = chrono::Utc::now() + chrono::Duration::seconds(2400);
     let acted = rt.enforce_deterministic_deadlines_at(future);
     assert!(
-        acted.contains(&imp.task_id),
-        "non-interactive implicit orphaned wait must still fail after 1800s: acted={acted:?}"
+        !acted.contains(&imp.task_id),
+        "non-interactive implicit waiting task must NOT be killed by rigid 1800s timer: acted={acted:?}"
     );
-    let closed = rt.get_task(&imp.task_id).expect("closed implicit").snapshot;
-    assert_eq!(closed.status, TaskStatus::Failed);
-    let summary = rt
-        .store
-        .replay(&rt.store.journal_path(&imp.task_id))
-        .into_iter()
-        .rev()
-        .find(|e| e.kind == "task.closed")
-        .and_then(|e| e.data.get("summary").and_then(Value::as_str).map(String::from))
-        .unwrap_or_default();
-    assert!(
-        summary.contains("delegatedPeers=0"),
-        "orphaned wait failure summary must include diagnostic counts: {summary}"
-    );
+    let snap = rt.get_task(&imp.task_id).expect("waiting implicit").snapshot;
+    assert_eq!(snap.status, TaskStatus::Waiting);
+    assert_ne!(snap.stage, Some(TaskStage::Closed));
 }
 
 #[tokio::test]
@@ -574,15 +563,15 @@ async fn non_interactive_parent_wait_anchor_resets_when_long_running_child_finis
         TaskStatus::Waiting
     );
 
-    // Once >= 1800s pass after child closed, the orphaned parent still fails deterministically.
+    // Even after 1800s pass after child closed, rigid timer must NOT kill parent to Failed.
     let later = now + chrono::Duration::seconds(2400);
     let acted_late = rt.enforce_deterministic_deadlines_at(later);
     assert!(
-        acted_late.contains(&parent.task_id),
-        "non-interactive parent must still fail once >= 1800s pass after child close: acted={acted_late:?}"
+        !acted_late.contains(&parent.task_id),
+        "non-interactive parent must NOT be killed by rigid 1800s timer after child close: acted={acted_late:?}"
     );
     assert_eq!(
-        rt.get_task(&parent.task_id).expect("parent failed").snapshot.status,
-        TaskStatus::Failed
+        rt.get_task(&parent.task_id).expect("parent still waiting").snapshot.status,
+        TaskStatus::Waiting
     );
 }
