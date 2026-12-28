@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-2hop-bug-review-close-gate-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0009",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/bug_fsm_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-2hop-bug-gate cargo test -p ha-runtime --test bug_2hop_review_close_gate_blackbox whitebox_",
+    "exit_code": 101,
+    "stdout_tail": "er_with_parent_review_resolves_bug_and_unreviewed_worker_still_denied stdout ----\n\nthread 'whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_worker_still_denied' (206121254) panicked at crates/ha-runtime/tests/bug_2hop_review_close_gate_blackbox.rs:315:6:\n2-hop worker backed by valid parent review receipt must resolve Bug: Invalid(\"[错误码 HA-ERR-GATE-006 · 结案验收门禁拒绝（缺失独立 Review 回执）] 代码/调试交付在结案出口（ticket.resolve / task.close）缺少独立只读 Reviewer 的 ReviewReceipt(verdict=\\\"ok\\\") 与独立 .md 审查报告路径（详情：拒绝将业务档案 `BUG-proj-f7116488-0001` 标为已解决/关闭：关联工程任务的结构化结果尚未取得 verified_delivered 验收交付。）| 允许的下一步：若你就是 Reviewer：你的只读红线仅限禁止修改工作区源码，必须先调用 task.op(action=\\\"write_review\\\", content=\\\"...\\\") 生成独立 .md 审查报告，再把返回的 reportPath 与 verdict=\\\"ok\\\"|\\\"rejected\\\" 传给 turn.end；若你是编排者/Leader：请先调用 swarm.spawn(role=\\\"reviewer\\\", ...) 派发独立只读 Reviewer 生成回执；若已达 10 轮审查打回无法收敛，请调用 ledger.op(action=\\\"ticket_reject\\\") 或 ask.user 交由上游/人类裁决\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_worker_still_denied\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-2hop-bug-review-close-gate-20261228/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.10s\n     Running tests/bug_2hop_review_close_gate_blackbox.rs (/Volumes/extension/tmp/humanagent/target-2hop-bug-gate/debug/deps/bug_2hop_review_close_gate_blackbox-574b57c3c34c75dd)\nerror: test failed, to rerun pass `-p ha-runtime --test bug_2hop_review_close_gate_blackbox`\n",
+    "ran_at": "2026-12-28T11:17:16Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-2hop-bug-gate cargo test -p ha-runtime --test bug_2hop_review_close_gate_blackbox blackbox_",
+    "exit_code": 101,
+    "stdout_tail": "ord` 回查流水，避免重复通读或盲目重搜。\",\"createdAt\":\"2026-12-28T11:17:17.069603+00:00\",\"turnCount\":0,\"compressed\":{\"summary\":\"尝试在未关闭已交付 Bug 时正式结案\",\"purpose\":\"拆分并启动 P4-0\",\"process\":\"完成本轮收口校验并执行 task.close 交付关闭\",\"result\":\"done\",\"keyFacts\":[],\"artifacts\":[]},\"policyVersion\":\"policy-v2\",\"toolSchemaVersion\":\"tool-schema-v2\",\"closeoutChecklist\":{\"goalsDone\":true,\"verified\":true,\"resourcesCleaned\":true}}],\"activeCheckpointId\":\"ckpt-20c8d659-c5b6-432b-a85b-dd5817a431a9\",\"branchEpoch\":0,\"archived\":false,\"reviewReceipts\":[{\"receiptId\":\"rev-2hop-bb\",\"reviewerTaskId\":\"task-9f314b75\",\"reviewedTaskId\":\"task-caa70978\",\"reviewedDeliveryVersion\":0,\"reviewerAgentKey\":\"proj-26a6f4ad:implicit\",\"verdict\":\"ok\",\"summary\":\"[done] 独立只读复核通过\",\"reportPath\":\"/Volumes/extension/tmp/humanagent/bug_2hop_gate_blackbox_15c15db32f984f60baab50b260c3e74e/rev-2hop-bb.md\",\"issuedAt\":\"2026-12-28T11:17:18.064023+00:00\"}],\"lastInputIsHumanOrigin\":true}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_parent_explicit_task_close_blocked_until_delivered_bug_resolved_and_allows_backlog_bugs\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.08s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/bug_2hop_review_close_gate_blackbox.rs (/Volumes/extension/tmp/humanagent/target-2hop-bug-gate/debug/deps/bug_2hop_review_close_gate_blackbox-574b57c3c34c75dd)\nerror: test failed, to rerun pass `-p ha-runtime --test bug_2hop_review_close_gate_blackbox`\n",
+    "ran_at": "2026-12-28T11:17:17Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-2hop-bug-gate cargo test -p ha-runtime --test bug_2hop_review_close_gate_blackbox whitebox_",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_worker_still_denied ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.05s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/bug_2hop_review_close_gate_blackbox.rs (/Volumes/extension/tmp/humanagent/target-2hop-bug-gate/debug/deps/bug_2hop_review_close_gate_blackbox-574b57c3c34c75dd)\n",
+    "ran_at": "2026-12-28T11:19:58Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-2hop-bug-gate cargo test -p ha-runtime --test bug_2hop_review_close_gate_blackbox blackbox_",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_parent_explicit_task_close_blocked_until_delivered_bug_resolved_and_allows_backlog_bugs ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "warning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/bug_2hop_review_close_gate_blackbox.rs (/Volumes/extension/tmp/humanagent/target-2hop-bug-gate/debug/deps/bug_2hop_review_close_gate_blackbox-574b57c3c34c75dd)\n",
+    "ran_at": "2026-12-28T11:19:59Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 609,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-28T11:20:02Z",
+  "bug_bound_at": "2026-12-28T11:17:17Z",
+  "verified_at": "2026-12-28T11:20:02Z"
+}
