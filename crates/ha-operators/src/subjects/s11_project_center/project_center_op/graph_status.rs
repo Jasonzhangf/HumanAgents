@@ -134,24 +134,14 @@ pub const GRAPH_TREE_GLOBAL_STATUS_TABLE: &[GraphTreeGlobalStatusRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    GraphTreeGlobalStatusRule as GraphTreeGlobalStatusFacts { opt: [has_dead_nodes, has_waiting_nodes, has_review_nodes, has_active_nodes, all_succeeded]; }
+}
+
 pub fn evaluate_graph_tree_global_status(
     facts: GraphTreeGlobalStatusFacts,
 ) -> Result<GraphTreeGlobalStatusDecision, String> {
-    let row = appsdk_table_engine::find_rule(GRAPH_TREE_GLOBAL_STATUS_TABLE, |r| {
-        opt_eq(r.has_dead_nodes, facts.has_dead_nodes)
-            && opt_eq(r.has_waiting_nodes, facts.has_waiting_nodes)
-            && opt_eq(r.has_review_nodes, facts.has_review_nodes)
-            && opt_eq(r.has_active_nodes, facts.has_active_nodes)
-            && opt_eq(r.all_succeeded, facts.all_succeeded)
-    })
-    .map_err(|code| format!("GRAPH_TREE_GLOBAL_STATUS_TABLE conflict: {code}"))?
-    .ok_or_else(|| {
-        format!(
-            "GRAPH_TREE_GLOBAL_STATUS_TABLE missing rule for {:?}",
-            facts
-        )
-    })?;
-    Ok(row.decision)
+    ha_types::table_match::unique(GRAPH_TREE_GLOBAL_STATUS_TABLE, &facts, "GRAPH_TREE_GLOBAL_STATUS_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -241,17 +231,14 @@ pub const GRAPH_LOCAL_DEP_STATUS_TABLE: &[GraphLocalDepStatusRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    GraphLocalDepStatusRule as GraphLocalDepStatusFacts { opt: [has_dead_upstream, all_satisfied]; eq: [has_upstream]; }
+}
+
 pub fn evaluate_graph_local_dep_status(
     facts: GraphLocalDepStatusFacts,
 ) -> Result<GraphLocalDepStatusDecision, String> {
-    let row = appsdk_table_engine::find_rule(GRAPH_LOCAL_DEP_STATUS_TABLE, |r| {
-        r.has_upstream == facts.has_upstream
-            && opt_eq(r.has_dead_upstream, facts.has_dead_upstream)
-            && opt_eq(r.all_satisfied, facts.all_satisfied)
-    })
-    .map_err(|code| format!("GRAPH_LOCAL_DEP_STATUS_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("GRAPH_LOCAL_DEP_STATUS_TABLE missing rule for {:?}", facts))?;
-    Ok(row.decision)
+    ha_types::table_match::unique(GRAPH_LOCAL_DEP_STATUS_TABLE, &facts, "GRAPH_LOCAL_DEP_STATUS_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -370,19 +357,14 @@ pub const GRAPH_SOCKET_STATE_TABLE: &[GraphSocketStateRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    GraphSocketStateRule as GraphSocketStateFacts { opt: [on_critical_path, has_dead_link, has_waiting_link, has_dependency_link]; eq: [has_links]; }
+}
+
 pub fn evaluate_graph_socket_state(
     facts: GraphSocketStateFacts,
 ) -> Result<GraphSocketState, String> {
-    let row = appsdk_table_engine::find_rule(GRAPH_SOCKET_STATE_TABLE, |r| {
-        r.has_links == facts.has_links
-            && opt_eq(r.on_critical_path, facts.on_critical_path)
-            && opt_eq(r.has_dead_link, facts.has_dead_link)
-            && opt_eq(r.has_waiting_link, facts.has_waiting_link)
-            && opt_eq(r.has_dependency_link, facts.has_dependency_link)
-    })
-    .map_err(|code| format!("GRAPH_SOCKET_STATE_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("GRAPH_SOCKET_STATE_TABLE missing rule for {:?}", facts))?;
-    Ok(row.state)
+    ha_types::table_match::unique(GRAPH_SOCKET_STATE_TABLE, &facts, "GRAPH_SOCKET_STATE_TABLE", |r| r.state)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,27 +439,14 @@ pub const DOWNSTREAM_AWAITS_UPSTREAM_TABLE: &[DownstreamAwaitsUpstreamRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    DownstreamAwaitsUpstreamRule as DownstreamAwaitsUpstreamFacts { opt: [archived, is_closed, is_terminal, is_upstream_dep_failure, ancestor_closed_or_terminal]; }
+}
+
 pub(crate) fn evaluate_downstream_awaits_upstream(
     facts: DownstreamAwaitsUpstreamFacts,
 ) -> Result<bool, String> {
-    let row = appsdk_table_engine::find_rule(DOWNSTREAM_AWAITS_UPSTREAM_TABLE, |r| {
-        opt_eq(r.archived, facts.archived)
-            && opt_eq(r.is_closed, facts.is_closed)
-            && opt_eq(r.is_terminal, facts.is_terminal)
-            && opt_eq(r.is_upstream_dep_failure, facts.is_upstream_dep_failure)
-            && opt_eq(
-                r.ancestor_closed_or_terminal,
-                facts.ancestor_closed_or_terminal,
-            )
-    })
-    .map_err(|code| format!("DOWNSTREAM_AWAITS_UPSTREAM_TABLE conflict: {code}"))?
-    .ok_or_else(|| {
-        format!(
-            "DOWNSTREAM_AWAITS_UPSTREAM_TABLE missing rule for {:?}",
-            facts
-        )
-    })?;
-    Ok(row.awaits)
+    ha_types::table_match::unique(DOWNSTREAM_AWAITS_UPSTREAM_TABLE, &facts, "DOWNSTREAM_AWAITS_UPSTREAM_TABLE", |r| r.awaits)
 }
 
 /// Returns `true` when any ancestor along `parent_task_id` is formally closed,

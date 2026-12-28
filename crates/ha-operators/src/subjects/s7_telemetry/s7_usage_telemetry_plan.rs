@@ -10,6 +10,7 @@
 //! - `S7UsageTelemetryAggregation`:
 //!   `FoldDimensionalUsageBuckets -> DetectCacheBaselineAndBucketAnomalies -> AttributeCacheDropRootCauses`
 
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
 use crate::stats_op::{
     agent_category_label, evaluate_cache_drop_cause_row, work_role_label, CacheAnomalyItem,
     CacheAnomalyReport, CacheDropAttribution, CacheDropStepFacts, CategoryStatsRow,
@@ -19,7 +20,7 @@ use crate::stats_op::{
 };
 use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, FixedOffset, Utc};
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux, timer};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1327,36 +1328,25 @@ fn attribute_cache_drop_root_causes(
     })
 }
 
+pub const CHIP_CHAIN_S7_USAGE_TELEMETRY_AGGREGATION: ChipChainSpec<3> = ChipChainSpec::new(
+    "S7UsageTelemetryAggregation",
+    "usage_telemetry_plan_request",
+    "usage_stats_report",
+    [
+        ChipStepSpec::new("FoldDimensionalUsageBuckets", "usage_telemetry_plan_request", "folded_usage_dimensions", Effect::Pure),
+        ChipStepSpec::new("DetectCacheBaselineAndBucketAnomalies", "folded_usage_dimensions", "unattributed_anomaly_bundle", Effect::Pure),
+        ChipStepSpec::new("AttributeCacheDropRootCauses", "unattributed_anomaly_bundle", "usage_stats_report", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S7 multi-dimensional usage telemetry & cache anomaly circuit.
-#[compile_chips(typed)]
+
 pub fn s7_usage_telemetry_aggregation<'a>() -> impl CompositeChip<UsageTelemetryPlanContext<'a>, UsageTelemetryPlanRequest, UsageStatsReport, > {
-    StaticChain::bind_chips(
-        "S7UsageTelemetryAggregation",
-        "usage_telemetry_plan_request",
-        "usage_stats_report",
-        [
-            Chip::new(
-                "FoldDimensionalUsageBuckets",
-                "usage_telemetry_plan_request",
-                "folded_usage_dimensions",
-                Effect::Pure,
-                fold_dimensional_usage_buckets,
-            ),
-            Chip::new(
-                "DetectCacheBaselineAndBucketAnomalies",
-                "folded_usage_dimensions",
-                "unattributed_anomaly_bundle",
-                Effect::Pure,
-                detect_cache_baseline_and_bucket_anomalies,
-            ),
-            Chip::new(
-                "AttributeCacheDropRootCauses",
-                "unattributed_anomaly_bundle",
-                "usage_stats_report",
-                Effect::Pure,
-                attribute_cache_drop_root_causes,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S7_USAGE_TELEMETRY_AGGREGATION,
+        fold_dimensional_usage_buckets,
+        detect_cache_baseline_and_bucket_anomalies,
+        attribute_cache_drop_root_causes,
     )
 }
 

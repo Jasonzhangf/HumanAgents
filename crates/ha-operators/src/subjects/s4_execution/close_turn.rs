@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use crate::review_op::{
     close_turn_delegated_children_fact_to_review, close_turn_report_file_fact_to_review,
@@ -1387,36 +1389,25 @@ fn plan_close_turn_side_effects(
     }))
 }
 
+pub const CHIP_CHAIN_S4_TASK_CLOSE_TURN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S4TaskCloseTurn",
+    "close_turn_request",
+    "admitted_close_turn",
+    [
+        ChipStepSpec::new("ValidateCloseTurnOwnership", "close_turn_request", "validated_close_turn_ownership", Effect::Pure),
+        ChipStepSpec::new("AdjudicateCloseTurnConservation", "validated_close_turn_ownership", "adjudicated_close_turn_conservation", Effect::Pure),
+        ChipStepSpec::new("PlanCloseTurnSideEffects", "adjudicated_close_turn_conservation", "admitted_close_turn", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S4 Task close / turn-end / delegation-return chip (`S4TaskCloseTurn`).
-#[compile_chips(typed)]
+
 pub fn s4_task_close_turn<'a>(
 ) -> impl CompositeChip<CloseTurnContext, CloseTurnRequest<'a>, Result<AdmittedCloseTurn, KernelError>> {
-    StaticChain::bind_chips(
-        "S4TaskCloseTurn",
-        "close_turn_request",
-        "admitted_close_turn",
-        [
-            Chip::new(
-                "ValidateCloseTurnOwnership",
-                "close_turn_request",
-                "validated_close_turn_ownership",
-                Effect::Pure,
-                validate_close_turn_ownership,
-            ),
-            Chip::new(
-                "AdjudicateCloseTurnConservation",
-                "validated_close_turn_ownership",
-                "adjudicated_close_turn_conservation",
-                Effect::Pure,
-                adjudicate_close_turn_conservation,
-            ),
-            Chip::new(
-                "PlanCloseTurnSideEffects",
-                "adjudicated_close_turn_conservation",
-                "admitted_close_turn",
-                Effect::Pure,
-                plan_close_turn_side_effects,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S4_TASK_CLOSE_TURN,
+        validate_close_turn_ownership,
+        adjudicate_close_turn_conservation,
+        plan_close_turn_side_effects,
     )
 }

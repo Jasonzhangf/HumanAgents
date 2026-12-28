@@ -1,3 +1,5 @@
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
@@ -193,29 +195,23 @@ fn classify_rollback_archive_and_rewind_targets(
     })
 }
 
+pub const CHIP_CHAIN_S11_SESSION_ROLLBACK_AND_RERUN_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11SessionRollbackAndRerunPlan",
+    "session_rollback_plan_request",
+    "session_rollback_execution_plan",
+    [
+        ChipStepSpec::new("ValidateRollbackTargetAndInheritance", "session_rollback_plan_request", "validated_rollback_target", Effect::Pure),
+        ChipStepSpec::new("ClassifyRollbackArchiveAndRewindTargets", "validated_rollback_target", "session_rollback_execution_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 session rollback target validation, inheritance & task partitioning chip.
-#[compile_chips(typed)]
+
 pub fn s11_session_rollback_and_rerun_plan<'a>() -> impl CompositeChip<SessionRollbackPlanContext<'a>, SessionRollbackPlanRequest, SessionRollbackExecutionPlan, > {
-    StaticChain::bind_chips(
-        "S11SessionRollbackAndRerunPlan",
-        "session_rollback_plan_request",
-        "session_rollback_execution_plan",
-        [
-            Chip::new(
-                "ValidateRollbackTargetAndInheritance",
-                "session_rollback_plan_request",
-                "validated_rollback_target",
-                Effect::Pure,
-                validate_rollback_target_and_inheritance,
-            ),
-            Chip::new(
-                "ClassifyRollbackArchiveAndRewindTargets",
-                "validated_rollback_target",
-                "session_rollback_execution_plan",
-                Effect::Pure,
-                classify_rollback_archive_and_rewind_targets,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_SESSION_ROLLBACK_AND_RERUN_PLAN,
+        validate_rollback_target_and_inheritance,
+        classify_rollback_archive_and_rewind_targets,
     )
 }
 

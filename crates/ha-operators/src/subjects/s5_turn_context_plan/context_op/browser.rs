@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,31 +221,24 @@ pub(crate) fn render_local_browser_env_section_chip(
     })
 }
 
+pub const CHIP_CHAIN_S5_LOCAL_BROWSER_STRATEGY_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5LocalBrowserStrategyPlan",
+    "local_browser_capabilities",
+    "local_browser_strategy_resolution",
+    [
+        ChipStepSpec::new("AdjudicateLocalBrowserStrategy", "local_browser_capabilities", "adjudicated_local_browser_port", Effect::Pure),
+        ChipStepSpec::new("RenderLocalBrowserEnvSection", "adjudicated_local_browser_port", "local_browser_strategy_resolution", Effect::Pure),
+    ],
+);
+
 /// 2-stage zero-IO compiled pure chip (`S5LocalBrowserStrategyPlan`) adjudicating local browser
 /// capabilities against `LocalBrowserStrategyTable` and rendering the prompt directive.
-#[appsdk_chip_compiler::compile_chips(typed)]
+
 pub fn s5_local_browser_strategy_plan() -> impl pipeline_runtime::ontology::CompositeChip<LocalBrowserStrategyTable, LocalBrowserCapabilities, LocalBrowserStrategyResolution, > {
-    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
-    StaticChain::bind_chips(
-        "S5LocalBrowserStrategyPlan",
-        "local_browser_capabilities",
-        "local_browser_strategy_resolution",
-        [
-            Chip::new(
-                "AdjudicateLocalBrowserStrategy",
-                "local_browser_capabilities",
-                "adjudicated_local_browser_port",
-                Effect::Pure,
-                adjudicate_local_browser_strategy_chip,
-            ),
-            Chip::new(
-                "RenderLocalBrowserEnvSection",
-                "adjudicated_local_browser_port",
-                "local_browser_strategy_resolution",
-                Effect::Pure,
-                render_local_browser_env_section_chip,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_LOCAL_BROWSER_STRATEGY_PLAN,
+        adjudicate_local_browser_strategy_chip,
+        render_local_browser_env_section_chip,
     )
 }
 

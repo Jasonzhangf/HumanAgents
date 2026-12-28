@@ -3,15 +3,15 @@
 //! Consolidated from duplicated Subject-local loops and governed under `@chip:circuit-pure`
 //! using `pipeline_runtime::operators` + `@table:decisions`.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use std::sync::Arc;
-use appsdk_chip_compiler::compile_chips;
 use ha_types::TaskSnapshot;
 pub use ha_types::{
     actor_project_attribution, evaluate_task_project_scope, lookup_task_lifecycle_flags,
     shared_task_in_project_scope, task_ancestry_all_closed_with_depth, task_ancestry_root,
     task_ancestry_root_ref, task_has_ancestor, SharedProjectScopeOutcome,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, fold, fsm, logic, lut, mux, parse_gate, timer};
 use std::collections::{BTreeSet, HashMap};
 
@@ -41,29 +41,22 @@ fn shared_main_classify(
 ) -> Result<bool, String> {
     Ok(shared_main_session_classifier(r.snapshot))
 }
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_SHARED_MAIN_SESSION_CLASSIFIER_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "SharedMainSessionClassifierChip",
+    "task_snapshot_ref",
+    "shared_main_session_bool",
+    [
+        ChipStepSpec::new("ValidateSharedMainSessionClassifierChip", "task_snapshot_ref", "validated_main_session", Effect::Pure),
+        ChipStepSpec::new("SharedMainSessionClassifierChip", "validated_main_session", "shared_main_session_bool", Effect::Pure),
+    ],
+);
+
 pub fn shared_main_session_classifier_chip<'a>(
 ) -> impl CompositeChip<SharedChipPolicyTable, SharedMainSessionClassifierRequest<'a>, bool> {
-    StaticChain::bind_chips(
-        "SharedMainSessionClassifierChip",
-        "task_snapshot_ref",
-        "shared_main_session_bool",
-        [
-            Chip::new(
-                "ValidateSharedMainSessionClassifierChip",
-                "task_snapshot_ref",
-                "validated_main_session",
-                Effect::Pure,
-                shared_main_validate,
-            ),
-            Chip::new(
-                "SharedMainSessionClassifierChip",
-                "validated_main_session",
-                "shared_main_session_bool",
-                Effect::Pure,
-                shared_main_classify,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_SHARED_MAIN_SESSION_CLASSIFIER_CHIP,
+        shared_main_validate,
+        shared_main_classify,
     )
 }
 
@@ -115,30 +108,22 @@ fn ancestry_walk(
         depth,
     })
 }
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_TASK_ANCESTRY_WALKER_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "TaskAncestryWalkerChip",
+    "task_map_and_start_id",
+    "ancestor_walk_result",
+    [
+        ChipStepSpec::new("ValidateTaskAncestryWalkerChip", "task_map_and_start_id", "validated_ancestry_walk", Effect::Pure),
+        ChipStepSpec::new("TaskAncestryWalkerChip", "validated_ancestry_walk", "ancestor_walk_result", Effect::Pure),
+    ],
+);
+
 pub fn task_ancestry_walker_chip<'a>(
-) -> impl CompositeChip<SharedChipPolicyTable, TaskAncestryWalkerRequest<'a>, TaskAncestryWalkerOutput>
-{
-    StaticChain::bind_chips(
-        "TaskAncestryWalkerChip",
-        "task_map_and_start_id",
-        "ancestor_walk_result",
-        [
-            Chip::new(
-                "ValidateTaskAncestryWalkerChip",
-                "task_map_and_start_id",
-                "validated_ancestry_walk",
-                Effect::Pure,
-                ancestry_validate,
-            ),
-            Chip::new(
-                "TaskAncestryWalkerChip",
-                "validated_ancestry_walk",
-                "ancestor_walk_result",
-                Effect::Pure,
-                ancestry_walk,
-            ),
-        ],
+) -> impl CompositeChip<SharedChipPolicyTable, TaskAncestryWalkerRequest<'a>, TaskAncestryWalkerOutput> {
+    Chain2::new(
+        &CHIP_CHAIN_TASK_ANCESTRY_WALKER_CHIP,
+        ancestry_validate,
+        ancestry_walk,
     )
 }
 
@@ -161,29 +146,22 @@ fn actor_attr(
             .map(str::to_string),
     )
 }
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_ACTOR_PROJECT_ATTRIBUTION_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "ActorProjectAttributionChip",
+    "actor_keys",
+    "attributed_project_id",
+    [
+        ChipStepSpec::new("ValidateActorProjectAttributionChip", "actor_keys", "validated_actor_attribution", Effect::Pure),
+        ChipStepSpec::new("ActorProjectAttributionChip", "validated_actor_attribution", "attributed_project_id", Effect::Pure),
+    ],
+);
+
 pub fn actor_project_attribution_chip<'a>(
 ) -> impl CompositeChip<SharedChipPolicyTable, ActorProjectAttributionRequest<'a>, Option<String>> {
-    StaticChain::bind_chips(
-        "ActorProjectAttributionChip",
-        "actor_keys",
-        "attributed_project_id",
-        [
-            Chip::new(
-                "ValidateActorProjectAttributionChip",
-                "actor_keys",
-                "validated_actor_attribution",
-                Effect::Pure,
-                actor_validate,
-            ),
-            Chip::new(
-                "ActorProjectAttributionChip",
-                "validated_actor_attribution",
-                "attributed_project_id",
-                Effect::Pure,
-                actor_attr,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_ACTOR_PROJECT_ATTRIBUTION_CHIP,
+        actor_validate,
+        actor_attr,
     )
 }
 
@@ -406,29 +384,22 @@ pub fn shared_bound_file_changes_for_persistence(
         })
         .collect()
 }
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S5_TOOL_BATCH_BUDGET_AND_FILE_CHANGE_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5ToolBatchBudgetAndFileChangeChip",
+    "tool_batch_and_edits",
+    "budget_denials_and_bound_changes",
+    [
+        ChipStepSpec::new("ValidateS5ToolBatchBudgetAndFileChangeChip", "tool_batch_and_edits", "validated_tool_batch", Effect::Pure),
+        ChipStepSpec::new("S5ToolBatchBudgetAndFileChangeChip", "validated_tool_batch", "budget_denials_and_bound_changes", Effect::Pure),
+    ],
+);
+
 pub fn s5_tool_batch_budget_and_file_change_chip(
 ) -> impl CompositeChip<S5ToolBatchPolicyTable, S5ToolBatchBudgetRequest, S5ToolBatchBudgetOutput> {
-    StaticChain::bind_chips(
-        "S5ToolBatchBudgetAndFileChangeChip",
-        "tool_batch_and_edits",
-        "budget_denials_and_bound_changes",
-        [
-            Chip::new(
-                "ValidateS5ToolBatchBudgetAndFileChangeChip",
-                "tool_batch_and_edits",
-                "validated_tool_batch",
-                Effect::Pure,
-                s5_budget_validate,
-            ),
-            Chip::new(
-                "S5ToolBatchBudgetAndFileChangeChip",
-                "validated_tool_batch",
-                "budget_denials_and_bound_changes",
-                Effect::Pure,
-                s5_budget_decide,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_TOOL_BATCH_BUDGET_AND_FILE_CHANGE_CHIP,
+        s5_budget_validate,
+        s5_budget_decide,
     )
 }
 
@@ -471,30 +442,22 @@ fn s4_wake_decide(
     })
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S4_TIMER_WAKE_SETTLEMENT_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "S4TimerWakeSettlementChip",
+    "timer_wake_request",
+    "timer_wake_settlement",
+    [
+        ChipStepSpec::new("ValidateS4TimerWakeSettlementChip", "timer_wake_request", "validated_timer_wake", Effect::Pure),
+        ChipStepSpec::new("S4TimerWakeSettlementChip", "validated_timer_wake", "timer_wake_settlement", Effect::Pure),
+    ],
+);
+
 pub fn s4_timer_wake_settlement_chip(
-) -> impl CompositeChip<S4WakePolicyTable, S4TimerWakeRequest, crate::fsm::TimerFireAdmissionAction>
-{
-    StaticChain::bind_chips(
-        "S4TimerWakeSettlementChip",
-        "timer_wake_request",
-        "timer_wake_settlement",
-        [
-            Chip::new(
-                "ValidateS4TimerWakeSettlementChip",
-                "timer_wake_request",
-                "validated_timer_wake",
-                Effect::Pure,
-                s4_wake_validate,
-            ),
-            Chip::new(
-                "S4TimerWakeSettlementChip",
-                "validated_timer_wake",
-                "timer_wake_settlement",
-                Effect::Pure,
-                s4_wake_decide,
-            ),
-        ],
+) -> impl CompositeChip<S4WakePolicyTable, S4TimerWakeRequest, crate::fsm::TimerFireAdmissionAction> {
+    Chain2::new(
+        &CHIP_CHAIN_S4_TIMER_WAKE_SETTLEMENT_CHIP,
+        s4_wake_validate,
+        s4_wake_decide,
     )
 }
 
@@ -528,29 +491,22 @@ fn s4_dep_select(_c: &S4WakePolicyTable, r: S4DependencySelectorRequest) -> Resu
     ]))
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S4_DEPENDENCY_DEPENDENTS_SELECTOR_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "S4DependencyDependentsSelectorChip",
+    "completed_task_and_graph",
+    "dependent_tasks",
+    [
+        ChipStepSpec::new("ValidateS4DependencyDependentsSelectorChip", "completed_task_and_graph", "validated_dependents", Effect::Pure),
+        ChipStepSpec::new("S4DependencyDependentsSelectorChip", "validated_dependents", "dependent_tasks", Effect::Pure),
+    ],
+);
+
 pub fn s4_dependency_dependents_selector_chip(
 ) -> impl CompositeChip<S4WakePolicyTable, S4DependencySelectorRequest, bool> {
-    StaticChain::bind_chips(
-        "S4DependencyDependentsSelectorChip",
-        "completed_task_and_graph",
-        "dependent_tasks",
-        [
-            Chip::new(
-                "ValidateS4DependencyDependentsSelectorChip",
-                "completed_task_and_graph",
-                "validated_dependents",
-                Effect::Pure,
-                s4_dep_validate,
-            ),
-            Chip::new(
-                "S4DependencyDependentsSelectorChip",
-                "validated_dependents",
-                "dependent_tasks",
-                Effect::Pure,
-                s4_dep_select,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S4_DEPENDENCY_DEPENDENTS_SELECTOR_CHIP,
+        s4_dep_validate,
+        s4_dep_select,
     )
 }
 
@@ -594,35 +550,27 @@ fn shared_fsm_eval<S: Copy + Eq + Ord + 'static, Op: Copy + Eq + Ord + 'static, 
         .map_err(str::to_string)
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_SHARED_FSM_TRANSITION_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "SharedFsmTransitionChip",
+    "fsm_transition_request",
+    "fsm_next_state",
+    [
+        ChipStepSpec::new("ValidateSharedFsmTransitionChip", "fsm_transition_request", "validated_fsm_transition", Effect::Pure),
+        ChipStepSpec::new("SharedFsmTransitionChip", "validated_fsm_transition", "fsm_next_state", Effect::Pure),
+    ],
+);
+
 pub fn shared_fsm_transition_chip<
     'a,
     S: Copy + Eq + Ord + 'static,
     Op: Copy + Eq + Ord + 'static,
     Ctx: 'static,
 >(
-) -> impl CompositeChip<SharedFsmTransitionPolicy<S, Op, Ctx>, SharedFsmTransitionRequest<'a, S, Op, Ctx>, S>
-{
-    StaticChain::bind_chips(
-        "SharedFsmTransitionChip",
-        "fsm_transition_request",
-        "fsm_next_state",
-        [
-            Chip::new(
-                "ValidateSharedFsmTransitionChip",
-                "fsm_transition_request",
-                "validated_fsm_transition",
-                Effect::Pure,
-                shared_fsm_validate,
-            ),
-            Chip::new(
-                "SharedFsmTransitionChip",
-                "validated_fsm_transition",
-                "fsm_next_state",
-                Effect::Pure,
-                shared_fsm_eval,
-            ),
-        ],
+) -> impl CompositeChip<SharedFsmTransitionPolicy<S, Op, Ctx>, SharedFsmTransitionRequest<'a, S, Op, Ctx>, S> {
+    Chain2::new(
+        &CHIP_CHAIN_SHARED_FSM_TRANSITION_CHIP,
+        shared_fsm_validate,
+        shared_fsm_eval,
     )
 }
 
@@ -692,29 +640,22 @@ fn shared_time_window_eval(
     })
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_SHARED_TIME_WINDOW_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "SharedTimeWindowChip",
+    "time_window_request",
+    "time_window_outcome",
+    [
+        ChipStepSpec::new("ValidateSharedTimeWindowChip", "time_window_request", "validated_time_window", Effect::Pure),
+        ChipStepSpec::new("SharedTimeWindowChip", "validated_time_window", "time_window_outcome", Effect::Pure),
+    ],
+);
+
 pub fn shared_time_window_chip(
 ) -> impl CompositeChip<SharedTimeWindowPolicyTable, SharedTimeWindowRequest, SharedTimeWindowOutcome> {
-    StaticChain::bind_chips(
-        "SharedTimeWindowChip",
-        "time_window_request",
-        "time_window_outcome",
-        [
-            Chip::new(
-                "ValidateSharedTimeWindowChip",
-                "time_window_request",
-                "validated_time_window",
-                Effect::Pure,
-                shared_time_window_validate,
-            ),
-            Chip::new(
-                "SharedTimeWindowChip",
-                "validated_time_window",
-                "time_window_outcome",
-                Effect::Pure,
-                shared_time_window_eval,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_SHARED_TIME_WINDOW_CHIP,
+        shared_time_window_validate,
+        shared_time_window_eval,
     )
 }
 
@@ -768,30 +709,22 @@ fn shared_actor_role_eval(
     ))
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_SHARED_ACTOR_ROLE_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "SharedActorRoleChip",
+    "actor_role_request",
+    "actor_role_identity",
+    [
+        ChipStepSpec::new("ValidateSharedActorRoleChip", "actor_role_request", "validated_actor_role", Effect::Pure),
+        ChipStepSpec::new("SharedActorRoleChip", "validated_actor_role", "actor_role_identity", Effect::Pure),
+    ],
+);
+
 pub fn shared_actor_role_chip<'a>(
-) -> impl CompositeChip<SharedChipPolicyTable, SharedActorRoleRequest<'a>, SharedActorRoleIdentity>
-{
-    StaticChain::bind_chips(
-        "SharedActorRoleChip",
-        "actor_role_request",
-        "actor_role_identity",
-        [
-            Chip::new(
-                "ValidateSharedActorRoleChip",
-                "actor_role_request",
-                "validated_actor_role",
-                Effect::Pure,
-                shared_actor_role_validate,
-            ),
-            Chip::new(
-                "SharedActorRoleChip",
-                "validated_actor_role",
-                "actor_role_identity",
-                Effect::Pure,
-                shared_actor_role_eval,
-            ),
-        ],
+) -> impl CompositeChip<SharedChipPolicyTable, SharedActorRoleRequest<'a>, SharedActorRoleIdentity> {
+    Chain2::new(
+        &CHIP_CHAIN_SHARED_ACTOR_ROLE_CHIP,
+        shared_actor_role_validate,
+        shared_actor_role_eval,
     )
 }
 
@@ -819,29 +752,22 @@ fn shared_task_lifecycle_eval(
     ha_types::task_projection_core::task_lifecycle_flags_with_table(c.table, r.status)
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_SHARED_TASK_LIFECYCLE_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "SharedTaskLifecycleChip",
+    "task_lifecycle_request",
+    "task_lifecycle_flags",
+    [
+        ChipStepSpec::new("ValidateSharedTaskLifecycleChip", "task_lifecycle_request", "validated_task_lifecycle", Effect::Pure),
+        ChipStepSpec::new("SharedTaskLifecycleChip", "validated_task_lifecycle", "task_lifecycle_flags", Effect::Pure),
+    ],
+);
+
 pub fn shared_task_lifecycle_chip(
 ) -> impl CompositeChip<TaskLifecyclePredicatePolicy, SharedTaskLifecycleRequest, SharedTaskLifecycleFlags> {
-    StaticChain::bind_chips(
-        "SharedTaskLifecycleChip",
-        "task_lifecycle_request",
-        "task_lifecycle_flags",
-        [
-            Chip::new(
-                "ValidateSharedTaskLifecycleChip",
-                "task_lifecycle_request",
-                "validated_task_lifecycle",
-                Effect::Pure,
-                shared_task_lifecycle_validate,
-            ),
-            Chip::new(
-                "SharedTaskLifecycleChip",
-                "validated_task_lifecycle",
-                "task_lifecycle_flags",
-                Effect::Pure,
-                shared_task_lifecycle_eval,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_SHARED_TASK_LIFECYCLE_CHIP,
+        shared_task_lifecycle_validate,
+        shared_task_lifecycle_eval,
     )
 }
 
@@ -880,30 +806,22 @@ fn shared_project_scope_eval(
     ))
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_SHARED_PROJECT_SCOPE_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "SharedProjectScopeChip",
+    "project_scope_request",
+    "project_scope_outcome",
+    [
+        ChipStepSpec::new("ValidateSharedProjectScopeChip", "project_scope_request", "validated_project_scope", Effect::Pure),
+        ChipStepSpec::new("SharedProjectScopeChip", "validated_project_scope", "project_scope_outcome", Effect::Pure),
+    ],
+);
+
 pub fn shared_project_scope_chip<'a>(
-) -> impl CompositeChip<SharedChipPolicyTable, SharedProjectScopeRequest<'a>, SharedProjectScopeOutcome>
-{
-    StaticChain::bind_chips(
-        "SharedProjectScopeChip",
-        "project_scope_request",
-        "project_scope_outcome",
-        [
-            Chip::new(
-                "ValidateSharedProjectScopeChip",
-                "project_scope_request",
-                "validated_project_scope",
-                Effect::Pure,
-                shared_project_scope_validate,
-            ),
-            Chip::new(
-                "SharedProjectScopeChip",
-                "validated_project_scope",
-                "project_scope_outcome",
-                Effect::Pure,
-                shared_project_scope_eval,
-            ),
-        ],
+) -> impl CompositeChip<SharedChipPolicyTable, SharedProjectScopeRequest<'a>, SharedProjectScopeOutcome> {
+    Chain2::new(
+        &CHIP_CHAIN_SHARED_PROJECT_SCOPE_CHIP,
+        shared_project_scope_validate,
+        shared_project_scope_eval,
     )
 }
 
@@ -1123,29 +1041,22 @@ fn shared_review_receipt_eval(
     })
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_SHARED_REVIEW_RECEIPT_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "SharedReviewReceiptChip",
+    "review_receipt_request",
+    "review_receipt_outcome",
+    [
+        ChipStepSpec::new("ValidateSharedReviewReceiptChip", "review_receipt_request", "validated_review_receipt", Effect::Pure),
+        ChipStepSpec::new("SharedReviewReceiptChip", "validated_review_receipt", "review_receipt_outcome", Effect::Pure),
+    ],
+);
+
 pub fn shared_review_receipt_chip<'a>(
 ) -> impl CompositeChip<SharedReviewReceiptPolicyTable, SharedReviewReceiptRequest<'a>, SharedReviewReceiptOutcome> {
-    StaticChain::bind_chips(
-        "SharedReviewReceiptChip",
-        "review_receipt_request",
-        "review_receipt_outcome",
-        [
-            Chip::new(
-                "ValidateSharedReviewReceiptChip",
-                "review_receipt_request",
-                "validated_review_receipt",
-                Effect::Pure,
-                shared_review_receipt_validate,
-            ),
-            Chip::new(
-                "SharedReviewReceiptChip",
-                "validated_review_receipt",
-                "review_receipt_outcome",
-                Effect::Pure,
-                shared_review_receipt_eval,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_SHARED_REVIEW_RECEIPT_CHIP,
+        shared_review_receipt_validate,
+        shared_review_receipt_eval,
     )
 }
 
@@ -1236,29 +1147,22 @@ fn shared_task_card_project(
     })
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_SHARED_TASK_CARD_PROJECTION_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "SharedTaskCardProjectionChip",
+    "task_card_projection_request",
+    "task_card_summary",
+    [
+        ChipStepSpec::new("ValidateSharedTaskCardProjectionChip", "task_card_projection_request", "validated_task_card_projection", Effect::Pure),
+        ChipStepSpec::new("SharedTaskCardProjectionChip", "validated_task_card_projection", "task_card_summary", Effect::Pure),
+    ],
+);
+
 pub fn shared_task_card_projection_chip<'a>(
 ) -> impl CompositeChip<SharedChipPolicyTable, SharedTaskCardProjectionRequest<'a>, SharedTaskCardSummary> {
-    StaticChain::bind_chips(
-        "SharedTaskCardProjectionChip",
-        "task_card_projection_request",
-        "task_card_summary",
-        [
-            Chip::new(
-                "ValidateSharedTaskCardProjectionChip",
-                "task_card_projection_request",
-                "validated_task_card_projection",
-                Effect::Pure,
-                shared_task_card_validate,
-            ),
-            Chip::new(
-                "SharedTaskCardProjectionChip",
-                "validated_task_card_projection",
-                "task_card_summary",
-                Effect::Pure,
-                shared_task_card_project,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_SHARED_TASK_CARD_PROJECTION_CHIP,
+        shared_task_card_validate,
+        shared_task_card_project,
     )
 }
 

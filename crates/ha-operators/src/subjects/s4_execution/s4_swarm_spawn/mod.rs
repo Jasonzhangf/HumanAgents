@@ -13,6 +13,7 @@
 //! formatting, wait-graph dead-edge validation, and `TaskCreateInput` construction out of
 //! `ha-runtime/src/dispatch/task/create.rs`.
 
+use ha_types::chip_chain::{Chain4, ChipChainSpec, ChipStepSpec};
 use crate::dag_sched_op::{validate_dependency_edges_for_dispatch, validate_task_wait_graph_admission};
 use crate::fsm::dispatch_policy_op::{
     dispatch_next_action_hint, evaluate_dispatch_kind_admission_with_source,
@@ -40,7 +41,7 @@ use ha_types::{
     JsonOpArgs, SubagentRole, TaskCategory, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
     TicketStatus, ToolCall, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
@@ -57,44 +58,28 @@ pub use classification_archive::*;
 pub use policy::*;
 pub use route_replay::*;
 
+pub const CHIP_CHAIN_S4_SWARM_TASK_SPAWN: ChipChainSpec<4> = ChipChainSpec::new(
+    "S4SwarmTaskSpawn",
+    "swarm_task_spawn_request",
+    "admitted_swarm_spawn_plan",
+    [
+        ChipStepSpec::new("ResolveSwarmRouteAndReplay", "swarm_task_spawn_request", "resolved_swarm_route", Effect::Pure),
+        ChipStepSpec::new("AdjudicateSwarmClassificationAndArchive", "resolved_swarm_route", "adjudicated_swarm_archive", Effect::Pure),
+        ChipStepSpec::new("EnforceBreakerLineageAndDirective", "adjudicated_swarm_archive", "enriched_swarm_directive", Effect::Pure),
+        ChipStepSpec::new("BuildAdmittedSwarmSpawnPlan", "enriched_swarm_directive", "admitted_swarm_spawn_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired 4-stage S4 Swarm Task Spawn planner (`S4SwarmTaskSpawn`).
-#[compile_chips(typed)]
+
 pub fn s4_swarm_task_spawn<'a>(
 ) -> impl CompositeChip<SwarmSpawnContext<'a>, SwarmTaskSpawnRequest, AdmittedSwarmSpawnPlan> + 'a {
-    StaticChain::bind_chips(
-        "S4SwarmTaskSpawn",
-        "swarm_task_spawn_request",
-        "admitted_swarm_spawn_plan",
-        [
-            Chip::new(
-                "ResolveSwarmRouteAndReplay",
-                "swarm_task_spawn_request",
-                "resolved_swarm_route",
-                Effect::Pure,
-                resolve_swarm_route_and_replay,
-            ),
-            Chip::new(
-                "AdjudicateSwarmClassificationAndArchive",
-                "resolved_swarm_route",
-                "adjudicated_swarm_archive",
-                Effect::Pure,
-                adjudicate_swarm_classification_and_archive,
-            ),
-            Chip::new(
-                "EnforceBreakerLineageAndDirective",
-                "adjudicated_swarm_archive",
-                "enriched_swarm_directive",
-                Effect::Pure,
-                enforce_breaker_lineage_and_directive,
-            ),
-            Chip::new(
-                "BuildAdmittedSwarmSpawnPlan",
-                "enriched_swarm_directive",
-                "admitted_swarm_spawn_plan",
-                Effect::Pure,
-                build_admitted_swarm_spawn_plan,
-            ),
-        ],
+    Chain4::new(
+        &CHIP_CHAIN_S4_SWARM_TASK_SPAWN,
+        resolve_swarm_route_and_replay,
+        adjudicate_swarm_classification_and_archive,
+        enforce_breaker_lineage_and_directive,
+        build_admitted_swarm_spawn_plan,
     )
 }
 

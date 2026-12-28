@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
@@ -124,28 +126,22 @@ fn decide_review_delegation_step(
     })
 }
 
+pub const CHIP_CHAIN_S5_REVIEW_TIER_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5ReviewTierPlan",
+    "review_tier_plan_request",
+    "review_tier_plan_decision",
+    [
+        ChipStepSpec::new("PlanReviewTier", "review_tier_plan_request", "planned_review_tier", Effect::Pure),
+        ChipStepSpec::new("EvaluateReviewDelegationGate", "planned_review_tier", "review_tier_plan_decision", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired review-tier + delegation gate chip (`S5ReviewTierPlan`).
-#[compile_chips(typed)]
+
 pub fn s5_review_tier_plan() -> impl CompositeChip<S5ReviewTierPlanPolicyTable, ReviewTierPlanRequest, ReviewTierPlanDecision> {
-    StaticChain::bind_chips(
-        "S5ReviewTierPlan",
-        "review_tier_plan_request",
-        "review_tier_plan_decision",
-        [
-            Chip::new(
-                "PlanReviewTier",
-                "review_tier_plan_request",
-                "planned_review_tier",
-                Effect::Pure,
-                plan_review_tier_step,
-            ),
-            Chip::new(
-                "EvaluateReviewDelegationGate",
-                "planned_review_tier",
-                "review_tier_plan_decision",
-                Effect::Pure,
-                decide_review_delegation_step,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_REVIEW_TIER_PLAN,
+        plan_review_tier_step,
+        decide_review_delegation_step,
     )
 }

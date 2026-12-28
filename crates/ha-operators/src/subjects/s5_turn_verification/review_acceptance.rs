@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use crate::review_op::EngineeringAcceptanceFailureKind;
 use crate::review_op::{
@@ -205,30 +207,23 @@ fn adjudicate_engineering_delivery(
     })
 }
 
+pub const CHIP_CHAIN_S5_REVIEW_ACCEPTANCE: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5ReviewAcceptance",
+    "review_acceptance_request",
+    "admitted_review_acceptance",
+    [
+        ChipStepSpec::new("ValidateReviewSubject", "review_acceptance_request", "validated_review_subject", Effect::Pure),
+        ChipStepSpec::new("AdjudicateEngineeringDelivery", "validated_review_subject", "admitted_review_acceptance", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 engineering delivery acceptance chip (`S5ReviewAcceptance`).
-#[compile_chips(typed)]
+
 pub fn s5_review_acceptance(
-) -> impl CompositeChip<S5ReviewAcceptancePolicyTable, ReviewAcceptanceRequest, AdmittedReviewAcceptance>
-{
-    StaticChain::bind_chips(
-        "S5ReviewAcceptance",
-        "review_acceptance_request",
-        "admitted_review_acceptance",
-        [
-            Chip::new(
-                "ValidateReviewSubject",
-                "review_acceptance_request",
-                "validated_review_subject",
-                Effect::Pure,
-                validate_review_subject,
-            ),
-            Chip::new(
-                "AdjudicateEngineeringDelivery",
-                "validated_review_subject",
-                "admitted_review_acceptance",
-                Effect::Pure,
-                adjudicate_engineering_delivery,
-            ),
-        ],
+) -> impl CompositeChip<S5ReviewAcceptancePolicyTable, ReviewAcceptanceRequest, AdmittedReviewAcceptance> {
+    Chain2::new(
+        &CHIP_CHAIN_S5_REVIEW_ACCEPTANCE,
+        validate_review_subject,
+        adjudicate_engineering_delivery,
     )
 }

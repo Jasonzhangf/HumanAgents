@@ -19,17 +19,17 @@ pub mod design_op;
 pub mod memory_lifecycle_op;
 
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::fsm::{
     evaluate_design_transition, evaluate_memory_approval_transition, DesignOp, MemoryApprovalOp,
 };
 use crate::memory_lifecycle_op::is_meta_reflection_proposal;
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedDesignTransition, AdmittedMemorySettlement, DesignSessionRef, DesignSessionStatus,
     MemoryApprovalStatus, MemoryEntry, MemorySettlementRef, MemorySettlementTarget,
     ProjectScopeId,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 
 // ---------------------------------------------------------------------------
@@ -230,31 +230,24 @@ fn resolve_memory_settlement_plan(
     })
 }
 
+pub const CHIP_CHAIN_S8_MEMORY_SETTLEMENT: ChipChainSpec<2> = ChipChainSpec::new(
+    "S8MemorySettlement",
+    "memory_settlement_request",
+    "admitted_memory_settlement",
+    [
+        ChipStepSpec::new("ValidateMemoryApprovalTransition", "memory_settlement_request", "validated_memory_settlement", Effect::Pure),
+        ChipStepSpec::new("ResolveMemorySettlementPlan", "validated_memory_settlement", "admitted_memory_settlement", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S8 memory approval settlement chip.
-#[compile_chips(typed)]
+
 pub fn s8_memory_settlement(
-) -> impl CompositeChip<S8MemorySettlementPolicyTable, MemorySettlementRequest, AdmittedMemorySettlement>
-{
-    StaticChain::bind_chips(
-        "S8MemorySettlement",
-        "memory_settlement_request",
-        "admitted_memory_settlement",
-        [
-            Chip::new(
-                "ValidateMemoryApprovalTransition",
-                "memory_settlement_request",
-                "validated_memory_settlement",
-                Effect::Pure,
-                validate_memory_approval_transition,
-            ),
-            Chip::new(
-                "ResolveMemorySettlementPlan",
-                "validated_memory_settlement",
-                "admitted_memory_settlement",
-                Effect::Pure,
-                resolve_memory_settlement_plan,
-            ),
-        ],
+) -> impl CompositeChip<S8MemorySettlementPolicyTable, MemorySettlementRequest, AdmittedMemorySettlement> {
+    Chain2::new(
+        &CHIP_CHAIN_S8_MEMORY_SETTLEMENT,
+        validate_memory_approval_transition,
+        resolve_memory_settlement_plan,
     )
 }
 
@@ -353,31 +346,24 @@ fn adjudicate_design_transition(
     })
 }
 
+pub const CHIP_CHAIN_S8_DESIGN_ADMISSION: ChipChainSpec<2> = ChipChainSpec::new(
+    "S8DesignAdmission",
+    "design_admission_request",
+    "admitted_design_transition",
+    [
+        ChipStepSpec::new("ValidateDesignScope", "design_admission_request", "validated_design_scope", Effect::Pure),
+        ChipStepSpec::new("AdjudicateDesignTransition", "validated_design_scope", "admitted_design_transition", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S8 collaborative design admission chip.
-#[compile_chips(typed)]
+
 pub fn s8_design_admission(
-) -> impl CompositeChip<S8DesignAdmissionPolicyTable, DesignAdmissionRequest, AdmittedDesignTransition>
-{
-    StaticChain::bind_chips(
-        "S8DesignAdmission",
-        "design_admission_request",
-        "admitted_design_transition",
-        [
-            Chip::new(
-                "ValidateDesignScope",
-                "design_admission_request",
-                "validated_design_scope",
-                Effect::Pure,
-                validate_design_scope,
-            ),
-            Chip::new(
-                "AdjudicateDesignTransition",
-                "validated_design_scope",
-                "admitted_design_transition",
-                Effect::Pure,
-                adjudicate_design_transition,
-            ),
-        ],
+) -> impl CompositeChip<S8DesignAdmissionPolicyTable, DesignAdmissionRequest, AdmittedDesignTransition> {
+    Chain2::new(
+        &CHIP_CHAIN_S8_DESIGN_ADMISSION,
+        validate_design_scope,
+        adjudicate_design_transition,
     )
 }
 

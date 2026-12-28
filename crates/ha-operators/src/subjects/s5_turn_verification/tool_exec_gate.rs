@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{logic, mux};
 
@@ -131,36 +133,25 @@ fn plan_tool_batch_execution_step(
     })
 }
 
+pub const CHIP_CHAIN_S5_TOOL_EXEC_GATE: ChipChainSpec<3> = ChipChainSpec::new(
+    "S5ToolExecGate",
+    "tool_exec_gate_request",
+    "admitted_tool_batch",
+    [
+        ChipStepSpec::new("AssembleEffectiveSandbox", "tool_exec_gate_request", "assembled_sandbox_context", Effect::Pure),
+        ChipStepSpec::new("FilterAuthorizedToolCalls", "assembled_sandbox_context", "filtered_tool_calls", Effect::Pure),
+        ChipStepSpec::new("PlanToolBatchExecution", "filtered_tool_calls", "admitted_tool_batch", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 tool execution gate chip (`S5ToolExecGate`).
-#[compile_chips(typed)]
+
 pub fn s5_tool_exec_gate(
 ) -> impl CompositeChip<S5ToolExecGatePolicyTable, ToolExecGateRequest, AdmittedToolBatch> {
-    StaticChain::bind_chips(
-        "S5ToolExecGate",
-        "tool_exec_gate_request",
-        "admitted_tool_batch",
-        [
-            Chip::new(
-                "AssembleEffectiveSandbox",
-                "tool_exec_gate_request",
-                "assembled_sandbox_context",
-                Effect::Pure,
-                assemble_effective_sandbox,
-            ),
-            Chip::new(
-                "FilterAuthorizedToolCalls",
-                "assembled_sandbox_context",
-                "filtered_tool_calls",
-                Effect::Pure,
-                filter_authorized_tool_calls,
-            ),
-            Chip::new(
-                "PlanToolBatchExecution",
-                "filtered_tool_calls",
-                "admitted_tool_batch",
-                Effect::Pure,
-                plan_tool_batch_execution_step,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S5_TOOL_EXEC_GATE,
+        assemble_effective_sandbox,
+        filter_authorized_tool_calls,
+        plan_tool_batch_execution_step,
     )
 }

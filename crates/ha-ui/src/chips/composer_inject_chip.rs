@@ -6,6 +6,7 @@
 
 // @chip:circuit-pure
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_bento_grid, render_chip_btn, render_dot_label, render_effort_pills_html,
@@ -20,9 +21,8 @@ use crate::ops::{
     UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{QueuedPromptEntry, SlashSkillRow, TargetTaskRef, UiV2AppStore};
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 
 #[derive(Debug, Clone, Copy)]
 struct V2BusySecondaryRule {
@@ -910,29 +910,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedComposerSurface<'a>
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_COMPOSER_INJECT_CIRCUIT: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2ComposerInjectCircuit",
+    "composer_surface_req",
+    "composer_surface_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "composer_surface_req", "composer_surface_vm", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "composer_surface_vm", "composer_surface_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_composer_inject_circuit<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, ComposerSurfaceReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2ComposerInjectCircuit",
-        "composer_surface_req",
-        "composer_surface_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "composer_surface_req",
-                "composer_surface_vm",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "composer_surface_vm",
-                "composer_surface_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_COMPOSER_INJECT_CIRCUIT,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

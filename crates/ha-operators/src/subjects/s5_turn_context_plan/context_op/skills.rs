@@ -181,24 +181,18 @@ pub fn classify_skill_scope_kind(scope: &str) -> Result<SkillScopeKind, String> 
         })
 }
 
+ha_types::impl_rule_match! {
+    SkillScopeAdmissionRule as SkillScopeAdmissionFacts {
+        opt: [disable_model_invocation, has_routed_skills, in_routed_skills, filter_global_skills_by_routed];
+        eq: [scope_kind];
+    }
+}
+
 pub fn evaluate_skill_scope_admission(
     table: &[SkillScopeAdmissionRule],
     facts: SkillScopeAdmissionFacts,
 ) -> Result<SkillAdmissionDecision, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(table, |r| {
-        r.scope_kind == facts.scope_kind
-            && m(r.disable_model_invocation, facts.disable_model_invocation)
-            && m(r.has_routed_skills, facts.has_routed_skills)
-            && m(r.in_routed_skills, facts.in_routed_skills)
-            && m(
-                r.filter_global_skills_by_routed,
-                facts.filter_global_skills_by_routed,
-            )
-    })
-    .map_err(|code| format!("SKILL_SCOPE_ADMISSION_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("SKILL_SCOPE_ADMISSION_TABLE matched no rule for {facts:?}"))?;
-    Ok(row.decision)
+    ha_types::table_match::unique(table, &facts, "SKILL_SCOPE_ADMISSION_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -197,18 +197,14 @@ pub const GRAPH_EDGE_VISUAL_KIND_TABLE: &[GraphEdgeVisualRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    GraphEdgeVisualRule as GraphEdgeVisualFacts { opt: [on_critical_path, dead_producer, satisfied]; eq: [is_dependency]; }
+}
+
 pub fn evaluate_graph_edge_visual_kind(
     facts: GraphEdgeVisualFacts,
 ) -> Result<&'static str, String> {
-    let row = appsdk_table_engine::find_rule(GRAPH_EDGE_VISUAL_KIND_TABLE, |r| {
-        r.is_dependency == facts.is_dependency
-            && opt_eq(r.on_critical_path, facts.on_critical_path)
-            && opt_eq(r.dead_producer, facts.dead_producer)
-            && opt_eq(r.satisfied, facts.satisfied)
-    })
-    .map_err(|code| format!("GRAPH_EDGE_VISUAL_KIND_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("GRAPH_EDGE_VISUAL_KIND_TABLE missing rule for {:?}", facts))?;
-    Ok(row.visual_kind)
+    ha_types::table_match::unique(GRAPH_EDGE_VISUAL_KIND_TABLE, &facts, "GRAPH_EDGE_VISUAL_KIND_TABLE", |r| r.visual_kind)
 }
 
 /// Pure cycle-safe DAG longest-weighted-path operator delegated to `S11GraphCriticalPathPlan`.

@@ -8,6 +8,7 @@
 //! 1. `S7ActiveStallSweepPlan`:
 //!    `L0ThresholdFold -> AdjudicateStallRestartCandidates`
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use std::sync::Arc;
 use crate::fsm::task_fsm_op::task_waits_for_approval;
 use crate::fsm::{
@@ -18,7 +19,7 @@ use crate::shared_chips::eval_shared_time_window;
 use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, TimeZone, Utc};
 use ha_types::{JournalEntry, TaskSnapshot, TaskStage, TaskStatus};
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux, parse_gate};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -393,30 +394,22 @@ fn adjudicate_stall_restart_candidates(
     Ok(out)
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S7_ACTIVE_STALL_SWEEP_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S7ActiveStallSweepPlan",
+    "stall_sweep_req",
+    "stall_restart_plans",
+    [
+        ChipStepSpec::new("L0ThresholdFold", "stall_sweep_req", "eligible_samples", Effect::Pure),
+        ChipStepSpec::new("AdjudicateStallRestartCandidates", "eligible_samples", "stall_restart_plans", Effect::Pure),
+    ],
+);
+
 pub fn s7_active_stall_sweep_plan<'a>(
-) -> impl CompositeChip<ActiveStallSweepContext<'a>, ActiveStallSweepRequest, Vec<StallRestartCandidatePlan>>
-{
-    StaticChain::bind_chips(
-        "S7ActiveStallSweepPlan",
-        "stall_sweep_req",
-        "stall_restart_plans",
-        [
-            Chip::new(
-                "L0ThresholdFold",
-                "stall_sweep_req",
-                "eligible_samples",
-                Effect::Pure,
-                fold_stall_sweep_eligible_candidates,
-            ),
-            Chip::new(
-                "AdjudicateStallRestartCandidates",
-                "eligible_samples",
-                "stall_restart_plans",
-                Effect::Pure,
-                adjudicate_stall_restart_candidates,
-            ),
-        ],
+) -> impl CompositeChip<ActiveStallSweepContext<'a>, ActiveStallSweepRequest, Vec<StallRestartCandidatePlan>> {
+    Chain2::new(
+        &CHIP_CHAIN_S7_ACTIVE_STALL_SWEEP_PLAN,
+        fold_stall_sweep_eligible_candidates,
+        adjudicate_stall_restart_candidates,
     )
 }
 

@@ -6,6 +6,7 @@
 //! `Auditor` independent model lock indicator, per-project `config.toml` override toggle,
 //! `Turbo` mode, and `262K` layered context budget breakdown.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroupRow};
 use crate::ops::{
@@ -13,9 +14,8 @@ use crate::ops::{
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::ProviderPoolOption;
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy)]
@@ -61,29 +61,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedProviderModelPicker
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_PROVIDER_MODEL_PICKER_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2ProviderModelPickerChip",
+    "provider_picker_req",
+    "provider_picker_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "provider_picker_req", "validated_provider_picker", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_provider_picker", "provider_picker_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_provider_model_picker_chip<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, ProviderModelPickerReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2ProviderModelPickerChip",
-        "provider_picker_req",
-        "provider_picker_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "provider_picker_req",
-                "validated_provider_picker",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "validated_provider_picker",
-                "provider_picker_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_PROVIDER_MODEL_PICKER_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

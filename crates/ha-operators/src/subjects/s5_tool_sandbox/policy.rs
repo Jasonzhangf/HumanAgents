@@ -311,20 +311,14 @@ pub const SHELL_REFUSAL_PRECEDENCE_TABLE: &[ShellRefusalPrecedenceRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ShellRefusalPrecedenceRule as ShellRefusalPrecedenceFacts { opt: [is_readonly_mode, readonly_plan_admitted, has_capability_rejection, has_safety_guard_hit, has_path_rejection]; }
+}
+
 pub fn evaluate_shell_refusal_precedence(
     facts: ShellRefusalPrecedenceFacts,
 ) -> Result<ShellGuardDecision, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(SHELL_REFUSAL_PRECEDENCE_TABLE, |r| {
-        m(r.is_readonly_mode, facts.is_readonly_mode)
-            && m(r.readonly_plan_admitted, facts.readonly_plan_admitted)
-            && m(r.has_capability_rejection, facts.has_capability_rejection)
-            && m(r.has_safety_guard_hit, facts.has_safety_guard_hit)
-            && m(r.has_path_rejection, facts.has_path_rejection)
-    })
-    .map_err(|code| format!("SHELL_REFUSAL_PRECEDENCE_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("SHELL_REFUSAL_PRECEDENCE_TABLE matched no rule for {facts:?}"))?;
-    Ok(row.decision)
+    ha_types::table_match::unique(SHELL_REFUSAL_PRECEDENCE_TABLE, &facts, "SHELL_REFUSAL_PRECEDENCE_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,27 +436,14 @@ pub const OS_SEATBELT_ENFORCEMENT_TABLE: &[OsSeatbeltEnforcementRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    OsSeatbeltEnforcementRule as OsSeatbeltEnforcementFacts { opt: [is_unrestricted_mode, has_restricted_write_dirs, has_readonly_protected_dirs, non_critical_writable_or_exempt, is_macos_host, macos_seatbelt_available]; }
+}
+
 pub fn evaluate_os_seatbelt_enforcement(
     facts: OsSeatbeltEnforcementFacts,
 ) -> Result<OsSeatbeltEnforcementDecision, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(OS_SEATBELT_ENFORCEMENT_TABLE, |r| {
-        m(r.is_unrestricted_mode, facts.is_unrestricted_mode)
-            && m(r.has_restricted_write_dirs, facts.has_restricted_write_dirs)
-            && m(
-                r.has_readonly_protected_dirs,
-                facts.has_readonly_protected_dirs,
-            )
-            && m(
-                r.non_critical_writable_or_exempt,
-                facts.non_critical_writable_or_exempt,
-            )
-            && m(r.is_macos_host, facts.is_macos_host)
-            && m(r.macos_seatbelt_available, facts.macos_seatbelt_available)
-    })
-    .map_err(|code| format!("OS_SEATBELT_ENFORCEMENT_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("OS_SEATBELT_ENFORCEMENT_TABLE matched no rule for {facts:?}"))?;
-    Ok(row.decision)
+    ha_types::table_match::unique(OS_SEATBELT_ENFORCEMENT_TABLE, &facts, "OS_SEATBELT_ENFORCEMENT_TABLE", |r| r.decision)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -303,37 +305,25 @@ fn build_pending_approval_plan<'a>(
     })
 }
 
+pub const CHIP_CHAIN_S6_ESCALATION_TRIAGE: ChipChainSpec<3> = ChipChainSpec::new(
+    "S6EscalationTriage",
+    "escalation_triage_request",
+    "admitted_escalation_triage",
+    [
+        ChipStepSpec::new("ValidateEscalationTransition", "escalation_triage_request", "validated_escalation_transition", Effect::Pure),
+        ChipStepSpec::new("ResolveApproverAndOptions", "validated_escalation_transition", "resolved_approver_and_options", Effect::Pure),
+        ChipStepSpec::new("BuildPendingApprovalPlan", "resolved_approver_and_options", "admitted_escalation_triage", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S6 escalation triage chip (`S6EscalationTriage`).
-#[compile_chips(typed)]
+
 pub fn s6_escalation_triage<'a>(
-) -> impl CompositeChip<EscalationTriageContext<'a>, EscalationTriageRequest<'a>, AdmittedEscalationTriage>
-{
-    StaticChain::bind_chips(
-        "S6EscalationTriage",
-        "escalation_triage_request",
-        "admitted_escalation_triage",
-        [
-            Chip::new(
-                "ValidateEscalationTransition",
-                "escalation_triage_request",
-                "validated_escalation_transition",
-                Effect::Pure,
-                validate_escalation_transition,
-            ),
-            Chip::new(
-                "ResolveApproverAndOptions",
-                "validated_escalation_transition",
-                "resolved_approver_and_options",
-                Effect::Pure,
-                resolve_approver_and_options,
-            ),
-            Chip::new(
-                "BuildPendingApprovalPlan",
-                "resolved_approver_and_options",
-                "admitted_escalation_triage",
-                Effect::Pure,
-                build_pending_approval_plan,
-            ),
-        ],
+) -> impl CompositeChip<EscalationTriageContext<'a>, EscalationTriageRequest<'a>, AdmittedEscalationTriage> {
+    Chain3::new(
+        &CHIP_CHAIN_S6_ESCALATION_TRIAGE,
+        validate_escalation_transition,
+        resolve_approver_and_options,
+        build_pending_approval_plan,
     )
 }

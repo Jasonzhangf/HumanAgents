@@ -14,6 +14,7 @@
 //! 3. `S5CascadeCloseChildrenPlan`:
 //!    `L0DagCascade -> SimulateBottomUpCascadeSettlement`
 
+use ha_types::chip_chain::{Chain2, Chain3, ChipChainSpec, ChipStepSpec};
 use std::sync::Arc;
 use crate::dag_sched_op::{
     evaluate_parent_close_child_settlement, ParentCloseChildSettlementAction,
@@ -49,7 +50,7 @@ use ha_types::{
     canonical_project_id, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt, SubagentRole,
     TaskKind, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -630,31 +631,24 @@ fn synthesize_explicit_conclusion_payload(
         }))
 }
 
+pub const CHIP_CHAIN_S5_EXPLICIT_SESSION_CONCLUSION_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5ExplicitSessionConclusionPlan",
+    "explicit_conclusion_plan_request",
+    "explicit_conclusion_plan",
+    [
+        ChipStepSpec::new("AdjudicateExplicitSessionChatPurity", "explicit_conclusion_plan_request", "adjudicated_conclusion_purity", Effect::Pure),
+        ChipStepSpec::new("SynthesizeExplicitConclusionPayload", "adjudicated_conclusion_purity", "explicit_conclusion_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 explicit/CEO session terminal conclusion purity & payload planner.
-#[compile_chips(typed)]
+
 pub fn s5_explicit_session_conclusion_plan<'a>(
-) -> impl CompositeChip<ExplicitConclusionPlanContext<'a>, ExplicitConclusionPlanRequest, ExplicitConclusionPlan>
-{
-    StaticChain::bind_chips(
-        "S5ExplicitSessionConclusionPlan",
-        "explicit_conclusion_plan_request",
-        "explicit_conclusion_plan",
-        [
-            Chip::new(
-                "AdjudicateExplicitSessionChatPurity",
-                "explicit_conclusion_plan_request",
-                "adjudicated_conclusion_purity",
-                Effect::Pure,
-                adjudicate_explicit_session_chat_purity,
-            ),
-            Chip::new(
-                "SynthesizeExplicitConclusionPayload",
-                "adjudicated_conclusion_purity",
-                "explicit_conclusion_plan",
-                Effect::Pure,
-                synthesize_explicit_conclusion_payload,
-            ),
-        ],
+) -> impl CompositeChip<ExplicitConclusionPlanContext<'a>, ExplicitConclusionPlanRequest, ExplicitConclusionPlan> {
+    Chain2::new(
+        &CHIP_CHAIN_S5_EXPLICIT_SESSION_CONCLUSION_PLAN,
+        adjudicate_explicit_session_chat_purity,
+        synthesize_explicit_conclusion_payload,
     )
 }
 
@@ -919,38 +913,26 @@ fn adjudicate_ticket_engineering_acceptance(
     ))
 }
 
+pub const CHIP_CHAIN_S5_TICKET_DELIVERY_ACCEPTANCE_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S5TicketDeliveryAcceptancePlan",
+    "ticket_acceptance_plan_request",
+    "engineering_delivery_acceptance_verdict",
+    [
+        ChipStepSpec::new("ResolveTicketReviewPolicyAndOutcome", "ticket_acceptance_plan_request", "resolved_ticket_policy_and_outcome", Effect::Pure),
+        ChipStepSpec::new("VerifyTicketAuthoritativeReceipts", "resolved_ticket_policy_and_outcome", "verified_ticket_acceptance_input", Effect::Pure),
+        ChipStepSpec::new("AdjudicateTicketEngineeringAcceptance", "verified_ticket_acceptance_input", "engineering_delivery_acceptance_verdict", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 ticket delivery acceptance circuit (`S5TicketDeliveryAcceptancePlan`).
-#[compile_chips(typed)]
+
 pub fn s5_ticket_delivery_acceptance_plan<'a>(
-) -> impl CompositeChip<TicketAcceptancePlanContext<'a>, TicketAcceptancePlanRequest, EngineeringDeliveryAcceptanceVerdict>
-{
-    StaticChain::bind_chips(
-        "S5TicketDeliveryAcceptancePlan",
-        "ticket_acceptance_plan_request",
-        "engineering_delivery_acceptance_verdict",
-        [
-            Chip::new(
-                "ResolveTicketReviewPolicyAndOutcome",
-                "ticket_acceptance_plan_request",
-                "resolved_ticket_policy_and_outcome",
-                Effect::Pure,
-                resolve_ticket_review_policy_and_outcome,
-            ),
-            Chip::new(
-                "VerifyTicketAuthoritativeReceipts",
-                "resolved_ticket_policy_and_outcome",
-                "verified_ticket_acceptance_input",
-                Effect::Pure,
-                verify_ticket_authoritative_receipts,
-            ),
-            Chip::new(
-                "AdjudicateTicketEngineeringAcceptance",
-                "verified_ticket_acceptance_input",
-                "engineering_delivery_acceptance_verdict",
-                Effect::Pure,
-                adjudicate_ticket_engineering_acceptance,
-            ),
-        ],
+) -> impl CompositeChip<TicketAcceptancePlanContext<'a>, TicketAcceptancePlanRequest, EngineeringDeliveryAcceptanceVerdict> {
+    Chain3::new(
+        &CHIP_CHAIN_S5_TICKET_DELIVERY_ACCEPTANCE_PLAN,
+        resolve_ticket_review_policy_and_outcome,
+        verify_ticket_authoritative_receipts,
+        adjudicate_ticket_engineering_acceptance,
     )
 }
 
@@ -1270,30 +1252,24 @@ fn simulate_bottom_up_cascade_settlement(
     Ok(CascadeClosePlan { directives })
 }
 
+pub const CHIP_CHAIN_S5_CASCADE_CLOSE_CHILDREN_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5CascadeCloseChildrenPlan",
+    "cascade_close_request",
+    "cascade_close_plan",
+    [
+        ChipStepSpec::new("L0DagCascade", "cascade_close_request", "deepest_first_descendants", Effect::Pure),
+        ChipStepSpec::new("SimulateBottomUpCascadeSettlement", "deepest_first_descendants", "cascade_close_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 bottom-up descendant cascade close planner (`S5CascadeCloseChildrenPlan`).
-#[compile_chips(typed)]
+
 pub fn s5_cascade_close_children_plan<'a>(
 ) -> impl CompositeChip<CascadeCloseContext<'a>, CascadeCloseRequest, CascadeClosePlan> {
-    StaticChain::bind_chips(
-        "S5CascadeCloseChildrenPlan",
-        "cascade_close_request",
-        "cascade_close_plan",
-        [
-            Chip::new(
-                "L0DagCascade",
-                "cascade_close_request",
-                "deepest_first_descendants",
-                Effect::Pure,
-                order_cascade_close_descendants,
-            ),
-            Chip::new(
-                "SimulateBottomUpCascadeSettlement",
-                "deepest_first_descendants",
-                "cascade_close_plan",
-                Effect::Pure,
-                simulate_bottom_up_cascade_settlement,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_CASCADE_CLOSE_CHILDREN_PLAN,
+        order_cascade_close_descendants,
+        simulate_bottom_up_cascade_settlement,
     )
 }
 

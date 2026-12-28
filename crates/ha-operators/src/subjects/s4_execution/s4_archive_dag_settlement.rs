@@ -11,6 +11,7 @@
 //! 2. `S2StorageRetentionSweepPlan`:
 //!    `SelectTier1AutoArchiveCandidates -> AdjudicateTier2QuotaAndAlertPlan -> RankTier2HeavyBlobCandidates`
 
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
 use std::sync::Arc;
 use crate::fsm::{
     evaluate_plan_step_transition, reconcile_plan_step_on_task_terminal, PlanStepOp,
@@ -21,7 +22,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use ha_types::{
     DeliveryOutcome, PlanStep, PlanStepStatus, TaskSnapshot, TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -653,37 +654,24 @@ fn reconcile_close_terminal_plan_steps(
     ))
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S4_TASK_CLOSE_SETTLEMENT_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S4TaskCloseSettlementPlan",
+    "close_settlement_req",
+    "close_settlement_plan",
+    [
+        ChipStepSpec::new("AdjudicateCloseAuthorityAndDescendants", "close_settlement_req", "authorized_close", Effect::Pure),
+        ChipStepSpec::new("ResolveCloseDeliveryAndProcessLabel", "authorized_close", "resolved_close_delivery", Effect::Pure),
+        ChipStepSpec::new("ReconcileCloseTerminalPlanSteps", "resolved_close_delivery", "close_settlement_plan", Effect::Pure),
+    ],
+);
+
 pub fn s4_task_close_settlement_plan<'a>(
-) -> impl CompositeChip<TaskCloseSettlementContext<'a>, TaskCloseSettlementRequest, TaskCloseSettlementOutput>
-{
-    StaticChain::bind_chips(
-        "S4TaskCloseSettlementPlan",
-        "close_settlement_req",
-        "close_settlement_plan",
-        [
-            Chip::new(
-                "AdjudicateCloseAuthorityAndDescendants",
-                "close_settlement_req",
-                "authorized_close",
-                Effect::Pure,
-                adjudicate_close_authority_and_descendants,
-            ),
-            Chip::new(
-                "ResolveCloseDeliveryAndProcessLabel",
-                "authorized_close",
-                "resolved_close_delivery",
-                Effect::Pure,
-                resolve_close_delivery_and_process_label,
-            ),
-            Chip::new(
-                "ReconcileCloseTerminalPlanSteps",
-                "resolved_close_delivery",
-                "close_settlement_plan",
-                Effect::Pure,
-                reconcile_close_terminal_plan_steps,
-            ),
-        ],
+) -> impl CompositeChip<TaskCloseSettlementContext<'a>, TaskCloseSettlementRequest, TaskCloseSettlementOutput> {
+    Chain3::new(
+        &CHIP_CHAIN_S4_TASK_CLOSE_SETTLEMENT_PLAN,
+        adjudicate_close_authority_and_descendants,
+        resolve_close_delivery_and_process_label,
+        reconcile_close_terminal_plan_steps,
     )
 }
 
@@ -1016,37 +1004,24 @@ fn rank_tier2_heavy_blob_candidates(
     })
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S2_STORAGE_RETENTION_SWEEP_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S2StorageRetentionSweepPlan",
+    "retention_sweep_req",
+    "retention_sweep_plan",
+    [
+        ChipStepSpec::new("SelectTier1AutoArchiveCandidates", "retention_sweep_req", "after_tier1_archive", Effect::Pure),
+        ChipStepSpec::new("AdjudicateTier2QuotaAndAlertPlan", "after_tier1_archive", "after_tier2_quota", Effect::Pure),
+        ChipStepSpec::new("RankTier2HeavyBlobCandidates", "after_tier2_quota", "retention_sweep_plan", Effect::Pure),
+    ],
+);
+
 pub fn s2_storage_retention_sweep_plan<'a>(
-) -> impl CompositeChip<StorageRetentionContext<'a>, StorageRetentionSweepRequest, StorageRetentionSweepOutput>
-{
-    StaticChain::bind_chips(
-        "S2StorageRetentionSweepPlan",
-        "retention_sweep_req",
-        "retention_sweep_plan",
-        [
-            Chip::new(
-                "SelectTier1AutoArchiveCandidates",
-                "retention_sweep_req",
-                "after_tier1_archive",
-                Effect::Pure,
-                select_tier1_auto_archive_candidates,
-            ),
-            Chip::new(
-                "AdjudicateTier2QuotaAndAlertPlan",
-                "after_tier1_archive",
-                "after_tier2_quota",
-                Effect::Pure,
-                adjudicate_tier2_quota_and_alert_plan,
-            ),
-            Chip::new(
-                "RankTier2HeavyBlobCandidates",
-                "after_tier2_quota",
-                "retention_sweep_plan",
-                Effect::Pure,
-                rank_tier2_heavy_blob_candidates,
-            ),
-        ],
+) -> impl CompositeChip<StorageRetentionContext<'a>, StorageRetentionSweepRequest, StorageRetentionSweepOutput> {
+    Chain3::new(
+        &CHIP_CHAIN_S2_STORAGE_RETENTION_SWEEP_PLAN,
+        select_tier1_auto_archive_candidates,
+        adjudicate_tier2_quota_and_alert_plan,
+        rank_tier2_heavy_blob_candidates,
     )
 }
 

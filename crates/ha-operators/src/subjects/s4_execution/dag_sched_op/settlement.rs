@@ -159,28 +159,14 @@ pub const PARENT_CLOSE_CHILD_SETTLEMENT_TABLE: &[ParentCloseChildSettlementRule]
     },
 ];
 
+ha_types::impl_rule_match! {
+    ParentCloseChildSettlementRule as ParentCloseChildSettlementFacts { opt: [archived, is_closed, is_active, has_live_descendants, parent_outcome_is_succeeded, status]; }
+}
+
 pub fn evaluate_parent_close_child_settlement(
     facts: ParentCloseChildSettlementFacts,
 ) -> Result<ParentCloseChildSettlementAction, String> {
-    let row = appsdk_table_engine::find_rule(PARENT_CLOSE_CHILD_SETTLEMENT_TABLE, |r| {
-        opt_eq(r.archived, facts.archived)
-            && opt_eq(r.is_closed, facts.is_closed)
-            && opt_eq(r.is_active, facts.is_active)
-            && opt_eq(r.has_live_descendants, facts.has_live_descendants)
-            && opt_eq(
-                r.parent_outcome_is_succeeded,
-                facts.parent_outcome_is_succeeded,
-            )
-            && opt_eq(r.status, facts.status)
-    })
-    .map_err(|code| format!("PARENT_CLOSE_CHILD_SETTLEMENT_TABLE conflict: {code}"))?
-    .ok_or_else(|| {
-        format!(
-            "PARENT_CLOSE_CHILD_SETTLEMENT_TABLE missing rule for {:?}",
-            facts
-        )
-    })?;
-    Ok(row.action)
+    ha_types::table_match::unique(PARENT_CLOSE_CHILD_SETTLEMENT_TABLE, &facts, "PARENT_CLOSE_CHILD_SETTLEMENT_TABLE", |r| r.action)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,18 +207,14 @@ const PARENT_DEATH_DESCENDANT_CASCADE_TABLE: &[ParentDeathCascadeRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ParentDeathCascadeRule as ParentDeathCascadeFacts { opt: [parent_is_terminal_dead, has_live_descendants]; }
+}
+
 pub fn evaluate_parent_death_descendant_cascade(
     facts: ParentDeathCascadeFacts,
 ) -> Result<ParentDeathCascadeAction, String> {
-    let row = appsdk_table_engine::find_rule(PARENT_DEATH_DESCENDANT_CASCADE_TABLE, |r| {
-        opt_eq(r.parent_is_terminal_dead, facts.parent_is_terminal_dead)
-            && opt_eq(r.has_live_descendants, facts.has_live_descendants)
-    })
-    .map_err(|code| format!("PARENT_DEATH_DESCENDANT_CASCADE_TABLE conflict: {code}"))?
-    .ok_or_else(|| {
-        format!("PARENT_DEATH_DESCENDANT_CASCADE_TABLE missing rule for {facts:?}")
-    })?;
-    Ok(row.action)
+    ha_types::table_match::unique(PARENT_DEATH_DESCENDANT_CASCADE_TABLE, &facts, "PARENT_DEATH_DESCENDANT_CASCADE_TABLE", |r| r.action)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,19 +404,12 @@ pub const SWARM_STOP_ADMISSION_TABLE: &[SwarmStopAdmissionRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    SwarmStopAdmissionRule as SwarmStopAdmissionFacts { opt: [is_self_task, is_manager, is_archived_or_closed_or_terminal]; }
+}
+
 pub fn evaluate_swarm_stop_admission(
     facts: SwarmStopAdmissionFacts,
 ) -> Result<SwarmStopAdmissionAction, String> {
-    let opt_eq = |rule: Option<bool>, v: bool| rule.is_none_or(|expected| expected == v);
-    let row = appsdk_table_engine::find_rule(SWARM_STOP_ADMISSION_TABLE, |r| {
-        opt_eq(r.is_self_task, facts.is_self_task)
-            && opt_eq(r.is_manager, facts.is_manager)
-            && opt_eq(
-                r.is_archived_or_closed_or_terminal,
-                facts.is_archived_or_closed_or_terminal,
-            )
-    })
-    .map_err(|code| format!("SWARM_STOP_ADMISSION_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("SWARM_STOP_ADMISSION_TABLE missing rule for {:?}", facts))?;
-    Ok(row.action)
+    ha_types::table_match::unique(SWARM_STOP_ADMISSION_TABLE, &facts, "SWARM_STOP_ADMISSION_TABLE", |r| r.action)
 }

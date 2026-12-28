@@ -6,6 +6,7 @@
 
 // @chip:circuit-pure
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{render_icon_svg, resolve_task_cartoon_role_rule, DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
@@ -23,10 +24,9 @@ use crate::ops::{
     PrimaryScene, SseDeltaStore, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::fsm::TransitionRow;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use crate::store::{
     ActiveIntakeEntry, ApprovalInboxItem, AskUserCard, ConversationTurnEntry,
     PendingSubmissionEntry, QueuedPromptEntry, TaskDetailView, TaskLiveTelemetry, UiV2AppStore,
@@ -4946,29 +4946,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for StreamCanvasViewModel<'a> {
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_BORDERLESS_STREAM_CIRCUIT: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2BorderlessStreamCircuit",
+    "ui_v2_store_ref",
+    "borderless_stream_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "ui_v2_store_ref", "stream_canvas_vm", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "stream_canvas_vm", "borderless_stream_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_borderless_stream_circuit<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, BorderlessStreamCircuitReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2BorderlessStreamCircuit",
-        "ui_v2_store_ref",
-        "borderless_stream_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "ui_v2_store_ref",
-                "stream_canvas_vm",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "stream_canvas_vm",
-                "borderless_stream_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_BORDERLESS_STREAM_CIRCUIT,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

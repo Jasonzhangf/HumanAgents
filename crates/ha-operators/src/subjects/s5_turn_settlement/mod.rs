@@ -15,6 +15,7 @@ pub mod s5_stream_step_adjudicator;
 pub mod stream_fold_op;
 
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::escalation_op::{resolve_lineage_return_target, LineageReturnCandidates};
 use crate::fsm::{
     format_agent_error, lookup_admission_by_wire_kind, ticket_kind_requires_review, AgentErrorCode,
@@ -31,7 +32,7 @@ use ha_types::{
     CloseTurnHybridHandoffAction, ConsoleAgentRole, DeliveryOutcome, JournalEntry, ReviewReceipt,
     SubagentRole, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -1021,30 +1022,24 @@ fn build_ownership_return_settlement_plan(
     )))
 }
 
+pub const CHIP_CHAIN_S5_OWNERSHIP_RETURN_SETTLEMENT: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5OwnershipReturnSettlement",
+    "ownership_return_settlement_request",
+    "admitted_ownership_return_settlement",
+    [
+        ChipStepSpec::new("ResolveOwnershipReturnReceiver", "ownership_return_settlement_request", "resolved_ownership_receiver", Effect::Pure),
+        ChipStepSpec::new("BuildOwnershipReturnSettlementPlan", "resolved_ownership_receiver", "admitted_ownership_return_settlement", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 Ownership Return Settlement planner (`S5OwnershipReturnSettlement`).
-#[compile_chips(typed)]
+
 pub fn s5_ownership_return_settlement<'a>(
 ) -> impl CompositeChip<OwnershipReturnContext<'a>, OwnershipReturnSettlementRequest, AdmittedOwnershipReturnSettlement, > + 'a {
-    StaticChain::bind_chips(
-        "S5OwnershipReturnSettlement",
-        "ownership_return_settlement_request",
-        "admitted_ownership_return_settlement",
-        [
-            Chip::new(
-                "ResolveOwnershipReturnReceiver",
-                "ownership_return_settlement_request",
-                "resolved_ownership_receiver",
-                Effect::Pure,
-                resolve_ownership_return_receiver,
-            ),
-            Chip::new(
-                "BuildOwnershipReturnSettlementPlan",
-                "resolved_ownership_receiver",
-                "admitted_ownership_return_settlement",
-                Effect::Pure,
-                build_ownership_return_settlement_plan,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_OWNERSHIP_RETURN_SETTLEMENT,
+        resolve_ownership_return_receiver,
+        build_ownership_return_settlement_plan,
     )
 }
 
@@ -1129,30 +1124,24 @@ fn build_hybrid_peer_handoff_settlement_plan(
         .unwrap_or(AdmittedHybridPeerHandoffPlan::NotApplicable))
 }
 
+pub const CHIP_CHAIN_S5_HYBRID_PEER_HANDOFF_SETTLEMENT: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5HybridPeerHandoffSettlement",
+    "hybrid_peer_handoff_request",
+    "admitted_hybrid_peer_handoff_plan",
+    [
+        ChipStepSpec::new("ResolveHybridPeerHandoffTarget", "hybrid_peer_handoff_request", "resolved_hybrid_peer_target", Effect::Pure),
+        ChipStepSpec::new("BuildHybridPeerHandoffSettlementPlan", "resolved_hybrid_peer_target", "admitted_hybrid_peer_handoff_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 Hybrid Peer Handoff Settlement planner (`S5HybridPeerHandoffSettlement`).
-#[compile_chips(typed)]
+
 pub fn s5_hybrid_peer_handoff_settlement<'a>(
 ) -> impl CompositeChip<HybridPeerHandoffContext<'a>, HybridPeerHandoffRequest, AdmittedHybridPeerHandoffPlan, > + 'a {
-    StaticChain::bind_chips(
-        "S5HybridPeerHandoffSettlement",
-        "hybrid_peer_handoff_request",
-        "admitted_hybrid_peer_handoff_plan",
-        [
-            Chip::new(
-                "ResolveHybridPeerHandoffTarget",
-                "hybrid_peer_handoff_request",
-                "resolved_hybrid_peer_target",
-                Effect::Pure,
-                resolve_hybrid_peer_handoff_target,
-            ),
-            Chip::new(
-                "BuildHybridPeerHandoffSettlementPlan",
-                "resolved_hybrid_peer_target",
-                "admitted_hybrid_peer_handoff_plan",
-                Effect::Pure,
-                build_hybrid_peer_handoff_settlement_plan,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_HYBRID_PEER_HANDOFF_SETTLEMENT,
+        resolve_hybrid_peer_handoff_target,
+        build_hybrid_peer_handoff_settlement_plan,
     )
 }
 
@@ -1258,29 +1247,23 @@ fn select_pi_rpc_turn_settlement_action(
     Ok(rule.action)
 }
 
+pub const CHIP_CHAIN_S5_PI_RPC_TURN_SETTLEMENT: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5PiRpcTurnSettlement",
+    "pi_rpc_turn_settlement_request",
+    "pi_rpc_turn_settlement_action",
+    [
+        ChipStepSpec::new("ValidatePiRpcTurnSettlement", "pi_rpc_turn_settlement_request", "validated_pi_rpc_turn_settlement", Effect::Pure),
+        ChipStepSpec::new("SelectPiRpcTurnSettlementAction", "validated_pi_rpc_turn_settlement", "pi_rpc_turn_settlement_action", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired Pi RPC turn settlement chip (`S5PiRpcTurnSettlement`).
-#[compile_chips(typed)]
+
 pub fn s5_pi_rpc_turn_settlement() -> impl CompositeChip<S5PiRpcTurnSettlementPolicyTable, PiRpcTurnSettlementRequest, PiRpcTurnSettlementAction> {
-    StaticChain::bind_chips(
-        "S5PiRpcTurnSettlement",
-        "pi_rpc_turn_settlement_request",
-        "pi_rpc_turn_settlement_action",
-        [
-            Chip::new(
-                "ValidatePiRpcTurnSettlement",
-                "pi_rpc_turn_settlement_request",
-                "validated_pi_rpc_turn_settlement",
-                Effect::Pure,
-                decide_pi_rpc_turn_settlement_step,
-            ),
-            Chip::new(
-                "SelectPiRpcTurnSettlementAction",
-                "validated_pi_rpc_turn_settlement",
-                "pi_rpc_turn_settlement_action",
-                Effect::Pure,
-                select_pi_rpc_turn_settlement_action,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_PI_RPC_TURN_SETTLEMENT,
+        decide_pi_rpc_turn_settlement_step,
+        select_pi_rpc_turn_settlement_action,
     )
 }
 

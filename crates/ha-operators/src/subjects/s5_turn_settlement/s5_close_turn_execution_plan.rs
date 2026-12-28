@@ -12,6 +12,7 @@
 //! 3. `S5TurnEndPostCommitPlan`:
 //!    `AdjudicatePostCommitEffectChoreography -> SynthesizeBoardCatchupAndReviewOkNotices`
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::checkpoint_op::CommitCheckpointInput;
 use crate::fsm::{format_agent_error, AgentErrorCode};
 use crate::stream_fold_op::parse_explicit_delegated_review_verdict;
@@ -21,7 +22,7 @@ use ha_types::{
     AdmittedCloseTurn, CloseTurnEffectKind, CompressedCheckpoint, FileChangeRecord, KernelError,
     ReviewReceipt, SubagentRole, TaskSnapshot, TaskStatus,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -440,32 +441,26 @@ fn synthesize_delegated_close_tool_calls(
     })
 }
 
+pub const CHIP_CHAIN_S5_DELEGATED_TURN_FINISH_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5DelegatedTurnFinishPlan",
+    "delegated_finish_req",
+    "admitted_delegated_finish_plan",
+    [
+        ChipStepSpec::new("DetectExplicitDelegatedReviewerVerdict", "delegated_finish_req", "detected_verdict", Effect::Pure),
+        ChipStepSpec::new("SynthesizeDelegatedCloseToolCalls", "detected_verdict", "admitted_delegated_finish_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time validated pure circuit #1: synthesizes `finish_delegated_turn` tool call plans,
 /// promoting explicit `HA_REVIEW_VERDICT:` Reviewer responses into a two-step
 /// `review.write_report -> turn.end` execution contract.
-#[compile_chips(typed)]
+
 pub fn s5_delegated_turn_finish_plan<'a>(
 ) -> impl CompositeChip<DelegatedTurnFinishContext<'a>, DelegatedTurnFinishRequest, AdmittedDelegatedTurnFinishPlan, > {
-    StaticChain::bind_chips(
-        "S5DelegatedTurnFinishPlan",
-        "delegated_finish_req",
-        "admitted_delegated_finish_plan",
-        [
-            Chip::new(
-                "DetectExplicitDelegatedReviewerVerdict",
-                "delegated_finish_req",
-                "detected_verdict",
-                Effect::Pure,
-                detect_explicit_delegated_reviewer_verdict,
-            ),
-            Chip::new(
-                "SynthesizeDelegatedCloseToolCalls",
-                "detected_verdict",
-                "admitted_delegated_finish_plan",
-                Effect::Pure,
-                synthesize_delegated_close_tool_calls,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_DELEGATED_TURN_FINISH_PLAN,
+        detect_explicit_delegated_reviewer_verdict,
+        synthesize_delegated_close_tool_calls,
     )
 }
 
@@ -641,32 +636,26 @@ fn build_turn_end_checkpoint_mutation_spec(
     )
 }
 
+pub const CHIP_CHAIN_S5_TURN_END_JOURNAL_MUTATION_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5TurnEndJournalMutationPlan",
+    "journal_mutation_req",
+    "admitted_journal_mutation_plan",
+    [
+        ChipStepSpec::new("ResolveRollbackOrPreCheckpointUpdates", "journal_mutation_req", "pre_checkpoint_updates", Effect::Pure),
+        ChipStepSpec::new("BuildTurnEndCheckpointMutationSpec", "pre_checkpoint_updates", "admitted_journal_mutation_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time validated pure circuit #2: constructs the atomic task-journal mutation plan
 /// (`checkpoint.rollback` vs pre-checkpoint `task.updated` entries + `CommitCheckpointInput`)
 /// inside `op_turn_end`.
-#[compile_chips(typed)]
+
 pub fn s5_turn_end_journal_mutation_plan<'a>(
 ) -> impl CompositeChip<TurnEndJournalMutationContext<'a>, TurnEndJournalMutationRequest, AdmittedTurnEndJournalMutationPlan, > {
-    StaticChain::bind_chips(
-        "S5TurnEndJournalMutationPlan",
-        "journal_mutation_req",
-        "admitted_journal_mutation_plan",
-        [
-            Chip::new(
-                "ResolveRollbackOrPreCheckpointUpdates",
-                "journal_mutation_req",
-                "pre_checkpoint_updates",
-                Effect::Pure,
-                resolve_rollback_or_pre_checkpoint_updates,
-            ),
-            Chip::new(
-                "BuildTurnEndCheckpointMutationSpec",
-                "pre_checkpoint_updates",
-                "admitted_journal_mutation_plan",
-                Effect::Pure,
-                build_turn_end_checkpoint_mutation_spec,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_TURN_END_JOURNAL_MUTATION_PLAN,
+        resolve_rollback_or_pre_checkpoint_updates,
+        build_turn_end_checkpoint_mutation_spec,
     )
 }
 
@@ -1067,60 +1056,48 @@ fn format_delegated_outcome_notice(
     Ok(text)
 }
 
+pub const CHIP_CHAIN_S5_DELEGATED_OUTCOME_NOTICE_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5DelegatedOutcomeNoticePlan",
+    "delegated_outcome_notice_req",
+    "formatted_delegated_outcome_notice",
+    [
+        ChipStepSpec::new("AdjudicateDelegatedOutcomeNoticeKind", "delegated_outcome_notice_req", "delegated_outcome_notice_kind", Effect::Pure),
+        ChipStepSpec::new("FormatDelegatedOutcomeNotice", "delegated_outcome_notice_kind", "formatted_delegated_outcome_notice", Effect::Pure),
+    ],
+);
+
 /// Compile-time validated pure circuit #4: selects role-aware parent wakeup notice template
 /// via `DELEGATED_OUTCOME_NOTICE_TABLE` and formats the deliverable/instructions.
-#[compile_chips(typed)]
+
 pub fn s5_delegated_outcome_notice_plan<'a>(
 ) -> impl CompositeChip<DelegatedOutcomeNoticeContext<'a>, DelegatedOutcomeNoticeRequest, String> {
-    StaticChain::bind_chips(
-        "S5DelegatedOutcomeNoticePlan",
-        "delegated_outcome_notice_req",
-        "formatted_delegated_outcome_notice",
-        [
-            Chip::new(
-                "AdjudicateDelegatedOutcomeNoticeKind",
-                "delegated_outcome_notice_req",
-                "delegated_outcome_notice_kind",
-                Effect::Pure,
-                adjudicate_delegated_outcome_notice_kind,
-            ),
-            Chip::new(
-                "FormatDelegatedOutcomeNotice",
-                "delegated_outcome_notice_kind",
-                "formatted_delegated_outcome_notice",
-                Effect::Pure,
-                format_delegated_outcome_notice,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_DELEGATED_OUTCOME_NOTICE_PLAN,
+        adjudicate_delegated_outcome_notice_kind,
+        format_delegated_outcome_notice,
     )
 }
+
+pub const CHIP_CHAIN_S5_TURN_END_POST_COMMIT_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5TurnEndPostCommitPlan",
+    "post_commit_req",
+    "admitted_post_commit_plan",
+    [
+        ChipStepSpec::new("AdjudicatePostCommitEffectChoreography", "post_commit_req", "post_commit_choreography", Effect::Pure),
+        ChipStepSpec::new("SynthesizeBoardCatchupAndReviewOkNotices", "post_commit_choreography", "admitted_post_commit_plan", Effect::Pure),
+    ],
+);
 
 /// Compile-time validated pure circuit #3: adjudicates post-commit turn-end choreography
 /// (hierarchical checkpoint indexing, close vs board lost-wakeup standby vs authorized return,
 /// `[review ok]` Swarm Board digest, project auto-rename, and chat emission).
-#[compile_chips(typed)]
+
 pub fn s5_turn_end_post_commit_plan<'a>(
 ) -> impl CompositeChip<TurnEndPostCommitContext<'a>, TurnEndPostCommitRequest, AdmittedTurnEndPostCommitPlan, > {
-    StaticChain::bind_chips(
-        "S5TurnEndPostCommitPlan",
-        "post_commit_req",
-        "admitted_post_commit_plan",
-        [
-            Chip::new(
-                "AdjudicatePostCommitEffectChoreography",
-                "post_commit_req",
-                "post_commit_choreography",
-                Effect::Pure,
-                adjudicate_post_commit_effect_choreography,
-            ),
-            Chip::new(
-                "SynthesizeBoardCatchupAndReviewOkNotices",
-                "post_commit_choreography",
-                "admitted_post_commit_plan",
-                Effect::Pure,
-                synthesize_board_catchup_and_review_ok_notices,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_TURN_END_POST_COMMIT_PLAN,
+        adjudicate_post_commit_effect_choreography,
+        synthesize_board_catchup_and_review_ok_notices,
     )
 }
 

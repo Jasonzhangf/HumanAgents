@@ -12,6 +12,7 @@
 //! 2. `S8PendingMemoryProjectionAndReviewPlan`:
 //!    `FilterPendingHumanApprovableMemories -> ProjectPendingMemoryViews`
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use std::sync::Arc;
 use crate::context_op::build_persona_and_user_reference_message;
 use crate::fsm::{
@@ -30,7 +31,7 @@ use ha_types::{
     MemoryAuditTriggerMode, MemoryEntry, MemoryReviewAdvice, MemoryReviewTrigger, MemoryTargetScope,
     TaskSnapshot, TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, fold, mux};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -960,29 +961,23 @@ fn synthesize_memory_audit_inbox_and_task_plan(
     Ok(mux::mux2_owned(memory_agent_busy, enqueue_only, full_plan))
 }
 
+pub const CHIP_CHAIN_S8_MEMORY_CURATION_ACTIVATION_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S8MemoryCurationActivationPlan",
+    "memory_curation_activation_request",
+    "memory_curation_activation_plan",
+    [
+        ChipStepSpec::new("EvaluateClosedTaskCurationTrigger", "memory_curation_activation_request", "evaluated_curation_trigger", Effect::Pure),
+        ChipStepSpec::new("SynthesizeMemoryAuditInboxAndTaskPlan", "evaluated_curation_trigger", "memory_curation_activation_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S8 closed-task memory curation activation planner.
-#[compile_chips(typed)]
+
 pub fn s8_memory_curation_activation_plan<'a>() -> impl CompositeChip<MemoryCurationActivationContext<'a>, MemoryCurationActivationRequest, MemoryCurationActivationPlan, > {
-    StaticChain::bind_chips(
-        "S8MemoryCurationActivationPlan",
-        "memory_curation_activation_request",
-        "memory_curation_activation_plan",
-        [
-            Chip::new(
-                "EvaluateClosedTaskCurationTrigger",
-                "memory_curation_activation_request",
-                "evaluated_curation_trigger",
-                Effect::Pure,
-                evaluate_closed_task_curation_trigger,
-            ),
-            Chip::new(
-                "SynthesizeMemoryAuditInboxAndTaskPlan",
-                "evaluated_curation_trigger",
-                "memory_curation_activation_plan",
-                Effect::Pure,
-                synthesize_memory_audit_inbox_and_task_plan,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S8_MEMORY_CURATION_ACTIVATION_PLAN,
+        evaluate_closed_task_curation_trigger,
+        synthesize_memory_audit_inbox_and_task_plan,
     )
 }
 
@@ -1108,28 +1103,23 @@ fn project_pending_memory_views(
     ))
 }
 
+pub const CHIP_CHAIN_S8_PENDING_MEMORY_PROJECTION_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S8PendingMemoryProjectionAndReviewPlan",
+    "pending_memory_projection_request",
+    "pending_memory_projection_output",
+    [
+        ChipStepSpec::new("L0FilterProjection", "pending_memory_projection_request", "filtered_pending_memories", Effect::Pure),
+        ChipStepSpec::new("ProjectPendingMemoryViews", "filtered_pending_memories", "pending_memory_projection_output", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S8 pending memory projection circuit (`S8PendingMemoryProjectionAndReviewPlan`).
-#[compile_chips(typed)]
+
 pub fn s8_pending_memory_projection_plan<'a>() -> impl CompositeChip<PendingMemoryProjectionContext<'a>, PendingMemoryProjectionRequest, PendingMemoryProjectionOutput, > {
-    StaticChain::bind_chips(
-        "S8PendingMemoryProjectionAndReviewPlan",
-        "pending_memory_projection_request",
-        "pending_memory_projection_output",
-        [
-            Chip::new("L0FilterProjection",
-                "pending_memory_projection_request",
-                "filtered_pending_memories",
-                Effect::Pure,
-                project_pending_memory_filter,
-            ),
-            Chip::new(
-                "ProjectPendingMemoryViews",
-                "filtered_pending_memories",
-                "pending_memory_projection_output",
-                Effect::Pure,
-                project_pending_memory_views,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S8_PENDING_MEMORY_PROJECTION_PLAN,
+        project_pending_memory_filter,
+        project_pending_memory_views,
     )
 }
 

@@ -333,18 +333,14 @@ pub const BOOT_REVIEW_WAKEUP_HYDRATION_TABLE: &[BootReviewWakeupHydrationRule] =
     },
 ];
 
+ha_types::impl_rule_match! {
+    BootReviewWakeupHydrationRule as BootReviewWakeupHydrationFacts { opt: [is_unsettled_review, has_persisted_marker, has_journal_marker]; }
+}
+
 pub fn evaluate_boot_review_wakeup_hydration(
     facts: BootReviewWakeupHydrationFacts,
 ) -> BootReviewWakeupHydrationAction {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(BOOT_REVIEW_WAKEUP_HYDRATION_TABLE, |r| {
-        m(r.is_unsettled_review, facts.is_unsettled_review)
-            && m(r.has_persisted_marker, facts.has_persisted_marker)
-            && m(r.has_journal_marker, facts.has_journal_marker)
-    })
-    .expect("BOOT_REVIEW_WAKEUP_HYDRATION_TABLE rules must be disjoint")
-    .expect("BOOT_REVIEW_WAKEUP_HYDRATION_TABLE must be exhaustive")
-    .action
+    ha_types::table_match::expected(BOOT_REVIEW_WAKEUP_HYDRATION_TABLE, &facts, "BOOT_REVIEW_WAKEUP_HYDRATION_TABLE", |r| r.action)
 }
 
 pub fn merge_review_wakeup_markers(a: &str, b: &str) -> String {

@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -120,29 +122,23 @@ fn fold_effective_window_and_fingerprint(
     })
 }
 
+pub const CHIP_CHAIN_S11_CHAT_JOURNAL_FOLD_AND_DEDUPE_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11ChatJournalFoldAndDedupePlan",
+    "chat_journal_fold_plan_request",
+    "folded_chat_snapshot",
+    [
+        ChipStepSpec::new("ScanChatBoundariesAndRollbacks", "chat_journal_fold_plan_request", "scanned_chat_boundaries", Effect::Pure),
+        ChipStepSpec::new("FoldEffectiveWindowAndFingerprint", "scanned_chat_boundaries", "folded_chat_snapshot", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 chat journal boundary, rollback & window fingerprint folding chip.
-#[compile_chips(typed)]
+
 pub fn s11_chat_journal_fold_and_dedupe_plan<'a>() -> impl CompositeChip<ChatJournalFoldPlanContext<'a>, ChatJournalFoldPlanRequest, FoldedChatSnapshot, > {
-    StaticChain::bind_chips(
-        "S11ChatJournalFoldAndDedupePlan",
-        "chat_journal_fold_plan_request",
-        "folded_chat_snapshot",
-        [
-            Chip::new(
-                "ScanChatBoundariesAndRollbacks",
-                "chat_journal_fold_plan_request",
-                "scanned_chat_boundaries",
-                Effect::Pure,
-                scan_chat_boundaries_and_rollbacks,
-            ),
-            Chip::new(
-                "FoldEffectiveWindowAndFingerprint",
-                "scanned_chat_boundaries",
-                "folded_chat_snapshot",
-                Effect::Pure,
-                fold_effective_window_and_fingerprint,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_CHAT_JOURNAL_FOLD_AND_DEDUPE_PLAN,
+        scan_chat_boundaries_and_rollbacks,
+        fold_effective_window_and_fingerprint,
     )
 }
 

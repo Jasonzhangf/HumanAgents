@@ -67,25 +67,12 @@ pub const FAILED_TASK_OVERVIEW_VISIBILITY_TABLE: &[FailedTaskOverviewVisibilityR
     },
 ];
 
+ha_types::impl_rule_match! {
+    FailedTaskOverviewVisibilityRule as FailedTaskOverviewVisibilityFacts { opt: [is_failed_or_stopped_unclosed, has_dead_ancestor, superseded_by_newer_sibling, parent_is_actively_handling]; }
+}
+
 pub fn evaluate_failed_task_overview_visibility(
     facts: FailedTaskOverviewVisibilityFacts,
 ) -> Result<FailedTaskOverviewVisibility, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(FAILED_TASK_OVERVIEW_VISIBILITY_TABLE, |r| {
-        m(
-            r.is_failed_or_stopped_unclosed,
-            facts.is_failed_or_stopped_unclosed,
-        ) && m(r.has_dead_ancestor, facts.has_dead_ancestor)
-            && m(
-                r.superseded_by_newer_sibling,
-                facts.superseded_by_newer_sibling,
-            )
-            && m(
-                r.parent_is_actively_handling,
-                facts.parent_is_actively_handling,
-            )
-    })
-    .map_err(|code| format!("FAILED_TASK_OVERVIEW_VISIBILITY_TABLE conflict: {code}"))?
-    .map(|r| r.visibility)
-    .ok_or_else(|| "FAILED_TASK_OVERVIEW_VISIBILITY_TABLE non-exhaustive".to_string())
+    ha_types::table_match::unique(FAILED_TASK_OVERVIEW_VISIBILITY_TABLE, &facts, "FAILED_TASK_OVERVIEW_VISIBILITY_TABLE", |r| r.visibility)
 }

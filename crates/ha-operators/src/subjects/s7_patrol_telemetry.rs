@@ -9,6 +9,7 @@
 //! `clamp_silence_secs`, `compute_fingerprint`, `parse_severity`). Zero IO, zero wall-clock/RNG
 //! side effects.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::fsm::{
     evaluate_patrol_event_transition, evaluate_patrol_trigger, PatrolEventState, PatrolStateView,
     PatrolTriggerDecision,
@@ -17,11 +18,10 @@ use crate::patrol_pool_op::{
     clamp_silence_secs, compute_fingerprint, normalize_patrol_dedup_key, normalize_patrol_pool_key,
     parse_severity, PatrolEventIngestPayload, PatrolPoolEvent, PatrolSourceConfig,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedPatrolEvent, InboxPriority, PatrolIngestDecision, PatrolSweepRef, ProjectScopeId,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::Value;
 
@@ -298,30 +298,24 @@ fn adjudicate_patrol_silence_and_diff(
     )
 }
 
+pub const CHIP_CHAIN_S7_PATROL_INGEST: ChipChainSpec<2> = ChipChainSpec::new(
+    "S7PatrolIngest",
+    "patrol_event_ingest_request",
+    "admitted_patrol_event",
+    [
+        ChipStepSpec::new("ValidatePatrolEventInput", "patrol_event_ingest_request", "validated_patrol_event_input", Effect::Pure),
+        ChipStepSpec::new("AdjudicatePatrolSilenceAndDiff", "validated_patrol_event_input", "admitted_patrol_event", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S7 external patrol event ingestion & silence/diff gate chip.
-#[compile_chips(typed)]
+
 pub fn s7_patrol_ingest(
 ) -> impl CompositeChip<S7PatrolIngestPolicyTable, PatrolEventIngestRequest, AdmittedPatrolEvent> {
-    StaticChain::bind_chips(
-        "S7PatrolIngest",
-        "patrol_event_ingest_request",
-        "admitted_patrol_event",
-        [
-            Chip::new(
-                "ValidatePatrolEventInput",
-                "patrol_event_ingest_request",
-                "validated_patrol_event_input",
-                Effect::Pure,
-                validate_patrol_event_input,
-            ),
-            Chip::new(
-                "AdjudicatePatrolSilenceAndDiff",
-                "validated_patrol_event_input",
-                "admitted_patrol_event",
-                Effect::Pure,
-                adjudicate_patrol_silence_and_diff,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S7_PATROL_INGEST,
+        validate_patrol_event_input,
+        adjudicate_patrol_silence_and_diff,
     )
 }
 

@@ -11,8 +11,8 @@
 //! All discrete decisions delegate to `ha_operators::qqbot_op` and `appsdk_table_engine::find_rule`
 //! tables. Zero IO and zero wall-clock/RNG side effects.
 
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use crate::qqbot_op::{
     parse_qq_leading_bracket_header, parse_qq_slash_command, resolve_qqbot_route_pure,
@@ -329,30 +329,24 @@ fn resolve_qqbot_inbound_route<'a>(
     })
 }
 
+pub const CHIP_CHAIN_S9_QQBOT_INBOUND: ChipChainSpec<2> = ChipChainSpec::new(
+    "S9QqbotInbound",
+    "qqbot_inbound_request",
+    "admitted_qqbot_inbound",
+    [
+        ChipStepSpec::new("ValidateQqbotInboundPayload", "qqbot_inbound_request", "validated_qqbot_inbound", Effect::Pure),
+        ChipStepSpec::new("ResolveQqbotInboundRoute", "validated_qqbot_inbound", "admitted_qqbot_inbound", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S9 QQ Bot inbound dispatch chip.
-#[compile_chips(typed)]
+
 pub fn s9_qqbot_inbound<'a>(
 ) -> impl CompositeChip<S9QqbotInboundContext<'a>, QqbotInboundRequest<'a>, AdmittedQqbotInbound> {
-    StaticChain::bind_chips(
-        "S9QqbotInbound",
-        "qqbot_inbound_request",
-        "admitted_qqbot_inbound",
-        [
-            Chip::new(
-                "ValidateQqbotInboundPayload",
-                "qqbot_inbound_request",
-                "validated_qqbot_inbound",
-                Effect::Pure,
-                validate_qqbot_inbound_payload,
-            ),
-            Chip::new(
-                "ResolveQqbotInboundRoute",
-                "validated_qqbot_inbound",
-                "admitted_qqbot_inbound",
-                Effect::Pure,
-                resolve_qqbot_inbound_route,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S9_QQBOT_INBOUND,
+        validate_qqbot_inbound_payload,
+        resolve_qqbot_inbound_route,
     )
 }
 
@@ -614,30 +608,24 @@ fn adjudicate_cluster_dispatch(
     })
 }
 
+pub const CHIP_CHAIN_S9_CLUSTER_ROUTE: ChipChainSpec<2> = ChipChainSpec::new(
+    "S9ClusterRoute",
+    "cluster_route_request",
+    "admitted_cluster_route",
+    [
+        ChipStepSpec::new("ValidateClusterTarget", "cluster_route_request", "validated_cluster_target", Effect::Pure),
+        ChipStepSpec::new("AdjudicateClusterDispatch", "validated_cluster_target", "admitted_cluster_route", Effect::Pure),
+    ],
+);
+
 /// Single authoritative S9 cluster node routing chip.
-#[compile_chips(typed)]
+
 pub fn s9_cluster_route(
 ) -> impl CompositeChip<S9ClusterRoutePolicyTable, ClusterRouteRequest, AdmittedClusterRoute> {
-    StaticChain::bind_chips(
-        "S9ClusterRoute",
-        "cluster_route_request",
-        "admitted_cluster_route",
-        [
-            Chip::new(
-                "ValidateClusterTarget",
-                "cluster_route_request",
-                "validated_cluster_target",
-                Effect::Pure,
-                validate_cluster_target,
-            ),
-            Chip::new(
-                "AdjudicateClusterDispatch",
-                "validated_cluster_target",
-                "admitted_cluster_route",
-                Effect::Pure,
-                adjudicate_cluster_dispatch,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S9_CLUSTER_ROUTE,
+        validate_cluster_target,
+        adjudicate_cluster_dispatch,
     )
 }
 
@@ -751,29 +739,22 @@ fn resolve_browser_backend(
 }
 
 /** Compile-time wired S9 browser operation planning chip. */
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S9_BROWSER_OP_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S9BrowserOpPlan",
+    "browser_op_plan_request",
+    "browser_op_plan",
+    [
+        ChipStepSpec::new("NormalizeBrowserOpRequest", "browser_op_plan_request", "validated_browser_op_request", Effect::Pure),
+        ChipStepSpec::new("ResolveBrowserBackend", "validated_browser_op_request", "browser_op_plan", Effect::Pure),
+    ],
+);
+
 pub fn s9_browser_op_plan(
 ) -> impl CompositeChip<S9BrowserOpPolicyTable, BrowserOpPlanRequest, BrowserOpPlan> {
-    StaticChain::bind_chips(
-        "S9BrowserOpPlan",
-        "browser_op_plan_request",
-        "browser_op_plan",
-        [
-            Chip::new(
-                "NormalizeBrowserOpRequest",
-                "browser_op_plan_request",
-                "validated_browser_op_request",
-                Effect::Pure,
-                normalize_browser_op_request,
-            ),
-            Chip::new(
-                "ResolveBrowserBackend",
-                "validated_browser_op_request",
-                "browser_op_plan",
-                Effect::Pure,
-                resolve_browser_backend,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S9_BROWSER_OP_PLAN,
+        normalize_browser_op_request,
+        resolve_browser_backend,
     )
 }
 
@@ -867,30 +848,22 @@ fn plan_browser_takeover_transition(
 }
 
 /** Compile-time wired S9 browser takeover planning chip. */
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S9_BROWSER_TAKEOVER_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S9BrowserTakeoverPlan",
+    "browser_takeover_plan_request",
+    "browser_takeover_plan",
+    [
+        ChipStepSpec::new("ValidateBrowserTakeoverIntent", "browser_takeover_plan_request", "validated_browser_takeover", Effect::Pure),
+        ChipStepSpec::new("PlanBrowserTakeoverTransition", "validated_browser_takeover", "browser_takeover_plan", Effect::Pure),
+    ],
+);
+
 pub fn s9_browser_takeover_plan(
-) -> impl CompositeChip<S9BrowserTakeoverPolicyTable, BrowserTakeoverPlanRequest, BrowserTakeoverPlan>
-{
-    StaticChain::bind_chips(
-        "S9BrowserTakeoverPlan",
-        "browser_takeover_plan_request",
-        "browser_takeover_plan",
-        [
-            Chip::new(
-                "ValidateBrowserTakeoverIntent",
-                "browser_takeover_plan_request",
-                "validated_browser_takeover",
-                Effect::Pure,
-                validate_browser_takeover_intent,
-            ),
-            Chip::new(
-                "PlanBrowserTakeoverTransition",
-                "validated_browser_takeover",
-                "browser_takeover_plan",
-                Effect::Pure,
-                plan_browser_takeover_transition,
-            ),
-        ],
+) -> impl CompositeChip<S9BrowserTakeoverPolicyTable, BrowserTakeoverPlanRequest, BrowserTakeoverPlan> {
+    Chain2::new(
+        &CHIP_CHAIN_S9_BROWSER_TAKEOVER_PLAN,
+        validate_browser_takeover_intent,
+        plan_browser_takeover_transition,
     )
 }
 

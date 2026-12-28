@@ -6,14 +6,14 @@
 //! and subtitle at the top and the bespoke flat `20x20` planar SVG icon badge at the bottom-left.
 //! Shared across CEO Global Bento, Project 10-Panel Bento, and Bottom-Left `+` Multimodal Injection.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 
 #[derive(Clone, Copy)]
 pub struct BentoGridReq<'a> {
@@ -43,29 +43,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedBentoGridReq<'a> {
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_BENTO_GRID_PICKER_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2BentoGridPickerChip",
+    "bento_grid_req",
+    "bento_grid_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "bento_grid_req", "validated_bento_grid", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_bento_grid", "bento_grid_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_bento_grid_picker_chip<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, BentoGridReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2BentoGridPickerChip",
-        "bento_grid_req",
-        "bento_grid_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "bento_grid_req",
-                "validated_bento_grid",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "validated_bento_grid",
-                "bento_grid_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_BENTO_GRID_PICKER_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

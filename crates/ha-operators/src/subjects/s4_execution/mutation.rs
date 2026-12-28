@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic};
 
@@ -267,29 +269,23 @@ fn plan_running_delivery_or_patch<'a>(
     })
 }
 
+pub const CHIP_CHAIN_S4_TASK_MUTATION: ChipChainSpec<2> = ChipChainSpec::new(
+    "S4TaskMutation",
+    "task_mutation_request",
+    "admitted_task_mutation",
+    [
+        ChipStepSpec::new("ValidateTaskMutationTarget", "task_mutation_request", "validated_task_mutation_target", Effect::Pure),
+        ChipStepSpec::new("PlanRunningDeliveryOrPatch", "validated_task_mutation_target", "admitted_task_mutation", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S4 Task mutation planning chip (`S4TaskMutation`).
-#[compile_chips(typed)]
+
 pub fn s4_task_mutation<'a>(
 ) -> impl CompositeChip<TaskMutationContext<'a>, TaskMutationRequest<'a>, AdmittedTaskMutation> {
-    StaticChain::bind_chips(
-        "S4TaskMutation",
-        "task_mutation_request",
-        "admitted_task_mutation",
-        [
-            Chip::new(
-                "ValidateTaskMutationTarget",
-                "task_mutation_request",
-                "validated_task_mutation_target",
-                Effect::Pure,
-                validate_task_mutation_target,
-            ),
-            Chip::new(
-                "PlanRunningDeliveryOrPatch",
-                "validated_task_mutation_target",
-                "admitted_task_mutation",
-                Effect::Pure,
-                plan_running_delivery_or_patch,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S4_TASK_MUTATION,
+        validate_task_mutation_target,
+        plan_running_delivery_or_patch,
     )
 }

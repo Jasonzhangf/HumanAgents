@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
@@ -104,28 +106,23 @@ fn split_displaced_retained_steps_or_publish(
     )
 }
 
+pub const CHIP_CHAIN_S5_CHECKPOINT_ROTATION_COMMIT_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5CheckpointRotationCommitPlan",
+    "rotation_commit_req",
+    "admitted_rotation_decision",
+    [
+        ChipStepSpec::new("L0ThresholdFold", "rotation_commit_req", "post_rotation_budget", Effect::Pure),
+        ChipStepSpec::new("SplitDisplacedRetainedStepsOrPublish", "post_rotation_budget", "admitted_rotation_decision", Effect::Pure),
+    ],
+);
+
 /// Compile-time validated pure circuit #5: adjudicates post-rotation `Stage::Final` token budget
 /// and splits displaced retained assistant/tool steps when the new handoff exceeds the replaced prefix.
-#[compile_chips(typed)]
+
 pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<CheckpointRotationCommitContext<'a>, CheckpointRotationCommitRequest, AdmittedCheckpointRotationDecision, > {
-    StaticChain::bind_chips(
-        "S5CheckpointRotationCommitPlan",
-        "rotation_commit_req",
-        "admitted_rotation_decision",
-        [
-            Chip::new("L0ThresholdFold",
-                "rotation_commit_req",
-                "post_rotation_budget",
-                Effect::Pure,
-                fold_post_rotation_budget_port,
-            ),
-            Chip::new(
-                "SplitDisplacedRetainedStepsOrPublish",
-                "post_rotation_budget",
-                "admitted_rotation_decision",
-                Effect::Pure,
-                split_displaced_retained_steps_or_publish,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_CHECKPOINT_ROTATION_COMMIT_PLAN,
+        fold_post_rotation_budget_port,
+        split_displaced_retained_steps_or_publish,
     )
 }

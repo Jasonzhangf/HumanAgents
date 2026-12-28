@@ -6,14 +6,14 @@
 //! `var(--status-danger)` red = abnormal, neutral gray = static, zero blue), monochrome count badges,
 //! and whisper status pills across all 7 top-level surface chips.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::DotSemantic;
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StatusSemanticKind {
@@ -63,29 +63,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedStatusSemanticReq<'
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_STATUS_SEMANTIC_CHIP: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2StatusSemanticChip",
+    "status_semantic_req",
+    "status_semantic_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "status_semantic_req", "validated_status_semantic", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "validated_status_semantic", "status_semantic_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_status_semantic_chip<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, StatusSemanticReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2StatusSemanticChip",
-        "status_semantic_req",
-        "status_semantic_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "status_semantic_req",
-                "validated_status_semantic",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "validated_status_semantic",
-                "status_semantic_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_STATUS_SEMANTIC_CHIP,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

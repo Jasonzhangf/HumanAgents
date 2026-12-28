@@ -10,6 +10,7 @@
 //! - Pure intake prompt assembly, context-reference folding, fake-provider classification,
 //!   1-round JSON repair trigger table, and timeout backoff calculation.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use std::sync::Arc;
 use crate::context_op::layers::{INTAKE_CHARS, INTAKE_RECENT, INTAKE_TASKS};
 use crate::escalation_op::HUMAN_APPROVAL_BRIEF_FIELDS_TABLE;
@@ -27,7 +28,7 @@ use ha_types::{
     ChatSessionRolePolicyMode, ChatSlashCommandKind, ConsoleAgentRole, ImageAttachment,
     JournalEntry, KernelError, TaskSnapshot, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -1367,31 +1368,24 @@ fn build_intake_settlement_plan(
     )))
 }
 
+pub const CHIP_CHAIN_S6_INTAKE_SETTLEMENT: ChipChainSpec<2> = ChipChainSpec::new(
+    "S6IntakeSettlement",
+    "intake_settlement_request",
+    "admitted_intake_settlement",
+    [
+        ChipStepSpec::new("AuthorizeIntakeSettlement", "intake_settlement_request", "authorized_intake_settlement", Effect::Pure),
+        ChipStepSpec::new("BuildIntakeSettlementPlan", "authorized_intake_settlement", "admitted_intake_settlement", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S6 intake classification settlement chip (`S6IntakeSettlement`).
-#[compile_chips(typed)]
+
 pub fn s6_intake_settlement<'a>(
-) -> impl CompositeChip<IntakeSettlementContext<'a>, IntakeSettlementRequest, AdmittedIntakeSettlement> + 'a
-{
-    StaticChain::bind_chips(
-        "S6IntakeSettlement",
-        "intake_settlement_request",
-        "admitted_intake_settlement",
-        [
-            Chip::new(
-                "AuthorizeIntakeSettlement",
-                "intake_settlement_request",
-                "authorized_intake_settlement",
-                Effect::Pure,
-                authorize_intake_settlement,
-            ),
-            Chip::new(
-                "BuildIntakeSettlementPlan",
-                "authorized_intake_settlement",
-                "admitted_intake_settlement",
-                Effect::Pure,
-                build_intake_settlement_plan,
-            ),
-        ],
+) -> impl CompositeChip<IntakeSettlementContext<'a>, IntakeSettlementRequest, AdmittedIntakeSettlement> + 'a {
+    Chain2::new(
+        &CHIP_CHAIN_S6_INTAKE_SETTLEMENT,
+        authorize_intake_settlement,
+        build_intake_settlement_plan,
     )
 }
 

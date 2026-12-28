@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -1374,29 +1376,23 @@ fn adjudicate_overview_and_deliverables(
     })
 }
 
+pub const CHIP_CHAIN_S11_PROJECT_OVERVIEW: ChipChainSpec<2> = ChipChainSpec::new(
+    "S11ProjectOverview",
+    "project_overview_request",
+    "admitted_project_overview",
+    [
+        ChipStepSpec::new("IndexProjectTaskTopology", "project_overview_request", "indexed_overview_scope", Effect::Pure),
+        ChipStepSpec::new("AdjudicateOverviewAndDeliverables", "indexed_overview_scope", "admitted_project_overview", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S11 Project Center Overview read-model chip (`S11ProjectOverview`).
-#[compile_chips(typed)]
+
 pub fn s11_project_overview(
 ) -> impl CompositeChip<ProjectCenterReadContext, ProjectOverviewRequest, AdmittedProjectOverview> {
-    StaticChain::bind_chips(
-        "S11ProjectOverview",
-        "project_overview_request",
-        "admitted_project_overview",
-        [
-            Chip::new(
-                "IndexProjectTaskTopology",
-                "project_overview_request",
-                "indexed_overview_scope",
-                Effect::Pure,
-                index_project_task_topology,
-            ),
-            Chip::new(
-                "AdjudicateOverviewAndDeliverables",
-                "indexed_overview_scope",
-                "admitted_project_overview",
-                Effect::Pure,
-                adjudicate_overview_and_deliverables,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S11_PROJECT_OVERVIEW,
+        index_project_task_topology,
+        adjudicate_overview_and_deliverables,
     )
 }

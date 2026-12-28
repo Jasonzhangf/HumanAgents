@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
@@ -306,30 +308,23 @@ fn transition_provider_congestion_and_delay(
     })
 }
 
+pub const CHIP_CHAIN_S10_PROVIDER_CONGESTION_FEEDBACK: ChipChainSpec<2> = ChipChainSpec::new(
+    "S10ProviderCongestionFeedback",
+    "provider_congestion_feedback_request",
+    "admitted_provider_congestion_feedback",
+    [
+        ChipStepSpec::new("ClassifyProviderCongestionSignal", "provider_congestion_feedback_request", "classified_provider_congestion_signal", Effect::Pure),
+        ChipStepSpec::new("TransitionProviderCongestionAndDelay", "classified_provider_congestion_signal", "admitted_provider_congestion_feedback", Effect::Pure),
+    ],
+);
+
 /// Pure compile-time-typed S10 congestion feedback & backoff-delay chip.
-#[compile_chips(typed)]
+
 pub fn s10_provider_congestion_feedback(
-) -> impl CompositeChip<S10ProviderCongestionPolicyTable, ProviderCongestionFeedbackRequest, AdmittedProviderCongestionFeedback, >
-{
-    StaticChain::bind_chips(
-        "S10ProviderCongestionFeedback",
-        "provider_congestion_feedback_request",
-        "admitted_provider_congestion_feedback",
-        [
-            Chip::new(
-                "ClassifyProviderCongestionSignal",
-                "provider_congestion_feedback_request",
-                "classified_provider_congestion_signal",
-                Effect::Pure,
-                classify_provider_congestion_signal,
-            ),
-            Chip::new(
-                "TransitionProviderCongestionAndDelay",
-                "classified_provider_congestion_signal",
-                "admitted_provider_congestion_feedback",
-                Effect::Pure,
-                transition_provider_congestion_and_delay,
-            ),
-        ],
+) -> impl CompositeChip<S10ProviderCongestionPolicyTable, ProviderCongestionFeedbackRequest, AdmittedProviderCongestionFeedback, > {
+    Chain2::new(
+        &CHIP_CHAIN_S10_PROVIDER_CONGESTION_FEEDBACK,
+        classify_provider_congestion_signal,
+        transition_provider_congestion_and_delay,
     )
 }

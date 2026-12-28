@@ -3,10 +3,11 @@
 //! pure `#[appsdk_chip_compiler::compile_chips(typed)]` circuit wrapping the deterministic
 //! boot recovery decision operator `resolve_boot_recovery_plan`.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::fsm::boot_fsm_op::{resolve_boot_recovery_plan_with_paused_tasks, BootRecoveryPlan};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{TaskSnapshot, TicketRecord};
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::mux;
 use std::collections::HashSet;
 
@@ -65,30 +66,23 @@ fn plan_boot_recovery(
     Ok(AdmittedBootRecoveryPlan(plan))
 }
 
+pub const CHIP_CHAIN_S7_BOOT_RECOVERY_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S7BootRecoveryPlan",
+    "boot_recovery_plan_request",
+    "admitted_boot_recovery_plan",
+    [
+        ChipStepSpec::new("ValidateBootRecoveryRequest", "boot_recovery_plan_request", "validated_boot_recovery_request", Effect::Pure),
+        ChipStepSpec::new("PlanBootRecovery", "validated_boot_recovery_request", "admitted_boot_recovery_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S7 boot recovery planning chip.
-#[compile_chips(typed)]
+
 pub fn s7_boot_recovery_plan<'a>(
-) -> impl CompositeChip<BootRecoveryContext<'a>, BootRecoveryPlanRequest, AdmittedBootRecoveryPlan> + 'a
-{
-    StaticChain::bind_chips(
-        "S7BootRecoveryPlan",
-        "boot_recovery_plan_request",
-        "admitted_boot_recovery_plan",
-        [
-            Chip::new(
-                "ValidateBootRecoveryRequest",
-                "boot_recovery_plan_request",
-                "validated_boot_recovery_request",
-                Effect::Pure,
-                validate_boot_recovery_request,
-            ),
-            Chip::new(
-                "PlanBootRecovery",
-                "validated_boot_recovery_request",
-                "admitted_boot_recovery_plan",
-                Effect::Pure,
-                plan_boot_recovery,
-            ),
-        ],
+) -> impl CompositeChip<BootRecoveryContext<'a>, BootRecoveryPlanRequest, AdmittedBootRecoveryPlan> + 'a {
+    Chain2::new(
+        &CHIP_CHAIN_S7_BOOT_RECOVERY_PLAN,
+        validate_boot_recovery_request,
+        plan_boot_recovery,
     )
 }

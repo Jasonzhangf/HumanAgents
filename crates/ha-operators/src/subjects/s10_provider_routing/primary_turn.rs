@@ -39,19 +39,19 @@ pub const PRIMARY_TURN_ENTRY_POLICY_TABLE: &[PrimaryTurnEntryRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    PrimaryTurnEntryRule as PrimaryTurnEntryRequest {
+        opt: [is_design_pinned];
+        eq: [primary_resolved_ok];
+    }
+}
+
 /// Table-driven primary-first turn entry policy lookup (demoted from single-lookup empty-cold-slot shell).
 pub fn evaluate_primary_turn_entry_with_table(
     table: &[PrimaryTurnEntryRule],
-    req: PrimaryTurnEntryRequest,
+    facts: PrimaryTurnEntryRequest,
 ) -> Result<PrimaryTurnEntryAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(table, |r| {
-        r.primary_resolved_ok == req.primary_resolved_ok
-            && m(r.is_design_pinned, req.is_design_pinned)
-    })
-    .map_err(|code| format!("PRIMARY_TURN_ENTRY_POLICY_TABLE conflict: {code}"))?
-    .ok_or_else(|| "PRIMARY_TURN_ENTRY_POLICY_TABLE missing rule".to_string())?;
-    Ok(rule.action)
+    ha_types::table_match::unique(table, &facts, "PRIMARY_TURN_ENTRY_POLICY_TABLE", |r| r.action)
 }
 
 pub fn evaluate_primary_turn_entry_policy(

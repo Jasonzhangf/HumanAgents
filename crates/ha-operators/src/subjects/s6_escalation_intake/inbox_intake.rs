@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
@@ -228,29 +230,23 @@ fn adjudicate_inbox_intake(
     )
 }
 
+pub const CHIP_CHAIN_S6_INBOX_INTAKE: ChipChainSpec<2> = ChipChainSpec::new(
+    "S6InboxIntake",
+    "inbox_intake_request",
+    "admitted_inbox_intake",
+    [
+        ChipStepSpec::new("ValidateInboxTarget", "inbox_intake_request", "validated_inbox_target", Effect::Pure),
+        ChipStepSpec::new("AdjudicateInboxIntake", "validated_inbox_target", "admitted_inbox_intake", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S6 agent priority inbox intake chip (`S6InboxIntake`).
-#[compile_chips(typed)]
+
 pub fn s6_inbox_intake(
 ) -> impl CompositeChip<S6InboxIntakePolicyTable, InboxIntakeRequest, AdmittedInboxIntake> {
-    StaticChain::bind_chips(
-        "S6InboxIntake",
-        "inbox_intake_request",
-        "admitted_inbox_intake",
-        [
-            Chip::new(
-                "ValidateInboxTarget",
-                "inbox_intake_request",
-                "validated_inbox_target",
-                Effect::Pure,
-                validate_inbox_target,
-            ),
-            Chip::new(
-                "AdjudicateInboxIntake",
-                "validated_inbox_target",
-                "admitted_inbox_intake",
-                Effect::Pure,
-                adjudicate_inbox_intake,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S6_INBOX_INTAKE,
+        validate_inbox_target,
+        adjudicate_inbox_intake,
     )
 }

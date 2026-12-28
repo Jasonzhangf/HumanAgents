@@ -240,23 +240,18 @@ pub const CHECKPOINT_LOAD_ADMISSION_TABLE: &[CheckpointLoadAdmissionRule] = &[
     },
 ];
 
+ha_types::impl_rule_match_expr! {
+    CheckpointLoadAdmissionRule as CheckpointLoadAdmissionRequest {
+        facts;
+        opt: [task_is_closed, loads_under_cap, target_exists, target_is_active, has_live_children, reclaim_children];
+        expr: [has_reason_and_lesson => facts.has_reason && facts.has_lesson];
+    }
+}
+
 pub fn evaluate_checkpoint_load_verdict(
-    req: CheckpointLoadAdmissionRequest,
+    facts: CheckpointLoadAdmissionRequest,
 ) -> Result<CheckpointLoadVerdict, String> {
-    let has_reason_and_lesson = req.has_reason && req.has_lesson;
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(CHECKPOINT_LOAD_ADMISSION_TABLE, |r| {
-        m(r.task_is_closed, req.task_is_closed)
-            && m(r.has_reason_and_lesson, has_reason_and_lesson)
-            && m(r.loads_under_cap, req.loads_under_cap)
-            && m(r.target_exists, req.target_exists)
-            && m(r.target_is_active, req.target_is_active)
-            && m(r.has_live_children, req.has_live_children)
-            && m(r.reclaim_children, req.reclaim_children)
-    })
-    .map_err(|e| format!("CHECKPOINT_LOAD_ADMISSION_TABLE conflict: {e}"))?
-    .ok_or_else(|| "CHECKPOINT_LOAD_ADMISSION_TABLE missing matching rule".to_string())?;
-    Ok(rule.verdict)
+    ha_types::table_match::unique(CHECKPOINT_LOAD_ADMISSION_TABLE, &facts, "CHECKPOINT_LOAD_ADMISSION_TABLE", |r| r.verdict)
 }
 
 #[derive(Debug, Clone)]

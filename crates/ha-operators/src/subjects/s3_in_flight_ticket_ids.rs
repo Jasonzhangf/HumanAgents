@@ -4,9 +4,9 @@
 //! Extracted from `crates/ha-runtime/src/tickets.rs::compute_in_flight_ticket_ids`:
 //! pure zero-IO classification of live task scopes and in-flight Ticket selection.
 
-use appsdk_chip_compiler::compile_chips;
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use ha_types::TaskStatus;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use std::collections::BTreeSet;
 
@@ -198,29 +198,22 @@ fn select_in_flight_ticket_ids(
     })
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S3_IN_FLIGHT_TICKET_IDS_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S3InFlightTicketIdsPlan",
+    "in_flight_tickets_request",
+    "in_flight_tickets_selection",
+    [
+        ChipStepSpec::new("ClassifyInFlightTaskScopes", "in_flight_tickets_request", "in_flight_task_scopes", Effect::Pure),
+        ChipStepSpec::new("SelectInFlightTicketIds", "in_flight_task_scopes", "in_flight_tickets_selection", Effect::Pure),
+    ],
+);
+
 pub fn s3_in_flight_ticket_ids_plan(
 ) -> impl CompositeChip<InFlightTicketPolicyTable, InFlightTicketsRequest, InFlightTicketsSelection> {
-    StaticChain::bind_chips(
-        "S3InFlightTicketIdsPlan",
-        "in_flight_tickets_request",
-        "in_flight_tickets_selection",
-        [
-            Chip::new(
-                "ClassifyInFlightTaskScopes",
-                "in_flight_tickets_request",
-                "in_flight_task_scopes",
-                Effect::Pure,
-                classify_in_flight_task_scopes,
-            ),
-            Chip::new(
-                "SelectInFlightTicketIds",
-                "in_flight_task_scopes",
-                "in_flight_tickets_selection",
-                Effect::Pure,
-                select_in_flight_ticket_ids,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S3_IN_FLIGHT_TICKET_IDS_PLAN,
+        classify_in_flight_task_scopes,
+        select_in_flight_ticket_ids,
     )
 }
 

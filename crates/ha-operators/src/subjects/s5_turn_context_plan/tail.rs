@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use pipeline_runtime::operators::{arith, cmp, logic, lut, mux};
 use super::*;
 
@@ -953,38 +955,27 @@ fn compose_tail_layers_and_diagnosis(
     })
 }
 
+pub const CHIP_CHAIN_S5_TURN_CONTEXT_TAIL_PROJECTION_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S5TurnContextTailProjectionPlan",
+    "tail_req",
+    "admitted_context_assembly",
+    [
+        ChipStepSpec::new("ApplySavedHandoffTailToLive", "tail_req", "handoff_applied", Effect::Pure),
+        ChipStepSpec::new("FoldJournalFollowupAndRuntimeNotices", "handoff_applied", "folded_tail_inputs", Effect::Pure),
+        ChipStepSpec::new("ComposeTailLayersAndDiagnosis", "folded_tail_inputs", "admitted_context_assembly", Effect::Pure),
+    ],
+);
+
 /// Compile-time validated pure circuit #2: applies handoff checkpoint tail, folds journal
 /// follow-ups / wakes / provider escalations / manager delivery rejections / scope diagnosis,
 /// and composes ordered `TURN_LAYERS` tail rules.
-#[compile_chips(typed)]
+
 pub fn s5_turn_context_tail_projection_plan<'a>(
 ) -> impl CompositeChip<TurnContextTailContext<'a>, TurnContextTailRequest, AdmittedTurnContextAssembly, > {
-    StaticChain::bind_chips(
-        "S5TurnContextTailProjectionPlan",
-        "tail_req",
-        "admitted_context_assembly",
-        [
-            Chip::new(
-                "ApplySavedHandoffTailToLive",
-                "tail_req",
-                "handoff_applied",
-                Effect::Pure,
-                apply_saved_handoff_tail_to_live,
-            ),
-            Chip::new(
-                "FoldJournalFollowupAndRuntimeNotices",
-                "handoff_applied",
-                "folded_tail_inputs",
-                Effect::Pure,
-                fold_journal_followup_and_runtime_notices,
-            ),
-            Chip::new(
-                "ComposeTailLayersAndDiagnosis",
-                "folded_tail_inputs",
-                "admitted_context_assembly",
-                Effect::Pure,
-                compose_tail_layers_and_diagnosis,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S5_TURN_CONTEXT_TAIL_PROJECTION_PLAN,
+        apply_saved_handoff_tail_to_live,
+        fold_journal_followup_and_runtime_notices,
+        compose_tail_layers_and_diagnosis,
     )
 }

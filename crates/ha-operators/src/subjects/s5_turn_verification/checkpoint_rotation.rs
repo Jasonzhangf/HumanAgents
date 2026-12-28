@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic};
 
@@ -239,29 +241,23 @@ fn decide_checkpoint_rotation_action(
     Ok(action)
 }
 
+pub const CHIP_CHAIN_S5_CHECKPOINT_ROTATION_RESPONSE: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5CheckpointRotationResponse",
+    "checkpoint_rotation_response_request",
+    "checkpoint_rotation_action",
+    [
+        ChipStepSpec::new("EvaluateRotationResponseGuard", "checkpoint_rotation_response_request", "guarded_checkpoint_rotation_response", Effect::Pure),
+        ChipStepSpec::new("DecideCheckpointRotationAction", "guarded_checkpoint_rotation_response", "checkpoint_rotation_action", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 checkpoint rotation response chip (`S5CheckpointRotationResponse`).
-#[compile_chips(typed)]
+
 pub fn s5_checkpoint_rotation_response(
 ) -> impl CompositeChip<S5CheckpointRotationPolicyTable, CheckpointRotationResponseRequest, CheckpointRotationAction> {
-    StaticChain::bind_chips(
-        "S5CheckpointRotationResponse",
-        "checkpoint_rotation_response_request",
-        "checkpoint_rotation_action",
-        [
-            Chip::new(
-                "EvaluateRotationResponseGuard",
-                "checkpoint_rotation_response_request",
-                "guarded_checkpoint_rotation_response",
-                Effect::Pure,
-                evaluate_rotation_response_guard,
-            ),
-            Chip::new(
-                "DecideCheckpointRotationAction",
-                "guarded_checkpoint_rotation_response",
-                "checkpoint_rotation_action",
-                Effect::Pure,
-                decide_checkpoint_rotation_action,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_CHECKPOINT_ROTATION_RESPONSE,
+        evaluate_rotation_response_guard,
+        decide_checkpoint_rotation_action,
     )
 }

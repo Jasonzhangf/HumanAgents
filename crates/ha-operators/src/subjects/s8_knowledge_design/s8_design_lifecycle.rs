@@ -7,6 +7,7 @@
 //! Zero IO, zero `std::fs`, zero `RwLock`, zero wall-clock or RNG calls, and zero handwritten
 //! `if` / `match` branches (`@chip:circuit-pure`).
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::design_op::{
     build_human_readable_changelog, is_round_unanimously_approved, normalize_round_budget,
     select_round_author_index,
@@ -21,7 +22,7 @@ use ha_types::{
     DesignParticipant, DesignReviewEntry, DesignRoundStatus, DesignSession, DesignSessionRef,
     DesignSessionStatus, JournalEntry, ProjectScopeId,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{arith, cmp, logic, lut, mux, parse_gate};
 
 // ---------------------------------------------------------------------------
@@ -619,31 +620,24 @@ fn synthesize_design_deliverable_plan(
     )))
 }
 
+pub const CHIP_CHAIN_S8_DESIGN_DELIVERABLE_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S8DesignDeliverablePlan",
+    "design_deliverable_plan_request",
+    "admitted_design_deliverable_plan",
+    [
+        ChipStepSpec::new("ResolveDesignDraftAndScope", "design_deliverable_plan_request", "validated_design_deliverable_draft", Effect::Pure),
+        ChipStepSpec::new("SynthesizeDesignDeliverablePlan", "validated_design_deliverable_draft", "admitted_design_deliverable_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired 2-stage S8 Design Deliverable & Bug Conversion planner (`S8DesignDeliverablePlan`).
-#[compile_chips(typed)]
+
 pub fn s8_design_deliverable_plan<'a>(
-) -> impl CompositeChip<DesignDeliverableContext<'a>, DesignDeliverablePlanRequest, AdmittedDesignDeliverablePlan> + 'a
-{
-    StaticChain::bind_chips(
-        "S8DesignDeliverablePlan",
-        "design_deliverable_plan_request",
-        "admitted_design_deliverable_plan",
-        [
-            Chip::new(
-                "ResolveDesignDraftAndScope",
-                "design_deliverable_plan_request",
-                "validated_design_deliverable_draft",
-                Effect::Pure,
-                resolve_design_draft_and_scope,
-            ),
-            Chip::new(
-                "SynthesizeDesignDeliverablePlan",
-                "validated_design_deliverable_draft",
-                "admitted_design_deliverable_plan",
-                Effect::Pure,
-                synthesize_design_deliverable_plan,
-            ),
-        ],
+) -> impl CompositeChip<DesignDeliverableContext<'a>, DesignDeliverablePlanRequest, AdmittedDesignDeliverablePlan> + 'a {
+    Chain2::new(
+        &CHIP_CHAIN_S8_DESIGN_DELIVERABLE_PLAN,
+        resolve_design_draft_and_scope,
+        synthesize_design_deliverable_plan,
     )
 }
 
@@ -891,31 +885,24 @@ fn adjudicate_design_round_next_step(
     )
 }
 
+pub const CHIP_CHAIN_S8_DESIGN_ROUND_SETTLEMENT: ChipChainSpec<2> = ChipChainSpec::new(
+    "S8DesignRoundSettlement",
+    "design_round_settlement_request",
+    "admitted_design_round_outcome",
+    [
+        ChipStepSpec::new("EvaluateDesignRoundReviews", "design_round_settlement_request", "evaluated_design_round_reviews", Effect::Pure),
+        ChipStepSpec::new("AdjudicateDesignRoundNextStep", "evaluated_design_round_reviews", "admitted_design_round_outcome", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired 2-stage S8 Design Round Settlement planner (`S8DesignRoundSettlement`).
-#[compile_chips(typed)]
+
 pub fn s8_design_round_settlement<'a>(
-) -> impl CompositeChip<DesignRoundSettlementContext<'a>, DesignRoundSettlementRequest, AdmittedDesignRoundOutcome> + 'a
-{
-    StaticChain::bind_chips(
-        "S8DesignRoundSettlement",
-        "design_round_settlement_request",
-        "admitted_design_round_outcome",
-        [
-            Chip::new(
-                "EvaluateDesignRoundReviews",
-                "design_round_settlement_request",
-                "evaluated_design_round_reviews",
-                Effect::Pure,
-                evaluate_design_round_reviews,
-            ),
-            Chip::new(
-                "AdjudicateDesignRoundNextStep",
-                "evaluated_design_round_reviews",
-                "admitted_design_round_outcome",
-                Effect::Pure,
-                adjudicate_design_round_next_step,
-            ),
-        ],
+) -> impl CompositeChip<DesignRoundSettlementContext<'a>, DesignRoundSettlementRequest, AdmittedDesignRoundOutcome> + 'a {
+    Chain2::new(
+        &CHIP_CHAIN_S8_DESIGN_ROUND_SETTLEMENT,
+        evaluate_design_round_reviews,
+        adjudicate_design_round_next_step,
     )
 }
 

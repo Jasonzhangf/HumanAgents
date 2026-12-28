@@ -442,13 +442,7 @@ pub struct ZTermDeliverRequest {
 }
 
 pub fn zterm_is_loopback_base_url(base_url: &str) -> bool {
-    let lower = base_url.trim().to_ascii_lowercase();
-    lower.starts_with("http://127.0.0.1")
-        || lower.starts_with("https://127.0.0.1")
-        || lower.starts_with("http://localhost")
-        || lower.starts_with("https://localhost")
-        || lower.starts_with("http://[::1]")
-        || lower.starts_with("https://[::1]")
+    ha_types::text_match::is_loopback_base_url(base_url)
 }
 
 fn classify_zterm_device_kind(platform: &str, device_id: &str, device_name: &str) -> &'static str {

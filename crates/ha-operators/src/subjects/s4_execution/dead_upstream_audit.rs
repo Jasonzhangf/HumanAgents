@@ -1,3 +1,5 @@
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
@@ -293,29 +295,23 @@ fn plan_fresh_dead_upstream_audit_dispatch(
     )))
 }
 
+pub const CHIP_CHAIN_S4_DEAD_UPSTREAM_AUDIT_DISPATCH: ChipChainSpec<2> = ChipChainSpec::new(
+    "S4DeadUpstreamAuditDispatch",
+    "dead_upstream_audit_dispatch_request",
+    "admitted_dead_upstream_audit_dispatch",
+    [
+        ChipStepSpec::new("ResolveDeadUpstreamAuditScope", "dead_upstream_audit_dispatch_request", "resolved_dead_upstream_audit_scope", Effect::Pure),
+        ChipStepSpec::new("PlanDeadUpstreamAuditDispatch", "resolved_dead_upstream_audit_scope", "admitted_dead_upstream_audit_dispatch", Effect::Pure),
+    ],
+);
+
 /// Authoritative S4 compile-time-typed dead-upstream read-only audit dispatch chip.
-#[compile_chips(typed)]
+
 pub fn s4_dead_upstream_audit_dispatch<'a>(
 ) -> impl CompositeChip<DeadUpstreamAuditDispatchContext<'a>, DeadUpstreamAuditDispatchRequest, AdmittedDeadUpstreamAuditDispatch> {
-    StaticChain::bind_chips(
-        "S4DeadUpstreamAuditDispatch",
-        "dead_upstream_audit_dispatch_request",
-        "admitted_dead_upstream_audit_dispatch",
-        [
-            Chip::new(
-                "ResolveDeadUpstreamAuditScope",
-                "dead_upstream_audit_dispatch_request",
-                "resolved_dead_upstream_audit_scope",
-                Effect::Pure,
-                resolve_dead_upstream_audit_scope,
-            ),
-            Chip::new(
-                "PlanDeadUpstreamAuditDispatch",
-                "resolved_dead_upstream_audit_scope",
-                "admitted_dead_upstream_audit_dispatch",
-                Effect::Pure,
-                plan_dead_upstream_audit_dispatch,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S4_DEAD_UPSTREAM_AUDIT_DISPATCH,
+        resolve_dead_upstream_audit_scope,
+        plan_dead_upstream_audit_dispatch,
     )
 }

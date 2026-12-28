@@ -20,6 +20,7 @@
 
 // @chip:circuit-pure
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_batch_triage_list, render_bento_grid, render_chip_btn, render_count_pill,
@@ -41,8 +42,7 @@ use crate::ops::{
     TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
     UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::mux;
 use crate::store::{NodeRegistryRow, UiV2AppStore};
 use ha_types::TaskSnapshot;
@@ -2979,29 +2979,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for PanelsDrawerInput<'a> {
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_PROJECT_GLOBAL_PANELS_CIRCUIT: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2ProjectGlobalPanelsCircuit",
+    "ui_v2_store_ref",
+    "project_panels_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "ui_v2_store_ref", "project_panels_vm", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "project_panels_vm", "project_panels_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_project_global_panels_circuit<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, ProjectGlobalPanelsReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2ProjectGlobalPanelsCircuit",
-        "ui_v2_store_ref",
-        "project_panels_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "ui_v2_store_ref",
-                "project_panels_vm",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "project_panels_vm",
-                "project_panels_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_PROJECT_GLOBAL_PANELS_CIRCUIT,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

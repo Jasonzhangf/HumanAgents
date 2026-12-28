@@ -14,6 +14,7 @@
 //! 3. `S9ProviderErrorIntakePlan`:
 //!    `DeduplicateOpenCeoMonitorTask -> SynthesizeCeoProviderRepairDirective`
 
+use ha_types::chip_chain::{Chain2, Chain3, ChipChainSpec, ChipStepSpec};
 use crate::cluster_op::{
     apply_ticket_report, ClusterEnvelope, ClusterNodeRole, ClusterState, ClusterTicketDispatch,
     ClusterTicketReport, CrossMachineTicketRecord, CrossMachineTicketStatus,
@@ -28,7 +29,7 @@ use ha_types::{
     TaskSnapshot, TaskStage, TicketRecord, TicketStatus, DEFAULT_CEO_AGENT_KEY,
     DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -647,30 +648,24 @@ fn resolve_local_ticket_return_payload(
     })
 }
 
+pub const CHIP_CHAIN_S3_REMOTE_TICKET_RECOVERY_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S3RemoteTicketRecoveryPlan",
+    "remote_ticket_recovery_request",
+    "remote_ticket_recovery_plan",
+    [
+        ChipStepSpec::new("ClassifyRecoverableInboundDirection", "remote_ticket_recovery_request", "classified_recovery_direction", Effect::Pure),
+        ChipStepSpec::new("ResolveLocalTicketReturnPayload", "classified_recovery_direction", "remote_ticket_recovery_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S3 cross-machine terminal ticket recovery circuit (`S3RemoteTicketRecoveryPlan`).
-#[compile_chips(typed)]
+
 pub fn s3_remote_ticket_recovery_plan<'a>(
 ) -> impl CompositeChip<RemoteTicketRecoveryContext<'a>, RemoteTicketRecoveryRequest, RemoteTicketRecoveryPlan> {
-    StaticChain::bind_chips(
-        "S3RemoteTicketRecoveryPlan",
-        "remote_ticket_recovery_request",
-        "remote_ticket_recovery_plan",
-        [
-            Chip::new(
-                "ClassifyRecoverableInboundDirection",
-                "remote_ticket_recovery_request",
-                "classified_recovery_direction",
-                Effect::Pure,
-                classify_recoverable_inbound_direction,
-            ),
-            Chip::new(
-                "ResolveLocalTicketReturnPayload",
-                "classified_recovery_direction",
-                "remote_ticket_recovery_plan",
-                Effect::Pure,
-                resolve_local_ticket_return_payload,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S3_REMOTE_TICKET_RECOVERY_PLAN,
+        classify_recoverable_inbound_direction,
+        resolve_local_ticket_return_payload,
     )
 }
 
@@ -981,37 +976,26 @@ fn synthesize_ceo_report_notification_plan(
     })
 }
 
+pub const CHIP_CHAIN_S3_INCOMING_TICKET_REPORT_SETTLEMENT_PLAN: ChipChainSpec<3> = ChipChainSpec::new(
+    "S3IncomingTicketReportSettlementPlan",
+    "incoming_ticket_report_request",
+    "incoming_ticket_report_plan",
+    [
+        ChipStepSpec::new("ValidateOriginAndPreviewReportFsm", "incoming_ticket_report_request", "previewed_report_fsm", Effect::Pure),
+        ChipStepSpec::new("AdjudicatePreEvidenceTicketAndOriginTask", "previewed_report_fsm", "pre_evidence_adjudicated_report", Effect::Pure),
+        ChipStepSpec::new("SynthesizeCeoReportNotificationPlan", "pre_evidence_adjudicated_report", "incoming_ticket_report_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S3 incoming cross-machine ticket report settlement circuit.
-#[compile_chips(typed)]
+
 pub fn s3_incoming_ticket_report_settlement_plan<'a>(
 ) -> impl CompositeChip<IncomingTicketReportContext<'a>, IncomingTicketReportRequest, IncomingTicketReportPlan> {
-    StaticChain::bind_chips(
-        "S3IncomingTicketReportSettlementPlan",
-        "incoming_ticket_report_request",
-        "incoming_ticket_report_plan",
-        [
-            Chip::new(
-                "ValidateOriginAndPreviewReportFsm",
-                "incoming_ticket_report_request",
-                "previewed_report_fsm",
-                Effect::Pure,
-                validate_origin_and_preview_report_fsm,
-            ),
-            Chip::new(
-                "AdjudicatePreEvidenceTicketAndOriginTask",
-                "previewed_report_fsm",
-                "pre_evidence_adjudicated_report",
-                Effect::Pure,
-                adjudicate_pre_evidence_ticket_and_origin_task,
-            ),
-            Chip::new(
-                "SynthesizeCeoReportNotificationPlan",
-                "pre_evidence_adjudicated_report",
-                "incoming_ticket_report_plan",
-                Effect::Pure,
-                synthesize_ceo_report_notification_plan,
-            ),
-        ],
+    Chain3::new(
+        &CHIP_CHAIN_S3_INCOMING_TICKET_REPORT_SETTLEMENT_PLAN,
+        validate_origin_and_preview_report_fsm,
+        adjudicate_pre_evidence_ticket_and_origin_task,
+        synthesize_ceo_report_notification_plan,
     )
 }
 
@@ -1184,30 +1168,24 @@ fn synthesize_ceo_provider_repair_directive(
     }
 }
 
+pub const CHIP_CHAIN_S9_PROVIDER_ERROR_INTAKE_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S9ProviderErrorIntakePlan",
+    "provider_error_intake_request",
+    "provider_error_intake_plan",
+    [
+        ChipStepSpec::new("L0IdempotencyGate", "provider_error_intake_request", "deduped_provider_error", Effect::Pure),
+        ChipStepSpec::new("SynthesizeCeoProviderRepairDirective", "deduped_provider_error", "provider_error_intake_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S9 provider error Active CEO intake & deduplication circuit.
-#[compile_chips(typed)]
+
 pub fn s9_provider_error_intake_plan<'a>(
 ) -> impl CompositeChip<ProviderErrorIntakeContext<'a>, ProviderErrorIntakeRequest, ProviderErrorIntakePlan> {
-    StaticChain::bind_chips(
-        "S9ProviderErrorIntakePlan",
-        "provider_error_intake_request",
-        "provider_error_intake_plan",
-        [
-            Chip::new(
-                "L0IdempotencyGate",
-                "provider_error_intake_request",
-                "deduped_provider_error",
-                Effect::Pure,
-                decide_provider_error_intake_dedup,
-            ),
-            Chip::new(
-                "SynthesizeCeoProviderRepairDirective",
-                "deduped_provider_error",
-                "provider_error_intake_plan",
-                Effect::Pure,
-                synthesize_ceo_provider_repair_directive,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S9_PROVIDER_ERROR_INTAKE_PLAN,
+        decide_provider_error_intake_dedup,
+        synthesize_ceo_provider_repair_directive,
     )
 }
 

@@ -79,13 +79,8 @@ pub struct SampleCacheAuditReport {
 }
 
 fn is_sensitive_header(name: &str) -> bool {
-    let low = name.to_ascii_lowercase();
-    low.contains("authorization")
-        || low.contains("api-key")
-        || low.contains("apikey")
-        || low.contains("cookie")
-        || low.contains("secret")
-        || low.contains("token")
+    const NEEDLES: &[&str] = &["authorization", "api-key", "apikey", "cookie", "secret", "token"];
+    ha_types::text_match::contains_any_ascii_ci(name, NEEDLES)
 }
 
 pub fn redact_headers(headers: &[(String, String)]) -> BTreeMap<String, String> {

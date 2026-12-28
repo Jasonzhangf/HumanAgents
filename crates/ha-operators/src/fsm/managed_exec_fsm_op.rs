@@ -71,20 +71,13 @@ const EXEC_WAIT_MODE_TABLE: &[ExecWaitModeRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ExecWaitModeRule as ExecWaitModeFacts { opt: [explicit_managed, zero_sync_grace, total_timeout_within_grace]; }
+}
+
 /// Evaluates unified shell / remote-shell wait routing via `EXEC_WAIT_MODE_TABLE`.
 pub fn evaluate_exec_wait_mode(facts: ExecWaitModeFacts) -> Result<ExecWaitMode, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
-    appsdk_table_engine::find_rule(EXEC_WAIT_MODE_TABLE, |r| {
-        m(r.explicit_managed, facts.explicit_managed)
-            && m(r.zero_sync_grace, facts.zero_sync_grace)
-            && m(
-                r.total_timeout_within_grace,
-                facts.total_timeout_within_grace,
-            )
-    })
-    .map_err(|e| e.to_string())?
-    .map(|r| r.mode)
-    .ok_or_else(|| format!("EXEC_WAIT_MODE_TABLE missing rule for {facts:?}"))
+    ha_types::table_match::unique(EXEC_WAIT_MODE_TABLE, &facts, "EXEC_WAIT_MODE_TABLE", |r| r.mode)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,21 +107,15 @@ const EXEC_STATUS_POLL_TABLE: &[ExecStatusPollRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ExecStatusPollRule as ExecStatusPollFacts { opt: [has_running_target, repeated_same_turn_running_sig]; }
+}
+
 /// Evaluates whether an `exec.status` call is a legitimate inspection or an idle-spin poll loop.
 pub fn evaluate_exec_status_poll(
     facts: ExecStatusPollFacts,
 ) -> Result<ExecStatusPollAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
-    appsdk_table_engine::find_rule(EXEC_STATUS_POLL_TABLE, |r| {
-        m(r.has_running_target, facts.has_running_target)
-            && m(
-                r.repeated_same_turn_running_sig,
-                facts.repeated_same_turn_running_sig,
-            )
-    })
-    .map_err(|e| e.to_string())?
-    .map(|r| r.action)
-    .ok_or_else(|| format!("EXEC_STATUS_POLL_TABLE missing rule for {facts:?}"))
+    ha_types::table_match::unique(EXEC_STATUS_POLL_TABLE, &facts, "EXEC_STATUS_POLL_TABLE", |r| r.action)
 }
 
 // @table:transitions id=managed-exec.fsm initial=Running terminal=Succeeded,Failed,TimedOut,Cancelled,InterruptedByRestart
@@ -387,22 +374,15 @@ const MANAGED_EXEC_DELIVERY_TABLE: &[ManagedExecDeliveryRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ManagedExecDeliveryRule as ManagedExecDeliveryFacts { opt: [task_terminal_or_archived, task_active_running, task_paused, has_other_running_jobs, wait_all_policy, coalesce_window_elapsed]; }
+}
+
 /// Evaluates the exact delivery action via `MANAGED_EXEC_DELIVERY_TABLE` (`appsdk_table_engine`).
 pub fn evaluate_managed_exec_delivery(
     facts: ManagedExecDeliveryFacts,
 ) -> Result<ManagedExecDeliveryAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
-    appsdk_table_engine::find_rule(MANAGED_EXEC_DELIVERY_TABLE, |r| {
-        m(r.task_terminal_or_archived, facts.task_terminal_or_archived)
-            && m(r.task_active_running, facts.task_active_running)
-            && m(r.task_paused, facts.task_paused)
-            && m(r.has_other_running_jobs, facts.has_other_running_jobs)
-            && m(r.wait_all_policy, facts.wait_all_policy)
-            && m(r.coalesce_window_elapsed, facts.coalesce_window_elapsed)
-    })
-    .map_err(|e| e.to_string())?
-    .map(|r| r.action)
-    .ok_or_else(|| format!("MANAGED_EXEC_DELIVERY_TABLE missing rule for {facts:?}"))
+    ha_types::table_match::unique(MANAGED_EXEC_DELIVERY_TABLE, &facts, "MANAGED_EXEC_DELIVERY_TABLE", |r| r.action)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -461,18 +441,14 @@ const EXEC_TIMEOUT_SOURCE_TABLE: &[ExecTimeoutSourceRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ExecTimeoutSourceRule as ExecTimeoutSourceFacts { opt: [has_explicit_ms, has_explicit_secs, secs_ms_ge_explicit_ms]; }
+}
+
 pub fn evaluate_exec_timeout_source(
     facts: ExecTimeoutSourceFacts,
 ) -> Result<ExecTimeoutSource, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
-    appsdk_table_engine::find_rule(EXEC_TIMEOUT_SOURCE_TABLE, |r| {
-        m(r.has_explicit_ms, facts.has_explicit_ms)
-            && m(r.has_explicit_secs, facts.has_explicit_secs)
-            && m(r.secs_ms_ge_explicit_ms, facts.secs_ms_ge_explicit_ms)
-    })
-    .map_err(|e| e.to_string())?
-    .map(|r| r.source)
-    .ok_or_else(|| format!("EXEC_TIMEOUT_SOURCE_TABLE missing rule for {facts:?}"))
+    ha_types::table_match::unique(EXEC_TIMEOUT_SOURCE_TABLE, &facts, "EXEC_TIMEOUT_SOURCE_TABLE", |r| r.source)
 }
 
 pub fn resolve_exec_total_timeout_ms(
@@ -559,16 +535,14 @@ const EXEC_TIMEOUT_UPDATE_TABLE: &[ExecTimeoutUpdateRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ExecTimeoutUpdateRule as ExecTimeoutUpdateFacts { opt: [is_running, in_range]; }
+}
+
 pub fn evaluate_exec_timeout_update(
     facts: ExecTimeoutUpdateFacts,
 ) -> Result<ExecTimeoutUpdateAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
-    appsdk_table_engine::find_rule(EXEC_TIMEOUT_UPDATE_TABLE, |r| {
-        m(r.is_running, facts.is_running) && m(r.in_range, facts.in_range)
-    })
-    .map_err(|e| e.to_string())?
-    .map(|r| r.action)
-    .ok_or_else(|| format!("EXEC_TIMEOUT_UPDATE_TABLE missing rule for {facts:?}"))
+    ha_types::table_match::unique(EXEC_TIMEOUT_UPDATE_TABLE, &facts, "EXEC_TIMEOUT_UPDATE_TABLE", |r| r.action)
 }
 
 pub fn validate_managed_exec_timeout_update(
@@ -654,20 +628,12 @@ const EXEC_JOB_ACCESS_TABLE: &[ExecJobAccessRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ExecJobAccessRule as ExecJobAccessFacts { opt: [is_owner_task, same_project, is_read_op, caller_is_orchestrator_or_explicit]; }
+}
+
 pub fn evaluate_exec_job_access(facts: ExecJobAccessFacts) -> Result<ExecJobAccessAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
-    appsdk_table_engine::find_rule(EXEC_JOB_ACCESS_TABLE, |r| {
-        m(r.is_owner_task, facts.is_owner_task)
-            && m(r.same_project, facts.same_project)
-            && m(r.is_read_op, facts.is_read_op)
-            && m(
-                r.caller_is_orchestrator_or_explicit,
-                facts.caller_is_orchestrator_or_explicit,
-            )
-    })
-    .map_err(|e| e.to_string())?
-    .map(|r| r.action)
-    .ok_or_else(|| format!("EXEC_JOB_ACCESS_TABLE missing rule for {facts:?}"))
+    ha_types::table_match::unique(EXEC_JOB_ACCESS_TABLE, &facts, "EXEC_JOB_ACCESS_TABLE", |r| r.action)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -720,21 +686,14 @@ const TURN_END_MANAGED_EXEC_GATE_TABLE: &[TurnEndManagedExecGateRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    TurnEndManagedExecGateRule as TurnEndManagedExecGateFacts { opt: [outcome_is_succeeded, has_pending_managed_exec, has_unread_managed_exec_input]; }
+}
+
 pub fn evaluate_turn_end_managed_exec_gate(
     facts: TurnEndManagedExecGateFacts,
 ) -> Result<TurnEndManagedExecGateAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
-    appsdk_table_engine::find_rule(TURN_END_MANAGED_EXEC_GATE_TABLE, |r| {
-        m(r.outcome_is_succeeded, facts.outcome_is_succeeded)
-            && m(r.has_pending_managed_exec, facts.has_pending_managed_exec)
-            && m(
-                r.has_unread_managed_exec_input,
-                facts.has_unread_managed_exec_input,
-            )
-    })
-    .map_err(|e| e.to_string())?
-    .map(|r| r.action)
-    .ok_or_else(|| format!("TURN_END_MANAGED_EXEC_GATE_TABLE missing rule for {facts:?}"))
+    ha_types::table_match::unique(TURN_END_MANAGED_EXEC_GATE_TABLE, &facts, "TURN_END_MANAGED_EXEC_GATE_TABLE", |r| r.action)
 }
 
 /// Returns true when the task journal contains a `managed_exec` completion `task.input`

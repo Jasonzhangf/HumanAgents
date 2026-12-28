@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain4, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 
 fn cleared_rejected(cleared: &BoundaryClearedTool) -> Option<&RejectionOutcome> {
@@ -165,43 +167,27 @@ fn synthesize_tool_execution_plan(
     Ok(AdmittedToolExecution::ImmediateResult(result))
 }
 
+pub const CHIP_CHAIN_S5_TOOL_SANDBOX_PLAN: ChipChainSpec<4> = ChipChainSpec::new(
+    "S5ToolSandboxPlan",
+    "tool_sandbox_request",
+    "admitted_tool_execution",
+    [
+        ChipStepSpec::new("ClassifyToolSurface", "tool_sandbox_request", "classified_tool_surface", Effect::Pure),
+        ChipStepSpec::new("AttributeReadonlyAndCapability", "classified_tool_surface", "capability_attributed_tool", Effect::Pure),
+        ChipStepSpec::new("EnforceWorkspaceAndSafetyBoundary", "capability_attributed_tool", "boundary_cleared_tool", Effect::Pure),
+        ChipStepSpec::new("SynthesizeToolExecutionPlan", "boundary_cleared_tool", "admitted_tool_execution", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 tool sandbox & shell semantic planner (`S5ToolSandboxPlan`).
-#[compile_chips(typed)]
+
 pub fn s5_tool_sandbox_plan(
 ) -> impl CompositeChip<ToolSandboxContext, ToolSandboxRequest, AdmittedToolExecution> {
-    StaticChain::bind_chips(
-        "S5ToolSandboxPlan",
-        "tool_sandbox_request",
-        "admitted_tool_execution",
-        [
-            Chip::new(
-                "ClassifyToolSurface",
-                "tool_sandbox_request",
-                "classified_tool_surface",
-                Effect::Pure,
-                classify_tool_surface,
-            ),
-            Chip::new(
-                "AttributeReadonlyAndCapability",
-                "classified_tool_surface",
-                "capability_attributed_tool",
-                Effect::Pure,
-                attribute_readonly_and_capability,
-            ),
-            Chip::new(
-                "EnforceWorkspaceAndSafetyBoundary",
-                "capability_attributed_tool",
-                "boundary_cleared_tool",
-                Effect::Pure,
-                enforce_workspace_and_safety_boundary,
-            ),
-            Chip::new(
-                "SynthesizeToolExecutionPlan",
-                "boundary_cleared_tool",
-                "admitted_tool_execution",
-                Effect::Pure,
-                synthesize_tool_execution_plan,
-            ),
-        ],
+    Chain4::new(
+        &CHIP_CHAIN_S5_TOOL_SANDBOX_PLAN,
+        classify_tool_surface,
+        attribute_readonly_and_capability,
+        enforce_workspace_and_safety_boundary,
+        synthesize_tool_execution_plan,
     )
 }

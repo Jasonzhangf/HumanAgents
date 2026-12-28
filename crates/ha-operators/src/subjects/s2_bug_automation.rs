@@ -6,6 +6,7 @@
 //! Zero IO, zero `RwLock`, zero wall-clock or RNG calls, and zero handwritten `if` / `match`
 //! branches (`@chip:circuit-pure`).
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::bug_op::bug_severity_rank;
 use crate::fsm::bug_fsm_op::{
     evaluate_bug_dispatch_gate, is_bug_op_enabled, BugDispatchGateFacts, BugDispatchGatePhase,
@@ -21,7 +22,7 @@ use ha_types::{
     BugStatus, ConsoleAgentRole, SubagentRole, TaskCategory, TaskKind, TaskSnapshot, TicketRecord,
     TicketStatus, DEFAULT_GLOBAL_PROJECT_ID,
 };
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, fold, logic, lut, mux, parse_gate};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -649,31 +650,24 @@ fn select_auto_dispatch_candidates(
     )))
 }
 
+pub const CHIP_CHAIN_S2_BUG_AUTO_DISPATCH_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S2BugAutoDispatchPlan",
+    "bug_auto_dispatch_plan_request",
+    "admitted_bug_auto_dispatch_plan",
+    [
+        ChipStepSpec::new("EvaluateAutoDispatchGates", "bug_auto_dispatch_plan_request", "evaluated_auto_dispatch_gates", Effect::Pure),
+        ChipStepSpec::new("SelectAutoDispatchCandidates", "evaluated_auto_dispatch_gates", "admitted_bug_auto_dispatch_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired 2-stage S2 Bug Auto-Dispatch & Auto-Audit planner (`S2BugAutoDispatchPlan`).
-#[compile_chips(typed)]
+
 pub fn s2_bug_auto_dispatch_plan<'a>(
-) -> impl CompositeChip<BugAutoDispatchContext<'a>, BugAutoDispatchPlanRequest, AdmittedBugAutoDispatchPlan> + 'a
-{
-    StaticChain::bind_chips(
-        "S2BugAutoDispatchPlan",
-        "bug_auto_dispatch_plan_request",
-        "admitted_bug_auto_dispatch_plan",
-        [
-            Chip::new(
-                "EvaluateAutoDispatchGates",
-                "bug_auto_dispatch_plan_request",
-                "evaluated_auto_dispatch_gates",
-                Effect::Pure,
-                evaluate_auto_dispatch_gates,
-            ),
-            Chip::new(
-                "SelectAutoDispatchCandidates",
-                "evaluated_auto_dispatch_gates",
-                "admitted_bug_auto_dispatch_plan",
-                Effect::Pure,
-                select_auto_dispatch_candidates,
-            ),
-        ],
+) -> impl CompositeChip<BugAutoDispatchContext<'a>, BugAutoDispatchPlanRequest, AdmittedBugAutoDispatchPlan> + 'a {
+    Chain2::new(
+        &CHIP_CHAIN_S2_BUG_AUTO_DISPATCH_PLAN,
+        evaluate_auto_dispatch_gates,
+        select_auto_dispatch_candidates,
     )
 }
 
@@ -1073,31 +1067,24 @@ fn synthesize_audit_task_create_input(
     (row.1)(ctx)
 }
 
+pub const CHIP_CHAIN_S2_AUDIT_TASK_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S2AuditTaskPlan",
+    "audit_task_plan_request",
+    "admitted_audit_task_plan",
+    [
+        ChipStepSpec::new("ValidateAuditPlanTarget", "audit_task_plan_request", "validated_audit_plan_target", Effect::Pure),
+        ChipStepSpec::new("SynthesizeAuditTaskCreateInput", "validated_audit_plan_target", "admitted_audit_task_plan", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired 2-stage S2 Deep Audit & Rework Task planner (`S2AuditTaskPlan`).
-#[compile_chips(typed)]
+
 pub fn s2_audit_task_plan<'a>(
-) -> impl CompositeChip<AuditTaskPlanContext<'a>, AuditTaskPlanRequest, AdmittedAuditTaskPlan> + 'a
-{
-    StaticChain::bind_chips(
-        "S2AuditTaskPlan",
-        "audit_task_plan_request",
-        "admitted_audit_task_plan",
-        [
-            Chip::new(
-                "ValidateAuditPlanTarget",
-                "audit_task_plan_request",
-                "validated_audit_plan_target",
-                Effect::Pure,
-                validate_audit_plan_target,
-            ),
-            Chip::new(
-                "SynthesizeAuditTaskCreateInput",
-                "validated_audit_plan_target",
-                "admitted_audit_task_plan",
-                Effect::Pure,
-                synthesize_audit_task_create_input,
-            ),
-        ],
+) -> impl CompositeChip<AuditTaskPlanContext<'a>, AuditTaskPlanRequest, AdmittedAuditTaskPlan> + 'a {
+    Chain2::new(
+        &CHIP_CHAIN_S2_AUDIT_TASK_PLAN,
+        validate_audit_plan_target,
+        synthesize_audit_task_create_input,
     )
 }
 

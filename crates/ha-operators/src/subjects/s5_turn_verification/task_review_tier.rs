@@ -5,14 +5,14 @@
 //! walks non-reviewer descendants, folds changed paths + verification verdicts, then reuses
 //! `S5ReviewTierPlan` to decide the review tier.
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use super::{ReviewTierPlanDecision, ReviewTierPlanRequest, ReviewTierPlanMode, ReviewTierDelegationFacts, S5ReviewTierPlanPolicyTable, s5_review_tier_plan};
 use crate::review_op::{
     collect_task_changed_paths_pure, path_is_docs_or_minor_config, path_is_high_risk_review_surface,
     ReviewTier,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::{SubagentRole, TaskSnapshot};
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -101,27 +101,20 @@ fn decide_task_path_review_tier(
     s5_review_tier_plan().run(policy, request)
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_S5_TASK_PATH_REVIEW_TIER_PLAN: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5TaskPathReviewTierPlan",
+    "task_path_review_tier_request",
+    "task_path_review_tier_decision",
+    [
+        ChipStepSpec::new("CollectTaskPathReviewFacts", "task_path_review_tier_request", "task_path_review_tier_facts", Effect::Pure),
+        ChipStepSpec::new("DecideTaskPathReviewTier", "task_path_review_tier_facts", "task_path_review_tier_decision", Effect::Pure),
+    ],
+);
+
 pub fn s5_task_path_review_tier_plan<'a>() -> impl CompositeChip<S5ReviewTierPlanPolicyTable, TaskPathReviewTierRequest<'a>, ReviewTierPlanDecision> {
-    StaticChain::bind_chips(
-        "S5TaskPathReviewTierPlan",
-        "task_path_review_tier_request",
-        "task_path_review_tier_decision",
-        [
-            Chip::new(
-                "CollectTaskPathReviewFacts",
-                "task_path_review_tier_request",
-                "task_path_review_tier_facts",
-                Effect::Pure,
-                collect_task_path_review_facts,
-            ),
-            Chip::new(
-                "DecideTaskPathReviewTier",
-                "task_path_review_tier_facts",
-                "task_path_review_tier_decision",
-                Effect::Pure,
-                decide_task_path_review_tier,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_S5_TASK_PATH_REVIEW_TIER_PLAN,
+        collect_task_path_review_facts,
+        decide_task_path_review_tier,
     )
 }

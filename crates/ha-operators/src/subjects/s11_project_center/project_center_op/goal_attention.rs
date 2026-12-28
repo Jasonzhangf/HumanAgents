@@ -76,17 +76,12 @@ pub const PROJECT_GOAL_STAGE_TABLE: &[ProjectGoalStageRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ProjectGoalStageRule as ProjectGoalStageFacts { opt: [has_in_progress, has_pending_review, has_waiting, has_done]; eq: [has_needs_attention]; }
+}
+
 pub fn evaluate_project_goal_stage(facts: ProjectGoalStageFacts) -> Result<&'static str, String> {
-    let row = appsdk_table_engine::find_rule(PROJECT_GOAL_STAGE_TABLE, |r| {
-        r.has_needs_attention == facts.has_needs_attention
-            && opt_eq(r.has_in_progress, facts.has_in_progress)
-            && opt_eq(r.has_pending_review, facts.has_pending_review)
-            && opt_eq(r.has_waiting, facts.has_waiting)
-            && opt_eq(r.has_done, facts.has_done)
-    })
-    .map_err(|code| format!("PROJECT_GOAL_STAGE_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("PROJECT_GOAL_STAGE_TABLE missing rule for {:?}", facts))?;
-    Ok(row.stage_label)
+    ha_types::table_match::unique(PROJECT_GOAL_STAGE_TABLE, &facts, "PROJECT_GOAL_STAGE_TABLE", |r| r.stage_label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -155,20 +150,13 @@ pub const NEEDS_ATTENTION_ADMISSION_TABLE: &[TaskNeedsAttentionRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    TaskNeedsAttentionRule as TaskNeedsAttentionFacts { opt: [is_internal_non_human_role, has_explicit_human_approval, is_feedback_ask_user]; eq: [is_eligible_wait_state]; }
+}
+
 pub fn evaluate_task_needs_attention(
     facts: TaskNeedsAttentionFacts,
 ) -> Result<TaskNeedsAttentionKind, String> {
-    let row = appsdk_table_engine::find_rule(NEEDS_ATTENTION_ADMISSION_TABLE, |r| {
-        r.is_eligible_wait_state == facts.is_eligible_wait_state
-            && opt_eq(r.is_internal_non_human_role, facts.is_internal_non_human_role)
-            && opt_eq(
-                r.has_explicit_human_approval,
-                facts.has_explicit_human_approval,
-            )
-            && opt_eq(r.is_feedback_ask_user, facts.is_feedback_ask_user)
-    })
-    .map_err(|code| format!("NEEDS_ATTENTION_ADMISSION_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("NEEDS_ATTENTION_ADMISSION_TABLE missing rule for {:?}", facts))?;
-    Ok(row.kind)
+    ha_types::table_match::unique(NEEDS_ATTENTION_ADMISSION_TABLE, &facts, "NEEDS_ATTENTION_ADMISSION_TABLE", |r| r.kind)
 }
 

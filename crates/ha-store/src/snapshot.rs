@@ -1148,16 +1148,12 @@ pub const REDUCE_INPUT_WAIT_TABLE: &[ReduceInputWaitRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    ReduceInputWaitRule as ReduceInputWaitFacts { opt: [is_human, is_waiting_user_stage, has_pending_approval]; }
+}
+
 pub fn evaluate_reduce_input_wait(facts: ReduceInputWaitFacts) -> ReduceInputWaitAction {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(REDUCE_INPUT_WAIT_TABLE, |r| {
-        m(r.is_human, facts.is_human)
-            && m(r.is_waiting_user_stage, facts.is_waiting_user_stage)
-            && m(r.has_pending_approval, facts.has_pending_approval)
-    })
-    .expect("REDUCE_INPUT_WAIT_TABLE must be conflict-free")
-    .expect("REDUCE_INPUT_WAIT_TABLE must be complete")
-    .action
+    ha_types::table_match::expected(REDUCE_INPUT_WAIT_TABLE, &facts, "REDUCE_INPUT_WAIT_TABLE", |r| r.action)
 }
 
 fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1383,22 +1379,14 @@ pub const CHECKPOINT_PLACEHOLDER_TITLE_SYNC_TABLE: &[CheckpointPlaceholderTitleS
     },
 ];
 
+ha_types::impl_rule_match! {
+    CheckpointPlaceholderTitleSyncRule as CheckpointPlaceholderTitleSyncFacts { opt: [current_title_is_placeholder, checkpoint_is_non_rollback, checkpoint_title_is_clean]; }
+}
+
 pub fn evaluate_checkpoint_placeholder_title_sync(
     facts: CheckpointPlaceholderTitleSyncFacts,
 ) -> CheckpointPlaceholderTitleSyncAction {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(CHECKPOINT_PLACEHOLDER_TITLE_SYNC_TABLE, |r| {
-        m(
-            r.current_title_is_placeholder,
-            facts.current_title_is_placeholder,
-        ) && m(
-            r.checkpoint_is_non_rollback,
-            facts.checkpoint_is_non_rollback,
-        ) && m(r.checkpoint_title_is_clean, facts.checkpoint_title_is_clean)
-    })
-    .expect("unique table rule")
-    .expect("CHECKPOINT_PLACEHOLDER_TITLE_SYNC_TABLE must be complete")
-    .action
+    ha_types::table_match::expected(CHECKPOINT_PLACEHOLDER_TITLE_SYNC_TABLE, &facts, "CHECKPOINT_PLACEHOLDER_TITLE_SYNC_TABLE", |r| r.action)
 }
 
 fn clean_checkpoint_title_candidate(raw: &str) -> Option<String> {

@@ -654,29 +654,13 @@ pub const USER_FIFO_ACK_TABLE: &[UserFifoAckRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    UserFifoAckRule as UserFifoAckFacts { opt: [phase, has_task_journal_receipt, target_task_has_pending_approval, has_chat_receipt, chat_receipt_bound_to_task, queued_targets_specific_task]; }
+}
+
 /// Evaluates `USER_FIFO_ACK_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
 pub fn evaluate_user_fifo_ack(facts: UserFifoAckFacts) -> Result<UserFifoAckAction, String> {
-    let m_phase = |opt: Option<UserFifoAckPhase>, actual: UserFifoAckPhase| {
-        opt.is_none_or(|v| v == actual)
-    };
-    let m_bool = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let row = appsdk_table_engine::find_rule(USER_FIFO_ACK_TABLE, |r| {
-        m_phase(r.phase, facts.phase)
-            && m_bool(r.has_task_journal_receipt, facts.has_task_journal_receipt)
-            && m_bool(
-                r.target_task_has_pending_approval,
-                facts.target_task_has_pending_approval,
-            )
-            && m_bool(r.has_chat_receipt, facts.has_chat_receipt)
-            && m_bool(r.chat_receipt_bound_to_task, facts.chat_receipt_bound_to_task)
-            && m_bool(
-                r.queued_targets_specific_task,
-                facts.queued_targets_specific_task,
-            )
-    })
-    .map_err(|code| format!("USER_FIFO_ACK_TABLE conflict ({code})"))?
-    .ok_or_else(|| "USER_FIFO_ACK_TABLE no matching row".to_string())?;
-    Ok(row.action)
+    ha_types::table_match::unique(USER_FIFO_ACK_TABLE, &facts, "USER_FIFO_ACK_TABLE", |r| r.action)
 }
 
 pub fn can_steer(agent: &CanonicalAgentKey, task: &TaskSnapshot) -> bool {

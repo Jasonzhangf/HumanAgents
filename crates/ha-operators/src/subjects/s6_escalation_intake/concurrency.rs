@@ -49,20 +49,19 @@ pub const INTAKE_CONCURRENCY_POLICY_TABLE: &[IntakeConcurrencyRule] = &[
     },
 ];
 
+ha_types::impl_rule_match! {
+    IntakeConcurrencyRule as IntakeConcurrencyRequest {
+        opt: [has_same_agent_active_intake, requested_mode_is_steer];
+        eq: [is_slash_or_replay];
+    }
+}
+
 /// Table-driven S6 per-agent intake concurrency & ordering lookup (demoted from single-lookup empty-cold-slot shell).
 pub fn evaluate_intake_concurrency_with_table(
     table: &[IntakeConcurrencyRule],
-    req: IntakeConcurrencyRequest,
+    facts: IntakeConcurrencyRequest,
 ) -> Result<IntakeConcurrencyAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let rule = appsdk_table_engine::find_rule(table, |r| {
-        r.is_slash_or_replay == req.is_slash_or_replay
-            && m(r.has_same_agent_active_intake, req.has_same_agent_active_intake)
-            && m(r.requested_mode_is_steer, req.requested_mode_is_steer)
-    })
-    .map_err(|code| format!("INTAKE_CONCURRENCY_POLICY_TABLE conflict: {code}"))?
-    .ok_or_else(|| "INTAKE_CONCURRENCY_POLICY_TABLE missing rule".to_string())?;
-    Ok(rule.action)
+    ha_types::table_match::unique(table, &facts, "INTAKE_CONCURRENCY_POLICY_TABLE", |r| r.action)
 }
 
 pub fn evaluate_intake_concurrency_admission(

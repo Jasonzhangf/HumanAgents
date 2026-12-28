@@ -12,6 +12,7 @@
 
 // @chip:circuit-pure
 
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_dot_label, render_empty_group_notice,
@@ -29,9 +30,8 @@ use crate::store::{
     MobileDeviceSecurityMode, ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore,
     ZTermAuthMode,
 };
-use appsdk_chip_compiler::compile_chips;
 use ha_types::circuit_ops::{on_some, when};
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::mux;
 use std::collections::BTreeMap;
 
@@ -3740,29 +3740,22 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for SettingsViewModel<'a> {
     }
 }
 
-#[compile_chips(typed)]
+pub const CHIP_CHAIN_UI_V2_DUAL_LAYER_SETTINGS_CIRCUIT: ChipChainSpec<2> = ChipChainSpec::new(
+    "UiV2DualLayerSettingsCircuit",
+    "ui_v2_store_ref",
+    "dual_settings_html",
+    [
+        ChipStepSpec::new("ui_l0_view_guard", "ui_v2_store_ref", "dual_settings_vm", Effect::Pure),
+        ChipStepSpec::new("ui_l0_dom_projection", "dual_settings_vm", "dual_settings_html", Effect::Pure),
+    ],
+);
+
 pub fn ui_v2_dual_layer_settings_circuit<'a>(
 ) -> impl CompositeChip<UiV2ChipPolicyTable, DualLayerSettingsReq<'a>, String> {
-    StaticChain::bind_chips(
-        "UiV2DualLayerSettingsCircuit",
-        "ui_v2_store_ref",
-        "dual_settings_html",
-        [
-            Chip::new(
-                "ui_l0_view_guard",
-                "ui_v2_store_ref",
-                "dual_settings_vm",
-                Effect::Pure,
-                ui_l0_view_guard,
-            ),
-            Chip::new(
-                "ui_l0_dom_projection",
-                "dual_settings_vm",
-                "dual_settings_html",
-                Effect::Pure,
-                ui_l0_dom_projection,
-            ),
-        ],
+    Chain2::new(
+        &CHIP_CHAIN_UI_V2_DUAL_LAYER_SETTINGS_CIRCUIT,
+        ui_l0_view_guard,
+        ui_l0_dom_projection,
     )
 }
 

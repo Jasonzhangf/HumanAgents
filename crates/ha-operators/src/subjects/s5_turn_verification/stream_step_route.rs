@@ -1,4 +1,6 @@
 // @chip:circuit-pure
+use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
+use pipeline_runtime::ontology::Effect;
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 
@@ -411,30 +413,23 @@ fn route_backend_or_model_step(
     })
 }
 
+pub const CHIP_CHAIN_S5_STREAM_STEP_ROUTE: ChipChainSpec<2> = ChipChainSpec::new(
+    "S5StreamStepRoute",
+    "stream_step_route_request",
+    "admitted_stream_step_route",
+    [
+        ChipStepSpec::new("EvaluateTurnStepGuard", "stream_step_route_request", "guarded_turn_step", Effect::Pure),
+        ChipStepSpec::new("RouteBackendOrModelStep", "guarded_turn_step", "admitted_stream_step_route", Effect::Pure),
+    ],
+);
+
 /// Compile-time wired S5 live stream step routing chip (`S5StreamStepRoute`).
-#[compile_chips(typed)]
+
 pub fn s5_stream_step_route(
-) -> impl CompositeChip<S5StreamStepRoutePolicyTable, StreamStepRouteRequest, AdmittedStreamStepRoute>
-{
-    StaticChain::bind_chips(
-        "S5StreamStepRoute",
-        "stream_step_route_request",
-        "admitted_stream_step_route",
-        [
-            Chip::new(
-                "EvaluateTurnStepGuard",
-                "stream_step_route_request",
-                "guarded_turn_step",
-                Effect::Pure,
-                evaluate_turn_step_guard,
-            ),
-            Chip::new(
-                "RouteBackendOrModelStep",
-                "guarded_turn_step",
-                "admitted_stream_step_route",
-                Effect::Pure,
-                route_backend_or_model_step,
-            ),
-        ],
+) -> impl CompositeChip<S5StreamStepRoutePolicyTable, StreamStepRouteRequest, AdmittedStreamStepRoute> {
+    Chain2::new(
+        &CHIP_CHAIN_S5_STREAM_STEP_ROUTE,
+        evaluate_turn_step_guard,
+        route_backend_or_model_step,
     )
 }
