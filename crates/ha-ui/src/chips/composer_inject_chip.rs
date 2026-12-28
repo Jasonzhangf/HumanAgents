@@ -161,7 +161,28 @@ pub struct ComposerDockViewModel<'a> {
 }
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
-    let active_session_label = store.session_display_label(&store.active_agent_key);
+    let active_session_label = mux::mux2_lazy(
+        store.is_tech_master_mode_active(),
+        store,
+        |store| {
+            let is_ceo = store.active_agent_key == store.ceo_agent_key
+                || store.active_agent_key.eq_ignore_ascii_case("global:ceo");
+            mux::mux2_lazy(
+                is_ceo,
+                store,
+                |_| "CEO · 技术大师".to_string(),
+                |store| {
+                    let proj = store.project_display_name(
+                        (!store.active_project_id.is_empty())
+                            .then_some(store.active_project_id.as_str()),
+                        Some(store.active_agent_key.as_str()),
+                    );
+                    format!("{proj} · 技术大师")
+                },
+            )
+        },
+        |store| store.session_display_label(&store.active_agent_key),
+    );
     let drill_owner_session = mux::mux2_lazy(
         store.scene == PrimaryScene::ImplicitReadonlyDrill,
         store,
