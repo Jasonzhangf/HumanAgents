@@ -833,12 +833,24 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
             "Multi-Route Exhaustion Iron Law",
             "Zero Lazy Bounce-Back",
             "禁怯懦请示与甩锅停机",
+            "Principled Non-Sycophancy",
+            "礼貌直言不迎合",
         ] {
             assert!(
                 prompt.contains(required),
                 "{label} prompt must enforce aggressive task-owner marker `{required}`"
             );
         }
+    }
+    let tech_master_prompt = prompt_profile(ConsoleAgentRole::TechMaster, None).prompt;
+    for required in [
+        "Principled Non-Sycophancy",
+        "礼貌直言不迎合",
+    ] {
+        assert!(
+            tech_master_prompt.contains(required),
+            "tech_master prompt must enforce principled non-sycophancy marker `{required}`"
+        );
     }
     for required in [
         "后台攻坚总指挥",
