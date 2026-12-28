@@ -64,15 +64,32 @@ fn persistent_mode_switch_renders_in_pinned_tabs_and_composer_and_toggles_submit
         "pinned session-view-tabs must expose always-visible mode switcher outside chat-feed: {before_feed}"
     );
 
-    // Composer toolbar (c4) also exposes a direct toggle button
+    // Composer toolbar (c4) shows current mode dropdown directly (never "切技术大师")
     let c4_off = render_surface("c4");
     assert!(
-        c4_off.contains(r#"composer-mode-toggle"#)
-            && c4_off.contains(r#"data-set-agent-mode="tech_master""#),
-        "composer toolbar must expose tech_master toggle when off: {c4_off}"
+        c4_off.contains(r#"id="btn-composer-mode""#)
+            && c4_off.contains(r#"composer-mode-toggle"#)
+            && c4_off.contains(r#"data-ui-act="toggle-composer-mode""#)
+            && c4_off.contains("交互 Agent")
+            && !c4_off.contains("切技术大师")
+            && !c4_off.contains(r#"id="ha-composer-mode-pop""#),
+        "composer toolbar must display current mode dropdown when closed: {c4_off}"
     );
 
-    // Toggle ON -> emits agentMode: tech_master on submit
+    // Open popover -> shows both selectable modes with current checked
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_composer_mode" }
+    }));
+    let c4_open = render_surface("c4");
+    assert!(
+        c4_open.contains(r#"id="ha-composer-mode-pop""#)
+            && c4_open.contains(r#"aria-checked="true" data-set-agent-mode="normal""#)
+            && c4_open.contains(r#"aria-checked="false" data-set-agent-mode="tech_master""#),
+        "open mode popover must expose both roles with aria-checked state: {c4_open}"
+    );
+
+    // Toggle ON -> closes popover, shows active "技术大师", emits agentMode: tech_master on submit
     let on = dispatch(json!({
         "cmd": "dispatch_action",
         "action": { "act": "set_tech_master_mode", "enabled": true }
@@ -81,9 +98,23 @@ fn persistent_mode_switch_renders_in_pinned_tabs_and_composer_and_toggles_submit
     let c4_on = render_surface("c4");
     assert!(
         c4_on.contains(r#"composer-mode-toggle is-active"#)
-            && c4_on.contains(r#"data-set-agent-mode="normal""#),
-        "composer toolbar must show active state and toggle back to normal: {c4_on}"
+            && c4_on.contains("技术大师")
+            && !c4_on.contains("切技术大师")
+            && !c4_on.contains(r#"id="ha-composer-mode-pop""#),
+        "composer toolbar must close popover and show active 技术大师 mode: {c4_on}"
     );
+
+    // Open popover again -> close_transient_popovers dismisses it
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_composer_mode" }
+    }));
+    assert!(render_surface("c4").contains(r#"id="ha-composer-mode-pop""#));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "close_transient_popovers" }
+    }));
+    assert!(!render_surface("c4").contains(r#"id="ha-composer-mode-pop""#));
     let submit_on = dispatch(json!({
         "cmd": "dispatch_action",
         "action": { "act": "submit_prompt", "text": "检查架构" }

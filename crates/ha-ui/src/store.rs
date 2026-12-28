@@ -1335,6 +1335,7 @@ pub enum UiV2Action {
     ToggleScopeMenu,
     ToggleComposerPlus,
     ToggleComposerEffort,
+    ToggleComposerMode,
     CloseTransientPopovers,
     RetryChatHistory,
     SetMobileExecTab {
@@ -1697,6 +1698,7 @@ impl UiV2Action {
             "toggle_scope_menu" => Ok(Self::ToggleScopeMenu),
             "toggle_composer_plus" => Ok(Self::ToggleComposerPlus),
             "toggle_composer_effort" => Ok(Self::ToggleComposerEffort),
+            "toggle_composer_mode" => Ok(Self::ToggleComposerMode),
             "close_transient_popovers" => Ok(Self::CloseTransientPopovers),
             "retry_chat_history" => Ok(Self::RetryChatHistory),
             "set_mobile_exec_tab" => Ok(Self::SetMobileExecTab {
@@ -1737,6 +1739,7 @@ pub struct UiV2AppStore {
     pub scope_menu_open: bool,
     pub composer_plus_open: bool,
     pub composer_effort_open: bool,
+    pub composer_mode_open: bool,
     pub new_session_dialog_open: bool,
     pub active_drill_task_id: Option<String>,
     pub session_subview: String,
@@ -1929,6 +1932,7 @@ impl UiV2AppStore {
             scope_menu_open: false,
             composer_plus_open: false,
             composer_effort_open: false,
+            composer_mode_open: false,
             new_session_dialog_open: false,
             active_drill_task_id: None,
             session_subview: "interactive".to_string(),
@@ -2419,6 +2423,7 @@ impl UiV2AppStore {
             scope_menu_open: false,
             composer_plus_open: false,
             composer_effort_open: false,
+            composer_mode_open: false,
             new_session_dialog_open: false,
             active_drill_task_id: None,
             session_subview: "interactive".to_string(),
@@ -4130,6 +4135,7 @@ impl UiV2AppStore {
         self.scope_menu_open = false;
         self.composer_plus_open = false;
         self.composer_effort_open = false;
+        self.composer_mode_open = false;
         self.new_session_dialog_open = false;
         self.slash_menu_open = false;
         self.skill_menu_open = false;
@@ -5163,6 +5169,7 @@ impl UiV2AppStore {
                         self.new_session_dialog_open = true;
                         self.composer_plus_open = false;
                         self.composer_effort_open = false;
+                        self.composer_mode_open = false;
                     }
                     "/side" => {
                         if self.live_sync_enabled {
@@ -5257,6 +5264,7 @@ impl UiV2AppStore {
                 self.pending_images.clear();
             }
             UiV2Action::SetTechMasterMode { enabled } => {
+                self.composer_mode_open = false;
                 let ak = self.active_agent_key.trim().to_string();
                 let is_interactive = ak == self.ceo_agent_key
                     || ak.eq_ignore_ascii_case("global:ceo")
@@ -5903,6 +5911,11 @@ impl UiV2AppStore {
                 let next = !self.composer_effort_open;
                 self.close_transient_popovers();
                 self.composer_effort_open = next;
+            }
+            UiV2Action::ToggleComposerMode => {
+                let next = !self.composer_mode_open;
+                self.close_transient_popovers();
+                self.composer_mode_open = next;
             }
             UiV2Action::CloseTransientPopovers => {
                 self.close_transient_popovers();
