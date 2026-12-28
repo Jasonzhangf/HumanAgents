@@ -354,3 +354,357 @@ async fn top_down_auto_recovery_stage1_stage2_and_wave_budget() {
         "healthy model.text step must reset auto-recovery wave budget"
     );
 }
+
+fn mark_waiting_for_delegations(rt: &Arc<KernelRuntime>, task_id: &str) {
+    rt.store
+        .with_task_journal(task_id, |journal| {
+            ha_operators::checkpoint_op::commit_checkpoint_with_task_status_and_closeout(
+                journal,
+                task_id,
+                ha_operators::checkpoint_op::CommitCheckpointInput {
+                    outcome: "progress".into(),
+                    summary: "waiting for delegated children".into(),
+                    turn_count: 1,
+                    compressed: None,
+                    recovery_state: None,
+                },
+                Some(TaskStatus::Waiting),
+                ha_types::CloseoutMetadata::default(),
+            )
+            .map(|_| ())
+        })
+        .unwrap()
+        .unwrap();
+    rt.commit_task_state_and_broadcast(task_id, "task.updated", json!({ "taskId": task_id }));
+    assert_eq!(rt.get_task(task_id).unwrap().snapshot.status, TaskStatus::Waiting);
+}
+
+#[tokio::test]
+async fn peer_healthy_signal_retries_recoverable_sibling_and_notifies_when_circuit_closed() {
+    let tmp = TempDirGuard::new("ha-peer-rec-bb");
+    let (rt, proj_id, explicit_key, cwd) = build_rt(&tmp);
+
+    let parent_id = rt
+        .create_task(
+            TaskCreateInput {
+                title: "父任务-并行Worker".into(),
+                directive: "PARENT-WAIT".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(cwd.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot
+        .task_id;
+    mark_waiting_for_delegations(&rt, &parent_id);
+
+    let mk_child = |title: &str| {
+        rt.create_task(
+            TaskCreateInput {
+                title: title.into(),
+                directive: title.into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                parent_task_id: Some(parent_id.clone()),
+                creator_id: Some(parent_id.clone()),
+                workspace_cwd: Some(cwd.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot
+        .task_id
+    };
+    let child_ok = mk_child("健康兄弟");
+    let child_infra = mk_child("超时兄弟");
+    let child_dep = mk_child("依赖失败兄弟");
+    let child_stopped = mk_child("人工停止兄弟");
+
+    let mut started_m = BTreeMap::new();
+    started_m.insert("holder".into(), Value::String(explicit_key.clone()));
+    rt.store
+        .append(&rt.store.journal_path(&child_ok), "task.started", started_m)
+        .unwrap();
+    rt.commit_task_state_and_broadcast(&child_ok, "task.started", json!({ "taskId": child_ok }));
+    rt.mark_task_active_for_test(&child_ok);
+
+    force_fail_task(
+        &rt,
+        &child_infra,
+        "provider.first_response_timeout",
+        "model produced no valid response within 90000ms",
+        ErrorRecoveryClass::RecoverableInfra,
+    );
+    force_fail_task(
+        &rt,
+        &child_dep,
+        "dependency_failed",
+        "上游依赖失败",
+        ErrorRecoveryClass::TerminalLogic,
+    );
+    rt.stop_task(&child_stopped, "manual stop").await.unwrap();
+
+    // Circuit is already Closed; healthy outcome must still notify recovery waiters.
+    let notified = rt.provider_recovery_notify_for_test();
+    let fut = notified.notified();
+    tokio::pin!(fut);
+    fut.as_mut().enable();
+    rt.record_provider_outcome("mock-prov", true, 50, Some("test-model"), None);
+    let wake_res = tokio::time::timeout(std::time::Duration::from_millis(200), fut).await;
+    assert!(wake_res.is_ok(), "healthy outcome while circuit is Closed must wake provider_recovery_notify");
+
+    // Sibling healthy inference must retry ONLY recoverable child_infra.
+    let retried = rt.cascade_auto_retry_on_healthy_inference(&child_ok);
+    assert_eq!(retried, vec![child_infra.clone()]);
+    assert_eq!(rt.get_task(&child_dep).unwrap().snapshot.status, TaskStatus::Failed);
+    assert_eq!(rt.get_task(&child_stopped).unwrap().snapshot.status, TaskStatus::Stopped);
+
+    // If parent itself is Failed, sibling healthy inference must NOT bypass failed parent.
+    let child_infra_2 = mk_child("父失败不越权兄弟");
+    force_fail_task(
+        &rt,
+        &parent_id,
+        "provider.network",
+        "parent network fail",
+        ErrorRecoveryClass::RecoverableInfra,
+    );
+    force_fail_task(
+        &rt,
+        &child_infra_2,
+        "provider.stream_error",
+        "second transient error",
+        ErrorRecoveryClass::RecoverableInfra,
+    );
+    let bypass_retried = rt.cascade_auto_retry_on_healthy_inference(&child_ok);
+    assert!(
+        !bypass_retried.contains(&child_infra_2),
+        "must not bypass failed parent during sibling recovery"
+    );
+}
+
+#[tokio::test]
+async fn non_root_leader_waiting_wakes_for_recoverable_child() {
+    let tmp = TempDirGuard::new("ha-leader-rec-bb");
+    let (rt, proj_id, explicit_key, cwd) = build_rt(&tmp);
+
+    let mk = |title: &str, parent: Option<String>| {
+        rt.create_task(
+            TaskCreateInput {
+                title: title.into(),
+                directive: title.into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                parent_task_id: parent.clone(),
+                creator_id: parent.or_else(|| Some("user".into())),
+                workspace_cwd: Some(cwd.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot
+        .task_id
+    };
+
+    let root = mk("根任务", None);
+    let leader = mk("中间Leader", Some(root.clone()));
+    let worker_infra = mk("底层Worker", Some(leader.clone()));
+
+    for tid in [&root, &leader] {
+        mark_waiting_for_delegations(&rt, tid);
+    }
+    force_fail_task(
+        &rt,
+        &worker_infra,
+        "provider.network",
+        "connection reset",
+        ErrorRecoveryClass::RecoverableInfra,
+    );
+
+    let woken = rt.reconcile_provider_available_auto_recovery_at(Utc::now());
+    assert!(
+        woken.contains(&leader),
+        "non-root Waiting Leader must wake for recoverable-failed direct child, got {woken:?}"
+    );
+}
+
+#[tokio::test]
+async fn proactive_manager_supervision_for_stalled_retrying_and_unresolved_failed_children() {
+    let tmp = TempDirGuard::new("ha-mgr-sup-bb");
+    let (rt, proj_id, explicit_key, cwd) = build_rt(&tmp);
+
+    let parent_id = rt
+        .create_task(
+            TaskCreateInput {
+                title: "父Manager".into(),
+                directive: "MANAGE-CHILDREN".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(cwd.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot
+        .task_id;
+    mark_waiting_for_delegations(&rt, &parent_id);
+
+    let mk_child = |title: &str| {
+        rt.create_task(
+            TaskCreateInput {
+                title: title.into(),
+                directive: title.into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                parent_task_id: Some(parent_id.clone()),
+                creator_id: Some(parent_id.clone()),
+                workspace_cwd: Some(cwd.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot
+        .task_id
+    };
+
+    let child_stalled = mk_child("卡滞Worker");
+    let child_retrying = mk_child("连续重试Worker");
+    let child_terminal = mk_child("硬超时失败Worker");
+
+    for tid in [&child_stalled, &child_retrying] {
+        let mut s = BTreeMap::new();
+        s.insert("holder".into(), Value::String(explicit_key.clone()));
+        rt.store
+            .append(&rt.store.journal_path(tid), "task.started", s)
+            .unwrap();
+        rt.commit_task_state_and_broadcast(tid, "task.started", json!({ "taskId": tid }));
+        rt.mark_task_active_for_test(tid);
+    }
+    // Give child_retrying a healthy step followed by 3 consecutive task.retry entries
+    let mut healthy = BTreeMap::new();
+    healthy.insert("text".into(), Value::String("ok".into()));
+    rt.store
+        .append(&rt.store.journal_path(&child_retrying), "model.reasoning", healthy)
+        .unwrap();
+    for attempt in 1..=3 {
+        let mut retry_m = BTreeMap::new();
+        retry_m.insert("attempt".into(), json!(attempt));
+        retry_m.insert("errorCode".into(), json!("provider.first_response_timeout"));
+        retry_m.insert("error".into(), json!("model produced no valid response within 90000ms"));
+        rt.store
+            .append(&rt.store.journal_path(&child_retrying), "task.retry", retry_m)
+            .unwrap();
+    }
+    force_fail_task(
+        &rt,
+        &child_terminal,
+        "turn_hard_timeout",
+        "任务运行轮次超过绝对时长上限",
+        ErrorRecoveryClass::TerminalLogic,
+    );
+
+    let now = Utc::now();
+    let woken = rt.reconcile_manager_supervision_with_stalled_at(now, std::slice::from_ref(&child_stalled));
+    assert_eq!(woken, vec![parent_id.clone()]);
+
+    // Child stalled must remain Running with no task.stalled journal entry
+    assert_eq!(rt.get_task(&child_stalled).unwrap().snapshot.status, TaskStatus::Running);
+    assert!(
+        !rt.store
+            .replay(&rt.store.journal_path(&child_stalled))
+            .iter()
+            .any(|e| e.kind == "task.stalled"),
+        "supervision must not journal task.stalled onto child"
+    );
+
+    let parent_journal = rt.store.replay(&rt.store.journal_path(&parent_id));
+    let sup_inputs: Vec<_> = parent_journal
+        .iter()
+        .filter(|e| {
+            e.kind == "task.input"
+                && e.data.get("source").and_then(Value::as_str) == Some("manager_supervision")
+        })
+        .collect();
+    assert_eq!(sup_inputs.len(), 1, "multiple anomalous children must coalesce into one manager wake");
+    let text = sup_inputs[0].data.get("text").and_then(Value::as_str).unwrap();
+    assert!(text.contains(&child_stalled));
+    assert!(text.contains(&child_retrying));
+    assert!(text.contains(&child_terminal));
+    assert!(text.contains("swarm.send") && text.contains("task.op"));
+
+    // Repeated sweep within cooldown must deduplicate all 3 child anomalies
+    let woken_again = rt.reconcile_manager_supervision_with_stalled_at(
+        now + Duration::seconds(30),
+        std::slice::from_ref(&child_stalled),
+    );
+    assert!(woken_again.is_empty(), "manager supervision must deduplicate repeated sweeps");
+
+    // Human-waiting parent must never be woken by manager supervision
+    let human_parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "等待人工审批父任务".into(),
+                directive: "WAIT-HUMAN".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                creator_id: Some("user".into()),
+                workspace_cwd: Some(cwd.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot
+        .task_id;
+    let mut ask_m = BTreeMap::new();
+    ask_m.insert("question".into(), Value::String("请确认?".into()));
+    ask_m.insert("askedBy".into(), Value::String(explicit_key.clone()));
+    rt.store
+        .append(&rt.store.journal_path(&human_parent), "task.waiting", ask_m)
+        .unwrap();
+    rt.commit_task_state_and_broadcast(&human_parent, "task.updated", json!({ "taskId": human_parent }));
+    let human_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "人工等待父的子任务".into(),
+                directive: "CHILD".into(),
+                project_id: Some(proj_id),
+                agent_key: Some(explicit_key),
+                parent_task_id: Some(human_parent.clone()),
+                creator_id: Some(human_parent.clone()),
+                workspace_cwd: Some(cwd),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot
+        .task_id;
+    force_fail_task(
+        &rt,
+        &human_child,
+        "turn_hard_timeout",
+        "任务运行轮次超过绝对时长上限",
+        ErrorRecoveryClass::TerminalLogic,
+    );
+    let woken_human = rt.reconcile_manager_supervision_with_stalled_at(now, &[]);
+    assert!(
+        !woken_human.contains(&human_parent),
+        "human-waiting parent must not be woken by manager supervision"
+    );
+}

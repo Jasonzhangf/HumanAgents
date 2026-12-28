@@ -613,7 +613,28 @@ impl KernelRuntime {
             (entry.clone(), recovered)
         };
         if recovered_from_impaired {
+            self.last_healthy_recovery_notify_ms
+                .store(now, std::sync::atomic::Ordering::Relaxed);
             self.provider_recovery_notify.notify_waiters();
+        } else if ok {
+            // Even when circuit remained Closed, a healthy inference proves the provider is live;
+            // wake the recovery loop with a 5s debounce without taking L3 scheduler lock.
+            let prev = self
+                .last_healthy_recovery_notify_ms
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if (prev == 0 || now.saturating_sub(prev) >= 5_000)
+                && self
+                    .last_healthy_recovery_notify_ms
+                    .compare_exchange(
+                        prev,
+                        now,
+                        std::sync::atomic::Ordering::Relaxed,
+                        std::sync::atomic::Ordering::Relaxed,
+                    )
+                    .is_ok()
+            {
+                self.provider_recovery_notify.notify_waiters();
+            }
         }
         self.broadcast_update(
             "provider.health",
@@ -623,6 +644,10 @@ impl KernelRuntime {
             }),
         );
         updated
+    }
+
+    pub fn provider_recovery_notify_for_test(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.provider_recovery_notify)
     }
 
     /// Returns `true` if the project has at least one enabled, authenticated, and currently
