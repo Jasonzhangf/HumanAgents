@@ -1916,12 +1916,12 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         ha_types::ConsoleAgentRole::Implicit, None); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
         ha_types::ConsoleAgentRole::Implicit, None)) };
     for required in [
-        "Three-Tier Efficiency Routing & Minimum-Dependency Wide DAG",
+        "Efficiency-First Dispatch & DAG Execution Graph",
         "disjoint `writeScope`",
         "swarm.spawn(role=\"worker\"",
-        "shared worktree",
-        "Wave 0 (dependsOn=[])",
-        "Mid-Flight Change Ladder",
+        "same Git worktree",
+        "Wave 0",
+        "In-Flight DAG Reconciliation",
         "swarm.send(deliveryMode=\"steer\"|\"queue\")",
         "swarm.stop",
         "deliveryOutcome=\"handed_off\"",
@@ -1948,7 +1948,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         ha_types::ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Worker)); ha_operators::context_op::assemble_static_system_prompt_for_role_id(__p.id, __p.prompt.trim(), None, ha_config::routed_skills_for_agent(
         ha_types::ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Worker))) };
     for required in [
-        "Sibling workers may share the same Git worktree",
+        "Sibling Non-Interference",
         "NEVER touch, revert, stash, or stage them",
         "NEVER run `git checkout`",
     ] {
@@ -2732,7 +2732,7 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
     assert!(
         imp_prompt.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\"")
             && imp_prompt.contains("verified_delivered")
-            && imp_prompt.contains("Shared Worktree Discipline"),
+            && imp_prompt.contains("Self-Contained Slice Contracts"),
         "implicit.md must return task ownership with the actual delivery outcome"
     );
 }

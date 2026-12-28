@@ -222,17 +222,17 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
 
     let implicit_prompt = ha_config::prompt_profile(ConsoleAgentRole::Implicit, None).prompt;
     assert_eq!(
-        implicit_prompt.matches("No Orchestrator Shell Drift").count(),
+        implicit_prompt.matches("Capability Routing & Upward Boundary").count(),
         1,
         "implicit compiled prompt must contain anti-shell-drift guidance exactly once"
     );
-    assert!(implicit_prompt.contains(".ha-tmp/spills/*.json"));
+    assert!(implicit_prompt.contains(".ha-tmp/spills/"));
     assert!(implicit_prompt.contains("Transient Swarm Cap"));
     assert!(implicit_prompt.contains("schedule.op"));
-    assert!(implicit_prompt.contains("Shared Worktree Discipline"));
-    assert!(implicit_prompt.contains("Three-Tier Efficiency Routing"));
+    assert!(implicit_prompt.contains("Efficiency-First Dispatch & DAG Execution Graph"));
+    assert!(implicit_prompt.contains("Self-Contained Slice Contracts"));
     assert!(implicit_prompt.contains("Wave 0"));
-    assert!(implicit_prompt.contains("wakePolicy=\"all\"|\"each\""));
+    assert!(implicit_prompt.contains("wakePolicy=\"each\"") && implicit_prompt.contains("wakePolicy=\"all\""));
     let worker_prompt =
         ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
     assert!(worker_prompt.contains("do NOT call `checkpoint.op(action=\"trace\")` on self or parent on turn 1"));
@@ -291,7 +291,7 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
         for marker in [
             "Mandatory Closeout Summary (结束总结",
             "python3 -m http.server",
-            "Mid-Flight Change Ladder",
+            "In-Flight DAG Reconciliation",
             "4-Way",
         ] {
             assert_eq!(
@@ -304,9 +304,9 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
 
     let implicit_prompt = ha_config::prompt_profile(ConsoleAgentRole::Implicit, None).prompt;
     assert_eq!(
-        implicit_prompt.matches("Mid-Flight Change Ladder").count(),
+        implicit_prompt.matches("In-Flight DAG Reconciliation").count(),
         1,
-        "implicit compiled prompt must contain SSOT marker `Mid-Flight Change Ladder` exactly once"
+        "implicit compiled prompt must contain SSOT marker `In-Flight DAG Reconciliation` exactly once"
     );
 }
 
@@ -498,16 +498,27 @@ fn parallel_fanout_and_shared_worktree_worker_contract() {
     for (label, role, sub) in [
         ("implicit", ConsoleAgentRole::Implicit, None),
         ("explicit", ConsoleAgentRole::Explicit, None),
+        ("ceo", ConsoleAgentRole::Ceo, None),
         ("tech_master", ConsoleAgentRole::TechMaster, None),
     ] {
         let prompt = ha_config::prompt_profile(role, sub).prompt;
+        for marker in [
+            "Efficiency-First Dispatch & DAG Execution Graph",
+            "Efficiency First",
+            "Read-Only Fan-Out",
+            "DAG Before Dispatch",
+            "shards=[...]",
+            "same Git worktree",
+            "wakePolicy=\"each\"",
+        ] {
+            assert!(
+                prompt.contains(marker),
+                "{label} prompt must include efficiency-first DAG marker `{marker}`"
+            );
+        }
         assert!(
-            prompt.contains("shards=[...]"),
-            "{label} prompt must guide parallel shards=[...]"
-        );
-        assert!(
-            prompt.contains("same Git worktree") || prompt.contains("shared worktree"),
-            "{label} prompt must clarify shared worktree collaboration"
+            !prompt.contains("wakePolicy=\"any\""),
+            "{label} prompt must not reference invalid wakePolicy=\"any\""
         );
         assert!(
             !prompt.contains("ONLY when all hold"),
@@ -540,6 +551,32 @@ fn parallel_fanout_and_shared_worktree_worker_contract() {
         spawn_spec.l2_guide.contains("disjoint writeScope"),
         "swarm.spawn l2_guide must mention disjoint writeScope"
     );
+    assert!(
+        spawn_spec.l2_guide.contains("wakePolicy=\"each\"")
+            && !spawn_spec.l2_guide.contains("wakePolicy=\"any\""),
+        "swarm.spawn l2_guide must use valid wakePolicy=\"each\""
+    );
+    for mask in [
+        ha_config::RoleSurfaceMask::CEO,
+        ha_config::RoleSurfaceMask::EXPLICIT,
+        ha_config::RoleSurfaceMask::IMPLICIT,
+        ha_config::RoleSurfaceMask::TECH_MASTER,
+    ] {
+        let schema = ha_config::compile_param_schema_for_mask(spawn_spec.params, mask);
+        let props = schema["properties"].as_object().expect("swarm.spawn schema properties");
+        assert!(
+            props.contains_key("shards"),
+            "swarm.spawn schema for {mask:?} must expose shards so prompt guidance is callable"
+        );
+        let wake = props["wakePolicy"]["enum"]
+            .as_array()
+            .expect("wakePolicy enum");
+        assert_eq!(
+            wake,
+            &vec![serde_json::json!("each"), serde_json::json!("all")],
+            "wakePolicy must only accept each/all for {mask:?}"
+        );
+    }
 }
 
 #[test]
@@ -605,6 +642,7 @@ fn compiled_role_prompts_only_reference_role_exposed_tools() {
                             *label,
                             "implicit" | "patrol" | "memory" | "auditor" | "worker" | "reviewer" | "sub_auditor"
                         ) && (line.contains("Yield via")
+                            || line.contains("Suspend via")
                             || line.contains("Offload & Timer")
                             || line.contains("Checkpoints")
                             || line.contains("Pacing")
@@ -708,7 +746,7 @@ fn p0_contracts_no_wake_policy_any_shards_visible_and_wide_dag_protocol() {
         );
     }
     let explicit = ha_config::prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
-    assert!(explicit.contains("Three-Tier Efficiency Routing Gate"));
+    assert!(explicit.contains("Efficiency-First Dispatch & DAG Execution Graph"));
     assert!(explicit.contains("Wave 0"));
     assert!(explicit.contains("double-hop tax"));
 }
