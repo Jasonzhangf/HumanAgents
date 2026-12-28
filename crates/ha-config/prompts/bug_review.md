@@ -11,6 +11,6 @@
 {{evidence_block}}{{focus_line}}
 
 深度审计要求：
-1. 使用内置 `code.search` / `code.symbols` / `read_file` 或只读 `git log` / `git show` 核实源码中该缺陷是否已从根因真正修复（或确已过时不存在），绝不盲信结案说明。
+1. 使用内置 `code.op(action="search"|"symbols")` / `read_file` 或只读 `git log` / `git show` 核实源码中该缺陷是否已从根因真正修复（或确已过时不存在），绝不盲信结案说明。
 2. 核查是否存在遗漏入口、旁路补丁、未合入主干、回归风险或未验证的问题。
 3. 结束时调用 `turn.end(outcome="succeeded", verdict="ok"|"rejected", summary="...")`：审计通过则明确写明「审计通过，无需打回，可保持关闭」；若存在缺陷或伪闭合则写明「审计不通过，建议打回显式 Agent 整改」并列出具体 file:line 缺陷与整改建议。

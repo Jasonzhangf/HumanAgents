@@ -93,15 +93,18 @@ impl KernelRuntime {
                 )
             })
             .transpose();
-        let outcome = if admission.is_ok() {
-            "succeeded"
-        } else {
-            "failed"
-        };
+        let settlement = ha_operators::fsm::object_coupling_table::output_effect_settlement_policy(
+            effect,
+            admission.is_ok(),
+        );
+        if settlement.skip_checkpoint {
+            return;
+        }
+        let outcome = settlement.checkpoint_outcome;
         let result = self
             .store
             .with_task_journal(id, |journal| {
-                commit_checkpoint(
+                ha_operators::checkpoint_op::commit_checkpoint_with_task_status_and_closeout(
                     journal,
                     id,
                     CommitCheckpointInput {
@@ -119,6 +122,8 @@ impl KernelRuntime {
                         }),
                         recovery_state: None,
                     },
+                    settlement.task_status_override,
+                    ha_types::CloseoutMetadata::default(),
                 )?;
                 journal
                     .rebuild_task_snapshot(id)
@@ -156,9 +161,12 @@ impl KernelRuntime {
         if let Some(actor) = close_actor {
             if let Err(err) = self.commit_admitted_close(&committed, actor, outcome, &summary) {
                 report(Checkpoint(&committed), "task.close_failed", &err);
+                return;
             }
+            self.emit_explicit_session_conclusion_if_top_level(id, outcome, &summary, text);
             return;
         }
+        self.cache_task_snapshot(id, committed);
         if matches!(effect, DisplayShared | WaitForDelegations { display: true }) {
             self.append_chat("assistant", text, Some(holder), Some(id), &[]);
         }
@@ -252,5 +260,65 @@ mod tests {
             .expect("small batch size");
         assert_eq!(layers_small.len(), 1, "3 checkpoints with batch_size 2 creates 1 layer");
         assert_eq!(layers_small[0].checkpoint_ids.len(), 2);
+    }
+
+    #[test]
+    fn wait_for_delegations_sets_waiting_not_succeeded_and_record_only_skips_checkpoint() {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from(ha_types::test_tmp_root())
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-output-effect-")
+            .tempdir_in(temp_root)
+            .expect("create tempdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = Arc::new(KernelRuntime::new(cfg, true));
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Wait Effect Test".into(),
+                    directive: "Wait for child".into(),
+                    project_id: None,
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(DEFAULT_CEO_AGENT_KEY.into()),
+                    agent_key: Some(DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid = created.snapshot.task_id.clone();
+        rt.execute_turn_output(
+            &created.snapshot,
+            DEFAULT_CEO_AGENT_KEY,
+            ha_operators::fsm::object_coupling_table::OutputEffect::WaitForDelegations {
+                display: false,
+            },
+            "Waiting for child",
+            "AGY (native) 单轮执行完成",
+            &[],
+        );
+        let after_wait = rt.store.rebuild_task_snapshot(&tid).expect("snapshot");
+        assert_eq!(after_wait.status, ha_types::TaskStatus::Waiting);
+        assert_eq!(after_wait.checkpoints.len(), 1);
+        assert_eq!(after_wait.checkpoints[0].outcome, "progress");
+
+        rt.execute_turn_output(
+            &after_wait,
+            DEFAULT_CEO_AGENT_KEY,
+            ha_operators::fsm::object_coupling_table::OutputEffect::RecordOnly,
+            "Duplicate output",
+            "AGY (native) 单轮执行完成",
+            &[],
+        );
+        let after_record_only = rt.store.rebuild_task_snapshot(&tid).expect("snapshot");
+        assert_eq!(after_record_only.checkpoints.len(), 1);
     }
 }

@@ -7,7 +7,7 @@ user-invocable: true
 
 # HumanAgent 全局 CLI 使用规范（humanagent-cli）
 
-> 适用边界：本 Skill 面向外部终端、脚本、`cron`/`launchd`、CI Webhook 与第三方 Agent。HumanAgent 内部 Agent（CEO / 交互 / 隐式）请直接调用内置内核工具（`scope.status`、`comm.send`、`ticket.create`），不要在内部再调外部 CLI。
+> 适用边界：本 Skill 面向外部终端、脚本、`cron`/`launchd`、CI Webhook 与第三方 Agent。HumanAgent 内部 Agent（CEO / 交互 / 隐式）请直接调用内置内核工具（`checkpoint.op(action="trace")`、`swarm.send`、`ledger.op(action="ticket_create")`），不要在内部再调外部 CLI。
 
 ## 唯一入口（严禁写死路径或翻找其它目录）
 

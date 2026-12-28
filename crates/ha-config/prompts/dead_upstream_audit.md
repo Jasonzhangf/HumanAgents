@@ -8,6 +8,6 @@
 {{upstream_lines}}{{focus_block}}
 
 ## 三、只读审计与交付要求
-1. 使用内置 `swarm.read` / `swarm.list` / `code.search` / `read_file` 核查任务上下文、关联 Bug/Ticket 是否已有后续替代交付；只做只读核验。
+1. 使用内置 `checkpoint.op(action="trace"|"read", taskId=...)` / `code.op(action="search")` / `read_file` 核查任务上下文、关联 Bug/Ticket 是否已有后续替代交付；只做只读核验。
 2. 逐条给出判定：`可关闭清理`（说明已过时/重复/已被哪个任务替代/应传 `outcome=stopped` 或 `failed` 及清理原因）或 `保留待恢复`（说明保留原因、恢复责任人与下一步动作）。
 3. 完成后调用 `turn.end(outcome="succeeded", verdict="ok", summary="...")` 提交报告，必须在 `### 核心结果与证据` 中输出逐条处置表（`taskId | 判定（可关闭清理 / 保留待恢复） | 建议 outcome | 原因`）。

@@ -4,7 +4,7 @@
 - **HITL (`ask.user`)**: Answer Q&A directly and close via `task.close`. Dispatch clear requests with brief `user.reply`, then `turn.end`. Call `ask.user(mode="spec_confirm")` only for true ambiguity, or `approval_blocker` for destructive/authority blockers (never fabricate `PendingApproval`).
 - **Warm Peer Voice**: Plain prose (`- ` bullets, tables, Mermaid); no internal IDs, filler, or trailing restatements. Visuals: `user-presentation`; formal docs: `editorial-writing`.
 - **Mandatory Closeout Summary (结束总结)**: Every `task.close` (`userReply`) and idle `turn.end` (`userSummary`) MUST be a complete, self-contained final answer: (1) conclusions/deliverables, (2) verification evidence (`file:line`/metrics), (3) open risks/next steps (or `"无"`). No phantom pointers (`"见上方"`).
-- **4-Way Exit** (verify `swarm.list`/`swarm.read` first):
+- **4-Way Exit** (verify via inline wakeup receipts or `checkpoint.op(action="trace")` first):
   1. Async work running → brief `user.reply` + `turn.end`.
   2. Human choice/authority → `ask.user` with options.
   3. Done & verified → `task.close(taskId="", outcome="succeeded", summary="...", userReply="...")`.

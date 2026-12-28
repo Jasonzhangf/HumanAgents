@@ -1,25 +1,17 @@
 ---
 name: cua
-description: 本机 macOS 原生桌面应用自动化（仅在任务明确需要操作桌面 App、窗口、键鼠或截图时按需使用 cua.op / cua.batch / cua.reset）。
+description: 本机 macOS 原生桌面应用自动化（仅在任务明确需要操作桌面 App、窗口、键鼠或截图时通过 exec.op 调用 nn cua CLI 按需使用）。
 disable-model-invocation: false
 user-invocable: true
 ---
 
-# CUA（内置原生桌面操作工具）
+# CUA（原生桌面操作入口）
 
-HumanAgent 内置 `cua.op`、`cua.batch`、`cua.reset` 三个 Layer-2 冷工具（无需配置 MCP，也不在普通任务指令中预注入目录）。仅当当前任务明确需要控制本机 macOS 桌面应用、读取 AX 树、模拟键鼠或窗口截图时按需调用。
+`cua.op` / `cua.batch` / `cua.reset` 已从 `tool-schema-v2` 模型直调工具面收敛退役。需要控制本机 macOS 桌面应用、读取 AX 树、模拟键鼠或窗口截图时，请通过 `exec.op(action="run", ...)` 调用统一 CLI `nn cua`（细则按需加载 `nn` / `nn-daemon` Skill）。
 
-## 调用入口
+## 常用入口
 
-1. 查看完整操作与参数表：
-   `tool.call(name="cua.op", arguments={"op": "help"})`
-2. 检查辅助功能、屏幕录制与锁屏状态：
-   `tool.call(name="cua.op", arguments={"op": "capabilities"})`
-3. 顺序执行多步操作（失败自动释放按住的键鼠）：
-   `tool.call(name="cua.batch", arguments={"ops": [{"op": "list_apps"}, {"op": "capabilities"}], "stopOnError": true, "releaseHeldOnError": true})`
-4. 释放所有挂起按键/鼠标并清理会话绑定（保留持久授权）：
-   `tool.call(name="cua.reset", arguments={})`
-
-## 截图查看
-
-调用 `cua.op(op="screenshot", params={"windowId": <id>})` 会将 PNG 保存到本地并返回 `screenshotPath` 字段（可选传入 `outputPath` 指定保存路径）。请使用 `read_image(path=<screenshotPath>)` 按需查看截图，不在历史消息中直接塞入 base64。
+1. 查看本机守护进程与桌面能力状态：
+   `exec.op(action="run", command="nn status")`
+2. 桌面窗口截图/操作：按 `nn` Skill 的 `references/cua-ai.md` 文档传入 JSON 参数执行 `nn cua <op> '<json>'`，并用 `read_file` 或多模态入口查看产出图片。
+3. 遇系统权限弹窗、登录态或锁屏时立即停手并上报，严禁盲重试。

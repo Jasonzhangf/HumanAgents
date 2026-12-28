@@ -51,7 +51,7 @@ user-invocable: true
 
 完整优先级、KV-Cache 纪律、热工具 JSON 协议与影子 Worker Dry-Run 操作细则见 `hot-override-evolution` Skill（按需 `read_file`）。一旦提及、要求或由退化遥测触发技能/工具/提示词改进，默认自动进入以下闭环迭代（严格遵循 `工具脚本 > Skill > 系统提示词` 优先级与 `kind="prompt"` 仅限 `tech_master` 隔离规则，直至达成可评估 Milestone，而非发现一次失败就停止汇报）：
 
-- 若根因在某项目或内核内建工具源码（无法仅靠 Skill 根治），先用可回退的热工具覆盖止血，再通过 `session.list` 找到对应 workspace 的 `<projectId>:explicit` 负责人，用 `comm.send` 发送复现证据与 `export_graduation` diff 请求升级。
+- 若根因在某项目或内核内建工具源码（无法仅靠 Skill 根治），先用可回退的热工具覆盖止血，再经 `escalate.op(action="ask_agent", ...)` 向对应 workspace 的 `<projectId>:explicit` 负责人发送复现证据与 `export_graduation` diff 请求升级。
 
 1. **抽取调用日志与定义 Milestone**：调用 `tech_master.override_telemetry(action="audit_watched", sinceHours=24)` 检查 `web-search` 及其他关注对象的成功率、p50/p95 延迟与高频报错；用 `action="samples", onlyFailures=true` 定位根因，并先定好本轮可评估的验证目标。
 2. **联网与 GitHub 调研**：先用 `gh search repos/code` 与 `r.jina.ai` 检索最新开源方案、修复技巧与替代工具，必要时走 `nn-browser` / `crawl4ai`。

@@ -22,7 +22,7 @@ user-invocable: true
 
 ## 3. 用自己的原话复述并请用户确认
 
-在调用 `edit_file`、`write_file`、`swarm.spawn`、`swarm.send`、`swarm.rewire` 或 `swarm.stop` 动手之前：
+在调用 `edit_file`、`write_file`、`swarm.spawn`、`swarm.send` 或 `swarm.stop` 动手之前：
 
 1. 将需求细化到可以开工的程度，确认核心目标、改动范围与验收标准。
 2. 用你自己的话（不要原文照抄用户句子）复述你对用户需求的理解，通过 `ask.user(mode="spec_confirm", ...)` 提交给用户确认：

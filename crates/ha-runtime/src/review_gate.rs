@@ -1008,12 +1008,12 @@ impl KernelRuntime {
         let id = match authority {
             Running(snap) | Checkpoint(snap) => &snap.task_id,
         };
-        self.store.with_task_journal(id, |journal| {
+        let recorded: bool = self.store.with_task_journal(id, |journal| {
             match authority {
                 Running(snap) => {
                     let current = self.turn_return_snapshot(id, snap)?;
                     if !ha_operators::fsm::turn_tool_policy_op::tool_turn_still_running(&current) {
-                        return Ok(false);
+                        return Ok::<bool, KernelError>(false);
                     }
                 }
                 Checkpoint(_) => {
@@ -1022,7 +1022,7 @@ impl KernelRuntime {
                         .rebuild_task_snapshot(id)
                         .ok_or_else(|| KernelError::UnknownTask(id.into()))?;
                     if current.stage == Some(TaskStage::Closed) {
-                        return Ok(false);
+                        return Ok::<bool, KernelError>(false);
                     }
                 }
             }
@@ -1032,8 +1032,12 @@ impl KernelRuntime {
                 ("retryable".into(), json!(false)),
             ]);
             journal.append(&journal.journal_path(id), "task.failed", failure)?;
-            Ok(true)
-        })?
+            Ok::<bool, KernelError>(true)
+        })??;
+        if recorded {
+            self.reconcile_plan_steps_on_terminal(id, "failed");
+        }
+        Ok(recorded)
     }
 
     pub(crate) fn turn_return_snapshot(
@@ -1588,6 +1592,7 @@ impl KernelRuntime {
                     cancelled_any_exec |= exec_changed;
                     st.tasks.insert(dir.child_task_id.clone(), Arc::new(closed));
                 }
+                self.reconcile_plan_steps_on_terminal(&dir.child_task_id, &dir.outcome);
                 self.broadcast_update(
                     "task.updated",
                     json!({

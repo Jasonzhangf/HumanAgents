@@ -1218,6 +1218,63 @@ const DEFAULT_PLAN_STEP_VISUAL: PlanStepVisualMeta = PlanStepVisualMeta {
     is_active: false,
 };
 
+// @table:decisions object=TerminalPlanStepNormalize module=borderless_stream_chip
+const TERMINAL_PLAN_STEP_NORMALIZE_TABLE: &[(&str, bool, &str)] = &[
+    ("pending", true, "done"),
+    ("in_progress", true, "done"),
+    ("edited", true, "done"),
+    ("pending", false, "skipped"),
+    ("in_progress", false, "skipped"),
+    ("edited", false, "skipped"),
+];
+
+// @table:decisions object=TerminalStatusLabelOutcome module=borderless_stream_chip
+const TERMINAL_STATUS_LABEL_TABLE: &[(&str, bool)] = &[
+    ("succeeded", true),
+    ("done", true),
+    ("completed", true),
+    ("已完成", true),
+    ("已结束", true),
+    ("failed", false),
+    ("stopped", false),
+    ("cancelled", false),
+    ("canceled", false),
+    ("已失败", false),
+    ("已停止", false),
+    ("已取消", false),
+    ("异常", false),
+];
+
+fn terminal_status_label_outcome(label: &str) -> Option<bool> {
+    let key = label.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(TERMINAL_STATUS_LABEL_TABLE, |(k, _)| *k == key.as_str())
+        .expect("unique TERMINAL_STATUS_LABEL_TABLE rule")
+        .map(|(_, ok)| *ok)
+}
+
+fn normalize_plan_steps_for_terminal(
+    steps: Vec<(String, String)>,
+    terminal_succeeded: Option<bool>,
+) -> Vec<(String, String)> {
+    let Some(task_succeeded) = terminal_succeeded else {
+        return steps;
+    };
+    steps
+        .into_iter()
+        .map(|(st, title)| {
+            let key = st.trim().to_ascii_lowercase();
+            let mapped = appsdk_table_engine::find_rule(
+                TERMINAL_PLAN_STEP_NORMALIZE_TABLE,
+                |(cur, ok, _)| *cur == key.as_str() && *ok == task_succeeded,
+            )
+            .expect("unique TERMINAL_PLAN_STEP_NORMALIZE_TABLE rule")
+            .map(|(_, _, next)| (*next).to_string())
+            .unwrap_or(st);
+            (mapped, title)
+        })
+        .collect()
+}
+
 fn plan_step_visual_meta(status: &str) -> &'static PlanStepVisualMeta {
     let key = status.trim().to_ascii_lowercase();
     appsdk_table_engine::find_rule(PLAN_STEP_VISUAL_TABLE, |(k, _)| *k == key.as_str())
@@ -1263,7 +1320,7 @@ fn render_live_plan_card_html(
             )
         })
         .collect();
-    let steps: Vec<(String, String)> = mux::mux2_lazy(
+    let raw_steps: Vec<(String, String)> = mux::mux2_lazy(
         task_steps.is_empty(),
         (),
         |_| {
@@ -1279,6 +1336,9 @@ fn render_live_plan_card_html(
         },
         |_| task_steps,
     );
+    let is_terminal = task.status.is_terminal() || task.stage == Some(ha_types::TaskStage::Closed);
+    let terminal_succeeded = is_terminal.then_some(task.status == ha_types::TaskStatus::Succeeded);
+    let steps = normalize_plan_steps_for_terminal(raw_steps, terminal_succeeded);
     mux::mux2_lazy(
         steps.is_empty(),
         (),
@@ -1290,15 +1350,26 @@ fn render_live_plan_card_html(
                 .filter(|(st, _)| plan_step_visual_meta(st).is_done)
                 .count();
             let progress_pct = mux::mux2(total == 0, 0usize, done_count.saturating_mul(100) / total);
-            let all_done_cls = mux::mux2(total > 0 && done_count == total, " is-complete", "");
-            let active_title = steps
-                .iter()
-                .find(|(st, _)| plan_step_visual_meta(st).is_active)
-                .map(|(_, t)| t.as_str());
+            let all_done_cls = mux::mux2(
+                total > 0 && (done_count == total || is_terminal),
+                " is-complete",
+                "",
+            );
+            let active_title = (!is_terminal).then(|| {
+                steps
+                    .iter()
+                    .find(|(st, _)| plan_step_visual_meta(st).is_active)
+                    .map(|(_, t)| t.as_str())
+            }).flatten();
+            let plan_title = mux::mux2(
+                is_terminal,
+                mux::mux2(terminal_succeeded == Some(true), "执行计划 · 已完成", "执行计划 · 已结束"),
+                "执行计划",
+            );
             let tid = escape_html(&task.task_id);
             let fold_key = format!("live_plan:{}", task.task_id);
             let esc_fold_key = escape_html(&fold_key);
-            let is_open = folds.is_open_or(&fold_key, true);
+            let is_open = folds.is_open_or(&fold_key, !is_terminal);
             let (toggle_lbl, toggle_mark) = mux::mux2(is_open, ("收起", "−"), ("展开", "+"));
             let open_cls = mux::mux2(is_open, " is-open", "");
             let collapsed_hint = mux::mux2_lazy(
@@ -1325,7 +1396,7 @@ fn render_live_plan_card_html(
                 |_| String::new(),
             );
             format!(
-                r#"<section class="v2-live-plan-card{all_done_cls}" data-live-plan-task="{tid}"><button type="button" class="v2-live-plan-head" data-toggle-fold="{esc_fold_key}" aria-expanded="{is_open}"><span class="v2-live-plan-title-wrap"><span class="v2-live-plan-glyph" aria-hidden="true">{PLAN_HEADER_GLYPH_SVG}</span><span class="v2-live-plan-kicker">PLAN</span><span class="v2-live-plan-title">执行计划</span><span class="v2-live-plan-progress tabular">{done_count}/{total}</span>{collapsed_hint}</span><span class="v2-live-plan-toggle{open_cls}" aria-hidden="true"><span class="v2-live-plan-toggle-mark">{toggle_mark}</span><span>{toggle_lbl}</span></span></button><div class="v2-live-plan-bar" aria-hidden="true"><div class="v2-live-plan-bar-fill{all_done_cls}" style="width:{progress_pct}%"></div></div>{list_html}</section>"#
+                r#"<section class="v2-live-plan-card{all_done_cls}" data-live-plan-task="{tid}"><button type="button" class="v2-live-plan-head" data-toggle-fold="{esc_fold_key}" aria-expanded="{is_open}"><span class="v2-live-plan-title-wrap"><span class="v2-live-plan-glyph" aria-hidden="true">{PLAN_HEADER_GLYPH_SVG}</span><span class="v2-live-plan-kicker">PLAN</span><span class="v2-live-plan-title">{plan_title}</span><span class="v2-live-plan-progress tabular">{done_count}/{total}</span>{collapsed_hint}</span><span class="v2-live-plan-toggle{open_cls}" aria-hidden="true"><span class="v2-live-plan-toggle-mark">{toggle_mark}</span><span>{toggle_lbl}</span></span></button><div class="v2-live-plan-bar" aria-hidden="true"><div class="v2-live-plan-bar-fill{all_done_cls}" style="width:{progress_pct}%"></div></div>{list_html}</section>"#
             )
         },
     )
@@ -1340,7 +1411,25 @@ fn render_live_inline_turn_html(
     has_children: bool,
 ) -> String {
     let detail = vm.task_details.get(&task.task_id);
-    let prose = detail.map(|d| d.live_prose.trim()).unwrap_or("");
+    let is_terminal = task.status.is_terminal() || task.stage == Some(ha_types::TaskStage::Closed);
+    let raw_prose = detail.map(|d| d.live_prose.trim()).unwrap_or("");
+    let prose = mux::mux2_lazy(
+        raw_prose.is_empty() && is_terminal,
+        (),
+        |_| {
+            task.checkpoint
+                .as_ref()
+                .map(|c| c.summary.trim())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    detail
+                        .map(|d| d.output_markdown.trim())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or("")
+        },
+        |_| raw_prose,
+    );
     let live_stream_raw = vm
         .task_live_reasoning_stream
         .get(&task.task_id)
@@ -1615,12 +1704,28 @@ fn render_live_inline_turn_html(
         },
         String::new,
     );
+    let stop_btn_html = mux::mux2_lazy(
+        is_terminal,
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button>"#
+            )
+        },
+    );
+    let effective_headline = mux::mux2_lazy(
+        is_terminal && transient_err.is_none() && pending_ask.is_none(),
+        (),
+        |_| task_status_short_label(task).to_string(),
+        |_| headline.clone(),
+    );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{role_pill}<button type="button" class="v2-live-stop-link" data-task-act="stop" data-tid="{tid}" title="停止当前任务" aria-label="停止当前任务">停止</button><button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{role_pill}{stop_btn_html}<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
-        escape_html(&headline),
+        escape_html(&effective_headline),
     )
         },
     )
@@ -2303,22 +2408,39 @@ fn render_drill_detail_sections(
         },
         String::new,
     ));
+    let drill_raw_steps: Vec<(String, String)> = detail
+        .plan_steps
+        .iter()
+        .filter(|(st, _)| !st.eq_ignore_ascii_case("removed"))
+        .cloned()
+        .collect();
+    let drill_terminal = terminal_status_label_outcome(&detail.status_label)
+        .or_else(|| terminal_status_label_outcome(&detail.semantic_stage));
+    let drill_steps = normalize_plan_steps_for_terminal(drill_raw_steps, drill_terminal);
     out.push_str(&mux::mux2_lazy(
-        detail.plan_steps.is_empty(),
+        drill_steps.is_empty(),
         (),
         |_| String::new(),
         |_| {
-            let total = detail.plan_steps.len();
-            let done_count = detail
-                .plan_steps
+            let total = drill_steps.len();
+            let done_count = drill_steps
                 .iter()
                 .filter(|(st, _)| plan_step_visual_meta(st).is_done)
                 .count();
             let progress_pct = mux::mux2(total == 0, 0usize, done_count.saturating_mul(100) / total);
-            let all_done_cls = mux::mux2(total > 0 && done_count == total, " is-complete", "");
-            let list_html = render_plan_checklist_items_html(&detail.plan_steps);
+            let all_done_cls = mux::mux2(
+                total > 0 && (done_count == total || drill_terminal.is_some()),
+                " is-complete",
+                "",
+            );
+            let list_html = render_plan_checklist_items_html(&drill_steps);
+            let drill_title = mux::mux2(
+                drill_terminal.is_some(),
+                mux::mux2(drill_terminal == Some(true), "执行计划 · 已完成", "执行计划 · 已结束"),
+                "执行计划",
+            );
             format!(
-                r#"{}<section class="v2-live-plan-card is-drill{all_done_cls}"><div class="v2-live-plan-head is-static"><span class="v2-live-plan-title-wrap"><span class="v2-live-plan-glyph" aria-hidden="true">{PLAN_HEADER_GLYPH_SVG}</span><span class="v2-live-plan-kicker">PLAN</span><span class="v2-live-plan-title">执行计划</span><span class="v2-live-plan-progress tabular">{done_count}/{total}</span></span></div><div class="v2-live-plan-bar" aria-hidden="true"><div class="v2-live-plan-bar-fill{all_done_cls}" style="width:{progress_pct}%"></div></div>{list_html}</section>"#,
+                r#"{}<section class="v2-live-plan-card is-drill{all_done_cls}"><div class="v2-live-plan-head is-static"><span class="v2-live-plan-title-wrap"><span class="v2-live-plan-glyph" aria-hidden="true">{PLAN_HEADER_GLYPH_SVG}</span><span class="v2-live-plan-kicker">PLAN</span><span class="v2-live-plan-title">{drill_title}</span><span class="v2-live-plan-progress tabular">{done_count}/{total}</span></span></div><div class="v2-live-plan-bar" aria-hidden="true"><div class="v2-live-plan-bar-fill{all_done_cls}" style="width:{progress_pct}%"></div></div>{list_html}</section>"#,
                 render_sec_label("计划步骤", ""),
             )
         },
@@ -5197,5 +5319,91 @@ mod tests {
         assert!(html.contains("1/2"), "removed step must not count in progress total: {html}");
         assert!(!html.contains("旧步骤"), "{html}");
         assert!(html.contains("步骤一") && html.contains("步骤二"), "{html}");
+    }
+
+    #[test]
+    fn terminal_task_plan_card_auto_closes_and_defaults_collapsed() {
+        let ok_snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-plan-terminal-ok",
+            "title": "Done task",
+            "directive": "test",
+            "ownerEpoch": 1,
+            "status": "succeeded",
+            "stage": "closed",
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-27T00:01:00Z",
+            "checkpoint": {
+                "checkpointId": "ckpt-1",
+                "outcome": "succeeded",
+                "summary": "已完成全部验证并收口",
+                "turnCount": 1
+            },
+            "planSteps": [
+                { "id": "1", "title": "核对现状", "status": "done" },
+                { "id": "2", "title": "修复缺陷", "status": "in_progress" },
+                { "id": "3", "title": "验收结案", "status": "pending" }
+            ]
+        }))
+        .unwrap();
+        let html = render_live_plan_card_html(&ok_snap, None, &crate::ops::FoldSet::default());
+        assert!(html.contains("3/3"), "terminal succeeded task must close open steps: {html}");
+        assert!(html.contains("is-complete"), "{html}");
+        assert!(html.contains(r#"aria-expanded="false""#), "terminal plan card must default collapsed: {html}");
+        assert!(html.contains("执行计划 · 已完成"), "{html}");
+
+        let fail_snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-plan-terminal-fail",
+            "title": "Failed task",
+            "directive": "test",
+            "ownerEpoch": 1,
+            "status": "failed",
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-27T00:01:00Z",
+            "planSteps": [
+                { "id": "1", "title": "步骤一", "status": "done" },
+                { "id": "2", "title": "步骤二", "status": "in_progress" }
+            ]
+        }))
+        .unwrap();
+        let mut folds = crate::ops::FoldSet::default();
+        folds.toggle("live_plan:task-plan-terminal-fail");
+        let fail_html = render_live_plan_card_html(&fail_snap, None, &folds);
+        assert!(fail_html.contains("执行计划 · 已结束"), "{fail_html}");
+        assert!(fail_html.contains("1/2"), "{fail_html}");
+        assert!(fail_html.contains("已跳过") && !fail_html.contains("进行中"), "{fail_html}");
+    }
+
+    #[test]
+    fn terminal_inline_turn_hides_stop_button_and_falls_back_to_checkpoint_summary() {
+        let snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-inline-terminal",
+            "title": "Finished AGY task",
+            "directive": "test",
+            "ownerEpoch": 1,
+            "status": "succeeded",
+            "stage": "closed",
+            "createdAt": "2026-12-27T00:00:00Z",
+            "updatedAt": "2026-12-27T00:01:00Z",
+            "checkpoint": {
+                "checkpointId": "ckpt-term",
+                "outcome": "succeeded",
+                "summary": "AGY 最终结案总结：所有核验通过。",
+                "turnCount": 1
+            }
+        }))
+        .unwrap();
+        let mut store = UiV2AppStore::new(1280);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.live_sync_enabled = true;
+        store.scene = PrimaryScene::ProjectExplicitSession;
+        store.active_project_id = "proj-term".into();
+        store.active_agent_key = "proj-term:explicit".into();
+        store.active_session_id = "main".into();
+        let _outcome = store.sse_store.upsert_task_snapshot(None, snap.clone());
+        store.folds.toggle("live_stream:task-inline-terminal");
+        let vm = project_stream_vm(&store).expect("project stream vm");
+        let html = render_live_inline_turn_html(&vm, &snap, 0, None, true, false);
+        assert!(!html.contains(r#"data-task-act="stop""#), "terminal card must hide stop button: {html}");
+        assert!(html.contains("AGY 最终结案总结：所有核验通过。"), "terminal card must fall back to checkpoint summary: {html}");
     }
 }

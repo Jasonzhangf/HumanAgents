@@ -904,7 +904,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Steer task.",
         &[req("targetTaskId", Str, ""), req("message", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "")])
         .with_group(G::Swarm).expose(R::CONSOLE_ALL)
-        .with_l2("Preferred Tier-1 mid-flight change: steer or queue an active task by targetTaskId instead of stopping. For messaging another role/agent without a taskId, use comm.send(toAgentKey, message). Example: swarm.send(targetTaskId=\"task-123\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
+        .with_l2("Preferred Tier-1 mid-flight change: steer or queue an active task by targetTaskId instead of stopping. For cross-role questions or escalations without a taskId, use escalate.op(action=\"ask_agent\", ...). Example: swarm.send(targetTaskId=\"task-123\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
     kr_mut("comm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Message role.",
         &[req("toAgentKey", Str, ""), req("message", Str, ""), opt("subject", Str, ""), opt("wake", Bool, "")])
@@ -941,10 +941,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Tier-2 mid-flight DAG mutation: rewire queued/waiting/blocked edges without stopping. For running tasks use swarm.send(deliveryMode=\"steer\")."),
     kr_mut("swarm.stop", R::ORCH, perm("explicit", "live_task_only", SRC),
-        "Stop an obsolete child task (last resort after steer/rewire).",
-        &[req("taskId", Str, "Target child taskId to stop (last resort after evaluating steer/rewire)."), req("reason", Str, "Why steering cannot salvage this task."), opt("cascadeQueuedDependents", Bool, "Also stop queued downstream tasks depending on this task (default false).")])
+        "Stop an obsolete child task (last resort after steering).",
+        &[req("taskId", Str, "Target child taskId to stop (last resort after evaluating swarm.send steering)."), req("reason", Str, "Why steering cannot salvage this task."), opt("cascadeQueuedDependents", Bool, "Also stop queued downstream tasks depending on this task (default false).")])
         .with_group(G::Swarm).expose(R::ORCH)
-        .with_l2("Tier-3 last-resort mid-flight stop: only when steering (swarm.send) or rewiring (swarm.rewire) cannot salvage the branch."),
+        .with_l2("Tier-3 last-resort mid-flight stop: only when steering (swarm.send) cannot salvage the branch."),
 
     // 3. Inbox & Task Lifecycle (12)
     kr_ro_alias("inbox.list", &["inbox.read"], R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),

@@ -560,8 +560,8 @@ fn worker_mcp_tools_masked_when_disabled_and_implicit_footer_shows_swarm_slots()
     let worker_prompt =
         ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
     assert!(
-        worker_prompt.contains("swarm.read"),
-        "compiled worker prompt must mention swarm.read for Layer-2 task inspection"
+        worker_prompt.contains("checkpoint.op(action=\"trace\""),
+        "compiled worker prompt must mention checkpoint.op(action=\"trace\") for sibling/prior task inspection"
     );
 
     let full_tag = format_swarm_slot_occupancy_tag(7, 7, 0);

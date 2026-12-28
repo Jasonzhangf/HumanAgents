@@ -22,12 +22,12 @@ pub(crate) fn format_ext_cli_timer_hint(
     has_pi_rpc_kernel_tools: bool,
 ) -> String {
     let rpc_clause = if has_pi_rpc_kernel_tools {
-        "或直接调用 `ha_timer_schedule` / `ha_schedule_op(action=\"timer\", scheduleKind=\"once\", delaySecs=180, reason=\"...\")`"
+        "或直接调用 `ha_schedule_op(action=\"timer\", subAction=\"schedule\", scheduleKind=\"once\", delaySecs=180, reason=\"...\")`"
     } else {
         ""
     };
     format!(
-        "[HumanAgent 定时回调能力提示]\n如需等待 >120s 的外部构建、CI 或异步任务，请勿在 shell 中 `sleep` 或原地轮询；可向内核注册一次性持久化 Timer 回调{rpc_clause}（HTTP：`curl -sS -X POST http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool -H 'content-type: application/json' -d '{{\"tool\":\"timer.schedule\",\"arguments\":{{\"action\":\"schedule\",\"scheduleKind\":\"once\",\"delaySecs\":180,\"reason\":\"...\"}}}}'`），随后直接结束本轮交回控制权，到期后内核会自动唤醒当前任务。"
+        "[HumanAgent 定时回调能力提示]\n如需等待 >120s 的外部构建、CI 或异步任务，请勿在 shell 中 `sleep` 或原地轮询；可向内核注册一次性持久化 Timer 回调{rpc_clause}（HTTP：`curl -sS -X POST http://127.0.0.1:{port}/api/tasks/{task_id}/kernel-tool -H 'content-type: application/json' -d '{{\"tool\":\"schedule.op\",\"arguments\":{{\"action\":\"timer\",\"subAction\":\"schedule\",\"scheduleKind\":\"once\",\"delaySecs\":180,\"reason\":\"...\"}}}}'`），随后直接结束本轮交回控制权，到期后内核会自动唤醒当前任务。"
     )
 }
 
@@ -425,12 +425,13 @@ mod tests {
     fn timer_hint_formats_http_and_pi_rpc_variants() {
         let agy = format_ext_cli_timer_hint(10086, "task-abc", false);
         assert!(agy.contains("http://127.0.0.1:10086/api/tasks/task-abc/kernel-tool"));
-        assert!(agy.contains("timer.schedule"));
-        assert!(!agy.contains("ha_timer_schedule"));
+        assert!(agy.contains("\"tool\":\"schedule.op\""));
+        assert!(agy.contains("\"action\":\"timer\""));
+        assert!(!agy.contains("ha_schedule_op"));
 
         let pi = format_ext_cli_timer_hint(10086, "task-xyz", true);
         assert!(pi.contains("http://127.0.0.1:10086/api/tasks/task-xyz/kernel-tool"));
-        assert!(pi.contains("ha_timer_schedule"));
         assert!(pi.contains("ha_schedule_op"));
+        assert!(!pi.contains("timer.schedule"));
     }
 }

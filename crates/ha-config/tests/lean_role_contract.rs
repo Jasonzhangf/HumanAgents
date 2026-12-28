@@ -228,13 +228,13 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
     );
     assert!(implicit_prompt.contains(".ha-tmp/spills/*.json"));
     assert!(implicit_prompt.contains("Transient Swarm Cap"));
-    assert!(implicit_prompt.contains("timer.schedule"));
+    assert!(implicit_prompt.contains("schedule.op"));
     assert!(implicit_prompt.contains("Cohesive Slices & Self-Contained Handoffs"));
     assert!(implicit_prompt.contains("Handoff Pre-Check"));
     assert!(implicit_prompt.contains("沿用 task-xxx 原指令"));
     let worker_prompt =
         ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
-    assert!(worker_prompt.contains("do NOT call `swarm.read` on self or parent on turn 1"));
+    assert!(worker_prompt.contains("do NOT call `checkpoint.op(action=\"trace\")` on self or parent on turn 1"));
     assert!(worker_prompt.contains("skip routine progress chatter"));
     let exec_spec = ha_config::OPERATION_CONTRACT_TABLE
         .iter()
@@ -522,7 +522,7 @@ fn parallel_fanout_and_shared_worktree_worker_contract() {
         ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).prompt;
     for required in [
         "NEVER touch, revert, stash, or stage them",
-        "swarm.post(kind=\"question\"|\"blocker\")",
+        "escalate.op(action=\"ask_agent\"",
     ] {
         assert!(
             worker_prompt.contains(required),
@@ -538,5 +538,110 @@ fn parallel_fanout_and_shared_worktree_worker_contract() {
     assert!(
         spawn_spec.l2_guide.contains("disjoint writeScope"),
         "swarm.spawn l2_guide must mention disjoint writeScope"
+    );
+}
+
+#[test]
+fn compiled_role_prompts_only_reference_role_exposed_tools() {
+    use ha_config::{lookup_op_contract, RoleSurfaceMask, OPERATION_CONTRACT_TABLE};
+    use ha_types::{ConsoleAgentRole, SubagentRole};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    // Map every known op name & alias (including Layer-2 retired names) to its OpContractRow.
+    let mut all_ops: BTreeMap<&'static str, &ha_config::OpContractRow> = BTreeMap::new();
+    for row in OPERATION_CONTRACT_TABLE {
+        if row.name.contains('.') || matches!(row.name, "read_file" | "write_file" | "edit_file" | "exec_command" | "read_image") {
+            all_ops.insert(row.name, row);
+            for alias in row.aliases {
+                all_ops.insert(alias, row);
+            }
+        }
+    }
+    let roles: &[(&str, ConsoleAgentRole, Option<SubagentRole>, RoleSurfaceMask)] = &[
+        ("ceo", ConsoleAgentRole::Ceo, None, RoleSurfaceMask::CEO),
+        ("explicit", ConsoleAgentRole::Explicit, None, RoleSurfaceMask::EXPLICIT),
+        ("implicit", ConsoleAgentRole::Implicit, None, RoleSurfaceMask::IMPLICIT),
+        ("tech_master", ConsoleAgentRole::TechMaster, None, RoleSurfaceMask::TECH_MASTER),
+        ("patrol", ConsoleAgentRole::Patrol, None, RoleSurfaceMask::PATROL),
+        ("memory", ConsoleAgentRole::Memory, None, RoleSurfaceMask::MEMORY),
+        ("auditor", ConsoleAgentRole::Auditor, None, RoleSurfaceMask::AUDITOR),
+        ("worker", ConsoleAgentRole::Implicit, Some(SubagentRole::Worker), RoleSurfaceMask::SUB_WORKER),
+        ("reviewer", ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer), RoleSurfaceMask::SUB_REVIEWER),
+        ("sub_auditor", ConsoleAgentRole::Implicit, Some(SubagentRole::Auditor), RoleSurfaceMask::SUB_AUDITOR),
+    ];
+    let mut violations: Vec<String> = Vec::new();
+    for (label, role, sub, mask) in roles {
+        let prompt = ha_config::prompt_profile(*role, *sub).prompt;
+        let mut seen = BTreeSet::new();
+        for line in prompt.lines() {
+            let line_lower = line.to_ascii_lowercase();
+            let is_prohibition = line_lower.contains("never call")
+                || line_lower.contains("is forbidden")
+                || line_lower.contains("never `mcp.call`");
+            let mut rest = line;
+            while let Some(start) = rest.find('`') {
+                rest = &rest[start + 1..];
+                let Some(end) = rest.find('`') else { break };
+                let span = &rest[..end];
+                rest = &rest[end + 1..];
+                let mut token = String::new();
+                let mut check = |tok: &str, seen: &mut BTreeSet<String>| {
+                    if let Some(op) = all_ops.get(tok) {
+                        let is_retired_or_alias = op.hot_roles.0 == 0 || op.name != tok;
+                        let is_exposed_to_role =
+                            op.name == tok && (op.hot_roles.0 & mask.0) != 0;
+                        // 1. Retired or non-canonical alias tools must NEVER appear anywhere.
+                        // 2. Unmasked live tools must not appear outside explicit prohibition clauses
+                        //    or shared cross-role headers (`core_identity` / `tools_intel_read`).
+                        let shared_header = matches!(
+                            tok,
+                            "task.close" | "swarm.spawn" | "exec.op" | "checkpoint.op" | "schedule.op"
+                        ) && matches!(
+                            *label,
+                            "implicit" | "patrol" | "memory" | "auditor" | "worker" | "reviewer" | "sub_auditor"
+                        ) && (line.contains("Yield via")
+                            || line.contains("Offload & Timer")
+                            || line.contains("Checkpoints")
+                            || line.contains("Pacing")
+                            || line.contains("Use `exec.op`")
+                            || line.contains("Safety"));
+                        let is_scoped_qualifier = (tok == "exec.op"
+                            && line.contains("(non-memory roles)"))
+                            || (tok == "escalate.op"
+                                && (line.contains("(non-auditor)")
+                                    || line.contains("when exposed")));
+                        if is_retired_or_alias
+                            || (!is_exposed_to_role
+                                && !is_prohibition
+                                && !shared_header
+                                && !is_scoped_qualifier)
+                        {
+                            if seen.insert(tok.to_string()) {
+                                violations.push(format!(
+                                    "{label}: `{tok}` (canonical={}, hot_roles={:#x})",
+                                    op.name, op.hot_roles.0
+                                ));
+                            }
+                        }
+                    }
+                };
+                for ch in span.chars() {
+                    if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+                        token.push(ch);
+                    } else if !token.is_empty() {
+                        check(&token, &mut seen);
+                        token.clear();
+                    }
+                }
+                if !token.is_empty() {
+                    check(&token, &mut seen);
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Compiled role prompts reference unexposed/retired tools:\n{}",
+        violations.join("\n")
     );
 }

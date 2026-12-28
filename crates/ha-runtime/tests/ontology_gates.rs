@@ -1921,7 +1921,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         "swarm.spawn(role=\"worker\"",
         "same Git worktree",
         "Mid-Flight Change Ladder",
-        "swarm.rewire",
+        "swarm.send(deliveryMode=\"steer\"|\"queue\")",
         "swarm.stop",
         "deliveryOutcome=\"handed_off\"",
         "verified_delivered",
@@ -2723,8 +2723,8 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
     );
     let mem_prompt = ha_config::prompt_profile(ha_types::ConsoleAgentRole::Memory, None).prompt.trim().to_owned();
     assert!(
-        mem_prompt.contains("memory.propose_approval"),
-        "memory.md must declare memory.propose_approval as user channel"
+        mem_prompt.contains("ledger.op(action=\"memory_propose\""),
+        "memory.md must declare ledger.op(action=\"memory_propose\") as user channel"
     );
     let imp_prompt = ha_config::prompt_profile(ha_types::ConsoleAgentRole::Implicit, None).prompt.trim().to_owned();
     assert!(
