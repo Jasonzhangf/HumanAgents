@@ -658,7 +658,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             return err_outcome(
                 AgentErrorCode::InvalidInput,
                 &format!(
-                    "拒绝未确认的 mode="replace" 全目标覆写（缺少 confirmFullGoalPivot=true）。\n{trajectory}\n【三思校验要求】默认用户的追问 / Steering 只是在当前大目标下做局部微调或子分支纠偏，大目标未变时严禁覆盖或丢弃原始大目标！\n1. 若仅为原大目标下的局部修复/补充：无需改总目标（直接修复局部问题后继续推进原始大目标收口），或改用 mode="append" 追加局部子约束（原主干目标与总标题保持不变）；\n2. 若已通盘复核上述【原始大目标锚点 -> 已生效目标补丁链 -> 历次用户 Steering 全路径 -> 本次最新输入】并确认用户确实推翻/切换了整个大目标（不确定时先调 ask.user 确认），请显式传 confirmFullGoalPivot=true 重新调用 mode="replace"。"
+                    "拒绝未确认的 mode=\"replace\" 全目标覆写（缺少 confirmFullGoalPivot=true）。\n{trajectory}\n【三思校验要求】默认用户的追问 / Steering 只是在当前大目标下做局部微调或子分支纠偏，大目标未变时严禁覆盖或丢弃原始大目标！\n1. 若仅为原大目标下的局部修复/补充：无需改总目标（直接修复局部问题后继续推进原始大目标收口），或改用 mode=\"append\" 追加局部子约束（原主干目标与总标题保持不变）；\n2. 若已通盘复核上述【原始大目标锚点 -> 已生效目标补丁链 -> 历次用户 Steering 全路径 -> 本次最新输入】并确认用户确实推翻/切换了整个大目标（不确定时先调 ask.user 确认），请显式传 confirmFullGoalPivot=true 重新调用 mode=\"replace\"。"
                 ),
             );
         }

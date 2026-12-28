@@ -11,6 +11,7 @@
 //!   any subsequent `Append` details right after it.
 
 use ha_types::{GoalPatchEntry, GoalPatchMode, JournalEntry};
+use pipeline_runtime::operators::parse_gate;
 use serde_json::Value;
 
 const MAX_ROOT_GOAL_PREVIEW_CHARS: usize = 360;
