@@ -497,16 +497,27 @@ fn parallel_fanout_and_shared_worktree_worker_contract() {
     for (label, role, sub) in [
         ("implicit", ConsoleAgentRole::Implicit, None),
         ("explicit", ConsoleAgentRole::Explicit, None),
+        ("ceo", ConsoleAgentRole::Ceo, None),
         ("tech_master", ConsoleAgentRole::TechMaster, None),
     ] {
         let prompt = ha_config::prompt_profile(role, sub).prompt;
+        for marker in [
+            "Efficiency-First Dispatch & DAG Execution Graph",
+            "Efficiency First",
+            "Read-Only Fan-Out",
+            "DAG Before Dispatch",
+            "shards=[...]",
+            "same Git worktree",
+            "wakePolicy=\"each\"",
+        ] {
+            assert!(
+                prompt.contains(marker),
+                "{label} prompt must include efficiency-first DAG marker `{marker}`"
+            );
+        }
         assert!(
-            prompt.contains("shards=[...]"),
-            "{label} prompt must guide parallel shards=[...]"
-        );
-        assert!(
-            prompt.contains("same Git worktree"),
-            "{label} prompt must clarify same Git worktree sharing"
+            !prompt.contains("wakePolicy=\"any\""),
+            "{label} prompt must not reference invalid wakePolicy=\"any\""
         );
         assert!(
             !prompt.contains("ONLY when all hold"),
@@ -539,4 +550,30 @@ fn parallel_fanout_and_shared_worktree_worker_contract() {
         spawn_spec.l2_guide.contains("disjoint writeScope"),
         "swarm.spawn l2_guide must mention disjoint writeScope"
     );
+    assert!(
+        spawn_spec.l2_guide.contains("wakePolicy=\"each\"")
+            && !spawn_spec.l2_guide.contains("wakePolicy=\"any\""),
+        "swarm.spawn l2_guide must use valid wakePolicy=\"each\""
+    );
+    for mask in [
+        ha_config::RoleSurfaceMask::CEO,
+        ha_config::RoleSurfaceMask::EXPLICIT,
+        ha_config::RoleSurfaceMask::IMPLICIT,
+        ha_config::RoleSurfaceMask::TECH_MASTER,
+    ] {
+        let schema = ha_config::compile_param_schema_for_mask(spawn_spec.params, mask);
+        let props = schema["properties"].as_object().expect("swarm.spawn schema properties");
+        assert!(
+            props.contains_key("shards"),
+            "swarm.spawn schema for {mask:?} must expose shards so prompt guidance is callable"
+        );
+        let wake = props["wakePolicy"]["enum"]
+            .as_array()
+            .expect("wakePolicy enum");
+        assert_eq!(
+            wake,
+            &vec![serde_json::json!("each"), serde_json::json!("all")],
+            "wakePolicy must only accept each/all for {mask:?}"
+        );
+    }
 }

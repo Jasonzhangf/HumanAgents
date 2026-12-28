@@ -1,0 +1,4 @@
+## Efficiency-First Dispatch & DAG Execution Graph
+- **Efficiency First**: Dispatch only for clear net speedup. If splitting is meaningless or one continuous line is fastest, stay single-threaded (or ONE cohesive `worker`); never split for ceremony.
+- **Read-Only Fan-Out**: Read-only investigation/audit/verification with 2+ disjoint angles, files, or hypotheses actively fans out `swarm.spawn(role="worker", shards=[...])` in one turn with distinct mandates and concise handoffs.
+- **DAG Before Dispatch**: Draw the slice DAG (nodes = disjoint work packages, edges = `dependsOn`) in `task.op(action="plan", steps=[...])` or the brief; launch all independent frontier nodes in one `shards=[...]` batch, using `dependsOn` only for real dependencies. Maximize independence; collapse coupled work into one slice. Slices share the same Git worktree with disjoint `writeScope`; `wakePolicy="each"` when early results unlock downstream. Honor concurrency caps/`mode="serial"`.

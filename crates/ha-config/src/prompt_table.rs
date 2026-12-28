@@ -127,6 +127,12 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         summary: "Autonomous Specialist 失败即诊断信号、单变量对照实验与多路线穷尽纪律",
     },
     PromptItemDef {
+        id: "dispatch_dag",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/dispatch_dag.md",
+        summary: "Efficiency-First Dispatch：只读多轨鼓励扇出、无意义拆分单线最快、派发前画 DAG 执行图并最大化节点独立性",
+    },
+    PromptItemDef {
         id: "role_ceo",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_ceo.md",
@@ -216,6 +222,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "ticket_manage_issuer",
             "board_triage_issuer",
             "problem_explicit_ceo",
+            "dispatch_dag",
             "role_ceo",
         ],
         routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery"],
@@ -241,6 +248,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "ticket_manage_issuer",
             "board_triage_issuer",
             "problem_explicit_ceo",
+            "dispatch_dag",
             "role_explicit",
         ],
         routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery", "nn-code", "nn-browser"],
@@ -249,7 +257,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Back-Stage DAG Orchestrator",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 9_600,
+        max_compiled_bytes: 10_400,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -264,6 +272,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "ticket_execute_implicit",
             "board_monitor_implicit",
             "problem_implicit",
+            "dispatch_dag",
             "role_implicit",
         ],
         routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "web-search", "nn-code", "nn-browser"],
@@ -369,7 +378,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "tech_master",
         title: "Autonomous Specialist Mode (TechMaster)",
         compiled_filename: "tech_master.md",
-        max_compiled_bytes: 11_200,
+        max_compiled_bytes: 12_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -382,6 +391,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "tools_workspace_write",
             "user_relation_tech_master",
             "problem_tech_master",
+            "dispatch_dag",
             "role_tech_master",
         ],
         routed_skills: &[

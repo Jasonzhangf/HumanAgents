@@ -823,9 +823,9 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt_for("ticketId", Str, "", R::MGR_PATROL),
     opt("bugIds", StrArray, ""),
     opt("providerId", Str, ""),
-    opt("wakePolicy", StrEnum(&["each", "all"]), ""),
+    opt("wakePolicy", StrEnum(&["each", "all"]), "each (default): wake on each shard completion; all: wait for all shards."),
     opt_for("forkFromTaskId", Str, "", R::IMPLICIT),
-    opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.", R::IMPLICIT),
+    opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker; plan the DAG first and maximize node independence.", R::ORCH.or(R::TECH_MASTER)),
 ];
 
 // @table:config object=OperationContract module=op_contract_table
@@ -899,7 +899,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Spawn task.",
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
-        .with_l2("Alias: task.create. Explicit may spawn Worker(s) (or Reviewer only for L2/explicit review) or omit role to delegate to Implicit Leader. Direct TechMaster dispatches workers (inheriting TechMaster's own provider/model; role=\"lead\" also spawns a worker). Use shards=[...] in one turn for >=2 independent read-only tracks or disjoint writeScope edits (same Git worktree is fine; avoid splitting simple/coupled work; use wakePolicy=\"any\" if early results unlock next steps). Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
+        .with_l2("Alias: task.create. Explicit may spawn Worker(s) (or Reviewer only for L2/explicit review) or omit role to delegate to Implicit Leader. Direct TechMaster dispatches workers (inheriting TechMaster's own provider/model; role=\"lead\" also spawns a worker). Efficiency first: stay single-threaded/1 worker when splitting is meaningless; read-only investigation with 2+ disjoint angles should fan out. Draw the slice DAG before dispatch, launch all independent frontier nodes in one shards=[...] batch, and add dependsOn only for real dependencies. Slices share the same Git worktree with disjoint writeScope; use wakePolicy=\"each\" when early results unlock downstream nodes. Example: swarm.spawn(title=\"...\", directive=\"...\", role=\"worker\")."),
     kr_mut("swarm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer task.",
         &[req("targetTaskId", Str, ""), req("message", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "")])
@@ -1661,7 +1661,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("dependsOn", StrArray, ""),
             opt("writeScope", StrArray, ""),
             opt("workspaceCwd", Str, ""),
-            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker.", R::IMPLICIT.or(R::TECH_MASTER)),
+            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional; use only when >=2 disjoint, heavy slices yield clear net speedup over 1 worker; plan the DAG first and maximize node independence.", R::ORCH.or(R::TECH_MASTER)),
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Swarm),
