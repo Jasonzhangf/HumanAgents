@@ -201,9 +201,6 @@ pub fn normalize(subcmd: &str, rc: i32, stdout: &str) -> Normalized {
             }
         }
     };
-    if let Some(lang_results) = value.get("resultsByLanguage").and_then(Value::as_array) {
-        return normalize_multi_lang(subcmd, rc, &value, lang_results);
-    }
     let status = value
         .get("status")
         .and_then(Value::as_str)
@@ -231,6 +228,9 @@ pub fn normalize(subcmd: &str, rc: i32, stdout: &str) -> Normalized {
             delivered: false,
             text: format!("nn-code {subcmd} failed with rc={rc}: {}", stdout.trim()),
         };
+    }
+    if let Some(lang_results) = value.get("resultsByLanguage").and_then(Value::as_array) {
+        return normalize_multi_lang(subcmd, rc, &value, lang_results);
     }
 
     let files: Vec<String> = value
