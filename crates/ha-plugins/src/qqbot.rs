@@ -12,12 +12,14 @@ use chrono::Utc;
 use ha_operators::qqbot_op::{
     build_qq_scope_endpoint, classify_qq_dispatch_event, classify_qq_gateway_opcode,
     classify_ws_frame_opcode, decide_qq_outbound_delivery_plan, decide_ws_close_recovery,
-    evaluate_qq_pairing_bind_decision, extract_qq_legacy_project_from_preview,
-    extract_qq_task_id_from_text, format_qq_targets_reply, is_qq_non_address_badge,
-    lookup_qq_media_upload_kind, parse_qq_leading_bracket_header, parse_qq_slash_command,
+    evaluate_qq_batch_coalesce_decision, evaluate_qq_pairing_bind_decision,
+    extract_qq_legacy_project_from_preview, extract_qq_task_id_from_text, format_qq_targets_reply,
+    is_qq_non_address_badge, lookup_qq_media_upload_kind, parse_qq_leading_bracket_header,
+    parse_qq_slash_command, qq_batch_target_key_from_route, qq_message_specifies_target,
     qq_reconnect_delay_ms, qqbot_slash_command_for_kind, resolve_qq_attachment_ext,
-    sanitize_qq_path_segment, QqDispatchEventKind, QqGatewayOpcodeKind, QqOutboundDeliveryPlan,
-    QqPairingBindAction, QqResolvedRoute, QqWorkspaceRouteView, QqWsFrameKind, QQ_FULL_INTENTS,
+    resolve_qqbot_route_pure, sanitize_qq_path_segment, QqBatchCoalesceAction, QqBatchTargetKey,
+    QqDispatchEventKind, QqGatewayOpcodeKind, QqOutboundDeliveryPlan, QqPairingBindAction,
+    QqQuoteRouteInput, QqResolvedRoute, QqWorkspaceRouteView, QqWsFrameKind, QQ_FULL_INTENTS,
     QQ_HELP_TEXT, QQ_OP_HEARTBEAT, QQ_OP_IDENTIFY, QQ_OP_RESUME,
 };
 use ha_types::{
@@ -1029,16 +1031,238 @@ impl WssClient {
 // Native Gateway Loop (heartbeat, resume, slash commands, 30s batch coalescing)
 // ============================================================================
 
+pub struct QqbotBatchInboundMessage {
+    pub sender_id: String,
+    pub message_id: String,
+    pub content: String,
+    pub attachments: Vec<QqbotInboundAttachment>,
+    pub failed_attachments: Vec<Value>,
+    pub newly_bound: bool,
+    pub is_quote_reply: bool,
+    pub quoted_address: Option<String>,
+    pub quoted_agent_key: Option<String>,
+    pub quoted_project_id: Option<String>,
+    pub quoted_task_id: Option<String>,
+    pub quoted_text: Option<String>,
+}
+
 struct PendingBatch {
     batch_id: String,
     sender_id: String,
+    target_key: QqBatchTargetKey,
     newly_bound: bool,
     texts: Vec<String>,
     attachments: Vec<QqbotInboundAttachment>,
     failed_attachments: Vec<Value>,
     message_ids: Vec<String>,
+    is_quote_reply: bool,
+    quoted_address: Option<String>,
+    quoted_agent_key: Option<String>,
+    quoted_project_id: Option<String>,
+    quoted_task_id: Option<String>,
+    quoted_text: Option<String>,
     quiet_deadline: Instant,
     max_deadline: Instant,
+}
+
+impl PendingBatch {
+    fn into_inbound_payload(self) -> QqbotInboundPayload {
+        let merged_text = self
+            .texts
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        QqbotInboundPayload {
+            batch_id: Some(self.batch_id),
+            sender_id: self.sender_id.clone(),
+            target_scope: "c2c".to_string(),
+            target_id: self.sender_id,
+            text: merged_text,
+            attachments: self.attachments,
+            failed_attachments: self.failed_attachments,
+            message_ids: self.message_ids,
+            newly_bound: self.newly_bound,
+            is_quote_reply: self.is_quote_reply,
+            quoted_address: self.quoted_address,
+            quoted_agent_key: self.quoted_agent_key,
+            quoted_project_id: self.quoted_project_id,
+            quoted_task_id: self.quoted_task_id,
+            quoted_text: self.quoted_text,
+        }
+    }
+}
+
+pub struct QqbotBatchCoalescer {
+    window: Duration,
+    max_wait: Duration,
+    batches: HashMap<String, PendingBatch>,
+}
+
+impl QqbotBatchCoalescer {
+    pub fn new(window: Duration, max_wait: Duration) -> Self {
+        Self {
+            window,
+            max_wait,
+            batches: HashMap::new(),
+        }
+    }
+
+    pub fn ingest(
+        &mut self,
+        msg: QqbotBatchInboundMessage,
+        local_node_id: &str,
+        workspaces: &[QqWorkspaceRouteView],
+        peer_ids: &[String],
+        now: Instant,
+    ) -> Vec<QqbotInboundPayload> {
+        let incoming_specifies_target =
+            qq_message_specifies_target(&msg.content, msg.is_quote_reply);
+        let quote_input = QqQuoteRouteInput {
+            is_quote_reply: msg.is_quote_reply,
+            quoted_address: msg.quoted_address.as_deref(),
+            quoted_agent_key: msg.quoted_agent_key.as_deref(),
+            quoted_project_id: msg.quoted_project_id.as_deref(),
+            quoted_text: msg.quoted_text.as_deref(),
+        };
+        let route = resolve_qqbot_route_pure(
+            &msg.content,
+            &quote_input,
+            local_node_id,
+            workspaces,
+            peer_ids,
+        );
+        let resolved_target_key = qq_batch_target_key_from_route(&route);
+        let has_pending = self.batches.contains_key(&msg.sender_id);
+        let matches_pending = self
+            .batches
+            .get(&msg.sender_id)
+            .zip(resolved_target_key.as_ref())
+            .is_some_and(|(pending, key)| &pending.target_key == key);
+        let action = evaluate_qq_batch_coalesce_decision(
+            has_pending,
+            incoming_specifies_target,
+            resolved_target_key.is_some(),
+            matches_pending,
+        );
+
+        let build_pending = |msg: QqbotBatchInboundMessage, target_key: QqBatchTargetKey| {
+            let trimmed = msg.content.trim().to_string();
+            let texts = if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed]
+            };
+            PendingBatch {
+                batch_id: format!("ha-qq-batch-{}", Utc::now().timestamp_millis()),
+                sender_id: msg.sender_id,
+                target_key,
+                newly_bound: msg.newly_bound,
+                texts,
+                attachments: msg.attachments,
+                failed_attachments: msg.failed_attachments,
+                message_ids: vec![msg.message_id],
+                is_quote_reply: msg.is_quote_reply,
+                quoted_address: msg.quoted_address,
+                quoted_agent_key: msg.quoted_agent_key,
+                quoted_project_id: msg.quoted_project_id,
+                quoted_task_id: msg.quoted_task_id,
+                quoted_text: msg.quoted_text,
+                quiet_deadline: now + self.window,
+                max_deadline: now + self.max_wait,
+            }
+        };
+
+        let mut immediate = Vec::new();
+        match action {
+            QqBatchCoalesceAction::FlushPendingAndDispatchInvalidNow => {
+                if let Some(prev) = self.batches.remove(&msg.sender_id) {
+                    immediate.push(prev.into_inbound_payload());
+                }
+                immediate.push(QqbotInboundPayload {
+                    batch_id: Some(format!("ha-qq-invalid-{}", Utc::now().timestamp_millis())),
+                    sender_id: msg.sender_id.clone(),
+                    target_scope: "c2c".to_string(),
+                    target_id: msg.sender_id,
+                    text: msg.content,
+                    attachments: msg.attachments,
+                    failed_attachments: msg.failed_attachments,
+                    message_ids: vec![msg.message_id],
+                    newly_bound: msg.newly_bound,
+                    is_quote_reply: msg.is_quote_reply,
+                    quoted_address: msg.quoted_address,
+                    quoted_agent_key: msg.quoted_agent_key,
+                    quoted_project_id: msg.quoted_project_id,
+                    quoted_task_id: msg.quoted_task_id,
+                    quoted_text: msg.quoted_text,
+                });
+            }
+            QqBatchCoalesceAction::StartNewBatch => {
+                let target_key = resolved_target_key
+                    .expect("StartNewBatch guarantees resolved target key");
+                let sender = msg.sender_id.clone();
+                self.batches.insert(sender, build_pending(msg, target_key));
+            }
+            QqBatchCoalesceAction::AppendToExistingBatch => {
+                let pending = self
+                    .batches
+                    .get_mut(&msg.sender_id)
+                    .expect("AppendToExistingBatch guarantees existing batch");
+                let append_text = if incoming_specifies_target {
+                    let (explicit_hdr, stripped_body) =
+                        parse_qq_leading_bracket_header(&msg.content);
+                    if explicit_hdr.is_some() {
+                        stripped_body
+                    } else {
+                        msg.content.trim().to_string()
+                    }
+                } else {
+                    msg.content.trim().to_string()
+                };
+                if !append_text.is_empty() {
+                    pending.texts.push(append_text);
+                }
+                if msg.is_quote_reply && !pending.is_quote_reply {
+                    if pending.quoted_task_id.is_none() {
+                        pending.quoted_task_id = msg.quoted_task_id;
+                    }
+                    if pending.quoted_text.is_none() {
+                        pending.quoted_text = msg.quoted_text;
+                    }
+                }
+                pending.attachments.extend(msg.attachments);
+                pending.failed_attachments.extend(msg.failed_attachments);
+                pending.message_ids.push(msg.message_id);
+                pending.newly_bound |= msg.newly_bound;
+                pending.quiet_deadline = now + self.window;
+            }
+            QqBatchCoalesceAction::FlushExistingAndStartNewBatch => {
+                if let Some(prev) = self.batches.remove(&msg.sender_id) {
+                    immediate.push(prev.into_inbound_payload());
+                }
+                let target_key = resolved_target_key
+                    .expect("FlushExistingAndStartNewBatch guarantees resolved target key");
+                let sender = msg.sender_id.clone();
+                self.batches.insert(sender, build_pending(msg, target_key));
+            }
+        }
+        immediate
+    }
+
+    pub fn drain_due(&mut self, now: Instant) -> Vec<QqbotInboundPayload> {
+        let due_keys: Vec<String> = self
+            .batches
+            .iter()
+            .filter(|(_, b)| now >= b.quiet_deadline || now >= b.max_deadline)
+            .map(|(k, _)| k.clone())
+            .collect();
+        due_keys
+            .into_iter()
+            .filter_map(|k| self.batches.remove(&k))
+            .map(PendingBatch::into_inbound_payload)
+            .collect()
+    }
 }
 
 async fn download_inbound_attachment(
@@ -1452,17 +1676,21 @@ impl QqbotHostExt for KernelRuntime {
             let mut ws_last_emit_ms: u64 = 0;
             let mut seen_ids: VecDeque<String> = VecDeque::with_capacity(512);
             let mut seen_set: HashSet<String> = HashSet::with_capacity(512);
-            let batches: Arc<Mutex<HashMap<String, PendingBatch>>> =
-                Arc::new(Mutex::new(HashMap::new()));
             let window_ms = ha_config::env_tuning_table::env_tuning_u64_or_default(
                 "HA_QQBOT_BATCH_WINDOW_MS",
             );
             let max_wait_ms = ha_config::env_tuning_table::env_tuning_u64_or_default(
                 "HA_QQBOT_BATCH_MAX_WAIT_MS",
             );
+            let coalescer: Arc<Mutex<QqbotBatchCoalescer>> = Arc::new(Mutex::new(
+                QqbotBatchCoalescer::new(
+                    Duration::from_millis(window_ms),
+                    Duration::from_millis(max_wait_ms),
+                ),
+            ));
 
-            // Background 1s batch-flush ticker for 30s trailing / 60s max-wait coalescing.
-            let batches_flusher = Arc::clone(&batches);
+            // Background 1s batch-flush ticker for 30s trailing / 60s max-wait target-sticky coalescing.
+            let coalescer_flusher = Arc::clone(&coalescer);
             let rt_flusher = Arc::clone(&rt_clone);
             let mut stop_flusher = stop_rx.clone();
             let flusher_handle = tokio::spawn(async move {
@@ -1471,41 +1699,11 @@ impl QqbotHostExt for KernelRuntime {
                     tokio::select! {
                         _ = stop_flusher.changed() => break,
                         _ = tick.tick() => {
-                            let now = Instant::now();
-                            let ready: Vec<PendingBatch> = {
-                                let mut map = batches_flusher.lock().unwrap_or_else(|e| e.into_inner());
-                                let due_keys: Vec<String> = map
-                                    .iter()
-                                    .filter(|(_, b)| now >= b.quiet_deadline || now >= b.max_deadline)
-                                    .map(|(k, _)| k.clone())
-                                    .collect();
-                                due_keys.into_iter().filter_map(|k| map.remove(&k)).collect()
-                            };
-                            for b in ready {
-                                let merged_text = b
-                                    .texts
-                                    .into_iter()
-                                    .map(|s| s.trim().to_string())
-                                    .filter(|s| !s.is_empty())
-                                    .collect::<Vec<_>>()
-                                    .join("\n\n");
-                                let payload = QqbotInboundPayload {
-                                    batch_id: Some(b.batch_id),
-                                    sender_id: b.sender_id.clone(),
-                                    target_scope: "c2c".to_string(),
-                                    target_id: b.sender_id,
-                                    text: merged_text,
-                                    attachments: b.attachments,
-                                    failed_attachments: b.failed_attachments,
-                                    message_ids: b.message_ids,
-                                    newly_bound: b.newly_bound,
-                                    is_quote_reply: false,
-                                    quoted_address: None,
-                                    quoted_agent_key: None,
-                                    quoted_project_id: None,
-                                    quoted_task_id: None,
-                                    quoted_text: None,
-                                };
+                            let ready = coalescer_flusher
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .drain_due(Instant::now());
+                            for payload in ready {
                                 if let Err(e) = rt_flusher.qqbot_receive_inbound(payload).await {
                                     eprintln!("[qqbot-rust] batch flush inbound failed: {e}");
                                 }
@@ -1879,50 +2077,45 @@ impl QqbotHostExt for KernelRuntime {
                                                         "quotedTaskId": quote.task_id,
                                                     }));
 
-                                                    if quote.is_quote {
-                                                        let payload = QqbotInboundPayload {
-                                                            batch_id: Some(format!("ha-qq-quote-{}", Utc::now().timestamp_millis())),
-                                                            sender_id: sender_id.clone(),
-                                                            target_scope: "c2c".to_string(),
-                                                            target_id: sender_id,
-                                                            text: content,
-                                                            attachments: saved_atts,
-                                                            failed_attachments: failed_atts,
-                                                            message_ids: vec![msg_id],
-                                                            newly_bound,
-                                                            is_quote_reply: true,
-                                                            quoted_address: quote.address,
-                                                            quoted_agent_key: quote.agent_key,
-                                                            quoted_project_id: quote.project_id,
-                                                            quoted_task_id: quote.task_id,
-                                                            quoted_text: if quote.preview.is_empty() { None } else { Some(quote.preview) },
-                                                        };
+                                                    let (local_node, ws_views, peer_ids) =
+                                                        rt_clone.qqbot_route_views();
+                                                    let batch_msg = QqbotBatchInboundMessage {
+                                                        sender_id,
+                                                        message_id: msg_id,
+                                                        content,
+                                                        attachments: saved_atts,
+                                                        failed_attachments: failed_atts,
+                                                        newly_bound,
+                                                        is_quote_reply: quote.is_quote,
+                                                        quoted_address: quote.address,
+                                                        quoted_agent_key: quote.agent_key,
+                                                        quoted_project_id: quote.project_id,
+                                                        quoted_task_id: quote.task_id,
+                                                        quoted_text: if quote.preview.is_empty() {
+                                                            None
+                                                        } else {
+                                                            Some(quote.preview)
+                                                        },
+                                                    };
+                                                    let immediate = coalescer
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner())
+                                                        .ingest(
+                                                            batch_msg,
+                                                            &local_node,
+                                                            &ws_views,
+                                                            &peer_ids,
+                                                            Instant::now(),
+                                                        );
+                                                    if !immediate.is_empty() {
                                                         let rt_in = Arc::clone(&rt_clone);
                                                         tokio::spawn(async move {
-                                                            if let Err(e) = rt_in.qqbot_receive_inbound(payload).await {
-                                                                eprintln!("[qqbot-rust] quote inbound failed: {e}");
+                                                            for payload in immediate {
+                                                                if let Err(e) = rt_in.qqbot_receive_inbound(payload).await {
+                                                                    eprintln!("[qqbot-rust] immediate inbound dispatch failed: {e}");
+                                                                }
                                                             }
                                                         });
-                                                    } else {
-                                                        let now = Instant::now();
-                                                        let mut map = batches.lock().unwrap_or_else(|e| e.into_inner());
-                                                        let b = map.entry(sender_id.clone()).or_insert_with(|| PendingBatch {
-                                                            batch_id: format!("ha-qq-batch-{}", Utc::now().timestamp_millis()),
-                                                            sender_id: sender_id.clone(),
-                                                            newly_bound,
-                                                            texts: Vec::new(),
-                                                            attachments: Vec::new(),
-                                                            failed_attachments: Vec::new(),
-                                                            message_ids: Vec::new(),
-                                                            quiet_deadline: now + Duration::from_millis(window_ms),
-                                                            max_deadline: now + Duration::from_millis(max_wait_ms),
-                                                        });
-                                                        b.texts.push(content);
-                                                        b.attachments.extend(saved_atts);
-                                                        b.failed_attachments.extend(failed_atts);
-                                                        b.message_ids.push(msg_id);
-                                                        b.newly_bound |= newly_bound;
-                                                        b.quiet_deadline = now + Duration::from_millis(window_ms);
                                                     }
                                                 }
                                                 _ => {}
