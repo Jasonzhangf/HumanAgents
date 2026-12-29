@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/ui-state-wave14-runtime-patrol-dto-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0203",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/live_sync/hydrate.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --lib",
+    "exit_code": 1,
+    "stdout_tail": "pre-Wave14: runtime/tasks and patrol/timers hydration used inline Value key probing in hydrate.rs",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T13:05:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-server --test ui_schema_fixture",
+    "exit_code": 1,
+    "stdout_tail": "pre-Wave14: no typed wire DTO coverage for runtime/tasks/patrol hydration",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T13:05:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib",
+    "exit_code": 0,
+    "stdout_tail": "ha-ui lib: 169 passed; 0 failed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T13:05:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-server --test ui_schema_fixture",
+    "exit_code": 0,
+    "stdout_tail": "ui_schema_fixture_matches_backend_projection ok",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T13:05:00Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 615,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T13:05:00Z",
+  "bug_bound_at": "2026-12-29T13:05:00Z",
+  "verified_at": "2026-12-29T13:05:00Z"
+}

@@ -800,87 +800,85 @@ pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
 }
 
 pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
-    on_some(val.get("contextWindowTokens").and_then(Value::as_u64), |win| { store.provider_model.context_limit_tokens = u32::try_from(win).unwrap_or(262_144); });
-    on_some(val.get("busyInputMode").and_then(Value::as_str), |bm| { store.busy_input_mode = bm.to_string(); });
-    on_some(str_or(val, "sandboxMode", "mode"), |mode| { store.provider_model.turbo_enabled = mode.eq_ignore_ascii_case("turbo"); });
-    on_some(val
-        .get("pauseState")
-        .and_then(|ps| ps.get("paused").or_else(|| ps.get("globalPaused")))
-        .and_then(Value::as_bool), |paused| { store.remote_flags.global_paused = paused; });
+    let rt = wire_dto::parse_runtime_tasks_hydration(val);
+    on_some(rt.context_window_tokens, |win| {
+        store.provider_model.context_limit_tokens = u32::try_from(win).unwrap_or(262_144);
+    });
+    on_some(rt.busy_input_mode, |bm| { store.busy_input_mode = bm; });
+    on_some(rt.sandbox_mode, |mode| {
+        store.provider_model.turbo_enabled = mode.eq_ignore_ascii_case("turbo");
+    });
+    on_some(rt.global_paused, |paused| { store.remote_flags.global_paused = paused; });
 
-    let def_prov = val
-        .get("defaultProvider")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let def_model = val
-        .get("defaultModel")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let def_prov = rt.default_provider.unwrap_or_default();
+    let def_model = rt.default_model.unwrap_or_default();
     when(store.provider_config_writes_in_flight == 0, || {
-        when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.to_string(); });
-        when(!def_model.is_empty(), || { store.default_model_id = def_model.to_string(); });
+        when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.clone(); });
+        when(!def_model.is_empty(), || { store.default_model_id = def_model.clone(); });
     });
 
-    on_some(val.get("providers").and_then(Value::as_array), |provs| { let mut pool = Vec::new();
-        for p in provs {
+    on_some(rt.providers, |provs| { let mut pool = Vec::new();
+        for p in &provs {
             on_some(parse_provider_pool_entry(p), |opt| { pool.push(opt); });
         }
         when(!pool.is_empty() && store.provider_pool.is_empty(), || { store.provider_pool = pool; }); });
     store.sync_active_provider_model_from_scope_preserving_picker();
 
-    on_some(val.get("patrolJobs").and_then(Value::as_array), |pjobs| { hydrate_patrol_array(store, pjobs); });
-    on_some(val.get("pendingTimers").and_then(Value::as_array), |timers| { hydrate_pending_timers(store, timers); });
+    on_some(rt.patrol_jobs, |pjobs| { hydrate_patrol_array(store, &pjobs); });
+    on_some(rt.pending_timers, |timers| { hydrate_pending_timers(store, &timers); });
 
     hydrate_active_intakes(store, val);
     hydrate_projection_runtime_statuses(store, val);
 
-    let is_active_slice = val.get("tasks").is_none() && val.get("activeTasks").is_some();
-    let arr_opt = val
-        .get("tasks")
-        .or_else(|| val.get("activeTasks"))
-        .and_then(Value::as_array);
-    let Some(arr) = arr_opt else {
-        recompute_project_task_counts(store);
-        return;
-    };
-    let seq = val.get("tasksVersion").and_then(Value::as_u64);
-    let applied = hydrate_task_slice(store, val, arr, is_active_slice, seq);
-    when(applied, || { recompute_project_task_counts(store); });
-    store.reconcile_interactive_mode_from_live_tasks();
-    let pending_agent = store.pending_submission.as_ref().map(|p| p.agent_key.clone());
-    on_some(pending_agent, |pending_ak| {
-        let has_live_for_ak = store
-            .active_intakes
-            .iter()
-            .any(|i| i.agent_key == pending_ak)
-            || store.sse_store.tasks().values().any(|t| {
-                !t.archived
-                    && t.status.is_live()
-                    && (t.agent_key.as_deref() == Some(pending_ak.as_str())
-                        || t.current_owner.as_deref() == Some(pending_ak.as_str()))
-            });
-        when(has_live_for_ak, || { store.pending_submission = None; });
+    let has_tasks = rt.task_items.is_some();
+    when(!has_tasks, || { recompute_project_task_counts(store); });
+    when(has_tasks, || {
+        let arr = rt.task_items.unwrap_or_default();
+        let seq = rt.tasks_version;
+        let applied = hydrate_task_slice(
+            store,
+            &arr,
+            rt.is_active_slice,
+            seq,
+            rt.truncated_task_page,
+        );
+        when(applied, || { recompute_project_task_counts(store); });
+        store.reconcile_interactive_mode_from_live_tasks();
+        let pending_agent = store.pending_submission.as_ref().map(|p| p.agent_key.clone());
+        on_some(pending_agent, |pending_ak| {
+            let has_live_for_ak = store
+                .active_intakes
+                .iter()
+                .any(|i| i.agent_key == pending_ak)
+                || store.sse_store.tasks().values().any(|t| {
+                    !t.archived
+                        && t.status.is_live()
+                        && (t.agent_key.as_deref() == Some(pending_ak.as_str())
+                            || t.current_owner.as_deref() == Some(pending_ak.as_str()))
+                });
+            when(has_live_for_ak, || { store.pending_submission = None; });
+        });
+        queue_active_session_live_journal(store);
     });
-    queue_active_session_live_journal(store);
 }
 
 /// Applies a task slice from an HTTP snapshot/status response to the authoritative store.
 /// Returns `false` (and mutates nothing) when the response carries a stale `tasksVersion`.
 fn hydrate_task_slice(
     store: &mut UiV2AppStore,
-    val: &Value,
     arr: &[Value],
     is_active_slice: bool,
     seq: Option<u64>,
+    truncated_task_page: bool,
 ) -> bool {
     // Stale HTTP watermarks (a slow-polled older snapshot landing after a newer SSE/HTTP update)
     // must never roll back task state or runtime telemetry.
     let stale = seq.is_some_and(|v| v < store.sse_store.last_tasks_version());
     pipeline_runtime::operators::mux::mux2_lazy(
         stale,
-        (store, val, arr, is_active_slice, seq),
+        (store, arr, is_active_slice, seq),
         |_| false,
-        |(store, val, arr, is_active_slice, seq)| {
+        |(store, arr, is_active_slice, seq)| {
             let mut parsed = Vec::new();
             let mut next_task_rt = BTreeMap::new();
             for item in arr {
@@ -889,14 +887,6 @@ fn hydrate_task_slice(
                 on_some(project_task_snapshot_value(item), |snap| { parsed.push(snap); });
             }
             store.live_tasks_hydrated = true;
-            let truncated_task_page = val
-                .get("tasksHasMore")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || val
-                    .get("tasksTotal")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|total| total > parsed.len() as u64);
             // A truncated page only carries runtime status for the tasks on that page; wiping the
             // whole map drops Idle/Offline markers for tasks beyond the page and flips them to busy.
             pipeline_runtime::operators::mux::mux2_lazy(
@@ -933,28 +923,23 @@ fn hydrate_task_slice(
 }
 
 pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
+    let jobs = wire_dto::parse_patrol_jobs(pjobs);
     let mut rows = Vec::new();
     let mut patrol_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for j in pjobs {
-        let jid = str_or(j, "jobId", "id").map(str::to_string);
-        let name = str_or(j, "name", "id").unwrap_or("定时巡检");
-        let status = str_or(j, "status", "lastOutcome").unwrap_or("active");
-        let enabled = j.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        let pid = str_or(j, "projectId", "project_id").unwrap_or("global");
-        when(enabled, || {
-            let entry = patrol_counts.entry(pid.to_string()).or_insert(0);
+    for j in jobs {
+        when(j.enabled, || {
+            let entry = patrol_counts.entry(j.project_id.clone()).or_insert(0);
             *entry = entry.saturating_add(1);
         });
         let interval = j
-            .get("intervalSecs")
-            .and_then(Value::as_u64)
+            .interval_secs
             .map(|s| format!("{s}s"))
             .unwrap_or_else(|| "周期".to_string());
-        let healthy = status != "failed" && status != "error";
+        let healthy = j.status != "failed" && j.status != "error";
         rows.push(PatrolStatusRow {
-            job_id: jid,
-            title: format!("{name} ({interval})"),
-            subtitle: status.to_string(),
+            job_id: j.job_id,
+            title: format!("{} ({interval})", j.name),
+            subtitle: j.status,
             dot: mux2_lazy(healthy, || { DotSemantic::Normal }, || { DotSemantic::Abnormal }),
         });
     }
@@ -970,23 +955,17 @@ pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
 
 pub(crate) fn hydrate_pending_timers(store: &mut UiV2AppStore, timers: &[Value]) {
     let mut timer_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for t in timers {
-        let holder = str_or(t, "holderAgent", "holder_agent").unwrap_or("");
-        let pid = str_or(t, "projectId", "project_id")
-            .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder));
-        let clean_pid = mux2_lazy(pid.trim().is_empty(), || "global", || pid.trim());
-        let entry = timer_counts.entry(clean_pid.to_string()).or_insert(0);
+    for clean_pid in wire_dto::parse_pending_timer_projects(timers) {
+        let entry = timer_counts.entry(clean_pid).or_insert(0);
         *entry = entry.saturating_add(1);
     }
     store.scheduled_timer_counts_by_project = timer_counts;
 }
 
 pub(crate) fn hydrate_patrol_jobs(store: &mut UiV2AppStore, val: &Value) {
-    on_some(val
-        .get("jobs")
-        .and_then(Value::as_array)
-        .or_else(|| val.as_array()), |arr| { hydrate_patrol_array(store, arr); });
-    when(val.get("events").is_some(), || { super::hydrate_extras::hydrate_patrol_events(store, val); });
+    let payload = wire_dto::parse_patrol_jobs_payload(val);
+    on_some(payload.jobs, |arr| { hydrate_patrol_array(store, &arr); });
+    when(payload.has_events, || { super::hydrate_extras::hydrate_patrol_events(store, val); });
 }
 
 fn ingest_single_approval_item(
