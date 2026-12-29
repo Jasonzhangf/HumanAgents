@@ -2481,6 +2481,23 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("runtime.set_bedrock_tunables", "human_ui_only", &[opt("tunables", AnyObj, "")]),
     http_op("runtime.reload_settings", "human_ui_only", &[]),
     http_op(
+        "runtime.save_ui_state",
+        "human_ui_only",
+        &[
+            opt("state", AnyObj, ""),
+            opt("activeProjectId", Str, ""),
+            opt("activeAgentKey", Str, ""),
+            opt("activeSessionId", Str, ""),
+            opt("activeSessionByAgent", AnyObj, ""),
+            opt("activeCenterTab", Str, ""),
+            opt("techMasterModeAgents", StrArray, ""),
+            opt("expandedHistoryProjects", StrArray, ""),
+            opt("expandedFolds", StrArray, ""),
+            opt("collapsedFolds", StrArray, ""),
+            opt("leftSidebarCollapsed", Bool, ""),
+        ],
+    ),
+    http_op(
         "runtime.resolve_startup_gate",
         "human_ui_only",
         &[opt("allowInference", Bool, "")],
