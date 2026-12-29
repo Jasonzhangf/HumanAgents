@@ -336,7 +336,7 @@ fn compact_single_line(raw: &str, max_chars: usize) -> String {
 
 fn lookup_dedup_key(entry: &str) -> String {
     let trimmed = entry.trim();
-    let body = if trimmed.starts_with("[seq=") {
+    let body = if trimmed.starts_with('[') {
         trimmed
             .find("] ")
             .map(|idx| &trimmed[idx + 2..])
@@ -345,6 +345,59 @@ fn lookup_dedup_key(entry: &str) -> String {
         trimmed
     };
     body.trim().to_lowercase()
+}
+
+/// Tags child-task `lookup_history` entries with `[task=<child_task_id> ...]` so parent
+/// checkpoints keep exact `checkpoint.op(action="trace", taskId=..., seq=...)` attribution.
+pub fn tag_child_lookup_history(child_task_id: &str, entries: &[String]) -> Vec<String> {
+    let tid = child_task_id.trim();
+    if tid.is_empty() {
+        return entries.to_vec();
+    }
+    entries
+        .iter()
+        .filter_map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.starts_with("[task=") {
+                return Some(trimmed.to_string());
+            }
+            if let Some(rest) = trimmed.strip_prefix("[seq=") {
+                return Some(format!("[task={tid} seq={rest}"));
+            }
+            Some(format!("[task={tid}] {trimmed}"))
+        })
+        .collect()
+}
+
+/// Appends any missing trimmed file paths as lightweight `FileChangeRecord` entries so
+/// written/produced files from `snap.changed_files` or child merges stay visible in manifests.
+pub fn merge_changed_file_paths_into_records(
+    mut existing: Vec<ha_types::FileChangeRecord>,
+    extra_paths: &[String],
+) -> Vec<ha_types::FileChangeRecord> {
+    let mut seen: BTreeMap<String, ()> = existing
+        .iter()
+        .map(|fc| (fc.path.trim().to_string(), ()))
+        .filter(|(p, _)| !p.is_empty())
+        .collect();
+    for raw in extra_paths {
+        let path = raw.trim();
+        if path.is_empty() || seen.contains_key(path) {
+            continue;
+        }
+        seen.insert(path.to_string(), ());
+        existing.push(ha_types::FileChangeRecord {
+            path: path.to_string(),
+            added: 0,
+            removed: 0,
+            diff: None,
+            byte_evidence: None,
+        });
+    }
+    existing
 }
 
 fn push_dedup_latest(out: &mut Vec<String>, seen_idx: &mut BTreeMap<String, usize>, item: String) {
@@ -865,14 +918,6 @@ pub fn derive_checkpoint_detail(
             sections.push(format!("### 事实核定总结\n{base}"));
         }
     }
-    if !facts.is_empty() {
-        let body = facts
-            .iter()
-            .map(|f| format!("- {f}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(format!("### 已核验事实与实测证据\n{body}"));
-    }
     if !artifacts.is_empty() || !file_changes.is_empty() {
         let mut lines = Vec::new();
         for a in &artifacts {
@@ -882,6 +927,22 @@ pub fn derive_checkpoint_detail(
             lines.push(format!("- {fc}"));
         }
         sections.push(format!("### 重要成果与产物\n{}", lines.join("\n")));
+    }
+    if !lookups.is_empty() {
+        let body = lookups
+            .iter()
+            .map(|l| format!("- {l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        sections.push(format!("### 文件与代码查询历史\n{body}"));
+    }
+    if !facts.is_empty() {
+        let body = facts
+            .iter()
+            .map(|f| format!("- {f}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        sections.push(format!("### 已核验事实与实测证据\n{body}"));
     }
     if let Some(comp) = compressed {
         let diff_records: Vec<&ha_types::FileChangeRecord> = comp
@@ -924,14 +985,6 @@ pub fn derive_checkpoint_detail(
     }
     if let Some(goal) = next_goal {
         sections.push(format!("### 下一步行动\n{goal}"));
-    }
-    if !lookups.is_empty() {
-        let body = lookups
-            .iter()
-            .map(|l| format!("- {l}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        sections.push(format!("### 文件与代码查询历史\n{body}"));
     }
 
     let seq_range_line = match (journal_from_seq, journal_to_seq) {
@@ -1148,6 +1201,33 @@ pub fn enrich_checkpoint_from_spine_and_journal(
     kind: ha_types::CheckpointKind,
     workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
 ) {
+    enrich_checkpoint_with_subtree_evidence(
+        prepared,
+        snap,
+        entries,
+        kind,
+        workspace_fingerprint,
+        &[],
+        &[],
+        &[],
+    );
+}
+
+/// Same as [`enrich_checkpoint_from_spine_and_journal`] while also folding delegated child
+/// tasks' `file_changes`, `changed_files` paths, and `task=<child_id>`-tagged `lookup_history`
+/// BEFORE the checkpoint is committed. For `TurnTerminal` checkpoints, seeds the terminal
+/// delivery summary as leading `key_facts[0]` so stale in-progress spine facts never hide it.
+#[allow(clippy::too_many_arguments)]
+pub fn enrich_checkpoint_with_subtree_evidence(
+    prepared: &mut PreparedCheckpoint,
+    snap: &TaskSnapshot,
+    entries: &[ha_types::JournalEntry],
+    kind: ha_types::CheckpointKind,
+    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+    extra_file_changes: &[ha_types::FileChangeRecord],
+    extra_changed_paths: &[String],
+    extra_lookups: &[String],
+) {
     let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
         &snap.checkpoints,
         snap.active_checkpoint_id.as_deref(),
@@ -1177,9 +1257,12 @@ pub fn enrich_checkpoint_from_spine_and_journal(
     } else {
         (Vec::new(), None, None)
     };
+    let mut combined_new_lookups = Vec::with_capacity(extra_lookups.len() + span_lookups.len());
+    combined_new_lookups.extend(extra_lookups.iter().cloned());
+    combined_new_lookups.extend(span_lookups);
     let merged_lookups =
-        merge_checkpoint_lookup_history_from_spine(&lineage.active_spine, &span_lookups);
-    let (cur_facts, cur_artifacts, cur_changes) = match prepared.0.compressed.as_ref() {
+        merge_checkpoint_lookup_history_from_spine(&lineage.active_spine, &combined_new_lookups);
+    let (mut cur_facts, cur_artifacts, mut cur_changes) = match prepared.0.compressed.as_ref() {
         Some(comp) => (
             comp.key_facts.clone(),
             comp.artifacts.clone(),
@@ -1187,6 +1270,11 @@ pub fn enrich_checkpoint_from_spine_and_journal(
         ),
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
+    if kind == ha_types::CheckpointKind::TurnTerminal && cur_facts.is_empty() {
+        if let Some(seed) = derive_fallback_key_fact(&prepared.0.summary, prepared.0.compressed.as_ref()) {
+            cur_facts.push(seed);
+        }
+    }
     let (mut merged_facts, merged_artifacts) = merge_checkpoint_facts_and_artifacts_from_spine(
         &lineage.active_spine,
         &cur_facts,
@@ -1197,8 +1285,11 @@ pub fn enrich_checkpoint_from_spine_and_journal(
             merged_facts.push(seed);
         }
     }
-    let merged_changes =
-        merge_checkpoint_file_changes_from_spine(&lineage.active_spine, &cur_changes);
+    cur_changes.extend(extra_file_changes.iter().cloned());
+    let merged_changes = merge_changed_file_paths_into_records(
+        merge_checkpoint_file_changes_from_spine(&lineage.active_spine, &cur_changes),
+        extra_changed_paths,
+    );
     match prepared.0.compressed.as_mut() {
         Some(comp) => {
             comp.key_facts = merged_facts;
@@ -1835,7 +1926,7 @@ mod tests {
             ]
         );
         let comp = data.compressed.as_ref().expect("compressed initialized");
-        assert_eq!(comp.key_facts, vec!["Prev fact"]);
+        assert_eq!(comp.key_facts, vec!["terminal done", "Prev fact"]);
         assert_eq!(comp.artifacts, vec!["artifact-1"]);
         assert_eq!(comp.file_changes.len(), 1);
         assert_eq!(comp.file_changes[0].diff.as_deref(), Some("-a\n+b"));
@@ -2032,7 +2123,7 @@ mod tests {
         );
         assert_eq!(
             prepared_spine.data().compressed.as_ref().unwrap().key_facts,
-            vec!["Prev fact".to_string()]
+            vec!["new result".to_string(), "Prev fact".to_string()]
         );
 
         // 4. Blank or STOP_PROCESS_PLACEHOLDER stays empty.

@@ -36,6 +36,7 @@ fn parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout() {
         persona_prompt: None,
         mail_history: &[],
         cached_live: None,
+        recent_session_handoff: None,
     };
     let prefix_plan = s5_turn_context_prefix_and_resume_plan()
         .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })
@@ -116,6 +117,7 @@ fn persisted_write_scope_is_injected_into_tail_context() {
         persona_prompt: None,
         mail_history: &[],
         cached_live: None,
+        recent_session_handoff: None,
     };
     let prefix_plan = s5_turn_context_prefix_and_resume_plan()
         .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })
@@ -182,6 +184,7 @@ fn execution_scope_notice_covers_turbo_nonturbo_and_dedup_on_warm_resume() {
             persona_prompt: None,
             mail_history: &[],
             cached_live: None,
+            recent_session_handoff: None,
         };
         let mut prefix_plan = s5_turn_context_prefix_and_resume_plan()
             .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })

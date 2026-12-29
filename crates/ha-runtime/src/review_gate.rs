@@ -109,6 +109,9 @@ pub(crate) struct TerminalSummaryInput<'a> {
     pub detail: &'a str,
     pub process_label: &'a str,
     pub file_changes: &'a [ha_types::FileChangeRecord],
+    pub extra_file_changes: &'a [ha_types::FileChangeRecord],
+    pub extra_changed_paths: &'a [String],
+    pub extra_lookups: &'a [String],
     pub entries: &'a [ha_types::JournalEntry],
 }
 
@@ -341,6 +344,9 @@ impl KernelRuntime {
                         detail: summary,
                         process_label,
                         file_changes,
+                        extra_file_changes: &[],
+                        extra_changed_paths: &[],
+                        extra_lookups: &[],
                         entries: &entries,
                     },
                     ha_types::CloseoutMetadata::default(),
@@ -389,6 +395,9 @@ impl KernelRuntime {
                 detail,
                 process_label,
                 file_changes,
+                extra_file_changes: &[],
+                extra_changed_paths: &[],
+                extra_lookups: &[],
                 entries: &[],
             },
             ha_types::CloseoutMetadata::default(),
@@ -441,14 +450,78 @@ impl KernelRuntime {
         if !tags.is_empty() {
             prepared.set_tags(tags);
         }
-        ha_operators::checkpoint_op::enrich_checkpoint_from_spine_and_journal(
+        ha_operators::checkpoint_op::enrich_checkpoint_with_subtree_evidence(
             &mut prepared,
             snap,
             input.entries,
             ha_types::CheckpointKind::TurnTerminal,
             None,
+            input.extra_file_changes,
+            input.extra_changed_paths,
+            input.extra_lookups,
         );
         prepared.commit(journal, &snap.task_id, None)
+    }
+
+    /// Collects written `file_changes`, `changed_files` paths, and `task=<child_id>`-tagged
+    /// `lookup_history` from `snap` and its descendant children under a short scheduler read lock
+    /// so parent checkpoints record delegated artifacts BEFORE `cascade_close_reviewed_children`.
+    pub(crate) fn collect_subtree_checkpoint_evidence(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+    ) -> (Vec<ha_types::FileChangeRecord>, Vec<String>, Vec<String>) {
+        let mut extra_file_changes: Vec<ha_types::FileChangeRecord> = Vec::new();
+        let mut extra_changed_paths: Vec<String> = snap.changed_files.clone();
+        let mut extra_lookups: Vec<String> = Vec::new();
+
+        let st = self.read_scheduler();
+        let mut queue: std::collections::VecDeque<(String, u64)> =
+            std::collections::VecDeque::from([(task_id.to_string(), snap.branch_epoch)]);
+        let mut visited: HashSet<String> = HashSet::from([task_id.to_string()]);
+        let mut descendants: Vec<Arc<TaskSnapshot>> = Vec::new();
+        while let Some((cur_id, cur_branch_epoch)) = queue.pop_front() {
+            for child in st.tasks.values() {
+                if child.parent_task_id.as_deref() != Some(cur_id.as_str()) {
+                    continue;
+                }
+                if child
+                    .parent_branch_epoch
+                    .is_some_and(|ep| ep != cur_branch_epoch)
+                {
+                    continue;
+                }
+                if visited.insert(child.task_id.clone()) {
+                    queue.push_back((child.task_id.clone(), child.branch_epoch));
+                    descendants.push(Arc::clone(child));
+                }
+            }
+        }
+        drop(st);
+
+        descendants.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
+        for child in descendants {
+            extra_changed_paths.extend(child.changed_files.iter().cloned());
+            let lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+                &child.checkpoints,
+                child.active_checkpoint_id.as_deref(),
+            );
+            let latest_ckpt = lineage
+                .active_spine
+                .last()
+                .copied()
+                .or(child.checkpoint.as_ref());
+            if let Some(ckpt) = latest_ckpt {
+                if let Some(comp) = ckpt.compressed.as_ref() {
+                    extra_file_changes.extend(comp.file_changes.iter().cloned());
+                }
+                extra_lookups.extend(ha_operators::checkpoint_op::tag_child_lookup_history(
+                    &child.task_id,
+                    &ckpt.lookup_history,
+                ));
+            }
+        }
+        (extra_file_changes, extra_changed_paths, extra_lookups)
     }
 
     pub fn resolve_root_task_id(&self, task_id: &str) -> String {

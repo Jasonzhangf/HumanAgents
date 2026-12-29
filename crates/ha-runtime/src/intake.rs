@@ -1750,9 +1750,6 @@ impl KernelRuntime {
                     return Err(err);
                 }
 
-                if plan.evict_unrelated_checkpoints {
-                    self.evict_memorized_checkpoints_if_unrelated(&plan.eff_agent_key, &text);
-                }
                 if let Some(ref new_name) = plan.rename_own_project_to {
                     self.auto_rename_project_if_unlocked(&plan.own_project_id, new_name);
                 }

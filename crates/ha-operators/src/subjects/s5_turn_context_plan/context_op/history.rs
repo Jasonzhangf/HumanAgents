@@ -281,6 +281,114 @@ pub fn render_abandoned_branches_for_active_with_cap(
     }
 }
 
+const RECENT_DELIVERY_SUMMARY_CAP: usize = 900;
+const RECENT_DELIVERY_WRITTEN_FILES_CAP: usize = 24;
+const RECENT_DELIVERY_LOOKUPS_CAP: usize = 20;
+
+fn truncate_chars_clean(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Renders a compact, non-directive handoff block for the most recent completed delivery
+/// in the same session. Each section is budgeted independently so a long summary never
+/// truncates written-file or read-file manifests.
+pub fn render_recent_session_delivery_handoff(
+    source_task_id: &str,
+    ckpt: &CheckpointData,
+    entries: &[ha_types::JournalEntry],
+) -> String {
+    let cid = ckpt.checkpoint_id.as_str();
+    let ts = format_ts_minute(&ckpt.created_at);
+    let outcome = ckpt.outcome.trim();
+    let title = truncate_chars_clean(&ckpt.title, 120);
+    let summary_body = ckpt
+        .compressed
+        .as_ref()
+        .and_then(|c| c.result.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| ckpt.summary.trim());
+    let summary_text = truncate_chars_clean(summary_body, RECENT_DELIVERY_SUMMARY_CAP);
+
+    let mut written_lines: Vec<String> = Vec::new();
+    if let Some(comp) = ckpt.compressed.as_ref() {
+        for fc in comp.file_changes.iter().take(RECENT_DELIVERY_WRITTEN_FILES_CAP) {
+            written_lines.push(format!("- {} (+{}/-{})", fc.path.trim(), fc.added, fc.removed));
+        }
+        let rem = RECENT_DELIVERY_WRITTEN_FILES_CAP.saturating_sub(written_lines.len());
+        for art in comp.artifacts.iter().take(rem) {
+            let clean = art.trim();
+            if !clean.is_empty() {
+                written_lines.push(format!("- {clean}"));
+            }
+        }
+    }
+    let total_written = ckpt
+        .compressed
+        .as_ref()
+        .map(|c| c.file_changes.len() + c.artifacts.iter().filter(|a| !a.trim().is_empty()).count())
+        .unwrap_or(0);
+    let written_section = if written_lines.is_empty() {
+        "- （本轮未记录写入或产出文件）".to_string()
+    } else if total_written > written_lines.len() {
+        format!(
+            "{}\n- ...（其余 {} 项见 `checkpoint.op(action=\"read\", taskId=\"{source_task_id}\", checkpointId=\"{cid}\", full=true)`）",
+            written_lines.join("\n"),
+            total_written - written_lines.len()
+        )
+    } else {
+        written_lines.join("\n")
+    };
+
+    let valid_lookups: Vec<&str> = ckpt
+        .lookup_history
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let skip_lookups = valid_lookups.len().saturating_sub(RECENT_DELIVERY_LOOKUPS_CAP);
+    let lookup_section = if valid_lookups.is_empty() {
+        "- （本轮未记录已读文件或代码查询）".to_string()
+    } else {
+        valid_lookups
+            .into_iter()
+            .skip(skip_lookups)
+            .map(|l| format!("- {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let seq_note = match resolve_checkpoint_trace_seq_bounds(ckpt, entries) {
+        (from, Some(to)) => format!(" trace=\"{from}..{to}\""),
+        (_, None) => String::new(),
+    };
+
+    format!(
+        "<recent-session-delivery-handoff taskId=\"{source_task_id}\" checkpointId=\"{cid}\" outcome=\"{outcome}\" ts=\"{ts}\"{seq_note}>\n\
+         上轮同会话已完成交付交接（仅作背景参考，非当前待办指令；若用户新消息延续该交付，先看下方摘要与文件清单并按需回查，无关则忽略）。\n\
+         ### 交付摘要\n\
+         标题：{title}\n\
+         {summary_text}\n\n\
+         ### 写入与产出文件清单\n\
+         {written_section}\n\n\
+         ### 已读文件与代码查询历史\n\
+         {lookup_section}\n\n\
+         ### 回查命令\n\
+         - 完整详情与 diff：`checkpoint.op(action=\"read\", taskId=\"{source_task_id}\", checkpointId=\"{cid}\", full=true)`\n\
+         - 回读某条已读结果：`checkpoint.op(action=\"trace\", taskId=\"{source_task_id}\", seq=<结果seq>, full=true)`（带 `[task=<child> seq=...]` 的条目把 `taskId` 换成 `<child>`）\n\
+         - 按关键词检索：`checkpoint.op(action=\"trace\", taskId=\"{source_task_id}\", keyword=\"<关键词>\")`\n\
+         </recent-session-delivery-handoff>"
+    )
+}
+
 /// Renders only the append-only active spine history references (no `<abandoned-branches>`).
 pub fn render_history_index_only<'a>(
     checkpoints: &'a [CheckpointData],

@@ -1039,6 +1039,52 @@ impl KernelRuntime {
         AgentDebugContextProjection { role, system_prompt, role_prompt, tools, effective_cwd }
     }
 
+    fn build_recent_session_delivery_handoff(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+    ) -> Option<String> {
+        if !snap.checkpoints.is_empty() || snap.subagent_role.is_some() {
+            return None;
+        }
+        let agent_key = snap.agent_key.as_deref()?.trim();
+        let session_id = snap.session_id.as_deref()?.trim();
+        if agent_key.is_empty() || session_id.is_empty() {
+            return None;
+        }
+        let prev = {
+            let st = self.read_scheduler();
+            st.tasks
+                .values()
+                .filter(|t| {
+                    t.task_id != task_id
+                        && !t.archived
+                        && t.subagent_role.is_none()
+                        && t.stage == Some(ha_types::TaskStage::Closed)
+                        && t.agent_key.as_deref().map(str::trim) == Some(agent_key)
+                        && t.session_id.as_deref().map(str::trim) == Some(session_id)
+                        && !t.checkpoints.is_empty()
+                })
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .cloned()
+        }?;
+        let lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+            &prev.checkpoints,
+            prev.active_checkpoint_id.as_deref(),
+        );
+        let prev_ckpt = lineage
+            .active_spine
+            .last()
+            .copied()
+            .or(prev.checkpoint.as_ref())
+            .filter(|ck| ck.outcome != "continued")?;
+        Some(ha_operators::context_op::render_recent_session_delivery_handoff(
+            &prev.task_id,
+            prev_ckpt,
+            &[],
+        ))
+    }
+
     pub(crate) fn assemble_turn_context(
         &self,
         task_id: &str,
@@ -1263,6 +1309,7 @@ impl KernelRuntime {
             .as_ref()
             .is_some_and(|(_, c)| matches!(c, ha_types::CheckpointVersionCompat::Mismatch { .. }));
         let context_policy = turn_context_policy_from_tunables(&self.bedrock_tunables().context);
+        let recent_session_handoff = self.build_recent_session_delivery_handoff(task_id, effective_snap);
         let prefix_ctx = TurnContextPrefixContext {
                     policy: &context_policy,
                     snap: effective_snap,
@@ -1274,6 +1321,7 @@ impl KernelRuntime {
                     persona_prompt,
                     mail_history: &mail_entries,
                     cached_live: if has_ckpt_version_mismatch { None } else { cached_live },
+                    recent_session_handoff,
         };
         let prefix_plan = s5_turn_context_prefix_and_resume_plan()
             .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: candidate.is_some() })
@@ -3308,6 +3356,127 @@ mod checkpoint_version_transition_tests {
                 .any(|m| m.role == MessageRole::User && m.content.contains("<goal-update-check>")),
             "TechMaster mode on shared main session must receive <goal-update-check> on human steering"
         );
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn closed_main_session_and_new_same_session_task_receive_recent_delivery_handoff_with_idle_directive() {
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root())
+            .join(format!("ha-ctx-recent-handoff-{}", uuid::Uuid::new_v4()));
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("Handoff WS", dir.to_str().unwrap(), None, None);
+        let proj = rt.create_project(&ws.id, "Handoff Proj").expect("create project");
+        let explicit_key = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+
+        let prev = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "方向控件融入内容四边".into(),
+                    directive: "完成四边方向控件原型".into(),
+                    project_id: Some(proj.id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create prev")
+            .snapshot;
+        let prev_id = prev.task_id.clone();
+        let prev_jp = rt.store.journal_path(&prev_id);
+        rt.store
+            .append(
+                &prev_jp,
+                "checkpoint",
+                std::collections::BTreeMap::from([
+                    ("checkpointId".into(), serde_json::json!("ckpt-prev-done")),
+                    ("title".into(), serde_json::json!("方向控件融入内容四边")),
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("已交付四边方向控件原型")),
+                    ("turnCount".into(), serde_json::json!(1)),
+                    (
+                        "lookupHistory".into(),
+                        serde_json::json!(["[task=task-child-9 seq=8->9] read_file docs/nav.md"]),
+                    ),
+                    (
+                        "compressed".into(),
+                        serde_json::json!({
+                            "summary": "已交付四边方向控件原型",
+                            "result": "已交付 prototypes/edge-nav/index.html",
+                            "keyFacts": ["已交付 prototypes/edge-nav/index.html"],
+                            "artifacts": [],
+                            "fileChanges": [{
+                                "path": "prototypes/edge-nav/index.html",
+                                "added": 120,
+                                "removed": 0,
+                                "diff": "+<div>edge-nav</div>"
+                            }]
+                        }),
+                    ),
+                ]),
+            )
+            .expect("append prev terminal ckpt");
+        rt.store
+            .append(
+                &prev_jp,
+                "task.closed",
+                std::collections::BTreeMap::from([
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("已交付四边方向控件原型")),
+                ]),
+            )
+            .expect("append task.closed");
+        rt.commit_task_state_and_broadcast(&prev_id, "task.updated", serde_json::json!({}));
+
+        // (a) Reused closed main-session task keeps Layer::Directive idle and appends recent delivery handoff.
+        let prev_snap = rt.store.rebuild_task_snapshot(&prev_id).unwrap();
+        let (reused_msgs, _, _) = rt
+            .assemble_turn_context(&prev_id, &prev_snap, &explicit_key, ConsoleAgentRole::Explicit)
+            .expect("assemble reused context");
+        let reused_joined = reused_msgs.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(
+            reused_joined.contains(SHARED_MAIN_SESSION_IDLE_DIRECTIVE),
+            "reused closed main session must keep Layer::Directive idle"
+        );
+        assert!(reused_joined.contains("<recent-session-delivery-handoff"));
+        assert!(reused_joined.contains("prototypes/edge-nav/index.html"));
+        assert!(reused_joined.contains("[task=task-child-9 seq=8->9] read_file docs/nav.md"));
+
+        // (b) Newly created same-session task (0 own checkpoints) inherits recent delivery handoff cross-task.
+        let fresh = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "UI第1版".into(),
+                    directive: "这个UI的设计来完成第1版".into(),
+                    project_id: Some(proj.id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create fresh")
+            .snapshot;
+        let (fresh_msgs, _, _) = rt
+            .assemble_turn_context(&fresh.task_id, &fresh, &explicit_key, ConsoleAgentRole::Explicit)
+            .expect("assemble fresh context");
+        let fresh_joined = fresh_msgs.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(
+            fresh_joined.contains(&format!("taskId=\"{prev_id}\"")),
+            "fresh same-session task must receive cross-task delivery handoff referencing {prev_id}"
+        );
+        assert!(fresh_joined.contains("prototypes/edge-nav/index.html"));
+        assert!(fresh_joined.contains("[task=task-child-9 seq=8->9] read_file docs/nav.md"));
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
 }
