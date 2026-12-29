@@ -266,20 +266,21 @@ pub fn ensure_dir(dir: impl AsRef<Path>) -> std::io::Result<()> {
 }
 
 
-/// Removes a regular file, treating an already-missing path as clean.
-pub fn remove_file_if_exists(path: impl AsRef<Path>) -> std::io::Result<()> {
-    match std::fs::remove_file(path.as_ref()) {
+fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         other => other,
     }
 }
 
+/// Removes a regular file, treating an already-missing path as clean.
+pub fn remove_file_if_exists(path: impl AsRef<Path>) -> std::io::Result<()> {
+    ignore_not_found(std::fs::remove_file(path.as_ref()))
+}
+
 /// Removes a directory tree, treating an already-missing directory as clean.
 pub fn remove_dir_all_if_exists(path: impl AsRef<Path>) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(path.as_ref()) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
+    ignore_not_found(std::fs::remove_dir_all(path.as_ref()))
 }
 
 /// Renames a file or directory through the single canonical storage facade.

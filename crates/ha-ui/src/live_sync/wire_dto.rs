@@ -2043,23 +2043,34 @@ impl RoleRoutingSlotWire {
     }
 }
 
+fn wire_filtered_map<'de, D, T>(
+    deserializer: D,
+    empty_when_non_object: bool,
+) -> Result<Option<BTreeMap<String, T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+    let Some(obj) = value.as_object() else {
+        return Ok(empty_when_non_object.then(BTreeMap::new));
+    };
+    let mut map = BTreeMap::new();
+    for (key, value) in obj {
+        if let Ok(wire) = serde_json::from_value::<T>(value.clone()) {
+            map.insert(key.clone(), wire);
+        }
+    }
+    Ok(Some(map))
+}
+
 fn wire_role_routing_map<'de, D>(
     deserializer: D,
 ) -> Result<Option<BTreeMap<String, RoleRoutingSlotWire>>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let value = Value::deserialize(deserializer)?;
-    let Some(obj) = value.as_object() else {
-        return Ok(Some(BTreeMap::new()));
-    };
-    let mut map = BTreeMap::new();
-    for (role, slot) in obj {
-        if let Ok(wire) = serde_json::from_value::<RoleRoutingSlotWire>(slot.clone()) {
-            map.insert(role.clone(), wire);
-        }
-    }
-    Ok(Some(map))
+    wire_filtered_map(deserializer, true)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2103,17 +2114,7 @@ fn wire_project_override_map<'de, D>(
 where
     D: Deserializer<'de>,
 {
-    let value = Value::deserialize(deserializer)?;
-    let Some(obj) = value.as_object() else {
-        return Ok(None);
-    };
-    let mut map = BTreeMap::new();
-    for (pid, pval) in obj {
-        if let Ok(wire) = serde_json::from_value::<ProjectProviderOverrideWire>(pval.clone()) {
-            map.insert(pid.clone(), wire);
-        }
-    }
-    Ok(Some(map))
+    wire_filtered_map(deserializer, false)
 }
 
 #[derive(Debug, Default, Deserialize)]

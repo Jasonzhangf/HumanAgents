@@ -13,19 +13,11 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn require_tech_master_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
-    let cap = ha_operators::fsm::lookup_tool_capability_for_key(
-        ctx.holder,
-        ctx.snap.policy_subagent_role(),
-        ctx.snap.is_design_member(),
-        !ctx.snap.write_scope.is_empty(),
-    );
-    if !cap.tech_master_evolution {
-        return Err(err_text(
-            AgentErrorCode::RoleToolNotAllowed,
-            "tech_master.evolution_* tools are strictly isolated to TechMaster roles",
-        ));
-    }
-    Ok(())
+    super::require_tool_capability(
+        ctx,
+        |cap| cap.tech_master_evolution,
+        "tech_master.evolution_* tools are strictly isolated to TechMaster roles",
+    )
 }
 
 fn opt_str_map(ctx: &KernelToolCtx<'_>, key: &str) -> Result<Option<BTreeMap<String, String>>, String> {

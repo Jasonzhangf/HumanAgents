@@ -8,7 +8,7 @@
 //! - Approval tool decision mapping (`APPROVAL_TOOL_DECISION_TABLE`)
 //! - Comm-send default wake policy (`COMM_SEND_DEFAULT_WAKE_TABLE`)
 //! - Special runtime tool dispatch / fold classification (`TOOL_EXEC_SPECIAL_KIND_TABLE`)
-//! - TechMaster breakthrough execution tool classification (`BREAKTHROUGH_EXCLUDED_TOOL_GROUPS_TABLE`)
+//! - TechMaster breakthrough execution tool classification (`BREAKTHROUGH_EXCLUDED_TOOL_GROUPS`)
 
 use super::{resolve_role_profile_id, RoleProfileId};
 use ha_config::{lookup_op_contract, ToolGroupId};
@@ -346,7 +346,7 @@ pub enum ClusterStabilizeAuthDecision {
     DenyGlobalOnly,
 }
 
-// @table:protocols object=ClusterStabilizeAction module=tool_permission_policy_op
+// @table:decisions object=ClusterStabilizeAction module=tool_permission_policy_op
 pub const CLUSTER_STABILIZE_ACTION_TABLE: &[(&'static str, ClusterStabilizeAction)] = &[
     ("status", ClusterStabilizeAction::Status),
     ("pause_workspace", ClusterStabilizeAction::PauseWorkspace),
@@ -649,12 +649,11 @@ pub fn is_checkpoint_journal_fold_tool(tool_name: &str) -> bool {
 // TechMaster breakthrough execution tool classification
 // ---------------------------------------------------------------------------
 
-// @table:decisions object=BreakthroughExcludedToolGroup module=tool_permission_policy_op
-pub const BREAKTHROUGH_EXCLUDED_TOOL_GROUPS_TABLE: &[(ToolGroupId, bool)] = &[
-    (ToolGroupId::Core, true),
-    (ToolGroupId::Swarm, true),
-    (ToolGroupId::Task, true),
-    (ToolGroupId::Approval, true),
+pub const BREAKTHROUGH_EXCLUDED_TOOL_GROUPS: &[ToolGroupId] = &[
+    ToolGroupId::Core,
+    ToolGroupId::Swarm,
+    ToolGroupId::Task,
+    ToolGroupId::Approval,
 ];
 
 // Explicit exceptions matching the historical breakthrough exclusion contract:
@@ -692,11 +691,7 @@ pub fn is_breakthrough_execution_tool(tool_name: &str) -> bool {
         .map(|r| r.1);
     let group_excluded = || {
         lookup_op_contract(tool_name).is_some_and(|contract| {
-            appsdk_table_engine::find_rule(BREAKTHROUGH_EXCLUDED_TOOL_GROUPS_TABLE, |r| {
-                r.0 == contract.group
-            })
-            .expect("BREAKTHROUGH_EXCLUDED_TOOL_GROUPS_TABLE must be conflict-free")
-            .is_some_and(|r| r.1)
+            BREAKTHROUGH_EXCLUDED_TOOL_GROUPS.contains(&contract.group)
         })
     };
     !override_excluded.unwrap_or_else(group_excluded)

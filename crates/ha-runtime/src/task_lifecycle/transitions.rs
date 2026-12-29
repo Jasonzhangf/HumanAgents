@@ -2021,7 +2021,7 @@ mod tests {
 
     #[tokio::test]
     async fn active_followup_and_goal_amend_insert_pending_requeue() {
-        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root()).join(format!(
             "active-requeue-{}",
             uuid::Uuid::new_v4().simple()
         ));
