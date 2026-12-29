@@ -6,7 +6,7 @@
 
 use crate::store::{
     AgentSessionEntry, ChatSessionSummary, ProjectProviderOverrideState, ProviderPoolOption,
-    RoleRoutingSlot, TaskLiveTelemetry, UiV2AppStore,
+    RoleRoutingSlot, TaskLiveTelemetry, UiV2AppStore, WorkspaceEntryRow, WorkspaceProjectEntry,
 };
 use std::collections::BTreeMap;
 use ha_types::{
@@ -921,6 +921,463 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
     ))
 }
 
+/* ---------------- Workspaces ---------------- */
+
+fn wire_exact_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_u64())
+}
+
+fn wire_exact_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_u64().and_then(|n| u32::try_from(n).ok()))
+}
+
+fn path_basename(path: &str) -> &str {
+    path.rsplit(|c| c == '/' || c == '\\')
+        .find(|seg| !seg.is_empty())
+        .unwrap_or("")
+}
+
+fn clean_wire_project_name(raw: &str, locked: bool) -> String {
+    if locked {
+        return raw.to_string();
+    }
+    raw.strip_suffix("项目").map(str::trim).unwrap_or(raw).to_string()
+}
+
+fn first_present_value_str<'a>(a: Option<&'a Value>, b: Option<&'a Value>) -> Option<&'a str> {
+    a.or(b).and_then(Value::as_str)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct WorkspaceProjectWire {
+    #[serde(deserialize_with = "wire_string")]
+    id: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    name: Option<String>,
+    #[serde(alias = "name_locked", deserialize_with = "wire_bool")]
+    name_locked: Option<bool>,
+    #[serde(deserialize_with = "wire_string")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "wire_bool")]
+    paused: Option<bool>,
+    #[serde(alias = "high_concurrency", deserialize_with = "wire_bool")]
+    high_concurrency: Option<bool>,
+    #[serde(alias = "max_concurrency", deserialize_with = "wire_exact_u32")]
+    max_concurrency: Option<u32>,
+    #[serde(alias = "berserk_mode", deserialize_with = "wire_bool")]
+    berserk_mode: Option<bool>,
+    #[serde(alias = "auto_dispatch_bugs_enabled", deserialize_with = "wire_bool")]
+    auto_dispatch_bugs_enabled: Option<bool>,
+    #[serde(alias = "auto_dispatch_idle_threshold", deserialize_with = "wire_exact_u32")]
+    auto_dispatch_idle_threshold: Option<u32>,
+    #[serde(alias = "auto_dispatch_cooldown_secs", deserialize_with = "wire_exact_u64")]
+    auto_dispatch_cooldown_secs: Option<u64>,
+    agents: Option<Value>,
+    #[serde(alias = "is_self_source", deserialize_with = "wire_bool")]
+    is_self_source: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct WorkspaceWire {
+    #[serde(deserialize_with = "wire_string")]
+    id: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    name: Option<String>,
+    machine_id: Option<Value>,
+    machine_name: Option<Value>,
+    #[serde(deserialize_with = "wire_string")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "wire_vec_value")]
+    projects: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct TopProjectWire {
+    #[serde(deserialize_with = "wire_string")]
+    id: Option<String>,
+    #[serde(alias = "workspace_id", deserialize_with = "wire_string")]
+    workspace_id: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    name: Option<String>,
+    #[serde(alias = "name_locked", deserialize_with = "wire_bool")]
+    name_locked: Option<bool>,
+    #[serde(deserialize_with = "wire_string")]
+    cwd: Option<String>,
+    #[serde(deserialize_with = "wire_bool")]
+    paused: Option<bool>,
+    #[serde(alias = "high_concurrency", deserialize_with = "wire_bool")]
+    high_concurrency: Option<bool>,
+    #[serde(alias = "max_concurrency", deserialize_with = "wire_exact_u32")]
+    max_concurrency: Option<u32>,
+    #[serde(alias = "berserk_mode", deserialize_with = "wire_bool")]
+    berserk_mode: Option<bool>,
+    #[serde(alias = "auto_dispatch_bugs_enabled", deserialize_with = "wire_bool")]
+    auto_dispatch_bugs_enabled: Option<bool>,
+    #[serde(alias = "auto_dispatch_idle_threshold", deserialize_with = "wire_exact_u32")]
+    auto_dispatch_idle_threshold: Option<u32>,
+    #[serde(alias = "auto_dispatch_cooldown_secs", deserialize_with = "wire_exact_u64")]
+    auto_dispatch_cooldown_secs: Option<u64>,
+    agents: Option<Value>,
+    #[serde(alias = "is_self_source", deserialize_with = "wire_bool")]
+    is_self_source: Option<bool>,
+    machine_id: Option<Value>,
+    machine_name: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct GlobalProjectWire {
+    #[serde(deserialize_with = "wire_string")]
+    id: Option<String>,
+    agents: Option<Value>,
+}
+
+pub(crate) struct GlobalProjectHydration {
+    pub(crate) agents: Vec<AgentSessionEntry>,
+}
+
+pub(crate) struct WorkspaceProjectHydration {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) raw_name: String,
+    pub(crate) workspace_id: String,
+    pub(crate) workspace_group: String,
+    pub(crate) host_id: String,
+    pub(crate) cwd: String,
+    pub(crate) paused: bool,
+    pub(crate) high_concurrency: bool,
+    pub(crate) max_concurrency: u32,
+    pub(crate) berserk_mode: bool,
+    pub(crate) auto_dispatch_bugs_enabled: bool,
+    pub(crate) auto_dispatch_idle_threshold: u32,
+    pub(crate) auto_dispatch_cooldown_secs: u64,
+    pub(crate) explicit_agent_key: String,
+    pub(crate) is_self_source: bool,
+    pub(crate) agents: Vec<AgentSessionEntry>,
+}
+
+pub(crate) struct WorkspacesHydration {
+    pub(crate) global_projects: Option<Vec<GlobalProjectHydration>>,
+    pub(crate) workspaces: Option<Vec<WorkspaceEntryRow>>,
+    pub(crate) projects: Vec<WorkspaceProjectHydration>,
+    pub(crate) self_source_repo_path: Option<String>,
+}
+
+fn finish_project_agents(
+    id: &str,
+    agents_val: Option<&Value>,
+) -> (Vec<AgentSessionEntry>, String) {
+    let mut agents = parse_agent_entries(id, agents_val);
+    let explicit_agent_key = agents
+        .iter()
+        .find(|a| a.role == "explicit")
+        .map(|a| a.key.clone())
+        .unwrap_or_else(|| format!("{id}:explicit"));
+    if agents.is_empty() {
+        agents.push(AgentSessionEntry {
+            key: explicit_agent_key.clone(),
+            role: "explicit".to_string(),
+            name: "交互主 Agent".to_string(),
+            project_id: id.to_string(),
+        });
+    }
+    (agents, explicit_agent_key)
+}
+
+fn nested_project_hydration(
+    idx: usize,
+    p: &WorkspaceProjectWire,
+    ws_id: &str,
+    ws_name: &str,
+    ws_group_name: &str,
+    ws_cwd: &str,
+    host_id: &str,
+) -> Option<WorkspaceProjectHydration> {
+    let id = p.id.as_deref().unwrap_or("").trim().to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let raw_name = p.name.as_deref().unwrap_or("").trim().to_string();
+    let name_locked = p.name_locked.unwrap_or(false);
+    let clean_name = clean_wire_project_name(&raw_name, name_locked);
+    let cwd = p
+        .cwd
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(ws_cwd)
+        .to_string();
+    let cwd_base = path_basename(&cwd);
+    let first_label = if !ws_name.is_empty() {
+        ws_name.to_string()
+    } else if !clean_name.is_empty() {
+        clean_name.clone()
+    } else if !cwd_base.is_empty() {
+        cwd_base.to_string()
+    } else {
+        id.clone()
+    };
+    let rest_label = if !clean_name.is_empty() {
+        clean_name
+    } else if !ws_name.is_empty() {
+        ws_name.to_string()
+    } else if !cwd_base.is_empty() {
+        cwd_base.to_string()
+    } else {
+        id.clone()
+    };
+    let name = if idx == 0 && !name_locked {
+        first_label
+    } else {
+        rest_label
+    };
+    let (agents, explicit_agent_key) = finish_project_agents(&id, p.agents.as_ref());
+    Some(WorkspaceProjectHydration {
+        id,
+        name,
+        raw_name,
+        workspace_id: ws_id.to_string(),
+        workspace_group: ws_group_name.to_string(),
+        host_id: host_id.to_string(),
+        cwd,
+        paused: p.paused.unwrap_or(false),
+        high_concurrency: p.high_concurrency.unwrap_or(false),
+        max_concurrency: p.max_concurrency.unwrap_or(4),
+        berserk_mode: p.berserk_mode.unwrap_or(false),
+        auto_dispatch_bugs_enabled: p.auto_dispatch_bugs_enabled.unwrap_or(false),
+        auto_dispatch_idle_threshold: p.auto_dispatch_idle_threshold.unwrap_or(10),
+        auto_dispatch_cooldown_secs: p.auto_dispatch_cooldown_secs.unwrap_or(300),
+        explicit_agent_key,
+        is_self_source: p.is_self_source.unwrap_or(false),
+        agents,
+    })
+}
+
+fn top_project_hydration(
+    p: &TopProjectWire,
+    workspaces: &[WorkspaceEntryRow],
+    existing_ids: &[String],
+) -> Option<WorkspaceProjectHydration> {
+    let id = p.id.as_deref().unwrap_or("").trim().to_string();
+    if id.is_empty() || existing_ids.iter().any(|existing| existing == &id) {
+        return None;
+    }
+    let ws_id_ref = p.workspace_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
+    let matched_ws = workspaces.iter().find(|w| w.id == ws_id_ref);
+    let ws_group_name = matched_ws
+        .map(|w| w.name.clone())
+        .unwrap_or_else(|| "默认工作区".to_string());
+    let fallback_cwd = matched_ws.map(|w| w.cwd.as_str()).unwrap_or("");
+    let raw_name = p.name.as_deref().unwrap_or("").trim().to_string();
+    let name_locked = p.name_locked.unwrap_or(false);
+    let clean_name = clean_wire_project_name(&raw_name, name_locked);
+    let cwd = p
+        .cwd
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback_cwd)
+        .to_string();
+    let cwd_base = path_basename(&cwd);
+    let name = if !clean_name.is_empty() {
+        clean_name
+    } else if !cwd_base.is_empty() {
+        cwd_base.to_string()
+    } else {
+        id.clone()
+    };
+    let host_id = first_present_value_str(p.machine_id.as_ref(), p.machine_name.as_ref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("local")
+        .to_string();
+    let (agents, explicit_agent_key) = finish_project_agents(&id, p.agents.as_ref());
+    Some(WorkspaceProjectHydration {
+        id,
+        name,
+        raw_name,
+        workspace_id: matched_ws
+            .map(|w| w.id.clone())
+            .unwrap_or_else(|| ws_id_ref.to_string()),
+        workspace_group: ws_group_name,
+        host_id,
+        cwd,
+        paused: p.paused.unwrap_or(false),
+        high_concurrency: p.high_concurrency.unwrap_or(false),
+        max_concurrency: p.max_concurrency.unwrap_or(4),
+        berserk_mode: p.berserk_mode.unwrap_or(false),
+        auto_dispatch_bugs_enabled: p.auto_dispatch_bugs_enabled.unwrap_or(false),
+        auto_dispatch_idle_threshold: p.auto_dispatch_idle_threshold.unwrap_or(10),
+        auto_dispatch_cooldown_secs: p.auto_dispatch_cooldown_secs.unwrap_or(300),
+        explicit_agent_key,
+        is_self_source: p.is_self_source.unwrap_or(false),
+        agents,
+    })
+}
+
+pub(crate) fn parse_workspaces_payload(val: &Value) -> WorkspacesHydration {
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    struct WorkspacesEnvelope {
+        #[serde(alias = "global_projects", deserialize_with = "wire_vec_value")]
+        global_projects: Option<Vec<Value>>,
+        #[serde(deserialize_with = "wire_vec_value")]
+        workspaces: Option<Vec<Value>>,
+        #[serde(deserialize_with = "wire_vec_value")]
+        projects: Option<Vec<Value>>,
+        #[serde(alias = "self_source_repo_path", deserialize_with = "wire_string")]
+        self_source_repo_path: Option<String>,
+    }
+    let envelope: WorkspacesEnvelope = serde_json::from_value(val.clone()).unwrap_or_default();
+    let global_projects = envelope.global_projects.map(|arr| {
+        arr.iter()
+            .filter_map(|gp| serde_json::from_value::<GlobalProjectWire>(gp.clone()).ok())
+            .map(|gp| {
+                let id = gp.id.unwrap_or_else(|| "global".to_string());
+                let agents = parse_agent_entries(&id, gp.agents.as_ref());
+                GlobalProjectHydration { agents }
+            })
+            .collect()
+    });
+    let Some(ws_values) = envelope.workspaces else {
+        return WorkspacesHydration {
+            global_projects,
+            workspaces: None,
+            projects: Vec::new(),
+            self_source_repo_path: None,
+        };
+    };
+    let mut workspace_rows = Vec::new();
+    let mut projects = Vec::new();
+    for ws_value in &ws_values {
+        let Ok(ws) = serde_json::from_value::<WorkspaceWire>(ws_value.clone()) else {
+            continue;
+        };
+        let ws_id = ws.id.unwrap_or_else(|| "ws".to_string());
+        let ws_name = ws.name.as_deref().map(str::trim).unwrap_or("").to_string();
+        let host_id = first_present_value_str(ws.machine_id.as_ref(), ws.machine_name.as_ref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("local")
+            .to_string();
+        let ws_cwd = ws.cwd.unwrap_or_default();
+        let ws_cwd_base = path_basename(&ws_cwd);
+        let ws_group_name = if !ws_name.is_empty() {
+            ws_name.clone()
+        } else if !ws_cwd_base.is_empty() {
+            ws_cwd_base.to_string()
+        } else {
+            ws_id.clone()
+        };
+        workspace_rows.push(WorkspaceEntryRow {
+            id: ws_id.clone(),
+            name: ws_group_name.clone(),
+            cwd: ws_cwd.clone(),
+        });
+        if let Some(proj_values) = ws.projects {
+            for (idx, proj_value) in proj_values.iter().enumerate() {
+                let Ok(proj_wire) = serde_json::from_value::<WorkspaceProjectWire>(proj_value.clone())
+                else {
+                    continue;
+                };
+                if let Some(project) = nested_project_hydration(
+                    idx,
+                    &proj_wire,
+                    &ws_id,
+                    &ws_name,
+                    &ws_group_name,
+                    &ws_cwd,
+                    &host_id,
+                ) {
+                    projects.push(project);
+                }
+            }
+        }
+    }
+    let mut existing_ids: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
+    if let Some(top_values) = envelope.projects {
+        for top_value in &top_values {
+            let Ok(top_wire) = serde_json::from_value::<TopProjectWire>(top_value.clone()) else {
+                continue;
+            };
+            if let Some(project) = top_project_hydration(&top_wire, &workspace_rows, &existing_ids) {
+                existing_ids.push(project.id.clone());
+                projects.push(project);
+            }
+        }
+    }
+    WorkspacesHydration {
+        global_projects,
+        workspaces: Some(workspace_rows),
+        projects,
+        self_source_repo_path: clean_opt(envelope.self_source_repo_path),
+    }
+}
+
+pub(crate) fn apply_workspaces_hydration(
+    store: &mut UiV2AppStore,
+    hydration: &WorkspacesHydration,
+) -> bool {
+    if let Some(global_projects) = &hydration.global_projects {
+        let mut global_agents = Vec::new();
+        for gp in global_projects {
+            for a in &gp.agents {
+                if a.role == "ceo" {
+                    store.ceo_agent_key = a.key.clone();
+                }
+                global_agents.push(a.clone());
+            }
+        }
+        if !global_agents.is_empty() {
+            store.global_agents = global_agents;
+        }
+    }
+    let Some(workspace_rows) = &hydration.workspaces else {
+        return false;
+    };
+    let mut next_projects = Vec::new();
+    for project in &hydration.projects {
+        let is_local = project.host_id == "local"
+            || project.host_id == store.conn.connected_host_id;
+        next_projects.push(WorkspaceProjectEntry {
+            id: project.id.clone(),
+            name: project.name.clone(),
+            raw_name: project.raw_name.clone(),
+            workspace_id: project.workspace_id.clone(),
+            workspace_group: project.workspace_group.clone(),
+            host_id: project.host_id.clone(),
+            cwd: project.cwd.clone(),
+            pinned: is_local,
+            paused: project.paused,
+            high_concurrency: project.high_concurrency,
+            max_concurrency: project.max_concurrency,
+            berserk_mode: project.berserk_mode,
+            auto_dispatch_bugs_enabled: project.auto_dispatch_bugs_enabled,
+            auto_dispatch_idle_threshold: project.auto_dispatch_idle_threshold,
+            auto_dispatch_cooldown_secs: project.auto_dispatch_cooldown_secs,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: project.explicit_agent_key.clone(),
+            is_self_source: project.is_self_source,
+            agents: project.agents.clone(),
+        });
+    }
+    if let Some(path) = &hydration.self_source_repo_path {
+        store.self_source_repo_path = Some(path.clone());
+    }
+    store.workspaces = workspace_rows.clone();
+    store.projects = next_projects;
+    true
+}
+
 /* ---------------- Meta / startup gate / UI state ---------------- */
 
 fn wire_string_vec<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
@@ -1464,5 +1921,44 @@ mod tests {
         assert_eq!(ui.active_session_by_agent.unwrap().get("ceo").map(String::as_str), Some("s1"));
         assert_eq!(ui.expanded_folds, Some(vec!["a".to_string()]));
         assert_eq!(ui.left_sidebar_collapsed, Some(true));
+    }
+
+    #[test]
+    fn hydrates_workspaces_and_projects_through_typed_dto() {
+        let payload = json!({
+            "globalProjects": [
+                { "id": "global", "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }] }
+            ],
+            "workspaces": [{
+                "id": "ws1",
+                "machine_id": "local",
+                "cwd": "/work/repo",
+                "projects": [{
+                    "id": "p1",
+                    "name": "Demo项目",
+                    "high_concurrency": true,
+                    "max_concurrency": 8,
+                    "agents": []
+                }]
+            }],
+            "projects": [{ "id": "p2", "workspaceId": "ws1", "name": "Second", "machineName": "remote" }],
+            "self_source_repo_path": "/work/repo"
+        });
+        let hydration = parse_workspaces_payload(&payload);
+        let mut store = UiV2AppStore::new(1280);
+        assert!(apply_workspaces_hydration(&mut store, &hydration));
+        assert_eq!(store.ceo_agent_key, "global:ceo");
+        assert_eq!(store.workspaces.len(), 1);
+        assert_eq!(store.workspaces[0].name, "repo");
+        assert_eq!(store.projects.len(), 2);
+        assert_eq!(store.projects[0].name, "Demo");
+        assert_eq!(store.projects[0].raw_name, "Demo项目");
+        assert!(store.projects[0].high_concurrency);
+        assert_eq!(store.projects[0].max_concurrency, 8);
+        assert_eq!(store.projects[0].explicit_agent_key, "p1:explicit");
+        assert_eq!(store.projects[1].name, "Second");
+        assert_eq!(store.projects[1].workspace_group, "repo");
+        assert_eq!(store.projects[1].host_id, "remote");
+        assert_eq!(store.self_source_repo_path.as_deref(), Some("/work/repo"));
     }
 }
