@@ -163,6 +163,8 @@ pub struct NodeAdminOverride {
     pub dev_groups: Vec<String>,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub draining: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at_ms: Option<u64>,
 }
@@ -224,6 +226,8 @@ pub struct MergedNodeRecord {
     pub is_manual: bool,
     pub has_override: bool,
     pub archived: bool,
+    #[serde(default)]
+    pub draining: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -553,6 +557,7 @@ pub fn merge_node_detected_and_override(
         is_manual: detected.is_manual,
         has_override: admin_override.is_some(),
         archived: admin_override.is_some_and(|o| o.archived),
+        draining: admin_override.is_some_and(|o| o.draining),
         note: admin_override.and_then(|o| o.note.clone()),
         storage_spec,
         dev_groups: admin_override

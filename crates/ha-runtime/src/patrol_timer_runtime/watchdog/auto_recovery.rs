@@ -382,6 +382,64 @@ impl KernelRuntime {
                     parent_is_failed: false,
                 });
                 if decision != AutoRecoveryDecision::AdmitRootRecovery {
+                    let is_subordinate_workspace_explicit = rec
+                        .snap
+                        .project_id
+                        .as_deref()
+                        .is_some_and(|pid| !pid.trim().is_empty() && !ha_types::is_global_project(pid))
+                        && rec
+                            .snap
+                            .agent_key
+                            .as_deref()
+                            .is_some_and(|ak| {
+                                ConsoleAgentRole::from_agent_key(ak) == ConsoleAgentRole::Explicit
+                            });
+                    let exhausted_or_unrecoverable = !rec.snap.archived
+                        && !rec.is_paused
+                        && (completed_waves >= MAX_AUTO_RECOVERY_WAVES
+                            || !is_recoverable_class(err_meta.recovery_class));
+                    if is_subordinate_workspace_explicit && exhausted_or_unrecoverable {
+                        let esc_key = format!(
+                            "ceo-ws-anomaly:{tid}:{}",
+                            err_meta.err_seq.unwrap_or(latest_err_seq)
+                        );
+                        let already_sent = self
+                            .read_patrol()
+                            .patrol_woken_parents
+                            .contains_key(&esc_key);
+                        if !already_sent {
+                            self.write_patrol()
+                                .patrol_woken_parents
+                                .insert(esc_key, "notified".to_string());
+                            let from_key = rec
+                                .snap
+                                .agent_key
+                                .as_deref()
+                                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                            let pid = rec.snap.project_id.as_deref().unwrap_or("unknown");
+                            let subject = format!(
+                                "工作区异常升级：{pid} 交互 Agent 自恢复耗尽 ({:?})",
+                                err_meta.recovery_class
+                            );
+                            let body = format!(
+                                "工作区 `{pid}` 根任务 `{tid}`（{}）在本地 Scope 内尝试自恢复 {} 波后仍处于 Failed：
+- 错误类别：{:?}
+- 最近错误：{}
+请全局 CEO 核查是否涉及 Provider 配额/机器资源瓶颈或需向用户汇报。",
+                                rec.snap.title, completed_waves, err_meta.recovery_class, err_meta.err_summary
+                            );
+                            if let Err(err) = self.send_agent_comm(
+                                from_key,
+                                ha_types::DEFAULT_CEO_AGENT_KEY,
+                                &subject,
+                                &body,
+                            ) {
+                                eprintln!(
+                                    "[ha-runtime][auto_recovery] notify CEO for {tid} failed: {err}"
+                                );
+                            }
+                        }
+                    }
                     continue;
                 }
                 let child_status_lines = format_direct_child_status_lines(self, direct_children);

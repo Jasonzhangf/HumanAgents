@@ -1216,7 +1216,7 @@ impl QqbotBatchCoalescer {
                 let (QqResolvedRoute::LocalAgent { body, .. }
                 | QqResolvedRoute::RemoteProject { body, .. }) = route
                 else {
-                    unreachable!("invalid targets are dispatched separately");
+                    return Vec::new();
                 };
                 // S9 renders the opening quote. Keep each later fallback preview with its body.
                 let preview = quote_input

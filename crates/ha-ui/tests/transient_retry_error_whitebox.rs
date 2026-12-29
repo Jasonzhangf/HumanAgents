@@ -258,3 +258,64 @@ fn running_task_clears_stale_transient_error_after_live_sse_healthy_progress() {
         "running task with newer healthy steps must not show stale retry error: {html}"
     );
 }
+
+#[test]
+fn retry_resumed_event_clears_transient_error_in_journal_and_live_sse() {
+    let journal = json!([
+        {
+            "kind": "task.retry",
+            "ts": "2026-12-28T18:19:05Z",
+            "data": { "attempt": 1, "delayMs": 2000, "error": TRANSIENT_ERR }
+        },
+        {
+            "kind": "task.retry_resumed",
+            "ts": "2026-12-28T18:19:07Z",
+            "data": { "providerId": "rcc-10000", "model": "omlx-deepseek", "reason": "重试退避结束，继续模型推理" }
+        }
+    ]);
+    let html_after_journal = render_with_journal("running", journal);
+    assert!(
+        !html_after_journal.contains(TRANSIENT_ERR),
+        "task.retry_resumed in journal must clear transient error text: {html_after_journal}"
+    );
+    assert!(
+        !html_after_journal.contains("v2-live-stream-head is-error"),
+        "task.retry_resumed in journal must clear is-error head class: {html_after_journal}"
+    );
+
+    // Also verify live SSE task.stalled anomaly + task.retry_resumed clears anomaly banner immediately.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "task.stalled",
+            "data_json": json!({
+                "taskId": "task-c0693522",
+                "message": "任务已持续 300 秒无事件（仅观测提醒，框架不强杀）"
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "task.retry_resumed",
+            "data_json": json!({
+                "taskId": "task-c0693522",
+                "providerId": "rcc-10000",
+                "model": "omlx-deepseek"
+            }).to_string()
+        }
+    }));
+    let html_after_sse = dispatch(json!({
+        "cmd": "render_surface",
+        "surface": "c3"
+    }))["payload"]["html"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        !html_after_sse.contains("任务已持续 300 秒无事件"),
+        "live SSE task.retry_resumed must clear task.stalled anomaly banner: {html_after_sse}"
+    );
+}

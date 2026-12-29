@@ -220,6 +220,7 @@ pub const TASK_EXECUTION_ACTIVITY_EVENTS: &[&str] = &[
     "tool.call",
     "tool.result",
     "task.retry",
+    "task.retry_resumed",
     "task.empty_response_retry",
     "provider.failover",
     "checkpoint",

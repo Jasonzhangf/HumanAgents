@@ -38,6 +38,7 @@ pub(crate) mod sticky_turn_store;
 pub mod system_metrics;
 pub mod task_archive;
 pub mod tech_master_evolution;
+pub mod ui_state;
 mod browser_bridge;
 pub mod cua_bridge;
 pub mod tickets;
@@ -343,6 +344,7 @@ pub(crate) struct RelayHandles {
 pub(crate) struct RuntimeCounters {
     pub(crate) successful_requests: std::sync::atomic::AtomicU64,
     pub(crate) tasks_version: std::sync::atomic::AtomicU64,
+    pub(crate) provider_routing_epoch: std::sync::atomic::AtomicU64,
 }
 
 /// Composition root for HumanAgent runtime orchestration.
@@ -423,6 +425,7 @@ pub struct KernelRuntime {
     pub(crate) sse_tunnel_tx: broadcast::Sender<ha_operators::zterm_bridge_op::ZTermSseTunnelEvent>,
     pub(crate) active_sse_relays: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub(crate) chat_sessions: RwLock<chat_sessions::ChatSessionLedger>,
+    pub(crate) ui_state: RwLock<ui_state::PersistedUiState>,
     pub(crate) browser_bridge: browser_bridge::BrowserBridgeState,
     pub(crate) started_at: Instant,
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
@@ -479,6 +482,7 @@ impl KernelRuntime {
             saved_memory_audit_trigger_mode.unwrap_or(config.memory_audit_trigger_mode);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
         let initial_chat_sessions = chat_sessions::load_chat_session_ledger(&config.data_root);
+        let initial_ui_state = ui_state::load_ui_state(&config.data_root);
         let initial_agent_inbox = inbox::load_agent_inbox(&config.data_root);
         let initial_watchdog_woken = Self::load_watchdog_woken_state(&config.data_root);
         let initial_inference_pause = pause_control::load_inference_pause_state(&config.data_root);
@@ -665,6 +669,7 @@ impl KernelRuntime {
             counters: RuntimeCounters {
                 successful_requests: std::sync::atomic::AtomicU64::new(0),
                 tasks_version: std::sync::atomic::AtomicU64::new(1),
+                provider_routing_epoch: std::sync::atomic::AtomicU64::new(1),
             },
             boot_id: format!("boot-{}", uuid::Uuid::new_v4().simple()),
             live_turn_contexts: std::sync::Mutex::new(HashMap::new()),
@@ -694,6 +699,7 @@ impl KernelRuntime {
             sse_tunnel_tx,
             active_sse_relays: std::sync::Mutex::new(HashMap::new()),
             chat_sessions: RwLock::new(initial_chat_sessions),
+            ui_state: RwLock::new(initial_ui_state),
             browser_bridge: browser_bridge::BrowserBridgeState::default(),
             started_at: Instant::now(),
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),

@@ -5,6 +5,192 @@ use ha_types::ManagedExecKind;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+        let is_ceo = caller_role == ha_types::ConsoleAgentRole::Ceo;
+        let is_explicit = caller_role == ha_types::ConsoleAgentRole::Explicit;
+        if !is_ceo && !is_explicit {
+            return err_outcome(
+                AgentErrorCode::RoleToolNotAllowed,
+                "cluster.stabilize 仅允许全局 CEO 或工作区交互 Agent（Explicit）在其各自 Scope 内调用。",
+            );
+        }
+        let caller_proj = ctx
+            .snap
+            .project_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| ha_types::project_id_from_agent_key(ctx.holder));
+        let action = ctx.args.trimmed_or("action", "status");
+        let reason = ctx.args.trimmed_or("reason", "manager_reversible_stabilization");
+
+        match action {
+            "status" => {
+                let host = ctx.rt.latest_system_metrics();
+                let cluster = ctx.rt.cluster_status();
+                let paused: std::collections::BTreeSet<String> = ctx
+                    .rt
+                    .read_scheduler()
+                    .inference_pause
+                    .paused_projects
+                    .keys()
+                    .cloned()
+                    .collect();
+                let projects: Vec<Value> = ctx
+                    .rt
+                    .list_workspace_projects_for_patrol()
+                    .into_iter()
+                    .filter(|(pid, _, _)| is_ceo || pid == caller_proj)
+                    .map(|(pid, name, cwd)| {
+                        json!({
+                            "projectId": pid,
+                            "name": name,
+                            "cwd": cwd,
+                            "paused": paused.contains(&pid),
+                        })
+                    })
+                    .collect();
+                ok_payload(json!({
+                    "ok": true,
+                    "scope": if is_ceo { "global_cluster" } else { "single_workspace" },
+                    "host": host,
+                    "clusterPeers": cluster.peers,
+                    "nodeOverrides": cluster.node_overrides,
+                    "workspaces": projects,
+                }))
+            }
+            "pause_workspace" | "resume_workspace" => {
+                let target_pid = ctx
+                    .args
+                    .trimmed("projectId")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(caller_proj);
+                if target_pid.is_empty() || ha_types::is_global_project(target_pid) {
+                    return err_outcome(
+                        AgentErrorCode::InvalidInput,
+                        "pause_workspace/resume_workspace 需要具体的业务工作区 projectId（不能是 global）。",
+                    );
+                }
+                if !is_ceo && target_pid != caller_proj {
+                    return err_outcome(
+                        AgentErrorCode::CrossProjectAccessDenied,
+                        &format!(
+                            "Scope 边界约束：交互 Agent（{}）仅能暂停/恢复本工作区（{}），跨工作区调度属于全局 CEO（global:ceo）Scope；若因全局资源不足受阻，请向 global:ceo 或用户报告资源瓶颈。",
+                            ctx.holder, caller_proj
+                        ),
+                    );
+                }
+                let res = if action == "pause_workspace" {
+                    ctx.rt.pause_project(target_pid).await
+                } else {
+                    ctx.rt.resume_project(target_pid)
+                };
+                ok_payload(json!({
+                    "ok": true,
+                    "action": action,
+                    "projectId": target_pid,
+                    "reason": reason,
+                    "reversible": true,
+                    "result": res,
+                }))
+            }
+            "cleanup_runtime_temp" => {
+                let min_age = ctx.args.u64_or("minAgeSecs", 1800).max(60);
+                let (removed_files, freed_bytes) =
+                    ctx.rt.cleanup_expired_runtime_temp_spills(min_age);
+                ok_payload(json!({
+                    "ok": true,
+                    "action": "cleanup_runtime_temp",
+                    "minAgeSecs": min_age,
+                    "removedFiles": removed_files,
+                    "freedBytes": freed_bytes,
+                    "reversible": true,
+                    "reason": reason,
+                }))
+            }
+            "set_power_mode" => {
+                if !is_ceo {
+                    return err_outcome(
+                        AgentErrorCode::RoleToolNotAllowed,
+                        "Scope 边界约束：整机电源与全局并发档位（set_power_mode）属于全局 CEO（global:ceo）Scope；单工作区交互 Agent 请在自身工作区内清理临时产物或将整机资源瓶颈上报 global:ceo。",
+                    );
+                }
+                let tier_raw = ctx.args.trimmed_or("tier", "low_power");
+                let tier = ha_operators::system_metrics_op::PowerTier::parse_wire(tier_raw)
+                    .ok_or_else(|| {
+                        err_text(
+                            AgentErrorCode::InvalidInput,
+                            &format!("无效的 tier `{tier_raw}`（支持 normal | low_power | ultra_low_power）"),
+                        )
+                    })?;
+                let mut next = ctx.rt.read_config().power_mode.clone();
+                next.tier = Some(tier);
+                next.enabled = tier != ha_operators::system_metrics_op::PowerTier::Normal;
+                if let Some(cap) = ctx.args.opt_u64("maxConcurrentTasks") {
+                    next.max_concurrent_tasks = (cap as usize).clamp(1, 64);
+                }
+                let (saved, throttle) = ctx
+                    .rt
+                    .update_power_mode(next)
+                    .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+                ok_payload(json!({
+                    "ok": true,
+                    "action": "set_power_mode",
+                    "powerMode": saved,
+                    "throttle": throttle,
+                    "reversible": true,
+                    "reason": reason,
+                }))
+            }
+            "set_node_drain" => {
+                if !is_ceo {
+                    return err_outcome(
+                        AgentErrorCode::RoleToolNotAllowed,
+                        "Scope 边界约束：多机节点排水调度（set_node_drain）属于全局 CEO（global:ceo）Scope。",
+                    );
+                }
+                let node_id = ctx
+                    .args
+                    .trimmed("nodeId")
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        err_text(AgentErrorCode::InvalidInput, "set_node_drain 需要非空 nodeId")
+                    })?;
+                let draining = ctx.args.bool_or("draining", true);
+                let mut ov = ctx
+                    .rt
+                    .read_cluster()
+                    .node_overrides
+                    .get(node_id)
+                    .cloned()
+                    .unwrap_or_default();
+                ov.draining = draining;
+                if !reason.is_empty() {
+                    ov.note = Some(format!("[stabilize:drain={draining}] {reason}"));
+                }
+                let saved = ctx
+                    .rt
+                    .update_node_override(node_id, ov)
+                    .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+                ok_payload(json!({
+                    "ok": true,
+                    "action": "set_node_drain",
+                    "nodeId": node_id,
+                    "draining": draining,
+                    "override": saved,
+                    "reversible": true,
+                    "reason": reason,
+                }))
+            }
+            other => err_outcome(
+                AgentErrorCode::InvalidInput,
+                &format!("未知的 cluster.stabilize action: {other}"),
+            ),
+        }
+    })
+}
+
 pub(super) fn op_remote_machines(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         let machines = ctx.rt.zterm_list_machines().await;

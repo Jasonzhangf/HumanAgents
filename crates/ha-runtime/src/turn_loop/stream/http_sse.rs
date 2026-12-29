@@ -84,8 +84,11 @@ impl KernelRuntime {
         let mut compaction_pressure_state = ha_operators::fsm::CompactionPressureState::default();
         let mut tool_fold_cache_state = super::super::tool_fold::ToolFoldCacheAnchorState::default();
         let mut has_warmed_step = tool_fold_cache_state.anchor_count() > 0;
+        let mut has_active_transient_retry = false;
         let mut force_rotate_next_step = false;
         let mut truncation_retries_used: u8 = 0;
+        let mut active_snap = snap.clone();
+        let mut seen_routing_epoch = self.provider_routing_epoch();
         let mut last_output_cap_fit = ha_operators::fsm::OutputCapFitDecision {
             effective_max_tokens: endpoint.max_tokens,
             was_reduced: false,
@@ -113,6 +116,63 @@ impl KernelRuntime {
         let mut backend_request: Option<(&'static str, crate::plugins::PreparedExecutionRequest)> = None;
         let result: Result<(), String> = async {
             loop {
+                let live_routing_epoch = self.provider_routing_epoch();
+                if live_routing_epoch != seen_routing_epoch {
+                    seen_routing_epoch = live_routing_epoch;
+                    if let Some(fresh_snap) = self.read_scheduler().tasks.get(task_id).cloned() {
+                        active_snap = (*fresh_snap).clone();
+                    }
+                    if let Ok((next_ep, next_pid, next_key)) =
+                        crate::provider_router::resolve_live_task_endpoint_via_chip(self, &active_snap).await
+                    {
+                        let changed = next_ep.base_url != endpoint.base_url
+                            || next_ep.api_key != endpoint.api_key
+                            || next_ep.model != endpoint.model
+                            || next_ep.protocol != endpoint.protocol
+                            || next_ep.reasoning_effort != endpoint.reasoning_effort
+                            || next_pid != resolved_provider_id
+                            || next_key != resolved_key_id;
+                        if changed {
+                            let prev_pid = resolved_provider_id.clone();
+                            let prev_model = endpoint.model.clone();
+                            self.invalidate_sticky_turn_state(
+                                &endpoint,
+                                cache_key.as_deref(),
+                                session_id.as_deref(),
+                            );
+                            endpoint = next_ep;
+                            resolved_provider_id = next_pid;
+                            resolved_key_id = next_key;
+                            committed.used_failover = false;
+                            tried_providers.clear();
+                            tried_providers.insert(resolved_provider_id.clone());
+                            codec = self.seed_codec_session_for_endpoint(
+                                &endpoint,
+                                cache_key.as_deref(),
+                                session_id.as_deref(),
+                            );
+                            backend_request = None;
+                            compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
+                                compaction_pressure_state,
+                                ha_operators::fsm::CompactionPressureEvent::ModelChanged,
+                            );
+                            self.note_task_live_endpoint(task_id, &resolved_provider_id, &endpoint.model);
+                            self.broadcast_update(
+                                "task.updated",
+                                json!({
+                                    "taskId": task_id,
+                                    "providerId": resolved_provider_id,
+                                    "model": endpoint.model,
+                                    "previousProviderId": prev_pid,
+                                    "previousModel": prev_model,
+                                    "reason": "live_routing_epoch_switch",
+                                }),
+                            );
+                        }
+                    }
+                }
+                let snap = &active_snap;
+                let step_start_provider_id = resolved_provider_id.clone();
                 let mut next = committed;
                 let turn = &mut next;
                 let mut rotated_this_step = false;
@@ -172,6 +232,12 @@ impl KernelRuntime {
                             .filter(|_| turn.phase != ha_operators::fsm::TurnLoopState::Failed)
                         {
                             turn.transition(TurnOp::CallModel)?;
+                            self.emit_task_retry_resumed_if_needed(
+                                task_id,
+                                &mut has_active_transient_retry,
+                                &resolved_provider_id,
+                                &endpoint.model,
+                            );
                             let started = std::time::Instant::now();
                             match resolved
                                 .plugin
@@ -347,6 +413,12 @@ impl KernelRuntime {
                                                 "model.request",
                                                 &req_ts,
                                                 Some(&format!("请求模型推理（{}）", endpoint.model)),
+                                            );
+                                            self.emit_task_retry_resumed_if_needed(
+                                                task_id,
+                                                &mut has_active_transient_retry,
+                                                &resolved_provider_id,
+                                                &endpoint.model,
                                             );
                                             let renew_ms =
                                                 chrono::Utc::now().timestamp_millis().max(0) as u64;
@@ -584,13 +656,20 @@ impl KernelRuntime {
                         backend_request = None;
                     }
                 }
+                if resolved_provider_id != step_start_provider_id {
+                    has_active_transient_retry = false;
+                } else if next.step_retries > committed.step_retries
+                    || next.empty_nudge_count > committed.empty_nudge_count
+                {
+                    has_active_transient_retry = true;
+                }
                 committed = next;
             }
         }
         .await;
         if let Err(reason) = result {
             self.escalate_terminal_task_failure(
-                (task_id, snap, holder),
+                (task_id, &active_snap, holder),
                 (&resolved_provider_id, &resolved_key_id, &endpoint.model),
                 ("turn.step_failed", &reason),
                 (&turn_file_changes, &tried_providers),
@@ -615,8 +694,31 @@ impl KernelRuntime {
             let reasoning_flush_interval = std::time::Duration::from_millis(
                 self.bedrock_tunables().turn_loop.sse_reasoning_flush_ms,
             );
+            let mut saw_first_token = false;
+            let mut last_activity_heartbeat = std::time::Instant::now();
+            let activity_heartbeat_interval = std::time::Duration::from_secs(30);
             codec
                 .invoke(&self.client, &r, |evt| {
+                    let stream_activity_kind = match &evt {
+                        ha_types::ModelEvent::ReasoningDelta { delta } if !delta.is_empty() => {
+                            Some("model.reasoning")
+                        }
+                        ha_types::ModelEvent::TextDelta { delta } if !delta.is_empty() => {
+                            Some("model.text")
+                        }
+                        _ => None,
+                    };
+                    if let Some(evt_kind) = stream_activity_kind {
+                        if !saw_first_token
+                            || last_activity_heartbeat.elapsed() >= activity_heartbeat_interval
+                        {
+                            saw_first_token = true;
+                            last_activity_heartbeat = std::time::Instant::now();
+                            let hb_ts = chrono::Utc::now()
+                                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                            self.record_task_execution_activity(task_id, evt_kind, &hb_ts, None);
+                        }
+                    }
                     if let ha_types::ModelEvent::ReasoningDelta { delta } = &evt {
                         pending_reasoning_delta.push_str(delta);
                         if last_reasoning_flush.elapsed() >= reasoning_flush_interval {
@@ -1241,6 +1343,43 @@ impl KernelRuntime {
                     }
                 }
             }
+        }
+    }
+
+    fn emit_task_retry_resumed_if_needed(
+        &self,
+        task_id: &str,
+        has_active_transient_retry: &mut bool,
+        provider_id: &str,
+        model: &str,
+    ) {
+        if !std::mem::take(has_active_transient_retry) {
+            return;
+        }
+        let resumed_data = BTreeMap::from([
+            ("providerId".into(), json!(provider_id)),
+            ("model".into(), json!(model)),
+            ("reason".into(), json!("重试退避结束，继续模型推理")),
+        ]);
+        if let Ok(resumed_entry) = self.store.append(
+            &self.store.journal_path(task_id),
+            "task.retry_resumed",
+            resumed_data,
+        ) {
+            self.record_task_execution_activity(
+                task_id,
+                "task.retry_resumed",
+                &resumed_entry.ts,
+                Some(&format!("重试已恢复（{model}）")),
+            );
+            let mut payload = json!({
+                "taskId": task_id,
+                "providerId": provider_id,
+                "model": model,
+                "reason": "重试退避结束，继续模型推理",
+            });
+            self.attach_live_activity_fields(task_id, &mut payload);
+            self.broadcast_update("task.retry_resumed", payload);
         }
     }
 
