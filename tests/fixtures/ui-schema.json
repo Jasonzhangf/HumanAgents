@@ -974,7 +974,7 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 86,
+      "events": 87,
       "httpUiOps": 145,
       "modelTools": 144,
       "operations": 281,
@@ -1182,6 +1182,19 @@
         "coalesce": "tasks_version",
         "consumer": "WebUI",
         "event": "task.retry",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "TurnStream",
+        "source": "crates/ha-runtime/src/turn_loop/stream/http_sse.rs",
+        "targetOp": "PatchTask",
+        "uiDeltaAction": "patch_task",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": true,
+        "coalesce": "tasks_version",
+        "consumer": "WebUI",
+        "event": "task.retry_resumed",
         "mode": "sse",
         "onFailure": "sse_reconnect",
         "producer": "TurnStream",

@@ -348,6 +348,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev!("task.stopped", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
     ev!("task.closed", "sse", "TaskArchive", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_archive.rs"),
     ev!("task.retry", "sse", "TurnStream", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/turn_loop/stream/http_sse.rs"),
+    ev!("task.retry_resumed", "sse", "TurnStream", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/turn_loop/stream/http_sse.rs"),
     ev!("task.error", "sse", "TurnStream", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/provider_router.rs"),
     ev!("task.auto_recovery", "sse", "AutoRecovery", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/patrol_timer_runtime/watchdog/auto_recovery.rs"),
     ev!("task.manager_supervision", "sse", "ManagerSupervision", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/patrol_timer_runtime/watchdog/auto_recovery.rs"),
