@@ -326,8 +326,9 @@ fn render_ceo_overview_pulse_tiles_inner(store: &UiV2AppStore) -> String {
             .iter()
             .filter(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention)
             .count();
-        let proj_inbox_ap_count = store.approvals_for_project(&p.id).len();
-        let approval_count = attn_count.max(p.alert_count as usize).max(proj_inbox_ap_count);
+        // TaskSnapshot (via the shared timeline attention classifier) is the single authoritative
+        // source for pending human decisions; no more `.max()` fusion with inbox/alert counts.
+        let approval_count = attn_count;
         let running_count = workers.project_running_count(&p.id);
 
         let lead_task = p_active
