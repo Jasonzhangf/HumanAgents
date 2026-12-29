@@ -334,7 +334,7 @@ pub const QQ_HELP_TEXT: &str = "[CEO] QQ Bot 使用说明（哪里入哪里出�
 - 直接发消息：默认发给全局 CEO\n\
 - [project] 内容：发给本机对应项目显式 Agent\n\
 - [machine.project] 内容：发给指定机器的项目显式 Agent\n\
-- 引用回复：直接解析原发件对象与任务（若为审批卡片将直接处理并清空审批箱；无法解析时拒绝并提示，绝不经 CEO 传话）\n\
+- 引用回复：直接解析原发件对象与任务（若为审批卡片将直接处理并清空审批箱；无法识别原发件方时交给全局 CEO；显式地址无效时提示错误）\n\
 - 30 秒合并：上一条发出后 30 秒内的连续文字/图片自动合并投递\n\
 - /list：列出所有可投递对象\n\
 - /status：查看节点与网关状态";
@@ -386,7 +386,7 @@ pub fn format_qq_targets_reply(data: &Value) -> String {
         lines.push(format!("- [{addr}] {label} ({scope} · {badge})"));
     }
     lines.push(String::new());
-    lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息直接回复原发件方（审批卡片会直接处理并清空审批箱，无法解析时不会转发给 CEO）。".into());
+    lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息直接回复原发件方（审批卡片会直接处理并清空审批箱，无法识别原发件方时交给全局 CEO；显式地址无效时提示错误）。".into());
     lines.join("\n")
 }
 
@@ -886,7 +886,51 @@ fn resolve_local_agent_key_for_project(
     ha_types::agent_key_for_project(pid, ConsoleAgentRole::Explicit)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QqRouteQuoteOutcome {
+    pub route: QqResolvedRoute,
+    pub quote_unresolved_fallback: bool,
+}
+
+pub fn resolve_qqbot_route_with_quote_outcome(
+    raw_text: &str,
+    quote: &QqQuoteRouteInput<'_>,
+    local_node_id: &str,
+    workspaces: &[QqWorkspaceRouteView],
+    peer_ids: &[String],
+) -> QqRouteQuoteOutcome {
+    let route = resolve_qqbot_route_pure_impl(raw_text, quote, local_node_id, workspaces, peer_ids);
+    let explicit_address = parse_qq_leading_bracket_header(raw_text).0.is_some();
+    // 只有决策表兜底（引用的候选地址缺失或无法落到任何可达对象）才算引用未解析；
+    // 已解析到 CEO 的引用（quoted_address/quoted_agent_key 即 CEO）不是兜底。
+    let quote_target_known = select_quoted_candidate_addr(quote)
+        .is_some_and(|addr| addr.eq_ignore_ascii_case("ceo"));
+    let quote_unresolved_fallback = quote.is_quote_reply
+        && !explicit_address
+        && !quote_target_known
+        && matches!(
+            &route,
+            QqResolvedRoute::LocalAgent { agent_key, .. }
+                if agent_key.as_str() == DEFAULT_CEO_AGENT_KEY
+        );
+    QqRouteQuoteOutcome { route, quote_unresolved_fallback }
+}
+
+pub fn format_qq_quoted_preview(preview: &str, max_chars: usize) -> String {
+    format!("（引用消息：{}）", preview.chars().take(max_chars).collect::<String>())
+}
+
 pub fn resolve_qqbot_route_pure(
+    raw_text: &str,
+    quote: &QqQuoteRouteInput<'_>,
+    local_node_id: &str,
+    workspaces: &[QqWorkspaceRouteView],
+    peer_ids: &[String],
+) -> QqResolvedRoute {
+    resolve_qqbot_route_with_quote_outcome(raw_text, quote, local_node_id, workspaces, peer_ids).route
+}
+
+fn resolve_qqbot_route_pure_impl(
     raw_text: &str,
     quote: &QqQuoteRouteInput<'_>,
     local_node_id: &str,
@@ -1333,6 +1377,15 @@ mod tests {
     }
 
     #[test]
+    fn qq_help_distinguishes_unknown_quote_from_invalid_explicit_address() {
+        let targets = format_qq_targets_reply(&Value::Null);
+        for text in [QQ_HELP_TEXT, targets.as_str()] {
+            assert!(text.contains("无法识别原发件方时交给全局 CEO"));
+            assert!(text.contains("显式地址无效时提示错误"));
+        }
+    }
+
+    #[test]
     fn unresolved_quote_uses_ceo_without_overriding_explicit_target() {
         let ws = sample_workspaces();
         for quoted_address in [None, Some("需要你审批"), Some("stale-deleted-proj")] {
@@ -1356,6 +1409,67 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn resolved_ceo_quote_is_not_flagged_as_unresolved_fallback() {
+        let ws = sample_workspaces();
+        for quote in [
+            QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: Some("ceo"),
+                ..Default::default()
+            },
+            QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_agent_key: Some(DEFAULT_CEO_AGENT_KEY),
+                ..Default::default()
+            },
+        ] {
+            let outcome = resolve_qqbot_route_with_quote_outcome("继续", &quote, "local", &ws, &[]);
+            assert_eq!(
+                outcome.route,
+                QqResolvedRoute::LocalAgent {
+                    agent_key: DEFAULT_CEO_AGENT_KEY.into(),
+                    sender_header: "[CEO]".into(),
+                    body: "继续".into(),
+                }
+            );
+            assert!(!outcome.quote_unresolved_fallback);
+        }
+    }
+
+    #[test]
+    fn unresolved_quote_fallback_flag_is_set_only_for_decision_table_ceo_default() {
+        let ws = sample_workspaces();
+        let unresolved = resolve_qqbot_route_with_quote_outcome(
+            "继续",
+            &QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: Some("stale-deleted-proj"),
+                ..Default::default()
+            },
+            "local",
+            &ws,
+            &[],
+        );
+        assert!(unresolved.quote_unresolved_fallback);
+        let explicit = resolve_qqbot_route_with_quote_outcome(
+            "[missing] 继续",
+            &QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: Some("stale-deleted-proj"),
+                ..Default::default()
+            },
+            "local",
+            &ws,
+            &[],
+        );
+        assert_eq!(
+            explicit.route,
+            QqResolvedRoute::NotFound { requested: "missing".into() }
+        );
+        assert!(!explicit.quote_unresolved_fallback);
     }
 
     #[test]

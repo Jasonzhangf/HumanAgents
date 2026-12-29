@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/qqbot-unresolved-quote-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0198",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/qqbot_op.rs",
+    "crates/ha-operators/src/subjects/s9_edge_channels.rs",
+    "crates/ha-plugins/src/qqbot.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cd ../qq-quote-gate-red-20261229 && TMPDIR=/Volumes/extension/tmp/humanagent/qq0198.99Z3Nrmy CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/qq0198.99Z3Nrmy/old cargo test --locked -p ha-operators --lib unresolved_quote_uses_ceo_without_overriding_explicit_target",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest qqbot_op::tests::unresolved_quote_uses_ceo_without_overriding_explicit_target ... FAILED\n\nfailures:\n\n---- qqbot_op::tests::unresolved_quote_uses_ceo_without_overriding_explicit_target stdout ----\n\nthread 'qqbot_op::tests::unresolved_quote_uses_ceo_without_overriding_explicit_target' (224543236) panicked at crates/ha-operators/src/qqbot_op.rs:1401:13:\nassertion `left == right` failed\n  left: NotFound { requested: \"被引用消息原发件方\" }\n right: LocalAgent { agent_key: \"global:ceo\", sender_header: \"[CEO]\", body: \"继续\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    qqbot_op::tests::unresolved_quote_uses_ceo_without_overriding_explicit_target\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 163 filtered out; finished in 0.02s\n\n",
+    "stderr_tail": "^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib test) generated 42 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 38 suggestions)\n    Finished `test` profile [unoptimized] target(s) in 1m 15s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/qq0198.99Z3Nrmy/old/debug/deps/ha_operators-0dab389926fe01bf)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-29T01:54:28Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cd ../qq-quote-gate-red-20261229 && TMPDIR=/Volumes/extension/tmp/humanagent/qq0198.99Z3Nrmy CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/qq0198.99Z3Nrmy/old cargo test --locked -p ha-plugins --test s9_edge_channels_blackbox -- --exact qqbot_unresolved_quote_delivers_once_to_ceo qqbot_ceo_batch_keeps_both_appended_unresolved_previews",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest qqbot_ceo_batch_keeps_both_appended_unresolved_previews ... FAILED\ntest qqbot_unresolved_quote_delivers_once_to_ceo ... FAILED\n\nfailures:\n\n---- qqbot_ceo_batch_keeps_both_appended_unresolved_previews stdout ----\n\nthread 'qqbot_ceo_batch_keeps_both_appended_unresolved_previews' (224579435) panicked at crates/ha-plugins/tests/s9_edge_channels_blackbox.rs:748:9:\nassertion failed: coalescer.ingest(msg, \"local\", &[], &[],\n        start + Duration::from_secs(offset)).is_empty()\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- qqbot_unresolved_quote_delivers_once_to_ceo stdout ----\n\nthread 'qqbot_unresolved_quote_delivers_once_to_ceo' (224579436) panicked at crates/ha-plugins/tests/s9_edge_channels_blackbox.rs:652:9:\nassertion `left == right` failed: {\"error\":\"target_not_found\",\"ok\":false,\"requested\":\"被引用消息原发件方\"}\n  left: Bool(false)\n right: true\n\n\nfailures:\n    qqbot_ceo_batch_keeps_both_appended_unresolved_previews\n    qqbot_unresolved_quote_delivers_once_to_ceo\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "arn(hidden_glob_reexports)]` on by default\n\nwarning: private item shadows public glob re-export\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n   |\nnote: the name `PiPromptPayloadInput` in the type namespace is supposed to be publicly re-exported here\n  --> crates/ha-plugins/src/pi_backend/mod.rs:31:9\n   |\n31 | pub use cli_args::*;\n   |         ^^^^^^^^^^^\nnote: but the private item here shadows it\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-plugins` (lib) generated 2 warnings\nwarning: `ha-runtime` (lib) generated 4 warnings (run `cargo fix --lib -p ha-runtime` to apply 2 suggestions)\n    Finished `test` profile [unoptimized] target(s) in 1m 31s\n     Running tests/s9_edge_channels_blackbox.rs (/Volumes/extension/tmp/humanagent/qq0198.99Z3Nrmy/old/debug/deps/s9_edge_channels_blackbox-8dcc3dfd5c99d594)\nerror: test failed, to rerun pass `-p ha-plugins --test s9_edge_channels_blackbox`\n",
+    "ran_at": "2026-12-29T01:56:02Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test --locked -p ha-operators --lib unresolved_quote_uses_ceo_without_overriding_explicit_target",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest qqbot_op::tests::unresolved_quote_uses_ceo_without_overriding_explicit_target ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 165 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib test) generated 42 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 38 suggestions)\n    Finished `test` profile [unoptimized] target(s) in 43.12s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/qq0198.99Z3Nrmy/current/debug/deps/ha_operators-0dab389926fe01bf)\n",
+    "ran_at": "2026-12-29T01:56:46Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test --locked -p ha-plugins --test s9_edge_channels_blackbox -- --exact qqbot_unresolved_quote_delivers_once_to_ceo qqbot_ceo_batch_keeps_both_appended_unresolved_previews",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest qqbot_ceo_batch_keeps_both_appended_unresolved_previews ... ok\ntest qqbot_unresolved_quote_delivers_once_to_ceo ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.40s\n\n",
+    "stderr_tail": "romptPayloadInput};\n   |                ^^^^^^^^^^^^^^^^^^^^^^^\n   = note: `#[warn(hidden_glob_reexports)]` on by default\n\nwarning: private item shadows public glob re-export\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n   |\nnote: the name `PiPromptPayloadInput` in the type namespace is supposed to be publicly re-exported here\n  --> crates/ha-plugins/src/pi_backend/mod.rs:31:9\n   |\n31 | pub use cli_args::*;\n   |         ^^^^^^^^^^^\nnote: but the private item here shadows it\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-plugins` (lib) generated 2 warnings\nwarning: `ha-runtime` (lib) generated 4 warnings (run `cargo fix --lib -p ha-runtime` to apply 2 suggestions)\n    Finished `test` profile [unoptimized] target(s) in 53.87s\n     Running tests/s9_edge_channels_blackbox.rs (/Volumes/extension/tmp/humanagent/qq0198.99Z3Nrmy/current/debug/deps/s9_edge_channels_blackbox-8dcc3dfd5c99d594)\n",
+    "ran_at": "2026-12-29T01:57:42Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 612,
+    "circuits": 0,
+    "chips": 0,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 0,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 122,
+    "reuse_errors": 2,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T01:57:47Z",
+  "bug_bound_at": "2026-12-29T01:56:02Z",
+  "verified_at": "2026-12-29T01:57:47Z"
+}
