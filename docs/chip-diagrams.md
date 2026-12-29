@@ -3361,6 +3361,171 @@ flowchart LR
     TGT_Target[("Target")]
     ACT_Actor -->|"*"| PERM____deny
     PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
     PCIRC_TaskAncestryWalkerChip["TaskAncestryWalkerChip (Pure)"]
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_TaskAncestryWalkerChip
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_TaskAncestryWalkerChip
@@ -4616,6 +4781,8 @@ flowchart LR
     PERM_human_http_query__upgrade__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S9ClusterRoute
+    PCIRC_UiV2McpPickerChip["UiV2McpPickerChip (Pure)"]
+    PERM____deny -->|allows| PCIRC_UiV2McpPickerChip
     PCIRC_UiV2TaskActionStripChip["UiV2TaskActionStripChip (Pure)"]
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_UiV2TaskActionStripChip
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_UiV2TaskActionStripChip
