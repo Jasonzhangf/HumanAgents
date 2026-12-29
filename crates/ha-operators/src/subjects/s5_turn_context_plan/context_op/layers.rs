@@ -231,6 +231,7 @@ pub struct SessionCompletionOutcomeRow {
     pub shared_main: Option<bool>,
     pub outcome_matched: Option<bool>,
     pub is_rejected: Option<bool>,
+    pub is_failed: Option<bool>,
     pub completed: Option<bool>,
 }
 
@@ -241,6 +242,7 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
         shared_main: None,
         outcome_matched: None,
         is_rejected: None,
+        is_failed: None,
         completed: Some(false),
     },
     SessionCompletionOutcomeRow {
@@ -248,6 +250,7 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
         shared_main: None,
         outcome_matched: None,
         is_rejected: None,
+        is_failed: None,
         completed: Some(true),
     },
     SessionCompletionOutcomeRow {
@@ -255,6 +258,7 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
         shared_main: None,
         outcome_matched: None,
         is_rejected: None,
+        is_failed: None,
         completed: Some(true),
     },
     SessionCompletionOutcomeRow {
@@ -262,41 +266,31 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
         shared_main: None,
         outcome_matched: Some(false),
         is_rejected: None,
+        is_failed: None,
         completed: None,
     },
     SessionCompletionOutcomeRow {
         entry_kind: "checkpoint",
-        shared_main: Some(false),
+        shared_main: None,
         outcome_matched: Some(true),
-        is_rejected: Some(false),
+        is_rejected: None,
+        is_failed: Some(true),
         completed: Some(true),
     },
     SessionCompletionOutcomeRow {
         entry_kind: "checkpoint",
-        shared_main: Some(false),
+        shared_main: None,
         outcome_matched: Some(true),
-        is_rejected: Some(true),
-        completed: Some(true),
-    },
-    SessionCompletionOutcomeRow {
-        entry_kind: "checkpoint",
-        shared_main: Some(true),
-        outcome_matched: Some(true),
-        is_rejected: Some(false),
+        is_rejected: None,
+        is_failed: Some(false),
         completed: Some(false),
-    },
-    SessionCompletionOutcomeRow {
-        entry_kind: "checkpoint",
-        shared_main: Some(true),
-        outcome_matched: Some(true),
-        is_rejected: Some(true),
-        completed: Some(true),
     },
     SessionCompletionOutcomeRow {
         entry_kind: "task.closed",
         shared_main: Some(false),
         outcome_matched: None,
         is_rejected: None,
+        is_failed: None,
         completed: Some(true),
     },
     SessionCompletionOutcomeRow {
@@ -304,6 +298,7 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
         shared_main: Some(true),
         outcome_matched: Some(false),
         is_rejected: None,
+        is_failed: None,
         completed: Some(true),
     },
     SessionCompletionOutcomeRow {
@@ -311,6 +306,7 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
         shared_main: Some(true),
         outcome_matched: Some(true),
         is_rejected: Some(false),
+        is_failed: None,
         completed: Some(false),
     },
     SessionCompletionOutcomeRow {
@@ -318,6 +314,7 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
         shared_main: Some(true),
         outcome_matched: Some(true),
         is_rejected: Some(true),
+        is_failed: None,
         completed: Some(true),
     },
 ];
@@ -327,8 +324,12 @@ pub(crate) fn boundary_from_session(
     outcomes: &[(&'static str, bool)],
     shared_main: bool,
 ) -> Result<Option<bool>, ha_types::KernelError> {
+    let outcome = if matches!(entry.kind.as_str(), "checkpoint" | "task.closed") {
+        entry.data.get("outcome").and_then(|value| value.as_str())
+    } else {
+        None
+    };
     let outcome_row = if matches!(entry.kind.as_str(), "checkpoint" | "task.closed") {
-        let outcome = entry.data.get("outcome").and_then(|value| value.as_str());
         appsdk_table_engine::find_rule(outcomes, |row| Some(row.0) == outcome)
             .map_err(|code| ha_types::KernelError::Invalid(code.into()))?
     } else {
@@ -336,11 +337,13 @@ pub(crate) fn boundary_from_session(
     };
     let outcome_matched = outcome_row.is_some();
     let is_rejected = outcome_row.is_some_and(|r| r.1);
+    let is_failed = outcome == Some("failed");
     appsdk_table_engine::find_rule(SESSION_COMPLETION_OUTCOME_TABLE, |r| {
         r.entry_kind == entry.kind
             && r.shared_main.is_none_or(|v| v == shared_main)
             && r.outcome_matched.is_none_or(|v| v == outcome_matched)
             && r.is_rejected.is_none_or(|v| v == is_rejected)
+            && r.is_failed.is_none_or(|v| v == is_failed)
     })
     .map(|row| row.and_then(|r| r.completed))
     .map_err(|code| ha_types::KernelError::Invalid(code.into()))
@@ -586,4 +589,53 @@ pub fn turn_sections() -> (&'static [LayerRule], &'static [LayerRule]) {
         TURN_LAYERS.iter().position(|r| r.layer == Active)
             .expect("live boundary"),
     )
+}
+
+#[cfg(test)]
+mod session_completion_outcome_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn mk_entry(kind: &str, outcome: Option<&str>) -> ha_types::JournalEntry {
+        let mut data = BTreeMap::new();
+        if let Some(o) = outcome {
+            data.insert("outcome".into(), serde_json::Value::String(o.into()));
+        }
+        ha_types::JournalEntry {
+            seq: 1,
+            ts: "2026-12-29T00:00:00Z".into(),
+            kind: kind.into(),
+            data,
+        }
+    }
+
+    #[test]
+    fn cooperative_checkpoints_stay_warm_while_failed_checkpoint_and_dedicated_close_rebuild() {
+        for shared_main in [false, true] {
+            assert_eq!(
+                completion_boundary_for_session(&mk_entry("checkpoint", Some("succeeded")), shared_main).unwrap(),
+                Some(false)
+            );
+            assert_eq!(
+                completion_boundary_for_session(&mk_entry("checkpoint", Some("stopped")), shared_main).unwrap(),
+                Some(false)
+            );
+            assert_eq!(
+                completion_boundary_for_session(&mk_entry("checkpoint", Some("failed")), shared_main).unwrap(),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            completion_boundary_for_session(&mk_entry("task.closed", Some("succeeded")), false).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            completion_boundary_for_session(&mk_entry("task.closed", Some("succeeded")), true).unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            completion_boundary_for_session(&mk_entry("task.closed", Some("failed")), true).unwrap(),
+            Some(true)
+        );
+    }
 }

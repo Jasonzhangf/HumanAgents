@@ -288,3 +288,117 @@ async fn checkpoint_save_retains_recent_steps_and_project_goal_across_reset_and_
 
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn checkpoint_save_below_watermark_is_archive_only_unless_compact_or_high_water() {
+    let (rt, dir) = make_temp_runtime("archive-only");
+    let holder = "proj-ckpt:implicit";
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Archive-only save".into(),
+                directive: "Save milestone without dropping KV cache below 45%.".into(),
+                project_id: Some("proj-ckpt".into()),
+                creator_id: Some(holder.into()),
+                initial_owner: Some(holder.into()),
+                agent_key: Some(holder.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    let live_ctx = ha_runtime::LiveTurnContext::sample_for_test(
+        holder,
+        0,
+        vec![ModelMessage {
+            role: MessageRole::User,
+            content: "warm context".into(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }],
+    );
+    rt.save_live_turn_context(&tid, live_ctx.clone());
+    rt.set_latest_task_usage_input_tokens_for_test(&tid, holder, 32_000);
+
+    // 1. Below 45% without compact=true -> archive-only (keeps live context warm).
+    let snap1 = rt.store.rebuild_task_snapshot(&tid).expect("snap1");
+    let save_archive = ToolCall {
+        call_id: "call-save-archive".into(),
+        name: "checkpoint.op".into(),
+        arguments: [
+            ("action".into(), json!("save")),
+            ("title".into(), json!("Mid-phase archive")),
+            ("conclusion".into(), json!("Phase 1 findings recorded without reset")),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let res1 = rt
+        .handle_kernel_tool_with_save_tail(&tid, &snap1, holder, &save_archive, &[], Some(vec![]))
+        .await
+        .expect("save archive");
+    assert!(res1.ok, "save failed: {}", res1.output);
+    let payload1: Value = serde_json::from_str(&res1.output).expect("json");
+    assert_eq!(payload1["saved"], true);
+    assert_eq!(
+        payload1["liveContextResetScheduled"], false,
+        "below-watermark save without compact=true must NOT reset live context"
+    );
+    assert!(rt.has_live_turn_context(&tid));
+    assert!(rt.take_pending_context_reset_for_plugin(&tid).is_none());
+
+    // 2. Below 45% WITH compact=true -> resets live context.
+    let snap2 = rt.store.rebuild_task_snapshot(&tid).expect("snap2");
+    let save_compact = ToolCall {
+        call_id: "call-save-compact".into(),
+        name: "checkpoint.op".into(),
+        arguments: [
+            ("action".into(), json!("save")),
+            ("compact".into(), json!(true)),
+            ("title".into(), json!("Explicit compact")),
+            ("conclusion".into(), json!("Explicitly requested compaction reset")),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let res2 = rt
+        .handle_kernel_tool_with_save_tail(&tid, &snap2, holder, &save_compact, &[], Some(vec![]))
+        .await
+        .expect("save compact");
+    assert!(res2.ok, "save compact failed: {}", res2.output);
+    let payload2: Value = serde_json::from_str(&res2.output).expect("json");
+    assert_eq!(payload2["liveContextResetScheduled"], true);
+    assert!(!rt.has_live_turn_context(&tid));
+    assert!(rt.take_pending_context_reset_for_plugin(&tid).is_some());
+
+    // 3. Above 45% without compact=true -> resets live context automatically.
+    rt.save_live_turn_context(&tid, live_ctx);
+    let high_tokens = ((rt.config.context_window_tokens * 45) / 100) as u64 + 1_000;
+    rt.set_latest_task_usage_input_tokens_for_test(&tid, holder, high_tokens);
+    let snap3 = rt.store.rebuild_task_snapshot(&tid).expect("snap3");
+    let save_high = ToolCall {
+        call_id: "call-save-high".into(),
+        name: "checkpoint.op".into(),
+        arguments: [
+            ("action".into(), json!("save")),
+            ("title".into(), json!("High-water save")),
+            ("conclusion".into(), json!("High watermark triggers context reset")),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let res3 = rt
+        .handle_kernel_tool_with_save_tail(&tid, &snap3, holder, &save_high, &[], Some(vec![]))
+        .await
+        .expect("save high");
+    assert!(res3.ok, "save high failed: {}", res3.output);
+    let payload3: Value = serde_json::from_str(&res3.output).expect("json");
+    assert_eq!(payload3["liveContextResetScheduled"], true);
+    assert!(!rt.has_live_turn_context(&tid));
+
+    drop(std::fs::remove_dir_all(&dir));
+}

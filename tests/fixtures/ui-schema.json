@@ -4597,6 +4597,10 @@
                 "description": "Target ID",
                 "type": "string"
               },
+              "compact": {
+                "description": "Reset live ctx",
+                "type": "boolean"
+              },
               "conclusion": {
                 "description": "Summary/outcomes",
                 "type": "string"
@@ -4895,6 +4899,10 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "compact": {
+                "description": "Reset live context if true; archive-only below 45% otherwise.",
+                "type": "boolean"
               },
               "conclusion": {
                 "description": "Distilled verified conclusion and key outcomes for handoff.",

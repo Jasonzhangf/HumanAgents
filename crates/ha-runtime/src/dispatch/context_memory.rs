@@ -1189,19 +1189,41 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         }
     };
 
+    let explicit_compact = ctx.args.bool_or("compact", false);
+    let current_context_tokens = ctx
+        .rt
+        .latest_task_usage_input_tokens(ctx.task_id, ctx.holder)
+        .map(|v| v as usize)
+        .unwrap_or_else(|| {
+            live_slice
+                .iter()
+                .map(|m| m.content.chars().count() / 4)
+                .sum()
+        });
+    let watermark_tokens = (ctx.rt.config.context_window_tokens * 45) / 100;
+    let exceeds_watermark = current_context_tokens >= watermark_tokens;
+    let should_reset_live = ha_operators::checkpoint_op::should_reset_live_context_on_agent_save(
+        explicit_compact,
+        exceeds_watermark,
+    );
+
     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(ctx.task_id) {
         let mut st = ctx.rt.write_scheduler();
         st.tasks.insert(ctx.task_id.to_string(), Arc::new(rebuilt));
-        st.pending_context_resets.insert(
-            ctx.task_id.to_string(),
-            crate::PendingContextReset {
-                reason: "checkpoint.save",
-                target_checkpoint_id: saved_ckpt.checkpoint_id.clone(),
-                reminder_message: None,
-            },
-        );
+        if should_reset_live {
+            st.pending_context_resets.insert(
+                ctx.task_id.to_string(),
+                crate::PendingContextReset {
+                    reason: "checkpoint.save",
+                    target_checkpoint_id: saved_ckpt.checkpoint_id.clone(),
+                    reminder_message: None,
+                },
+            );
+        }
     }
-    ctx.rt.clear_live_turn_context(ctx.task_id);
+    if should_reset_live {
+        ctx.rt.clear_live_turn_context(ctx.task_id);
+    }
     ctx.rt.broadcast_update(
         "task.updated",
         json!({
@@ -1242,7 +1264,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             "bySeq": "checkpoint.op(action=\"trace\", seq=<seq>, full=true)",
             "crossTask": "checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"...\")",
         },
-        "liveContextResetScheduled": true,
+        "liveContextResetScheduled": should_reset_live,
         "retainedSteps": retained.retained_steps,
         "retainedMessagesCount": retained.messages.len(),
         "goalAnchorPreserved": retained.goal_anchor_preserved,

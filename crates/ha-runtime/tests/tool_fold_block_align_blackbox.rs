@@ -257,3 +257,58 @@ fn aligned_tool_fold_preserves_sealed_8192_block_and_prunes_stale_anchors() {
     assert!(report_c.folded_count >= 2);
     assert!(msgs[early_idx].content.starts_with("[folded tool output "));
 }
+
+#[test]
+fn aligned_tool_fold_skips_when_anchors_empty_and_align_nonzero() {
+    let tmp = TempDirGuard::new("tool-fold-empty-anchors");
+    let spill_dir = tmp.0.join(".ha-tmp").join("spills");
+    let ctx = ContextTunables {
+        tool_fold_cache_block_align_tokens: 8_192,
+        tool_fold_min_context_tokens: 60_000,
+        ..ContextTunables::default()
+    };
+
+    let mut msgs = vec![
+        ModelMessage {
+            role: MessageRole::System,
+            content: "sys".into(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+            images: Vec::new(),
+        },
+        ModelMessage {
+            role: MessageRole::User,
+            content: "dir".into(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+            images: Vec::new(),
+        },
+    ];
+    for i in 0..10usize {
+        let cid = format!("ea-{i}");
+        msgs.push(assistant_calls(&[cid.as_str()]));
+        msgs.push(tool_msg(&cid, "Z".repeat(26_000)));
+    }
+    for i in 0..4usize {
+        let cid = format!("er-{i}");
+        msgs.push(assistant_calls(&[cid.as_str()]));
+        msgs.push(tool_msg(&cid, "R".repeat(500)));
+    }
+    let before = msgs.clone();
+    let mut empty_anchors = ToolFoldCacheAnchorState::default();
+    assert_eq!(empty_anchors.anchor_count(), 0);
+
+    let report = fold_old_tool_outputs_aligned_with_tunables(
+        "task-empty-anchors",
+        &spill_dir,
+        2,
+        &mut msgs,
+        &ctx,
+        &mut empty_anchors,
+    );
+    assert_eq!(
+        report.folded_count, 0,
+        "must skip folding when align > 0 and no server anchors are recorded"
+    );
+    assert_eq!(msgs, before, "messages must stay untouched when anchors are empty");
+}

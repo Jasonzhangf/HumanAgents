@@ -7,6 +7,53 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentSaveContextResetRule {
+    pub explicit_compact: bool,
+    pub exceeds_watermark: Option<bool>,
+    pub reset_live_context: bool,
+}
+
+// @table:decisions object=AgentSaveContextReset module=checkpoint_op
+pub const AGENT_SAVE_CONTEXT_RESET_TABLE: &[AgentSaveContextResetRule] = &[
+    AgentSaveContextResetRule {
+        explicit_compact: true,
+        exceeds_watermark: None,
+        reset_live_context: true,
+    },
+    AgentSaveContextResetRule {
+        explicit_compact: false,
+        exceeds_watermark: Some(true),
+        reset_live_context: true,
+    },
+    AgentSaveContextResetRule {
+        explicit_compact: false,
+        exceeds_watermark: Some(false),
+        reset_live_context: false,
+    },
+];
+
+impl AgentSaveContextResetRule {
+    fn matches(&self, explicit_compact: bool, exceeds_watermark: bool) -> bool {
+        self.explicit_compact == explicit_compact
+            && self.exceeds_watermark.is_none_or(|v| v == exceeds_watermark)
+    }
+}
+
+/// Decides whether `checkpoint.save` schedules a `PendingContextReset` and clears live context.
+/// Below the 45% context watermark without `compact=true`, saves are archive-only to preserve KV cache.
+pub fn should_reset_live_context_on_agent_save(
+    explicit_compact: bool,
+    exceeds_watermark: bool,
+) -> bool {
+    let row = appsdk_table_engine::find_rule(AGENT_SAVE_CONTEXT_RESET_TABLE, |r| {
+        r.matches(explicit_compact, exceeds_watermark)
+    })
+    .expect("AGENT_SAVE_CONTEXT_RESET_TABLE is mutually exclusive and total")
+    .expect("AGENT_SAVE_CONTEXT_RESET_TABLE covers all combinations");
+    row.reset_live_context
+}
 pub const ACTIVE_GOAL_ANCHOR_TAG: &str = "<active-goal-anchor>";
 pub const MAX_CHECKPOINT_KEY_FACTS: usize = 48;
 pub const MAX_CHECKPOINT_ARTIFACTS: usize = 32;
@@ -1754,6 +1801,14 @@ mod tests {
         assert!(checkpoint_matches_tag_filter(&explicit_b, &["goal:A".into(), "goal:B".into()], false));
         assert!(!checkpoint_matches_tag_filter(&explicit_b, &["goal:A".into(), "goal:B".into()], true));
         assert!(checkpoint_matches_tag_filter(&explicit_b, &["B".into(), "gateway".into()], true));
+    }
+
+    #[test]
+    fn agent_save_context_reset_table_is_total_and_archive_only_below_watermark() {
+        assert!(!should_reset_live_context_on_agent_save(false, false));
+        assert!(should_reset_live_context_on_agent_save(false, true));
+        assert!(should_reset_live_context_on_agent_save(true, false));
+        assert!(should_reset_live_context_on_agent_save(true, true));
     }
 }
 

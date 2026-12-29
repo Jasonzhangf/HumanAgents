@@ -127,10 +127,31 @@ impl KernelRuntime {
             let committed_new_checkpoint = live_turn_out
                 .as_ref()
                 .is_some_and(|ctx| rebuilt_ckpt_count > ctx.checkpoint_count);
+            let watermark_tokens = (self.config.context_window_tokens * 45) / 100;
+            let latest_input_tokens = rebuilt
+                .agent_key
+                .as_deref()
+                .and_then(|ak| self.latest_task_usage_input_tokens(task_id, ak))
+                .or_else(|| {
+                    live_turn_out.as_ref().map(|ctx| {
+                        ctx.messages
+                            .iter()
+                            .map(|m| m.content.chars().count() / 4)
+                            .sum::<usize>() as u64
+                    })
+                })
+                .unwrap_or(0);
+            let exceeds_context_watermark = (latest_input_tokens as usize) >= watermark_tokens;
             let retain_live_turn_ctx =
                 ha_operators::subjects::s5_turn_settlement::should_retain_live_turn_context(
-                    ended_terminally,
-                    committed_new_checkpoint,
+                    ha_operators::subjects::s5_turn_settlement::LiveTurnContextRetentionInput {
+                        is_shared_main: Self::is_shared_main_session_task(&rebuilt),
+                        stage_is_closed: rebuilt.stage == Some(ha_types::TaskStage::Closed),
+                        status_is_terminal: status_row.ended_terminally_by_status,
+                        status_is_succeeded: rebuilt.status == ha_types::TaskStatus::Succeeded,
+                        committed_new_checkpoint,
+                        exceeds_context_watermark,
+                    },
                 );
             // Result producers own the commit. Cleanup must never manufacture
             // a result for a wait, rollback, interrupted or already closed turn.
@@ -144,14 +165,12 @@ impl KernelRuntime {
                 .insert(task_id.to_string(), Arc::new(to_store));
             self.bump_tasks_version();
             if !retain_live_turn_ctx {
-                // Turn ended terminally (`task.close` / `Succeeded` / `Failed`) OR committed a new
-                // Checkpoint (`turn.end`): always clear raw live turn history and stale peak usage
-                // (including shared Explicit/CEO sessions) so idle context resets to
-                // System + Tools + Checkpoints only.
+                // Terminal turns OR checkpoints at/above the 45% context watermark clear live
+                // history so context resets to System + Tools + Checkpoints cleanly.
                 self.clear_live_turn_context(task_id);
             } else if let Some(mut ctx) = live_turn_out {
-                // Mid-turn pause WITHOUT a newly committed checkpoint (e.g. mid-turn wait/abort):
-                // retain live prefix so resumption can continue without losing uncommitted steps.
+                // Non-terminal turns below the 45% watermark (including cooperative `turn.end` /
+                // `steer` checkpoints) retain warm live prefix to preserve cross-turn KV cache.
                 ctx.checkpoint_count = rebuilt_ckpt_count;
                 ctx.seen_journal_len =
                     self.compute_next_seen_journal_len(task_id, ctx.seen_journal_len);

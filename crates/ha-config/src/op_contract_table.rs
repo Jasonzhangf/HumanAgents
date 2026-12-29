@@ -1242,6 +1242,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("nextGoal", Str, "Immediate concrete next step."),
             opt("goalId", Str, "Associated portfolio task short tag (e.g. 'goal:A', 'goal:B') for multi-task progress tracking."),
             opt("tags", StrArray, "Tags (e.g. ['goal:A', 'auth']); kernel adds proj/ticket/task tags."),
+            opt("compact", Bool, "Reset live context if true; archive-only below 45% otherwise."),
         ])
         .with_group(G::Checkpoint).with_hot(R::NONE)
         .with_l2("Automatically extracts seq-indexed file/code/command lookup history from journal tool calls, embeds query-back trace commands, captures workspace fingerprint, commits under activeCheckpointId, and resets live context cleanly."),
@@ -1694,6 +1695,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("toSeq", Int, ""),
             opt("kinds", StrArray, ""),
             opt("full", Bool, ""),
+            opt("compact", Bool, "Reset live ctx"),
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))

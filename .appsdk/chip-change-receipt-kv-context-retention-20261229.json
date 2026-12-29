@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/kv-context-retention-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0016",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/checkpoint_op.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/layers.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement/mod.rs",
+    "crates/ha-runtime/src/dispatch/context_memory.rs",
+    "crates/ha-runtime/src/turn_loop/context.rs",
+    "crates/ha-runtime/src/turn_loop/finalize.rs",
+    "crates/ha-runtime/src/turn_loop/tool_fold.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-runtime --lib shared_main_bp3_stays_constant_and_closed_patches_do_not_leak_on_warm_resume && cargo test -p ha-runtime --lib dynamic_tail_digest_never_mutates_frozen_or_pre_tool_user_messages",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest turn_loop::context::checkpoint_version_transition_tests::shared_main_bp3_stays_constant_and_closed_patches_do_not_leak_on_warm_resume ... FAILED\n\nfailures:\n\n---- turn_loop::context::checkpoint_version_transition_tests::shared_main_bp3_stays_constant_and_closed_patches_do_not_leak_on_warm_resume stdout ----\n\nthread 'turn_loop::context::checkpoint_version_transition_tests::shared_main_bp3_stays_constant_and_closed_patches_do_not_leak_on_warm_resume' (237203685) panicked at crates/ha-runtime/src/turn_loop/context.rs:3036:9:\nBP3 must remain idle container directive even after plan_steps exist\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    turn_loop::context::checkpoint_version_transition_tests::shared_main_bp3_stays_constant_and_closed_patches_do_not_leak_on_warm_resume\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.06s\n\n",
+    "stderr_tail": "   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `PoisonPillDecision` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: calls to `std::mem::drop` with a value that implements `Copy` does nothing\n   --> crates/ha-runtime/src/turn_loop/mod.rs:469:9\n    |\n469 |         drop(rt.record_task_error_backoff(&tid));\n    |         ^^^^^----------------------------------^\n    |              |\n    |              argument has type `std::time::Duration`\n    |\n    = note: `#[warn(dropping_copy_types)]` on by default\nhelp: use `let _ = ...` to ignore the expression or result\n    |\n469 -         drop(rt.record_task_error_backoff(&tid));\n469 +         let _ = rt.record_task_error_backoff(&tid);\n    |\n\nwarning: `ha-runtime` (lib test) generated 5 warnings (run `cargo fix --lib -p ha-runtime --tests` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 36s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_runtime-0612404aea1e4161)\nerror: test failed, to rerun pass `-p ha-runtime --lib`\n",
+    "ran_at": "2026-12-29T09:49:41Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test tool_fold_block_align_blackbox aligned_tool_fold_skips_when_anchors_empty_and_align_nonzero && cargo test -p ha-runtime --test finalize_live_turn_context shared_main_turn_end_below_watermark_retains_live_turn_context && cargo test -p ha-runtime --test proactive_checkpoint_compaction_blackbox checkpoint_save_below_watermark_is_archive_only_unless_compact_or_high_water",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest aligned_tool_fold_skips_when_anchors_empty_and_align_nonzero ... FAILED\n\nfailures:\n\n---- aligned_tool_fold_skips_when_anchors_empty_and_align_nonzero stdout ----\n\nthread 'aligned_tool_fold_skips_when_anchors_empty_and_align_nonzero' (237224106) panicked at crates/ha-runtime/tests/tool_fold_block_align_blackbox.rs:309:5:\nassertion `left == right` failed: must skip folding when align > 0 and no server anchors are recorded\n  left: 10\n right: 0\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    aligned_tool_fold_skips_when_anchors_empty_and_align_nonzero\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.03s\n\n",
+    "stderr_tail": "^^^^^^^^^^^^^\n\nwarning: variant `QuarantineRetryExhausted` is never constructed\n  --> crates/ha-runtime/src/boot_recovery.rs:39:5\n   |\n35 | pub(crate) enum PoisonPillDecision {\n   |                 ------------------ variant in this enum\n...\n39 |     QuarantineRetryExhausted { retry_count: u64 },\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `PoisonPillDecision` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 4 warnings (run `cargo fix --lib -p ha-runtime` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 39.41s\n     Running tests/tool_fold_block_align_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/tool_fold_block_align_blackbox-865e76dbb1d2b029)\nerror: test failed, to rerun pass `-p ha-runtime --test tool_fold_block_align_blackbox`\n",
+    "ran_at": "2026-12-29T09:50:59Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-runtime --lib shared_main_bp3_stays_constant_and_closed_patches_do_not_leak_on_warm_resume && cargo test -p ha-runtime --lib dynamic_tail_digest_never_mutates_frozen_or_pre_tool_user_messages && cargo test -p ha-operators --lib",
+    "exit_code": 0,
+    "stdout_tail": "viewers ... ok\ntest zterm_bridge_op::tests::parse_zterm_cli_relay_auth_and_build_ws_url_work ... ok\ntest zterm_bridge_op::tests::normalize_relay_url_validates_and_trims ... ok\ntest tool_ops::android_storage_enforcement_tests::read_file_and_read_batch_hint_read_image_on_binary_png ... ok\ntest tool_ops::android_storage_enforcement_tests::load_policy_if_active_handles_missing_present_and_corrupt ... ok\ntest tool_ops::android_storage_enforcement_tests::resolve_android_exec_shell_uses_existing_wrapper_only ... ok\ntest tool_ops::android_storage_enforcement_tests::symlink_escape_out_of_workspace_is_denied_on_canonical_path ... ok\ntest tool_ops::android_storage_enforcement_tests::canonical_symlink_data_root_allows_internal_skill_and_denies_escape_and_traversal ... ok\ntest context_op_workspace_instructions::tests::workspace_scan_skips_browser_probe_stamps_and_returns_empty_caps ... ok\ntest tool_ops::android_storage_enforcement_tests::exec_command_apply_patch_exit_127_hints_native_edit_tools ... ok\ntest read_sse_timeout_tests::read_sse_aborts_with_retryable_idle_timeout_on_stalled_stream ... ok\n\ntest result: ok. 174 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s\n\n",
+    "stderr_tail": "ants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib test) generated 42 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.12s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_operators-8635152842f5dc17)\n",
+    "ran_at": "2026-12-29T10:20:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test tool_fold_block_align_blackbox aligned_tool_fold_skips_when_anchors_empty_and_align_nonzero && cargo test -p ha-runtime --test finalize_live_turn_context shared_main_turn_end_below_watermark_retains_live_turn_context && cargo test -p ha-runtime --test proactive_checkpoint_compaction_blackbox checkpoint_save_below_watermark_is_archive_only_unless_compact_or_high_water",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest aligned_tool_fold_skips_when_anchors_empty_and_align_nonzero ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest shared_main_turn_end_below_watermark_retains_live_turn_context ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.18s\n\n\nrunning 1 test\ntest checkpoint_save_below_watermark_is_archive_only_unless_compact_or_high_water ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "sted` is never constructed\n  --> crates/ha-runtime/src/boot_recovery.rs:39:5\n   |\n35 | pub(crate) enum PoisonPillDecision {\n   |                 ------------------ variant in this enum\n...\n39 |     QuarantineRetryExhausted { retry_count: u64 },\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `PoisonPillDecision` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 4 warnings (run `cargo fix --lib -p ha-runtime` to apply 2 suggestions)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/kv-context-retention-20261229/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.41s\n     Running tests/proactive_checkpoint_compaction_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/proactive_checkpoint_compaction_blackbox-8ff131d351d2c844)\n",
+    "ran_at": "2026-12-29T10:22:45Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 615,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 282,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T10:22:48Z",
+  "bug_bound_at": "2026-12-29T09:51:43Z",
+  "verified_at": "2026-12-29T10:22:48Z"
+}

@@ -38,53 +38,138 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LiveTurnContextRetentionRule {
-    pub ended_terminally: bool,
+pub struct LiveTurnContextRetentionInput {
+    pub is_shared_main: bool,
+    pub stage_is_closed: bool,
+    pub status_is_terminal: bool,
+    pub status_is_succeeded: bool,
     pub committed_new_checkpoint: bool,
+    pub exceeds_context_watermark: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveTurnContextRetentionRule {
+    pub stage_is_closed: Option<bool>,
+    pub is_shared_main: Option<bool>,
+    pub status_is_terminal: Option<bool>,
+    pub status_is_succeeded: Option<bool>,
+    pub committed_new_checkpoint: Option<bool>,
+    pub exceeds_context_watermark: Option<bool>,
     pub retain: bool,
 }
 
 // @table:decisions object=LiveTurnContextRetention module=s5_turn_settlement
 pub const LIVE_TURN_CONTEXT_RETENTION_TABLE: &[LiveTurnContextRetentionRule] = &[
     LiveTurnContextRetentionRule {
-        ended_terminally: true,
-        committed_new_checkpoint: false,
+        stage_is_closed: Some(true),
+        is_shared_main: None,
+        status_is_terminal: None,
+        status_is_succeeded: None,
+        committed_new_checkpoint: None,
+        exceeds_context_watermark: None,
         retain: false,
     },
     LiveTurnContextRetentionRule {
-        ended_terminally: true,
-        committed_new_checkpoint: true,
+        stage_is_closed: Some(false),
+        is_shared_main: Some(false),
+        status_is_terminal: Some(true),
+        status_is_succeeded: None,
+        committed_new_checkpoint: None,
+        exceeds_context_watermark: None,
         retain: false,
     },
     LiveTurnContextRetentionRule {
-        ended_terminally: false,
-        committed_new_checkpoint: true,
+        stage_is_closed: Some(false),
+        is_shared_main: Some(true),
+        status_is_terminal: Some(true),
+        status_is_succeeded: Some(false),
+        committed_new_checkpoint: None,
+        exceeds_context_watermark: None,
         retain: false,
     },
     LiveTurnContextRetentionRule {
-        ended_terminally: false,
-        committed_new_checkpoint: false,
+        stage_is_closed: Some(false),
+        is_shared_main: None,
+        status_is_terminal: Some(false),
+        status_is_succeeded: None,
+        committed_new_checkpoint: Some(false),
+        exceeds_context_watermark: None,
         retain: true,
+    },
+    LiveTurnContextRetentionRule {
+        stage_is_closed: Some(false),
+        is_shared_main: None,
+        status_is_terminal: Some(false),
+        status_is_succeeded: None,
+        committed_new_checkpoint: Some(true),
+        exceeds_context_watermark: Some(false),
+        retain: true,
+    },
+    LiveTurnContextRetentionRule {
+        stage_is_closed: Some(false),
+        is_shared_main: None,
+        status_is_terminal: Some(false),
+        status_is_succeeded: None,
+        committed_new_checkpoint: Some(true),
+        exceeds_context_watermark: Some(true),
+        retain: false,
+    },
+    LiveTurnContextRetentionRule {
+        stage_is_closed: Some(false),
+        is_shared_main: Some(true),
+        status_is_terminal: Some(true),
+        status_is_succeeded: Some(true),
+        committed_new_checkpoint: Some(false),
+        exceeds_context_watermark: None,
+        retain: true,
+    },
+    LiveTurnContextRetentionRule {
+        stage_is_closed: Some(false),
+        is_shared_main: Some(true),
+        status_is_terminal: Some(true),
+        status_is_succeeded: Some(true),
+        committed_new_checkpoint: Some(true),
+        exceeds_context_watermark: Some(false),
+        retain: true,
+    },
+    LiveTurnContextRetentionRule {
+        stage_is_closed: Some(false),
+        is_shared_main: Some(true),
+        status_is_terminal: Some(true),
+        status_is_succeeded: Some(true),
+        committed_new_checkpoint: Some(true),
+        exceeds_context_watermark: Some(true),
+        retain: false,
     },
 ];
 
+impl LiveTurnContextRetentionRule {
+    fn matches(&self, input: &LiveTurnContextRetentionInput) -> bool {
+        let eq = |opt: Option<bool>, val: bool| opt.is_none_or(|v| v == val);
+        [
+            eq(self.stage_is_closed, input.stage_is_closed),
+            eq(self.is_shared_main, input.is_shared_main),
+            eq(self.status_is_terminal, input.status_is_terminal),
+            eq(self.status_is_succeeded, input.status_is_succeeded),
+            eq(self.committed_new_checkpoint, input.committed_new_checkpoint),
+            eq(self.exceeds_context_watermark, input.exceeds_context_watermark),
+        ]
+        .into_iter()
+        .all(|ok| ok)
+    }
+}
+
 /// Determines whether a task's `LiveTurnContext` may remain warm after `finalize_turn`.
 ///
-/// Only a turn that paused mid-flight WITHOUT ending terminally or committing a new Checkpoint
-/// (for example a mid-turn `ask.user` wait or pause/abort) retains its raw live message history.
-/// Once a turn ends (`task.close`) or folds into a newly committed Checkpoint (`turn.end`), the
-/// live history MUST be cleared so interactive sessions stay bounded to System + Tools + Checkpoints.
-pub fn should_retain_live_turn_context(
-    ended_terminally: bool,
-    committed_new_checkpoint: bool,
-) -> bool {
-    appsdk_table_engine::find_rule(LIVE_TURN_CONTEXT_RETENTION_TABLE, |r| {
-        r.ended_terminally == ended_terminally
-            && r.committed_new_checkpoint == committed_new_checkpoint
-    })
-    .expect("LIVE_TURN_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
-    .map(|r| r.retain)
-    .expect("LIVE_TURN_CONTEXT_RETENTION_TABLE covers all combinations")
+/// Closed tasks, terminal dedicated tasks, and failed/stopped shared main sessions always clear
+/// live history. Cooperative `turn.end(succeeded)` / `steer` checkpoints (including shared main
+/// sessions whose status yields to `Succeeded` without closing) retain warm `LiveTurnContext`
+/// while below the 45% context watermark to preserve cross-turn KV cache.
+pub fn should_retain_live_turn_context(input: LiveTurnContextRetentionInput) -> bool {
+    let row = appsdk_table_engine::find_rule(LIVE_TURN_CONTEXT_RETENTION_TABLE, |r| r.matches(&input))
+        .expect("LIVE_TURN_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
+        .expect("LIVE_TURN_CONTEXT_RETENTION_TABLE covers all combinations");
+    row.retain
 }
 
 // ---------------------------------------------------------------------------
@@ -1322,17 +1407,32 @@ mod live_turn_context_retention_tests {
     use super::*;
 
     #[test]
-    fn retention_table_is_exhaustive_mutually_exclusive_and_clears_on_close_or_checkpoint() {
-        assert_eq!(LIVE_TURN_CONTEXT_RETENTION_TABLE.len(), 4);
-        for ended_terminally in [false, true] {
-            for committed_new_checkpoint in [false, true] {
-                let retain =
-                    should_retain_live_turn_context(ended_terminally, committed_new_checkpoint);
-                let expected = !ended_terminally && !committed_new_checkpoint;
-                assert_eq!(
-                    retain, expected,
-                    "ended_terminally={ended_terminally}, committed_new_checkpoint={committed_new_checkpoint}"
-                );
+    fn retention_table_is_exhaustive_mutually_exclusive_and_retains_below_watermark() {
+        assert_eq!(LIVE_TURN_CONTEXT_RETENTION_TABLE.len(), 9);
+        for is_shared_main in [false, true] {
+            for stage_is_closed in [false, true] {
+                for status_is_terminal in [false, true] {
+                    for status_is_succeeded in [false, true] {
+                        for committed_new_checkpoint in [false, true] {
+                            for exceeds_context_watermark in [false, true] {
+                                let input = LiveTurnContextRetentionInput {
+                                    is_shared_main,
+                                    stage_is_closed,
+                                    status_is_terminal,
+                                    status_is_succeeded,
+                                    committed_new_checkpoint,
+                                    exceeds_context_watermark,
+                                };
+                                let retain = should_retain_live_turn_context(input);
+                                let expected = !stage_is_closed
+                                    && !(status_is_terminal
+                                        && (!is_shared_main || !status_is_succeeded))
+                                    && (!committed_new_checkpoint || !exceeds_context_watermark);
+                                assert_eq!(retain, expected, "input={input:?}");
+                            }
+                        }
+                    }
+                }
             }
         }
     }

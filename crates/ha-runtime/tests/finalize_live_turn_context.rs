@@ -159,3 +159,54 @@ async fn mid_turn_pause_without_new_checkpoint_retains_live_turn_context() {
     );
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn shared_main_turn_end_below_watermark_retains_live_turn_context() {
+    let (rt, dir) = make_temp_runtime("turn-end-below-wm");
+    let agent_key = "proj-ctx:explicit";
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "main chat".into(),
+                directive: "do small work".into(),
+                project_id: Some("proj-ctx".into()),
+                creator_id: Some(agent_key.into()),
+                initial_owner: Some(agent_key.into()),
+                agent_key: Some(agent_key.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id;
+    let ctx = make_sample_live_ctx(agent_key, 0);
+    rt.save_live_turn_context(&tid, ctx.clone());
+    rt.set_latest_task_usage_input_tokens_for_test(&tid, agent_key, 32_000);
+
+    ha_operators::checkpoint_op::commit_checkpoint(
+        &rt.store,
+        &tid,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".to_string(),
+            summary: "folded summary below watermark".to_string(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+    )
+    .unwrap();
+
+    rt.finalize_turn(&tid, Some(ctx));
+    assert!(
+        rt.has_live_turn_context(&tid),
+        "non-terminal turn.end below 45% context watermark must keep warm LiveTurnContext"
+    );
+    assert!(rt.live_turn_context_path(&tid).is_file());
+    assert_eq!(
+        rt.latest_task_usage_input_tokens(&tid, agent_key),
+        Some(32_000)
+    );
+    drop(std::fs::remove_dir_all(&dir));
+}

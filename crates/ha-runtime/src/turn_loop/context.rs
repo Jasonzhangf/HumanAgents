@@ -428,10 +428,37 @@ struct SharedMainDirectiveProjection {
     last_close_seq: Option<u64>,
 }
 
+fn append_dynamic_tail_digest(
+    messages: &mut Vec<ha_types::ModelMessage>,
+    frozen_len: usize,
+    digest: String,
+) {
+    if messages.len() > frozen_len
+        && messages
+            .last()
+            .is_some_and(|m| m.role == MessageRole::User)
+    {
+        if let Some(last_user) = messages.last_mut() {
+            if !last_user.content.is_empty() {
+                last_user.content.push_str("\n\n");
+            }
+            last_user.content.push_str(&digest);
+        }
+    } else {
+        messages.push(ha_types::ModelMessage {
+            role: MessageRole::User,
+            content: digest,
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+            images: Vec::new(),
+        });
+    }
+}
+
 fn project_shared_main_session_directive(
     snap: &TaskSnapshot,
     journal_entries: &[ha_types::JournalEntry],
-    has_live_children: bool,
+    _has_live_children: bool,
 ) -> SharedMainDirectiveProjection {
     if !KernelRuntime::is_shared_main_session_task(snap) {
         return SharedMainDirectiveProjection::default();
@@ -497,14 +524,6 @@ fn project_shared_main_session_directive(
         };
     }
 
-    let is_unconverted_inquiry = snap.goal_patches.is_empty()
-        && snap.plan_steps.is_empty()
-        && !has_live_children
-        && snap.checkpoints.is_empty()
-        && !snap.directive.trim().is_empty();
-    if !is_unconverted_inquiry {
-        return SharedMainDirectiveProjection::default();
-    }
     let trimmed_directive = snap.directive.trim();
     let already_in_task_input = journal_entries.iter().any(|e| {
         e.kind == "task.input"
@@ -513,12 +532,15 @@ fn project_shared_main_session_directive(
                 .and_then(Value::as_str)
                 .is_some_and(|t| t.trim() == trimmed_directive)
     });
+    let trailing_inquiry = (!trimmed_directive.is_empty()
+        && !already_in_task_input
+        && snap.checkpoints.is_empty())
+    .then(|| (snap.directive.clone(), snap.images.clone()));
     SharedMainDirectiveProjection {
         directive_override: Some(SHARED_MAIN_SESSION_IDLE_DIRECTIVE.to_string()),
         goal_patches_override: None,
         clear_directive_images: true,
-        trailing_inquiry: (!already_in_task_input)
-            .then(|| (snap.directive.clone(), snap.images.clone())),
+        trailing_inquiry,
         last_close_seq: None,
     }
 }
@@ -1343,7 +1365,7 @@ impl KernelRuntime {
         let resumed_live = prefix_plan.resumed_live;
         let tail_ctx = TurnContextTailContext {
                     policy: &context_policy,
-                    snap,
+                    snap: effective_snap,
                     holder,
                     journal_entries: &journal_entries,
                     mail_history: &mail_entries,
@@ -1376,8 +1398,8 @@ impl KernelRuntime {
             && !journal_entries
                 .iter()
                 .any(|e| matches!(e.kind.as_str(), "model.text" | "model.reasoning" | "tool.call"));
-        if is_fresh_initial_turn && !snap.images.is_empty() {
-            let hydrated = hydrate_image_attachments(&snap.images)
+        if is_fresh_initial_turn && !effective_snap.images.is_empty() {
+            let hydrated = hydrate_image_attachments(&effective_snap.images)
                 .map_err(|err| KernelError::Invalid(err.message))?;
             initial_images.extend(hydrated);
         }
@@ -1550,25 +1572,11 @@ impl KernelRuntime {
                             || m.content.contains("<goal-update-check>"))
                 });
                 if !already_present {
-                    if let Some(last_user) = assembled
-                        .messages
-                        .iter_mut()
-                        .rev()
-                        .find(|m| m.role == MessageRole::User)
-                    {
-                        if !last_user.content.is_empty() {
-                            last_user.content.push_str("\n\n");
-                        }
-                        last_user.content.push_str(&digest);
-                    } else {
-                        assembled.messages.push(ha_types::ModelMessage {
-                            role: MessageRole::User,
-                            content: digest,
-                            tool_call_id: None,
-                            tool_calls: Vec::new(),
-                            images: Vec::new(),
-                        });
-                    }
+                    append_dynamic_tail_digest(
+                        &mut assembled.messages,
+                        assembled.layout.frozen_len,
+                        digest,
+                    );
                 }
             }
 
@@ -1581,28 +1589,13 @@ impl KernelRuntime {
                         && m.content.contains("<global-ceo-situation-digest>")
                 });
                 if !already_has_ceo_digest {
-                    let ceo_digest = self.format_global_ceo_situation_digest(task_id, snap);
-                    if let Some(last_user) = assembled
-                        .messages
-                        .iter_mut()
-                        .rev()
-                        .find(|m| m.role == MessageRole::User)
-                    {
-                        if !last_user.content.is_empty() {
-                            last_user.content.push_str("
-
-");
-                        }
-                        last_user.content.push_str(&ceo_digest);
-                    } else {
-                        assembled.messages.push(ha_types::ModelMessage {
-                            role: MessageRole::User,
-                            content: ceo_digest,
-                            tool_call_id: None,
-                            tool_calls: Vec::new(),
-                            images: Vec::new(),
-                        });
-                    }
+                    let ceo_digest =
+                        self.format_global_ceo_situation_digest(task_id, effective_snap);
+                    append_dynamic_tail_digest(
+                        &mut assembled.messages,
+                        assembled.layout.frozen_len,
+                        ceo_digest,
+                    );
                 }
             }
         }
@@ -2982,6 +2975,215 @@ mod checkpoint_version_transition_tests {
             !msgs.iter().any(|m| m.content.contains(SHARED_MAIN_SESSION_IDLE_DIRECTIVE)),
             "dedicated worker must not use shared main idle directive"
         );
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn shared_main_bp3_stays_constant_and_closed_patches_do_not_leak_on_warm_resume() {
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "ctx-bp3-stable-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ceo = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "CEO main".into(),
+                    directive: "Initial user question about routing".into(),
+                    project_id: Some("global".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(ceo.clone()),
+                    agent_key: Some(ceo.clone()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create ceo");
+        let tid = created.snapshot.task_id;
+        let jp = rt.store.journal_path(&tid);
+
+        // Add plan_steps and a goal patch BEFORE task.closed: BP3 must stay SHARED_MAIN_SESSION_IDLE_DIRECTIVE.
+        rt.store
+            .append(
+                &jp,
+                "task.plan_updated",
+                BTreeMap::from([(
+                    "steps".into(),
+                    json!([{"id":"s1","title":"check","status":"in_progress"}]),
+                )]),
+            )
+            .expect("plan_updated");
+        let snap1 = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (msgs1, layout1, _) = rt
+            .assemble_context(&tid, &snap1, &ceo, ConsoleAgentRole::Ceo, None)
+            .expect("assemble with plan_steps");
+        assert!(
+            msgs1[..layout1.frozen_len]
+                .iter()
+                .any(|m| m.role == MessageRole::User && m.content == SHARED_MAIN_SESSION_IDLE_DIRECTIVE),
+            "BP3 must remain idle container directive even after plan_steps exist"
+        );
+        assert!(
+            !msgs1[..layout1.frozen_len]
+                .iter()
+                .any(|m| m.content.contains("Initial user question about routing")),
+            "raw initial directive must not flip into BP3"
+        );
+
+        // Close with a pre-close goal patch, then warm-resume after a wakeup:
+        // tail_ctx must use effective_snap so pre-close goal_patches do NOT leak via <goal-patch-pointer>.
+        rt.store
+            .append(
+                &jp,
+                "task.goal_amended",
+                BTreeMap::from([
+                    ("patchSeq".into(), json!(1u64)),
+                    ("text".into(), json!("已结案旧目标不得回灌")),
+                    ("mode".into(), json!("append")),
+                ]),
+            )
+            .expect("goal_amended");
+        rt.store
+            .append(
+                &jp,
+                "task.closed",
+                BTreeMap::from([("outcome".into(), json!("succeeded"))]),
+            )
+            .expect("close");
+        let snap_closed = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (base_msgs, base_layout, _) = rt
+            .assemble_context(&tid, &snap_closed, &ceo, ConsoleAgentRole::Ceo, None)
+            .expect("assemble closed");
+        rt.save_live_turn_context(
+            &tid,
+            crate::LiveTurnContext {
+                inbox: Some(base_layout.inbox.clone()),
+                holder: ceo.clone(),
+                role: ConsoleAgentRole::Ceo,
+                interactive_mode: snap_closed.interactive_mode,
+                workspace_cwd: snap_closed.workspace_cwd.clone(),
+                checkpoint_count: base_layout.checkpoint_count,
+                seen_journal_len: base_layout.journal_len,
+                seen_goal_patch_seq: 0,
+                folded_goal_patch_seq: 0,
+                messages: base_msgs[..base_layout.frozen_len].to_vec(),
+            },
+        );
+        rt.deliver_and_wake_task(crate::task_lifecycle::SessionDeliveryRequest {
+            task_id: &tid,
+            title: "callback",
+            directive: "ticket updated",
+            formatted_text: None,
+            raw_user_text: Some("ticket updated"),
+            ticket_id: None,
+            images: &[],
+            banner_tag: "回调",
+            reopen_reason: "回调",
+            input_source: "ticket_wakeup",
+            delivery_event_id: Some("evt-warm-leak-check"),
+            wake_mode: crate::task_lifecycle::SessionDeliveryWakeMode::Enqueue {
+                drain_immediately: false,
+                park_on_approval_wait: false,
+            },
+        })
+        .expect("wake");
+        let snap_woken = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (warm_msgs, _, _) = rt
+            .assemble_context(&tid, &snap_woken, &ceo, ConsoleAgentRole::Ceo, None)
+            .expect("warm assemble");
+        let warm_all = warm_msgs
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !warm_all.contains("已结案旧目标不得回灌"),
+            "pre-close goal patch leaked on warm resume: {warm_all}"
+        );
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn dynamic_tail_digest_never_mutates_frozen_or_pre_tool_user_messages() {
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "ctx-tail-digest-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ceo = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "CEO digest test".into(),
+                    directive: "Check cluster".into(),
+                    project_id: Some("global".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(ceo.clone()),
+                    agent_key: Some(ceo.clone()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create ceo");
+        let tid = created.snapshot.task_id;
+        let snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (msgs, layout, _) = rt
+            .assemble_context(&tid, &snap, &ceo, ConsoleAgentRole::Ceo, None)
+            .expect("assemble ceo");
+        assert!(
+            msgs[..layout.frozen_len]
+                .iter()
+                .all(|m| m.role != MessageRole::User || !m.content.contains("<global-ceo-situation-digest>")),
+            "dynamic CEO situation digest must NOT be mutated into frozen prefix User messages"
+        );
+        assert!(
+            msgs[layout.frozen_len..]
+                .iter()
+                .any(|m| m.role == MessageRole::User && m.content.contains("<global-ceo-situation-digest>")),
+            "dynamic CEO situation digest must appear as a trailing User message after frozen_len"
+        );
+
+        // Also verify append_dynamic_tail_digest never mutates frozen or pre-tool User messages.
+        let mut synthetic = vec![
+            mk_msg(MessageRole::System, "sys", Vec::new(), None),
+            mk_msg(MessageRole::User, "frozen-dir", Vec::new(), None),
+            mk_msg(MessageRole::User, "history-user", Vec::new(), None),
+            mk_msg(
+                MessageRole::Assistant,
+                "",
+                vec![ToolCall {
+                    call_id: "c1".into(),
+                    name: "read_file".into(),
+                    arguments: BTreeMap::new(),
+                }],
+                None,
+            ),
+            mk_msg(MessageRole::Tool, "tool-out", Vec::new(), Some("c1")),
+        ];
+        append_dynamic_tail_digest(&mut synthetic, 2, "<global-ceo-situation-digest>x</global-ceo-situation-digest>".into());
+        assert_eq!(synthetic[1].content, "frozen-dir");
+        assert_eq!(synthetic[2].content, "history-user");
+        assert_eq!(synthetic[4].role, MessageRole::Tool);
+        assert_eq!(synthetic.len(), 6);
+        assert_eq!(synthetic[5].role, MessageRole::User);
+        assert!(synthetic[5].content.contains("<global-ceo-situation-digest>x</global-ceo-situation-digest>"));
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
 }

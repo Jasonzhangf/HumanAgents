@@ -174,7 +174,7 @@ pub fn fold_old_tool_outputs_aligned_with_tunables(
     }
 
     let align = ctx.tool_fold_cache_block_align_tokens;
-    if align == 0 || cache_state.anchors.is_empty() {
+    if align == 0 {
         return fold_old_tool_outputs_amortized_with_tunables(
             task_id,
             spill_dir,
@@ -182,6 +182,9 @@ pub fn fold_old_tool_outputs_aligned_with_tunables(
             messages,
             ctx,
         );
+    }
+    if cache_state.anchors.is_empty() {
+        return ToolOutputFoldReport::default();
     }
 
     let keep_recent = ctx.tool_fold_keep_recent;
