@@ -41,6 +41,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.pending_submission = None;
     store.tickets.clear();
     store.patrol_items.clear();
+    store.scheduled_patrol_counts_by_project.clear();
+    store.scheduled_timer_counts_by_project.clear();
     store.design_sessions.clear();
     store.allowed_paths.clear();
     store.agent_primary_path.clear();

@@ -1711,6 +1711,7 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
         store.provider_model.quota_summary = "守护进程默认路由已连接".to_string(); });
 
     on_some(val.get("patrolJobs").and_then(Value::as_array), |pjobs| { hydrate_patrol_array(store, pjobs); });
+    on_some(val.get("pendingTimers").and_then(Value::as_array), |timers| { hydrate_pending_timers(store, timers); });
 
     hydrate_active_intakes(store, val);
     hydrate_projection_runtime_statuses(store, val);
@@ -1778,10 +1779,17 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
 
 pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
     let mut rows = Vec::new();
+    let mut patrol_counts: BTreeMap<String, usize> = BTreeMap::new();
     for j in pjobs {
         let jid = str_or(j, "jobId", "id").map(str::to_string);
         let name = str_or(j, "name", "id").unwrap_or("定时巡检");
         let status = str_or(j, "status", "lastOutcome").unwrap_or("active");
+        let enabled = j.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let pid = str_or(j, "projectId", "project_id").unwrap_or("global");
+        when(enabled, || {
+            let entry = patrol_counts.entry(pid.to_string()).or_insert(0);
+            *entry = entry.saturating_add(1);
+        });
         let interval = j
             .get("intervalSecs")
             .and_then(Value::as_u64)
@@ -1795,6 +1803,7 @@ pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
             dot: mux2_lazy(healthy, || { DotSemantic::Normal }, || { DotSemantic::Abnormal }),
         });
     }
+    store.scheduled_patrol_counts_by_project = patrol_counts;
     rows.extend(
         store
             .patrol_items
@@ -1802,6 +1811,19 @@ pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
             .filter(|r| r.job_id.is_none()),
     );
     store.patrol_items = rows;
+}
+
+pub(crate) fn hydrate_pending_timers(store: &mut UiV2AppStore, timers: &[Value]) {
+    let mut timer_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for t in timers {
+        let holder = str_or(t, "holderAgent", "holder_agent").unwrap_or("");
+        let pid = str_or(t, "projectId", "project_id")
+            .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder));
+        let clean_pid = mux2_lazy(pid.trim().is_empty(), || "global", || pid.trim());
+        let entry = timer_counts.entry(clean_pid.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+    store.scheduled_timer_counts_by_project = timer_counts;
 }
 
 pub(crate) fn hydrate_patrol_jobs(store: &mut UiV2AppStore, val: &Value) {

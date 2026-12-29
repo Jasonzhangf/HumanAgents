@@ -1819,6 +1819,8 @@ pub struct UiV2AppStore {
     pub pending_submission: Option<PendingSubmissionEntry>,
     pub tickets: Vec<TicketLedgerRow>,
     pub patrol_items: Vec<PatrolStatusRow>,
+    pub scheduled_patrol_counts_by_project: BTreeMap<String, usize>,
+    pub scheduled_timer_counts_by_project: BTreeMap<String, usize>,
     pub design_sessions: Vec<DesignSessionRow>,
     pub allowed_paths: Vec<String>,
     pub agent_primary_path: String,
@@ -1899,6 +1901,21 @@ impl UiV2AppStore {
 
     pub fn is_task_online(&self, snap: &TaskSnapshot) -> bool {
         crate::ops::is_task_runtime_online(snap, self.task_runtime_status_for(&snap.task_id))
+    }
+
+    pub fn project_scheduled_count(&self, project_id: &str) -> usize {
+        let key = project_id.trim();
+        let patrols = self
+            .scheduled_patrol_counts_by_project
+            .get(key)
+            .copied()
+            .unwrap_or(0);
+        let timers = self
+            .scheduled_timer_counts_by_project
+            .get(key)
+            .copied()
+            .unwrap_or(0);
+        patrols.saturating_add(timers)
     }
 
     #[cfg(test)]
@@ -2017,6 +2034,8 @@ impl UiV2AppStore {
             pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
+            scheduled_patrol_counts_by_project: BTreeMap::new(),
+            scheduled_timer_counts_by_project: BTreeMap::new(),
             design_sessions: Vec::new(),
             allowed_paths: Vec::new(),
             agent_primary_path: String::new(),
@@ -2509,6 +2528,8 @@ impl UiV2AppStore {
             pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
+            scheduled_patrol_counts_by_project: BTreeMap::new(),
+            scheduled_timer_counts_by_project: BTreeMap::new(),
             design_sessions: Vec::new(),
             allowed_paths: Vec::new(),
             agent_primary_path: String::new(),
@@ -3366,7 +3387,7 @@ impl UiV2AppStore {
         }
         let target_sid = ha_types::normalize_session_id(Some(session_id));
         if self.sse_store.tasks().values().any(|t| {
-            t.status.is_live()
+            self.is_task_actually_working(t)
                 && (t.agent_key.as_deref() == Some(ak) || t.current_owner.as_deref() == Some(ak))
                 && self.resolve_task_session_id(t) == target_sid
         }) {
@@ -4525,14 +4546,28 @@ impl UiV2AppStore {
                     agent_key.trim().to_string()
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
-                let protected_main = ha_types::is_main_session_id(&sid);
+                let protected_main = self.is_ceo_agent_key(&clean_ak) && ha_types::is_main_session_id(&sid);
                 if !protected_main {
-                    if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
-                        for s in list.iter_mut() {
-                            if s.session_id == sid {
-                                s.archived = true;
-                            }
+                    let list = self.sessions_by_agent.entry(clean_ak.clone()).or_default();
+                    let mut matched = false;
+                    for s in list.iter_mut() {
+                        if s.session_id == sid {
+                            s.archived = true;
+                            matched = true;
                         }
+                    }
+                    if !matched {
+                        list.push(ChatSessionSummary {
+                            session_id: sid.clone(),
+                            title: "主会话".to_string(),
+                            is_main: ha_types::is_main_session_id(&sid),
+                            is_sub_session: !ha_types::is_main_session_id(&sid),
+                            has_live_task: false,
+                            accepts_external_ingress: false,
+                            last_message_preview: String::new(),
+                            updated_at: String::new(),
+                            archived: true,
+                        });
                     }
                     for h in &mut self.global_search_hits {
                         if h.agent_key == clean_ak && h.session_id == sid {
@@ -4567,7 +4602,7 @@ impl UiV2AppStore {
                     agent_key.trim().to_string()
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
-                let protected_main = ha_types::is_main_session_id(&sid);
+                let protected_main = self.is_ceo_agent_key(&clean_ak) && ha_types::is_main_session_id(&sid);
                 if !protected_main {
                     if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
                         list.retain(|s| s.session_id != sid);

@@ -1540,6 +1540,20 @@ pub fn ingest_http_response(
             .unwrap_or(&store.active_agent_key)
             .to_string();
         let archived_sid = str_or(&val, "archivedSessionId", "sessionId").map(str::to_string);
+        on_some(archived_sid.as_deref(), |asid| {
+            on_some(store.sessions_by_agent.get_mut(&ak), |list| {
+                for s in list.iter_mut() {
+                    when(s.session_id == asid, || {
+                        s.archived = true;
+                    });
+                }
+            });
+            for h in &mut store.global_search_hits {
+                when(h.agent_key == ak && h.session_id == asid, || {
+                    h.archived = true;
+                });
+            }
+        });
         on_some(str_or(&val, "nextSessionId", "next_session_id"), |next_sid| {
             when(
                 store.active_agent_key == ak
@@ -1555,6 +1569,7 @@ pub fn ingest_http_response(
                 },
             );
         });
+        store.remote_flags.status_notice = Some("会话已归档".to_string());
         let enc = urlencode_component(&ak);
         push_get_effect(
             store,
