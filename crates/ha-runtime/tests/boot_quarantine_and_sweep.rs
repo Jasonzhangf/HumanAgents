@@ -621,3 +621,158 @@ async fn unplanned_restart_storm_pauses_auto_resume_without_quarantining_tasks()
     assert_eq!(gate.pending_task_ids.len(), 2);
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn quarantined_parent_prunes_unsettled_child_with_terminal_wal_event() {
+    let (dir, cfg) = test_cfg("orphan-child");
+    let rt_seed = KernelRuntime::new(cfg.clone(), true);
+    let parent = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Quarantined parent".into(),
+                directive: "crash loop".into(),
+                project_id: Some("proj-orphan".into()),
+                agent_key: Some("proj-orphan:worker".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let parent_id = parent.snapshot.task_id.clone();
+    let child = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Child of quarantined parent".into(),
+                directive: "unsettled child work".into(),
+                project_id: Some("proj-orphan".into()),
+                agent_key: Some("proj-orphan:worker-child".into()),
+                parent_task_id: Some(parent_id.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let child_id = child.snapshot.task_id.clone();
+    let p_journal = rt_seed.store.journal_path(&parent_id);
+    let c_journal = rt_seed.store.journal_path(&child_id);
+    rt_seed.store.append(&p_journal, "task.started", BTreeMap::new()).unwrap();
+    for _ in 0..ha_types::POISON_PILL_CRASH_THRESHOLD {
+        rt_seed.store.append(&p_journal, "task.runtime_fault", BTreeMap::new()).unwrap();
+    }
+    rt_seed.store.append(&c_journal, "task.started", BTreeMap::new()).unwrap();
+    drop(rt_seed);
+
+    let rt_boot = KernelRuntime::new(cfg, false);
+    assert!(rt_boot.store.has_task_quarantine(&parent_id).is_some());
+    let parent_after = rt_boot.store.rebuild_task_snapshot(&parent_id).expect("parent retained");
+    assert_eq!(parent_after.status, TaskStatus::Failed);
+    assert_eq!(parent_after.stage, Some(ha_types::TaskStage::Closed));
+    let child_after = rt_boot.store.rebuild_task_snapshot(&child_id).expect("child WAL retained");
+    assert_eq!(child_after.status, TaskStatus::Failed);
+    assert_eq!(child_after.stage, Some(ha_types::TaskStage::Closed));
+    assert_eq!(
+        child_after.error.as_ref().map(|e| e.code.as_str()),
+        Some("orphan_parent_unavailable")
+    );
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn historical_strikes_on_waiting_task_do_not_quarantine_on_restart() {
+    let (dir, cfg) = test_cfg("waiting-strikes");
+    let rt_seed = KernelRuntime::new(cfg.clone(), true);
+    let task = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Waiting on human".into(),
+                directive: "wait for approval".into(),
+                project_id: Some("proj-wait".into()),
+                agent_key: Some("proj-wait:worker".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = task.snapshot.task_id.clone();
+    let j = rt_seed.store.journal_path(&tid);
+    rt_seed.store.append(&j, "task.started", BTreeMap::new()).unwrap();
+    for _ in 0..ha_types::POISON_PILL_CRASH_THRESHOLD {
+        rt_seed.store.append(&j, "task.runtime_fault", BTreeMap::new()).unwrap();
+    }
+    rt_seed.store.append(&j, "task.waiting", BTreeMap::new()).unwrap();
+    drop(rt_seed);
+
+    let rt_boot = KernelRuntime::new(cfg, false);
+    assert!(
+        rt_boot.store.has_task_quarantine(&tid).is_none(),
+        "historical runtime faults on a waiting task must not quarantine it on restart"
+    );
+    let after = rt_boot.get_task(&tid).expect("task exists");
+    assert_ne!(after.snapshot.status, TaskStatus::Failed);
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn startup_gate_deferred_survives_restart_and_retains_pending_tasks() {
+    let (dir, cfg) = test_cfg("gate-deferred");
+    let rt_seed = KernelRuntime::new(cfg.clone(), true);
+    let task = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Interrupted work".into(),
+                directive: "resume after storm".into(),
+                project_id: Some("proj-gate".into()),
+                creator_id: Some("user".into()),
+                initial_owner: Some("proj-gate:implicit".into()),
+                agent_key: Some("proj-gate:implicit".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = task.snapshot.task_id.clone();
+    let j = rt_seed.store.journal_path(&tid);
+    rt_seed.store.append(&j, "task.started", BTreeMap::new()).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    ha_store::write_json_document(
+        &dir.join("startup-history.json"),
+        &vec![now - 20, now - 10],
+    )
+    .unwrap();
+    drop(rt_seed);
+
+    let rt_boot = tokio::task::spawn_blocking({
+        let cfg = cfg.clone();
+        move || KernelRuntime::new(cfg, false)
+    })
+    .await
+    .unwrap();
+    let gate = rt_boot.get_startup_inference_gate();
+    assert!(gate.paused);
+    let _after_decline = rt_boot.resolve_startup_inference_gate(false);
+    assert!(dir.join("startup-inference-gate.json").is_file());
+    drop(rt_boot);
+
+    let rt_restart = tokio::task::spawn_blocking({
+        let cfg = cfg.clone();
+        move || KernelRuntime::new(cfg, false)
+    })
+    .await
+    .unwrap();
+    let gate_after = rt_restart.get_startup_inference_gate();
+    assert!(!gate_after.paused);
+    assert!(gate_after.deferred);
+    assert!(gate_after.pending_task_ids.iter().any(|id| id == &tid));
+    let after = rt_restart.get_task(&tid).expect("task exists");
+    assert_ne!(
+        after.snapshot.status,
+        TaskStatus::Queued,
+        "deferred task must not auto-resume on restart before human allows inference"
+    );
+    drop(rt_restart);
+    drop(std::fs::remove_dir_all(&dir));
+}

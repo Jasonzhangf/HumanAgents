@@ -123,6 +123,8 @@ impl From<&ha_operators::fsm::BootWakeHolder> for PendingWakeHolder {
 #[serde(rename_all = "camelCase")]
 pub struct StartupInferenceGateState {
     pub paused: bool,
+    #[serde(default)]
+    pub deferred: bool,
     pub recent_restarts: usize,
     pub window_minutes: u64,
     pub pending_task_ids: Vec<String>,
@@ -130,6 +132,14 @@ pub struct StartupInferenceGateState {
     pub pending_wake_holders: Vec<PendingWakeHolder>,
     pub reason: Option<String>,
     pub triggered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingQuarantineNotice {
+    target: String,
+    title: String,
+    body: String,
 }
 
 impl KernelRuntime {
@@ -362,6 +372,9 @@ impl KernelRuntime {
     }
 
     pub(crate) fn load_and_recover(self: &Arc<Self>, skip_recovery: bool) {
+        if !skip_recovery {
+            self.replay_pending_quarantine_notices();
+        }
         struct LoadedBootTask {
             tid: String,
             snap: TaskSnapshot,
@@ -371,9 +384,30 @@ impl KernelRuntime {
         }
 
         let task_ids = self.store.list_task_ids();
+        let corruption_reports: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
         let load_one = |tid: String| -> Option<LoadedBootTask> {
-            let (mut snap, last_patrol_wakeup, last_review_wakeup) =
-                self.store.rebuild_task_snapshot_with_wakeups(&tid)?;
+            let Some((mut snap, last_patrol_wakeup, last_review_wakeup)) =
+                self.store.rebuild_task_snapshot_with_wakeups(&tid)
+            else {
+                let detail = self
+                    .store
+                    .take_task_journal_corruption(&tid)
+                    .unwrap_or_else(|| "snapshot rebuild returned None without journal file".into());
+                corruption_reports
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(format!("{tid}: {detail}"));
+                eprintln!(
+                    "[ha-runtime][boot_recovery] task {tid} could not be rebuilt from journal: {detail}"
+                );
+                return None;
+            };
+            if let Some(detail) = self.store.take_task_journal_corruption(&tid) {
+                corruption_reports
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(format!("{tid}: degraded journal recovery: {detail}"));
+            }
             Self::slim_cold_task_snapshot(&mut snap);
             let has_unfinished_turn = !skip_recovery
                 && !snap.archived
@@ -432,6 +466,27 @@ impl KernelRuntime {
 
         self.hydrate_task_live_stats_from_usage_ledger();
 
+        let corruption_reports = corruption_reports
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner());
+        if !corruption_reports.is_empty() && !skip_recovery {
+            let path = self.config.data_root.join("boot-recovery-anomalies.json");
+            let mut existing: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            let now = chrono::Utc::now().to_rfc3339();
+            for report in &corruption_reports {
+                eprintln!("[ha-runtime][boot_recovery] journal corruption anomaly: {report}");
+                let entry = json!({ "at": now, "reason": "journal_corruption", "detail": report });
+                existing.push(entry.clone());
+                self.broadcast_update("task.state_anomaly", entry);
+            }
+            if let Err(err) = ha_store::write_json_document(&path, &existing) {
+                eprintln!("[ha-runtime][boot_recovery] persist boot-recovery-anomalies.json failed: {err}");
+            }
+        }
+
         let mut pre_stop_snapshots: Vec<TaskSnapshot> = if skip_recovery {
             Vec::new()
         } else {
@@ -465,6 +520,9 @@ impl KernelRuntime {
                 if self.has_live_turn_context(&item.tid) {
                     self.clear_live_turn_context(&item.tid);
                 }
+                // Keep quarantined snapshots visible to boot topology planning so dependent
+                // child tasks are not misclassified as parent-missing orphans.
+                pre_stop_snapshots.push(item.snap.clone());
                 hydrated_batch.push((
                     item.tid,
                     item.snap,
@@ -561,7 +619,10 @@ impl KernelRuntime {
                 Self::normalize_boot_interrupted_task_snapshot(&mut item.snap);
             }
             if !skip_recovery {
-                if !prev_status_snapshot.archived
+                // Only a Running task was interrupted by the dead process; Queued/Waiting/
+                // ReadyForReview tasks are not crash loops even if historical faults exist.
+                if was_interrupted
+                    && !prev_status_snapshot.archived
                     && prev_status_snapshot.stage != Some(TaskStage::Closed)
                     && !prev_status_snapshot.status.is_terminal()
                 {
@@ -619,21 +680,7 @@ impl KernelRuntime {
                                     "quarantine": record,
                                 }),
                             );
-                            // Notify the task's current owner and creator so the project
-                            // coordination chain is never silently stranded by a dead-letter task.
-                            let mut notify_targets: Vec<String> = Vec::new();
-                            if let Some(owner) = item.snap.current_owner.as_deref() {
-                                if !owner.trim().is_empty() {
-                                    notify_targets.push(owner.to_string());
-                                }
-                            }
-                            if let Some(creator) = item.snap.creator_id.as_deref() {
-                                if !creator.trim().is_empty()
-                                    && !notify_targets.iter().any(|t| t == creator)
-                                {
-                                    notify_targets.push(creator.to_string());
-                                }
-                            }
+                            let notify_targets = self.collect_quarantine_notify_targets(&item.snap);
                             for target in notify_targets {
                                 let notice = format!(
                                     "[启动自检·任务已隔离] 任务「{}」（{}）因连续 {} 次任务级运行时故障已被隔离为 failed/closed（原因：{}）。请人工复核后决定是否 reopen/resume。",
@@ -648,12 +695,16 @@ impl KernelRuntime {
                                     eprintln!(
                                         "[ha-runtime][boot_recovery] send_agent_comm quarantine notice to {target} failed: {err}"
                                     );
+                                    self.enqueue_pending_quarantine_notice(&target, "任务隔离通知", &notice);
                                 }
                             }
                             eprintln!(
                                 "[ha-runtime][boot_recovery] quarantined poison-pill task={} reason={reason}",
                                 item.tid
                             );
+                            // Plan sees the post-quarantine terminal snapshot (Failed/Closed),
+                            // not the pre-restart Running snapshot, so children are settled.
+                            pre_stop_snapshots.push(item.snap.clone());
                             hydrated_batch.push((
                                 item.tid,
                                 item.snap,
@@ -664,6 +715,11 @@ impl KernelRuntime {
                             continue;
                         }
                     }
+                }
+                if !prev_status_snapshot.archived
+                    && prev_status_snapshot.stage != Some(TaskStage::Closed)
+                    && !prev_status_snapshot.status.is_terminal()
+                {
                     if let Some(ckpt) = crate::turn_loop::context::active_resumed_checkpoint(&item.snap) {
                         if matches!(
                             ha_types::CheckpointVersionCompat::evaluate(ckpt),
@@ -860,7 +916,7 @@ impl KernelRuntime {
             paused_agents: &paused_agents,
             paused_task_ids: &paused_task_ids,
         };
-        let plan = *s7_boot_recovery_plan()
+        let mut plan = *s7_boot_recovery_plan()
             .run(
                 &boot_ctx,
                 BootRecoveryPlanRequest {
@@ -871,6 +927,21 @@ impl KernelRuntime {
             .0
             .expect("boot recovery is enabled when invoked");
 
+        // Persisted startup gate (paused or user-deferred) must survive daemon restarts:
+        // tasks retained in the gate are never auto-resumed until explicitly released.
+        let persisted_gate = if skip_recovery {
+            None
+        } else {
+            Self::read_persisted_startup_gate(&self.config.data_root)
+                .filter(|g| g.paused || g.deferred || !g.pending_task_ids.is_empty())
+        };
+        if let Some(gate) = persisted_gate.as_ref() {
+            let blocked: std::collections::HashSet<&str> =
+                gate.pending_task_ids.iter().map(String::as_str).collect();
+            plan.resume_tasks
+                .retain(|r| !blocked.contains(r.task_id.as_str()));
+        }
+
         // Prune dead pre-spawned and orphan/parentless child tasks leaf-first on boot.
         if !plan.prune_orphan_children.is_empty() {
             let mut remaining: Vec<String> = plan.prune_orphan_children.clone();
@@ -879,6 +950,93 @@ impl KernelRuntime {
                 let mut next = Vec::new();
                 let mut progressed = false;
                 for tid in remaining {
+                    // Quarantined tasks are terminal dead-letter records, never silently pruned.
+                    if self.store.has_task_quarantine(&tid).is_some() {
+                        continue;
+                    }
+                    let snap = self.store.rebuild_task_snapshot(&tid);
+                    let was_unsettled = snap.as_ref().is_some_and(|s| {
+                        !s.archived
+                            && s.stage != Some(TaskStage::Closed)
+                            && !s.status.is_terminal()
+                    });
+                    if was_unsettled {
+                        let parent_id = snap.as_ref().and_then(|s| s.parent_task_id.clone());
+                        let reason = match parent_id.as_deref() {
+                            Some(pid) if self.store.has_task_quarantine(pid).is_some() => {
+                                "parent_quarantined"
+                            }
+                            Some(pid) => match self.store.rebuild_task_snapshot(pid) {
+                                Some(parent) if parent.archived => "parent_archived",
+                                Some(_) => "parent_not_resumable",
+                                None => "parent_missing",
+                            },
+                            None => "orphan_task_pruned",
+                        };
+                        let message = format!(
+                            "task pruned during boot recovery because {reason}; parent={}",
+                            parent_id.as_deref().unwrap_or("none")
+                        );
+                        let mut fm = BTreeMap::new();
+                        fm.insert(
+                            "code".into(),
+                            Value::String("orphan_parent_unavailable".into()),
+                        );
+                        fm.insert("message".into(), Value::String(message.clone()));
+                        fm.insert("retryable".into(), Value::Bool(false));
+                        fm.insert(
+                            "recoveryClass".into(),
+                            Value::String("terminal_logic".into()),
+                        );
+                        fm.insert("reason".into(), Value::String(reason.into()));
+                        if let Some(pid) = parent_id.as_deref() {
+                            fm.insert("parentTaskId".into(), Value::String(pid.into()));
+                        }
+                        let jpath = self.store.journal_path(&tid);
+                        if let Err(err) = self.store.append(&jpath, "task.failed", fm) {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] failed to persist prune terminal event for {tid}: {err}"
+                            );
+                            next.push(tid);
+                            continue;
+                        }
+                        if let Some(snap) = snap.as_ref() {
+                            let targets = self.collect_quarantine_notify_targets(snap);
+                            for target in targets {
+                                let notice = format!(
+                                    "[启动自检·子任务已终止] 子任务「{}」（{}）因父任务不可继续（{}）已在启动恢复中终止为 failed/closed。",
+                                    snap.title, tid, reason
+                                );
+                                if let Err(err) = self.send_agent_comm(
+                                    "framework-self-check",
+                                    &target,
+                                    "子任务终止通知",
+                                    &notice,
+                                ) {
+                                    eprintln!(
+                                        "[ha-runtime][boot_recovery] prune notice to {target} failed: {err}"
+                                    );
+                                    self.enqueue_pending_quarantine_notice(
+                                        &target,
+                                        "子任务终止通知",
+                                        &notice,
+                                    );
+                                }
+                            }
+                            self.broadcast_update(
+                                "task.state_anomaly",
+                                json!({
+                                    "taskId": tid,
+                                    "reason": reason,
+                                    "message": message,
+                                    "currentStatus": "failed",
+                                }),
+                            );
+                        }
+                        // Keep the terminal failed task + WAL as an audit trail instead of
+                        // purging it silently; it will hydrate as Failed/Closed below.
+                        continue;
+                    }
                     if self.remove_task_entry(&tid) {
                         progressed = true;
                     } else {
@@ -901,12 +1059,13 @@ impl KernelRuntime {
         drop(self.rehydrate_runtime_topology(&resuming_ids));
 
         // Planned OTA Restart vs Crash-Loop Storm Gate (marker consumed once before task hydration):
-        let recent_restarts = if is_planned_restart {
+        let has_boot_work = !plan.resume_tasks.is_empty() || !plan.wake_holders.is_empty();
+        // Planned OTA restarts or idle/no-work startups must not accumulate storm history.
+        let recent_restarts = if is_planned_restart || !has_boot_work {
             0
         } else {
             self.record_and_count_recent_startups(startup_storm_window_secs)
         };
-        let has_boot_work = !plan.resume_tasks.is_empty() || !plan.wake_holders.is_empty();
         let storm_gate_decision = ha_operators::fsm::boot_fsm_op::evaluate_startup_storm_gate(
             is_planned_restart,
             recent_restarts,
@@ -933,10 +1092,9 @@ impl KernelRuntime {
                 .iter()
                 .map(PendingWakeHolder::from)
                 .collect();
-            {
-                let mut st = self.write_scheduler();
-                st.startup_inference_gate = StartupInferenceGateState {
+            let gate_state = StartupInferenceGateState {
                     paused: true,
+                    deferred: false,
                     recent_restarts,
                     window_minutes: (startup_storm_window_secs / 60) as u64,
                     pending_task_ids: pending_ids,
@@ -944,7 +1102,45 @@ impl KernelRuntime {
                     reason: Some(reason),
                     triggered_at: Some(chrono::Utc::now().to_rfc3339()),
                 };
+                {
+                    let mut st = self.write_scheduler();
+                    st.startup_inference_gate = gate_state.clone();
+                }
+                self.persist_startup_inference_gate(&gate_state);
+        } else if let Some(prev_gate) = persisted_gate {
+            let mut pending_ids = prev_gate.pending_task_ids.clone();
+            for r in &plan.resume_tasks {
+                if !pending_ids.iter().any(|id| id == &r.task_id) {
+                    pending_ids.push(r.task_id.clone());
+                }
             }
+            let mut pending_wake_holders = prev_gate.pending_wake_holders.clone();
+            for wh in &plan.wake_holders {
+                let converted = PendingWakeHolder::from(wh);
+                if !pending_wake_holders
+                    .iter()
+                    .any(|existing| existing.holder == converted.holder)
+                {
+                    pending_wake_holders.push(converted);
+                }
+            }
+            let gate_state = StartupInferenceGateState {
+                paused: prev_gate.paused,
+                deferred: prev_gate.deferred || !prev_gate.paused,
+                recent_restarts: prev_gate.recent_restarts.max(recent_restarts),
+                window_minutes: prev_gate.window_minutes,
+                pending_task_ids: pending_ids,
+                pending_wake_holders,
+                reason: prev_gate.reason.or_else(|| {
+                    Some("startup inference gate deferred by human decision".into())
+                }),
+                triggered_at: prev_gate.triggered_at,
+            };
+            {
+                let mut st = self.write_scheduler();
+                st.startup_inference_gate = gate_state.clone();
+            }
+            self.persist_startup_inference_gate(&gate_state);
         } else {
             let mut enqueued_any = false;
             // Phase 1: Enqueue all in-place resumed tasks BEFORE draining so DAG `depends_on`
@@ -1011,6 +1207,97 @@ impl KernelRuntime {
         // Single-Owner Boot Reconciliation:
         drop(self.reconcile_global_ticket_and_bug_states());
         let _reclaimed = self.reclaim_stale_claimed_inbox_items();
+    }
+
+    pub(crate) fn collect_quarantine_notify_targets(&self, snap: &ha_types::TaskSnapshot) -> Vec<String> {
+        let mut targets: Vec<String> = Vec::new();
+        let mut push_unique = |candidate: Option<&str>| {
+            if let Some(target) = candidate.map(str::trim).filter(|t| !t.is_empty()) {
+                if !targets.iter().any(|t| t == target) {
+                    targets.push(target.to_string());
+                }
+            }
+        };
+        push_unique(snap.current_owner.as_deref());
+        push_unique(snap.creator_id.as_deref());
+        if let Some(parent_id) = snap.parent_task_id.as_deref() {
+            if let Some(parent) = self.store.rebuild_task_snapshot(parent_id) {
+                push_unique(parent.current_owner.as_deref());
+                push_unique(parent.creator_id.as_deref());
+            }
+        }
+        if let Some(project_id) = snap.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            push_unique(Some(&format!("{project_id}:explicit")));
+        }
+        targets
+    }
+
+    pub(crate) fn enqueue_pending_quarantine_notice(&self, target: &str, title: &str, body: &str) {
+        let path = self.config.data_root.join("quarantine-notices.json");
+        let mut pending: Vec<PendingQuarantineNotice> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        pending.push(PendingQuarantineNotice {
+            target: target.to_string(),
+            title: title.to_string(),
+            body: body.to_string(),
+        });
+        if let Err(err) = ha_store::write_json_document(&path, &pending) {
+            eprintln!("[ha-runtime][boot_recovery] persist quarantine-notices.json failed: {err}");
+        }
+    }
+
+    fn replay_pending_quarantine_notices(&self) {
+        let path = self.config.data_root.join("quarantine-notices.json");
+        let pending: Vec<PendingQuarantineNotice> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        if pending.is_empty() {
+            return;
+        }
+        let mut remaining = Vec::new();
+        for notice in pending {
+            if let Err(err) = self.send_agent_comm(
+                "framework-self-check",
+                &notice.target,
+                &notice.title,
+                &notice.body,
+            ) {
+                eprintln!(
+                    "[ha-runtime][boot_recovery] replay quarantine notice to {} failed: {err}",
+                    notice.target
+                );
+                remaining.push(notice);
+            }
+        }
+        if remaining.is_empty() {
+            if let Err(err) = ha_store::remove_file_if_exists(&path) {
+                eprintln!("[ha-runtime][boot_recovery] remove quarantine-notices.json failed: {err}");
+            }
+        } else if let Err(err) = ha_store::write_json_document(&path, &remaining) {
+            eprintln!("[ha-runtime][boot_recovery] rewrite quarantine-notices.json failed: {err}");
+        }
+    }
+
+    fn read_persisted_startup_gate(data_root: &std::path::Path) -> Option<StartupInferenceGateState> {
+        let path = data_root.join("startup-inference-gate.json");
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<StartupInferenceGateState>(&raw).ok())
+    }
+
+    fn persist_startup_inference_gate(&self, gate: &StartupInferenceGateState) {
+        let path = self.config.data_root.join("startup-inference-gate.json");
+        let blocking = gate.paused || gate.deferred || !gate.pending_task_ids.is_empty();
+        if blocking {
+            if let Err(err) = ha_store::write_json_document(&path, gate) {
+                eprintln!("[ha-runtime] persist startup-inference-gate.json failed: {err}");
+            }
+        } else if let Err(err) = ha_store::remove_file_if_exists(&path) {
+            eprintln!("[ha-runtime] remove startup-inference-gate.json failed: {err}");
+        }
     }
 
     fn record_and_count_recent_startups(&self, window_secs: i64) -> usize {
@@ -1109,14 +1396,37 @@ impl KernelRuntime {
     ) -> StartupInferenceGateState {
         let (pending_ids, pending_wake_holders) = {
             let mut st = self.write_scheduler();
-            if !st.startup_inference_gate.paused {
+            if !st.startup_inference_gate.paused
+                && !st.startup_inference_gate.deferred
+                && st.startup_inference_gate.pending_task_ids.is_empty()
+            {
                 return st.startup_inference_gate.clone();
+            }
+            if !allow_inference {
+                // Human declined inference for now: retain pending tasks durably so a later
+                // resolve(true) (even after another restart) can still resume them.
+                st.startup_inference_gate.deferred = true;
+                st.startup_inference_gate.paused = false;
+                st.startup_inference_gate.reason = st
+                    .startup_inference_gate
+                    .reason
+                    .clone()
+                    .or_else(|| Some("startup inference deferred by human decision".into()));
+                let deferred_state = st.startup_inference_gate.clone();
+                drop(st);
+                self.persist_startup_inference_gate(&deferred_state);
+                self.broadcast_update("runtime.startup_gate_updated", json!(deferred_state));
+                return deferred_state;
             }
             let ids = std::mem::take(&mut st.startup_inference_gate.pending_task_ids);
             let wake_holders = std::mem::take(&mut st.startup_inference_gate.pending_wake_holders);
             st.startup_inference_gate.paused = false;
+            st.startup_inference_gate.deferred = false;
             st.startup_inference_gate.reason = None;
             st.startup_inference_gate.triggered_at = None;
+            let cleared_state = st.startup_inference_gate.clone();
+            drop(st);
+            self.persist_startup_inference_gate(&cleared_state);
             (ids, wake_holders)
         };
         let path = self.config.data_root.join("startup-history.json");

@@ -1,0 +1,77 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/state-machine-structural-fixes-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0214",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-state-machine-structural-20261229.json",
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
+    "crates/ha-operators/tests/task_journal_reducer_contract.rs",
+    "crates/ha-runtime/src/boot_recovery.rs",
+    "crates/ha-runtime/src/dispatch/mod.rs",
+    "crates/ha-runtime/src/lib.rs",
+    "crates/ha-runtime/src/runtime_fault.rs",
+    "crates/ha-runtime/src/turn_loop/mod.rs",
+    "crates/ha-runtime/tests/boot_quarantine_and_sweep.rs",
+    "crates/ha-runtime/tests/ontology_gates.rs",
+    "crates/ha-store/src/journal.rs",
+    "crates/ha-store/src/lib.rs",
+    "crates/ha-store/src/snapshot.rs",
+    "crates/ha-store/tests/task_journal_reducers.rs",
+    "docs/architecture/quality-baseline.json"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-state-machine-fix cargo test -p ha-store --test task_journal_reducers && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-state-machine-fix cargo test -p ha-operators --test task_journal_reducer_contract",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/state-machine-structural-fixes-20261229/crates/ha-store)\nerror[E0599]: no method named `take_task_journal_corruption` found for struct `JsonlStore` in the current scope\n  --> crates/ha-store/tests/task_journal_reducers.rs:68:10\n   |\n67 |       let marker = store\n   |  __________________-\n68 | |         .take_task_journal_corruption(tid)\n   | |         -^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `JsonlStore`\n   | |_________|\n   |\n\nerror[E0599]: no method named `take_task_journal_corruption` found for struct `JsonlStore` in the current scope\n  --> crates/ha-store/tests/task_journal_reducers.rs:71:19\n   |\n71 |     assert!(store.take_task_journal_corruption(tid).is_none());\n   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `JsonlStore`\n\nFor more information about this error, try `rustc --explain E0599`.\nerror: could not compile `ha-store` (test \"task_journal_reducers\") due to 2 previous errors\n",
+    "ran_at": "2026-12-29T16:12:40Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-state-machine-fix cargo test -p ha-runtime --test boot_quarantine_and_sweep",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "eckpoint_draft_input_pure`\n  --> crates/ha-runtime/src/turn_loop/context.rs:11:5\n   |\n11 |     prepare_rotated_checkpoint_draft_input_pure,\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `projection::ChatDeliveryAppendInput`\n    --> crates/ha-runtime/src/lib.rs:1012:16\n     |\n1012 | pub(crate) use projection::ChatDeliveryAppendInput;\n     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\nwarning: `ha-runtime` (lib) generated 3 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\nerror[E0609]: no field `deferred` on type `StartupInferenceGateState`\n   --> crates/ha-runtime/tests/boot_quarantine_and_sweep.rs:768:24\n    |\n768 |     assert!(gate_after.deferred);\n    |                        ^^^^^^^^ unknown field\n    |\n    = note: available fields are: `paused`, `recent_restarts`, `window_minutes`, `pending_task_ids`, `pending_wake_holders` ... and 2 others\n\nFor more information about this error, try `rustc --explain E0609`.\nerror: could not compile `ha-runtime` (test \"boot_quarantine_and_sweep\") due to 1 previous error\n",
+    "ran_at": "2026-12-29T16:13:06Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-state-machine-fix cargo test -p ha-store --test task_journal_reducers && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-state-machine-fix cargo test -p ha-operators --test task_journal_reducer_contract",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest stopped_event_folds_to_terminal_stopped_snapshot ... ok\ntest corrupt_mid_file_line_is_surfaced_not_silently_dropped ... ok\ntest steered_event_reopens_queued_snapshot ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\nrunning 1 test\ntest every_task_fsm_event_kind_has_snapshot_reducer ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": ",\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.10s\n     Running tests/task_journal_reducer_contract.rs (/Volumes/extension/tmp/humanagent/target-state-machine-fix/debug/deps/task_journal_reducer_contract-a92e376f3a606331)\n",
+    "ran_at": "2026-12-29T16:13:21Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-state-machine-fix cargo test -p ha-runtime --test boot_quarantine_and_sweep",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 9 tests\ntest historical_strikes_on_waiting_task_do_not_quarantine_on_restart ... ok\ntest retry_exhaustion_quarantines_task_and_clean_turn_resets_strikes ... ok\ntest single_poison_pill_never_trips_global_startup_gate ... ok\ntest single_crashing_task_quarantines_while_healthy_sibling_continues ... ok\ntest quarantined_parent_prunes_unsettled_child_with_terminal_wal_event ... ok\ntest unplanned_restart_storm_pauses_auto_resume_without_quarantining_tasks ... ok\ntest planned_ota_restarts_do_not_quarantine_running_task ... ok\ntest boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn ... ok\ntest startup_gate_deferred_survives_restart_and_retains_pending_tasks ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s\n\n",
+    "stderr_tail": "/mod.rs:7:53\n  |\n7 | use crate::managed_exec::{LocalShellExecutionInput, ManagedExecCompletionInput};\n  |                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |\n  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused import: `prepare_rotated_checkpoint_draft_input_pure`\n  --> crates/ha-runtime/src/turn_loop/context.rs:11:5\n   |\n11 |     prepare_rotated_checkpoint_draft_input_pure,\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `projection::ChatDeliveryAppendInput`\n    --> crates/ha-runtime/src/lib.rs:1013:16\n     |\n1013 | pub(crate) use projection::ChatDeliveryAppendInput;\n     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\nwarning: `ha-runtime` (lib) generated 3 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.91s\n     Running tests/boot_quarantine_and_sweep.rs (/Volumes/extension/tmp/humanagent/target-state-machine-fix/debug/deps/boot_quarantine_and_sweep-673b934abb1ca3e6)\n",
+    "ran_at": "2026-12-29T16:13:49Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 619,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T16:13:53Z",
+  "bug_bound_at": "2026-12-29T16:13:14Z",
+  "verified_at": "2026-12-29T16:13:53Z"
+}

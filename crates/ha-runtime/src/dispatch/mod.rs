@@ -427,25 +427,18 @@ impl KernelRuntime {
         let outcome = match raw_outcome {
             Ok(res) => res,
             Err(payload) => {
-                let panic_msg = format_panic_payload(payload.as_ref());
+                let panic_msg = crate::runtime_fault::format_panic_payload(payload.as_ref());
                 eprintln!(
                     "[ha-runtime][dispatch] isolated tool panic task={task_id} tool={} panic={panic_msg}",
                     call.name
                 );
-                let mut fault = std::collections::BTreeMap::new();
-                fault.insert("tool".to_string(), serde_json::Value::String(call.name.clone()));
-                fault.insert("message".to_string(), serde_json::Value::String(panic_msg.clone()));
-                fault.insert("callId".to_string(), serde_json::Value::String(call.call_id.clone()));
-                fault.insert("taskId".to_string(), serde_json::Value::String(task_id.to_string()));
-                if let Err(err) = self.store.append(
-                    &self.store.journal_path(task_id),
-                    "task.runtime_fault",
-                    fault,
-                ) {
-                    eprintln!(
-                        "[ha-runtime][dispatch] failed to persist task.runtime_fault for {task_id}: {err}"
-                    );
-                }
+                self.record_task_runtime_fault(
+                    task_id,
+                    "dispatch_tool",
+                    &call.name,
+                    &panic_msg,
+                    Some(&call.call_id),
+                );
                 Err(format!("internal tool panic in {}: {}", call.name, panic_msg))
             }
         };
@@ -634,12 +627,3 @@ pub(super) fn parse_needs_user_correction_flag(
 
 
 
-fn format_panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_string()
-    }
-}

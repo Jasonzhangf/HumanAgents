@@ -609,7 +609,7 @@ impl JsonlStore {
                 "task.runtime_fault" => {
                     *strikes = strikes.saturating_add(1);
                 }
-                "turn.end" | "checkpoint" | "task.handoff" | "task.closed" | "task.completed"
+                "turn.end" | "task.stopped" | "task.closed" | "task.completed"
                 | "task.quarantined" | "task.reopened" | "task.resumed" => *strikes = 0,
                 _ => {}
             }
@@ -657,6 +657,7 @@ impl JsonlStore {
         fm.insert("message".into(), Value::String(record.reason.clone()));
         fm.insert("retryable".into(), Value::Bool(false));
         fm.insert("quarantined".into(), Value::Bool(true));
+        fm.insert("recoveryClass".into(), Value::String("terminal_logic".into()));
         self.with_task_journal(task_id, |journal| {
             let q_entry = journal.append(&jpath, "task.quarantined", q_data)?;
             journal.append(&jpath, "task.failed", fm)?;
@@ -783,15 +784,14 @@ mod tests {
         }
         assert_eq!(store.count_consecutive_task_crash_strikes(tid), 2);
 
+        // Checkpoint/handoff are progress markers, not recovery from a runtime fault.
         store.append(&jpath, "checkpoint", BTreeMap::new()).unwrap();
-        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 0);
-
-        for _ in 0..2 {
-            store.append(&jpath, "task.runtime_fault", BTreeMap::new()).unwrap();
-        }
         assert_eq!(store.count_consecutive_task_crash_strikes(tid), 2);
 
         store.append(&jpath, "task.handoff", BTreeMap::new()).unwrap();
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 2);
+
+        store.append(&jpath, "task.stopped", BTreeMap::new()).unwrap();
         assert_eq!(store.count_consecutive_task_crash_strikes(tid), 0);
 
         store.append(&jpath, "task.runtime_fault", BTreeMap::new()).unwrap();

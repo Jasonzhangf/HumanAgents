@@ -579,6 +579,11 @@ const QUEUED: fn(&TaskSnapshot) -> (TaskStatus, Option<TaskStage>) =
 const BLOCKED: fn(&TaskSnapshot) -> (TaskStatus, Option<TaskStage>) =
     |_| (TaskStatus::Blocked, Some(TaskStage::BlockedEscalated));
 
+/// Every journal event kind that a task FSM transition can emit.
+pub fn task_fsm_event_kinds() -> Vec<&'static str> {
+    TASK_EFFECTS.iter().map(|row| row.2).collect()
+}
+
 const TASK_EFFECTS: &[TaskEffect] = &[
     (TaskOp::Resume, |e| e.to == TaskLifecycleState::Queued, "task.resumed", QUEUED),
     (TaskOp::Reopen, |e| e.to == TaskLifecycleState::Queued, "task.reopened", QUEUED),
@@ -1342,5 +1347,6 @@ pub fn evaluate_post_turn_requeue_policy(
 /// Single-owner status transition helper when boot recovery quarantines a poison-pill task.
 pub fn mark_task_quarantined_failed(snap: &mut TaskSnapshot) {
     snap.status = TaskStatus::Failed;
+    snap.stage = Some(TaskStage::Closed);
 }
 

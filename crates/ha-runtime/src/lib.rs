@@ -8,6 +8,7 @@ pub mod upgrade_inbox;
 use std::path::PathBuf;
 mod boot_graph;
 mod boot_recovery;
+mod runtime_fault;
 pub mod bugs;
 mod checkpoint_mgmt;
 pub mod chat_sessions;
