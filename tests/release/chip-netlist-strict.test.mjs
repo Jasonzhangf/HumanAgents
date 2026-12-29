@@ -40,7 +40,7 @@ function resolveChipNetlistBin() {
   const bundledBin = path.join(ROOT, 'scripts', 'tools', 'chip-netlist.py');
   return (
     process.env.CHIP_NETLIST_BIN ||
-    (fs.existsSync(defaultBin) ? defaultBin : fs.existsSync(bundledBin) ? bundledBin : 'chip-netlist')
+    (fs.existsSync(bundledBin) ? bundledBin : fs.existsSync(defaultBin) ? defaultBin : 'chip-netlist')
   );
 }
 

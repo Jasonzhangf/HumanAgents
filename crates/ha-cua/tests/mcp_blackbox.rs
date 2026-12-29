@@ -1,7 +1,6 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 fn send_json(stdin: &mut impl Write, val: &Value) {
@@ -127,8 +126,13 @@ fn mcp_stdio_end_to_end() {
         }),
     );
     let find = recv_id(&mut reader, 5);
-    assert_eq!(find["result"]["isError"], false);
-    assert!(find["result"]["content"][0]["text"].as_str().expect("find").contains("Finder"));
+    if cfg!(target_os = "macos") {
+        assert_eq!(find["result"]["isError"], false);
+        assert!(find["result"]["content"][0]["text"].as_str().expect("find").contains("Finder"));
+    } else {
+        assert_eq!(find["result"]["isError"], true);
+        assert!(find["result"]["content"][0]["text"].as_str().expect("find").contains("UNSUPPORTED_PLATFORM"));
+    }
 
     send_json(
         &mut stdin,
@@ -143,6 +147,12 @@ fn mcp_stdio_end_to_end() {
     assert_eq!(unk["result"]["isError"], true);
     assert!(unk["result"]["content"][0]["text"].as_str().expect("err").contains("UNKNOWN_OP"));
 
+    let batch_ops = if cfg!(target_os = "macos") {
+        json!([{ "op": "capabilities" }, { "op": "list_apps" }])
+    } else {
+        json!([{ "op": "capabilities" }])
+    };
+    let expected_steps = batch_ops.as_array().expect("batch ops").len();
     send_json(
         &mut stdin,
         &json!({
@@ -151,19 +161,14 @@ fn mcp_stdio_end_to_end() {
             "method": "tools/call",
             "params": {
                 "name": "cua_batch",
-                "arguments": {
-                    "ops": [
-                        { "op": "capabilities" },
-                        { "op": "list_apps" }
-                    ]
-                }
+                "arguments": { "ops": batch_ops }
             }
         }),
     );
     let batch = recv_id(&mut reader, 7);
     assert_eq!(batch["result"]["isError"], false);
     let batch_json: Value = serde_json::from_str(batch["result"]["content"][0]["text"].as_str().expect("batch")).expect("json");
-    assert_eq!(batch_json["steps"].as_array().expect("steps").len(), 2);
+    assert_eq!(batch_json["steps"].as_array().expect("steps").len(), expected_steps);
 
     send_json(
         &mut stdin,
