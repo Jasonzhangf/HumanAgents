@@ -283,6 +283,8 @@ pub const LIVE_JOURNAL_TRANSIENT_STEP_TABLE: &[LiveJournalTransientStepRule] = &
     LiveJournalTransientStepRule { kind: "task.error",                action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "推理执行失败" },
     LiveJournalTransientStepRule { kind: "task.failed",               action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "执行失败" },
     LiveJournalTransientStepRule { kind: "task.auto_recovery",        action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "自动恢复核查" },
+    LiveJournalTransientStepRule { kind: "task.retry_resumed",        action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "重试已恢复，继续推理" },
+    LiveJournalTransientStepRule { kind: "provider.failover",         action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "已切换备用模型继续推理" },
     LiveJournalTransientStepRule { kind: "task.manager_supervision",  action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "Manager 异常巡检处置" },
     LiveJournalTransientStepRule { kind: "task.waiting",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "等待外部回复" },
     LiveJournalTransientStepRule { kind: "task.reopened",             action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
@@ -380,6 +382,9 @@ pub const TASK_ANOMALY_EVENT_TABLE: &[TaskAnomalyFallbackRule] = &[
     TaskAnomalyFallbackRule { kind: "task.stalled",       fallback_message: "任务长时间无进展", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: true  },
     TaskAnomalyFallbackRule { kind: "task.failed",        fallback_message: "执行失败",         clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.auto_recovery",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.retry_resumed",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "provider.failover",        fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "model.request",            fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.manager_supervision", fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.stopped",             fallback_message: "",                 clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.started",             fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
@@ -521,7 +526,10 @@ pub fn resolve_ui_http_error_disposition(
     status_code: u16,
     detail: Option<&str>,
 ) -> UiHttpErrorDisposition {
-    let is_bridge_status_tag = matches!(tag, "a11y_status" | "android_browser_status");
+    let is_bridge_status_tag = matches!(
+        tag,
+        "a11y_status" | "android_browser_status" | "ui_state" | "op:runtime.save_ui_state"
+    );
     let is_background_poll = !(tag.starts_with("op:")
         || tag.starts_with("put:")
         || tag.starts_with("chat")
@@ -1311,7 +1319,7 @@ mod tests {
 
     #[test]
     fn live_journal_transient_step_and_head_visual_tables_are_exhaustive() {
-        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 21);
+        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 23);
         assert_eq!(
             resolve_inline_error_card_mode(true, true, Some("recoverable_infra")),
             InlineErrorCardMode::SubduedChildNote
@@ -1359,16 +1367,21 @@ mod tests {
         assert!(is_human_origin_task_input(None, "chat"));
         assert_eq!(resolve_live_journal_transient_step("task.unknown_event"), None);
         assert_eq!(resolve_live_journal_transient_step("task.manager_supervision").unwrap().action, LiveJournalStepAction::ClearTransientError);
+        assert_eq!(resolve_live_journal_transient_step("task.retry_resumed").unwrap().action, LiveJournalStepAction::ClearTransientError);
+        assert_eq!(resolve_live_journal_transient_step("provider.failover").unwrap().action, LiveJournalStepAction::ClearTransientError);
         assert_eq!(resolve_task_anomaly_event("task.error").unwrap().clears_reasoning_stream, true);
         assert_eq!(resolve_task_anomaly_event("task.started").unwrap().clears_anomaly, true);
         for kind in [
             "model.text",
             "model.reasoning",
+            "model.request",
             "tool.call",
             "tool.result",
             "task.queued",
             "task.reopened",
             "task.resumed",
+            "task.retry_resumed",
+            "provider.failover",
             "task.manager_supervision",
         ] {
             assert!(

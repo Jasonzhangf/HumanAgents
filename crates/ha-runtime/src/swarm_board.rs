@@ -632,6 +632,7 @@ impl KernelRuntime {
             .tasks
             .insert(task_id.to_string(), Arc::new(rebuilt.clone()));
         self.bump_tasks_version();
+        self.bump_provider_routing_epoch();
         self.broadcast_update(
             "task.model_switched",
             json!({

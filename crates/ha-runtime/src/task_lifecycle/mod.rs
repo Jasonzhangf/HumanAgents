@@ -1930,21 +1930,9 @@ pub fn admit_turn_end_via_chip(
         return Err(KernelError::Invalid(msg));
     }
 
-    let explicit_non_handoff_delivery = raw_delivery_outcome
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|d| !d.eq_ignore_ascii_case("handed_off"));
     let has_inflight_delegations =
-        if exec_turn_end_gate == ha_operators::fsm::TurnEndManagedExecGateAction::ForceWaitForRunningJob {
-            true
-        } else if explicit_non_handoff_delivery || outcome != "succeeded" {
-            // An explicit non-handoff deliveryOutcome (e.g. verified_delivered, investigated_only)
-            // or non-succeeded terminal outcome (failed/stopped) declares turn completion rather
-            // than waiting for children; do not trap the leader in Wait behind lingering children.
-            false
-        } else {
-            rt.has_inflight_delegations(tid)
-        };
+        exec_turn_end_gate == ha_operators::fsm::TurnEndManagedExecGateAction::ForceWaitForRunningJob
+            || rt.has_inflight_delegations(tid);
     let subject_to_breaker = !should_rollback && outcome == "succeeded" && !has_inflight_delegations;
     let requires_engineering_review = if subject_to_breaker {
         rt.task_requires_plan_and_review(tid)

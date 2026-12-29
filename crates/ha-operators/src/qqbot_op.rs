@@ -334,7 +334,7 @@ pub const QQ_HELP_TEXT: &str = "[CEO] QQ Bot 使用说明（哪里入哪里出�
 - 直接发消息：默认发给全局 CEO\n\
 - [project] 内容：发给本机对应项目显式 Agent\n\
 - [machine.project] 内容：发给指定机器的项目显式 Agent\n\
-- 引用回复：直接解析原发件对象与任务（若为审批卡片将直接处理并清空审批箱；无法解析时拒绝并提示，绝不经 CEO 传话）\n\
+- 引用回复：直接解析原发件对象与任务（若为审批卡片将直接处理并清空审批箱；无法识别原发件方时交给全局 CEO；显式地址无效时提示错误）\n\
 - 30 秒合并：上一条发出后 30 秒内的连续文字/图片自动合并投递\n\
 - /list：列出所有可投递对象\n\
 - /status：查看节点与网关状态";
@@ -386,7 +386,7 @@ pub fn format_qq_targets_reply(data: &Value) -> String {
         lines.push(format!("- [{addr}] {label} ({scope} · {badge})"));
     }
     lines.push(String::new());
-    lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息直接回复原发件方（审批卡片会直接处理并清空审批箱，无法解析时不会转发给 CEO）。".into());
+    lines.push("用法：直接发消息默认给 CEO；加前缀 [project] 或 [machine.project] 指定项目；引用机器人消息直接回复原发件方（审批卡片会直接处理并清空审批箱，无法识别原发件方时交给全局 CEO；显式地址无效时提示错误）。".into());
     lines.join("\n")
 }
 
@@ -585,22 +585,39 @@ pub const QQ_OUTBOUND_DELIVERY_DECISION_TABLE: &[QqOutboundDeliveryRule] = &[
     },
 ];
 
+
+pub(crate) fn opt_flag_matches(opt: Option<bool>, actual: bool) -> bool {
+    opt.is_none_or(|v| v == actual)
+}
+
+/// Shared checked rule-matcher for exhaustive disjoint decision tables in QQ/routing operators.
+pub(crate) fn find_decision_rule<R, P>(
+    table: &[R],
+    matches: impl Fn(&R) -> bool,
+    choose: impl FnOnce(&R) -> P,
+) -> P {
+    let rule = appsdk_table_engine::find_rule(table, matches)
+        .expect("decision table rules must be disjoint")
+        .expect("decision table must be exhaustive");
+    choose(rule)
+}
+
 pub fn decide_qq_outbound_delivery_plan(
     has_local_creds: bool,
     is_active_ceo_node: bool,
     has_image_path: bool,
     has_file_path: bool,
 ) -> QqOutboundDeliveryPlan {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(QQ_OUTBOUND_DELIVERY_DECISION_TABLE, |r| {
-        m(r.has_local_creds, has_local_creds)
-            && m(r.is_active_ceo_node, is_active_ceo_node)
-            && m(r.has_image_path, has_image_path)
-            && m(r.has_file_path, has_file_path)
-    })
-    .expect("QQ_OUTBOUND_DELIVERY_DECISION_TABLE rules must be disjoint")
-    .expect("QQ_OUTBOUND_DELIVERY_DECISION_TABLE must be exhaustive")
-    .plan
+    find_decision_rule(
+        QQ_OUTBOUND_DELIVERY_DECISION_TABLE,
+        |r| {
+            opt_flag_matches(r.has_local_creds, has_local_creds)
+                && opt_flag_matches(r.is_active_ceo_node, is_active_ceo_node)
+                && opt_flag_matches(r.has_image_path, has_image_path)
+                && opt_flag_matches(r.has_file_path, has_file_path)
+        },
+        |r| r.plan,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -727,7 +744,6 @@ pub enum QqResolvedRoute {
 pub enum QqTargetFallbackOutcome {
     DefaultCeo,
     ExplicitNotFound,
-    QuotedTargetNotFound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -751,12 +767,12 @@ pub const QQ_TARGET_ROUTE_DECISION_TABLE: &[QqTargetFallbackRule] = &[
         outcome: QqTargetFallbackOutcome::DefaultCeo,
     },
     QqTargetFallbackRule {
-        id: "no_candidate_quote_not_found",
+        id: "no_candidate_quote_default_ceo",
         has_candidate_addr: Some(false),
         is_ceo_keyword: None,
         is_explicit_header: Some(false),
         is_quote_reply: Some(true),
-        outcome: QqTargetFallbackOutcome::QuotedTargetNotFound,
+        outcome: QqTargetFallbackOutcome::DefaultCeo,
     },
     QqTargetFallbackRule {
         id: "ceo_keyword_default_ceo",
@@ -775,12 +791,12 @@ pub const QQ_TARGET_ROUTE_DECISION_TABLE: &[QqTargetFallbackRule] = &[
         outcome: QqTargetFallbackOutcome::ExplicitNotFound,
     },
     QqTargetFallbackRule {
-        id: "quoted_unresolved_not_found",
+        id: "quoted_unresolved_default_ceo",
         has_candidate_addr: Some(true),
         is_ceo_keyword: Some(false),
         is_explicit_header: Some(false),
         is_quote_reply: Some(true),
-        outcome: QqTargetFallbackOutcome::QuotedTargetNotFound,
+        outcome: QqTargetFallbackOutcome::DefaultCeo,
     },
     QqTargetFallbackRule {
         id: "non_quote_unresolved_not_found",
@@ -812,16 +828,16 @@ fn evaluate_qq_target_fallback(
     is_explicit_header: bool,
     is_quote_reply: bool,
 ) -> QqTargetFallbackOutcome {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(QQ_TARGET_ROUTE_DECISION_TABLE, |r| {
-        m(r.has_candidate_addr, has_candidate_addr)
-            && m(r.is_ceo_keyword, is_ceo_keyword)
-            && m(r.is_explicit_header, is_explicit_header)
-            && m(r.is_quote_reply, is_quote_reply)
-    })
-    .expect("QQ_TARGET_ROUTE_DECISION_TABLE rules must be disjoint")
-    .expect("QQ_TARGET_ROUTE_DECISION_TABLE must be exhaustive")
-    .outcome
+    find_decision_rule(
+        QQ_TARGET_ROUTE_DECISION_TABLE,
+        |r| {
+            opt_flag_matches(r.has_candidate_addr, has_candidate_addr)
+                && opt_flag_matches(r.is_ceo_keyword, is_ceo_keyword)
+                && opt_flag_matches(r.is_explicit_header, is_explicit_header)
+                && opt_flag_matches(r.is_quote_reply, is_quote_reply)
+        },
+        |r| r.outcome,
+    )
 }
 
 fn select_quoted_candidate_addr(quote: &QqQuoteRouteInput<'_>) -> Option<String> {
@@ -887,7 +903,51 @@ fn resolve_local_agent_key_for_project(
     ha_types::agent_key_for_project(pid, ConsoleAgentRole::Explicit)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QqRouteQuoteOutcome {
+    pub route: QqResolvedRoute,
+    pub quote_unresolved_fallback: bool,
+}
+
+pub fn resolve_qqbot_route_with_quote_outcome(
+    raw_text: &str,
+    quote: &QqQuoteRouteInput<'_>,
+    local_node_id: &str,
+    workspaces: &[QqWorkspaceRouteView],
+    peer_ids: &[String],
+) -> QqRouteQuoteOutcome {
+    let route = resolve_qqbot_route_pure_impl(raw_text, quote, local_node_id, workspaces, peer_ids);
+    let explicit_address = parse_qq_leading_bracket_header(raw_text).0.is_some();
+    // 只有决策表兜底（引用的候选地址缺失或无法落到任何可达对象）才算引用未解析；
+    // 已解析到 CEO 的引用（quoted_address/quoted_agent_key 即 CEO）不是兜底。
+    let quote_target_known = select_quoted_candidate_addr(quote)
+        .is_some_and(|addr| addr.eq_ignore_ascii_case("ceo"));
+    let quote_unresolved_fallback = quote.is_quote_reply
+        && !explicit_address
+        && !quote_target_known
+        && matches!(
+            &route,
+            QqResolvedRoute::LocalAgent { agent_key, .. }
+                if agent_key.as_str() == DEFAULT_CEO_AGENT_KEY
+        );
+    QqRouteQuoteOutcome { route, quote_unresolved_fallback }
+}
+
+pub fn format_qq_quoted_preview(preview: &str, max_chars: usize) -> String {
+    format!("（引用消息：{}）", preview.chars().take(max_chars).collect::<String>())
+}
+
 pub fn resolve_qqbot_route_pure(
+    raw_text: &str,
+    quote: &QqQuoteRouteInput<'_>,
+    local_node_id: &str,
+    workspaces: &[QqWorkspaceRouteView],
+    peer_ids: &[String],
+) -> QqResolvedRoute {
+    resolve_qqbot_route_with_quote_outcome(raw_text, quote, local_node_id, workspaces, peer_ids).route
+}
+
+fn resolve_qqbot_route_pure_impl(
     raw_text: &str,
     quote: &QqQuoteRouteInput<'_>,
     local_node_id: &str,
@@ -912,8 +972,7 @@ pub fn resolve_qqbot_route_pure(
                 sender_header: "[CEO]".to_string(),
                 body,
             },
-            QqTargetFallbackOutcome::ExplicitNotFound
-            | QqTargetFallbackOutcome::QuotedTargetNotFound => QqResolvedRoute::NotFound {
+            QqTargetFallbackOutcome::ExplicitNotFound => QqResolvedRoute::NotFound {
                 requested: "被引用消息原发件方".to_string(),
             },
         };
@@ -999,13 +1058,10 @@ pub fn resolve_qqbot_route_pure(
         }
     }
 
-    // 3. Fallback via `QQ_TARGET_ROUTE_DECISION_TABLE` (fail-closed for quote-reply and explicit headers)
+    // 3. Fallback via `QQ_TARGET_ROUTE_DECISION_TABLE` (only explicit headers fail closed)
     let outcome = evaluate_qq_target_fallback(true, false, is_explicit, quote.is_quote_reply);
     match outcome {
-        QqTargetFallbackOutcome::ExplicitNotFound
-        | QqTargetFallbackOutcome::QuotedTargetNotFound => {
-            QqResolvedRoute::NotFound { requested: addr }
-        }
+        QqTargetFallbackOutcome::ExplicitNotFound => QqResolvedRoute::NotFound { requested: addr },
         QqTargetFallbackOutcome::DefaultCeo => QqResolvedRoute::LocalAgent {
             agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
             sender_header: "[CEO]".to_string(),
@@ -1310,19 +1366,22 @@ pub fn evaluate_qq_batch_coalesce_decision(
     incoming_target_resolved: bool,
     incoming_matches_pending_target: bool,
 ) -> QqBatchCoalesceAction {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(QQ_BATCH_COALESCE_DECISION_TABLE, |r| {
-        m(r.has_pending_batch, has_pending_batch)
-            && m(r.incoming_specifies_target, incoming_specifies_target)
-            && m(r.incoming_target_resolved, incoming_target_resolved)
-            && m(
-                r.incoming_matches_pending_target,
-                incoming_matches_pending_target,
-            )
-    })
-    .expect("QQ_BATCH_COALESCE_DECISION_TABLE rules must be disjoint")
-    .expect("QQ_BATCH_COALESCE_DECISION_TABLE must be exhaustive")
-    .action
+    find_decision_rule(
+        QQ_BATCH_COALESCE_DECISION_TABLE,
+        |r| {
+            let checks = (
+                opt_flag_matches(r.has_pending_batch, has_pending_batch),
+                opt_flag_matches(r.incoming_specifies_target, incoming_specifies_target),
+                opt_flag_matches(r.incoming_target_resolved, incoming_target_resolved),
+                opt_flag_matches(
+                    r.incoming_matches_pending_target,
+                    incoming_matches_pending_target,
+                ),
+            );
+            checks.0 && checks.1 && checks.2 && checks.3
+        },
+        |r| r.action,
+    )
 }
 
 #[cfg(test)]
@@ -1338,41 +1397,72 @@ mod tests {
     }
 
     #[test]
-    fn quote_reply_never_falls_back_to_ceo_on_unknown_or_badge_quoted_address() {
+    fn qq_help_distinguishes_unknown_quote_from_invalid_explicit_address() {
+        let targets = format_qq_targets_reply(&Value::Null);
+        for text in [QQ_HELP_TEXT, targets.as_str()] {
+            assert!(text.contains("无法识别原发件方时交给全局 CEO"));
+            assert!(text.contains("显式地址无效时提示错误"));
+        }
+    }
+
+    #[test]
+    fn unresolved_quote_uses_ceo_without_overriding_explicit_target() {
         let ws = sample_workspaces();
-        let route = resolve_qqbot_route_pure(
-            "你自己点击，帮我通过这个认证就好了",
-            &QqQuoteRouteInput {
+        for quoted_address in [None, Some("需要你审批"), Some("stale-deleted-proj")] {
+            let quote = QqQuoteRouteInput {
                 is_quote_reply: true,
-                quoted_address: Some("需要你审批"),
+                quoted_address,
+                ..Default::default()
+            };
+            assert_eq!(
+                resolve_qqbot_route_pure("继续", &quote, "local", &ws, &[]),
+                QqResolvedRoute::LocalAgent {
+                    agent_key: DEFAULT_CEO_AGENT_KEY.into(),
+                    sender_header: "[CEO]".into(),
+                    body: "继续".into(),
+                }
+            );
+            assert_eq!(
+                resolve_qqbot_route_pure("[missing] 继续", &quote, "local", &ws, &[]),
+                QqResolvedRoute::NotFound {
+                    requested: "missing".into()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_ceo_quote_is_not_flagged_as_unresolved_fallback() {
+        let ws = sample_workspaces();
+        for quote in [
+            QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: Some("ceo"),
                 ..Default::default()
             },
-            "local",
-            &ws,
-            &[],
-        );
-        assert!(
-            matches!(route, QqResolvedRoute::NotFound { .. }),
-            "stale/unresolved quoted address must fail closed with NotFound instead of falling back to CEO, got: {route:?}"
-        );
-
-        let missing = resolve_qqbot_route_pure(
-            "继续",
-            &QqQuoteRouteInput {
+            QqQuoteRouteInput {
                 is_quote_reply: true,
-                quoted_address: None,
+                quoted_agent_key: Some(DEFAULT_CEO_AGENT_KEY),
                 ..Default::default()
             },
-            "local",
-            &ws,
-            &[],
-        );
-        assert!(
-            matches!(missing, QqResolvedRoute::NotFound { .. }),
-            "missing quoted address must fail closed with NotFound instead of falling back to CEO, got: {missing:?}"
-        );
+        ] {
+            let outcome = resolve_qqbot_route_with_quote_outcome("继续", &quote, "local", &ws, &[]);
+            assert_eq!(
+                outcome.route,
+                QqResolvedRoute::LocalAgent {
+                    agent_key: DEFAULT_CEO_AGENT_KEY.into(),
+                    sender_header: "[CEO]".into(),
+                    body: "继续".into(),
+                }
+            );
+            assert!(!outcome.quote_unresolved_fallback);
+        }
+    }
 
-        let stale = resolve_qqbot_route_pure(
+    #[test]
+    fn unresolved_quote_fallback_flag_is_set_only_for_decision_table_ceo_default() {
+        let ws = sample_workspaces();
+        let unresolved = resolve_qqbot_route_with_quote_outcome(
             "继续",
             &QqQuoteRouteInput {
                 is_quote_reply: true,
@@ -1383,10 +1473,23 @@ mod tests {
             &ws,
             &[],
         );
-        assert!(
-            matches!(stale, QqResolvedRoute::NotFound { .. }),
-            "deleted quoted project must fail closed with NotFound instead of falling back to CEO, got: {stale:?}"
+        assert!(unresolved.quote_unresolved_fallback);
+        let explicit = resolve_qqbot_route_with_quote_outcome(
+            "[missing] 继续",
+            &QqQuoteRouteInput {
+                is_quote_reply: true,
+                quoted_address: Some("stale-deleted-proj"),
+                ..Default::default()
+            },
+            "local",
+            &ws,
+            &[],
         );
+        assert_eq!(
+            explicit.route,
+            QqResolvedRoute::NotFound { requested: "missing".into() }
+        );
+        assert!(!explicit.quote_unresolved_fallback);
     }
 
     #[test]

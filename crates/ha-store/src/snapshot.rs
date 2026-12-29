@@ -646,6 +646,9 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         str_field(d, "directive").filter(|x| !x.trim().is_empty()),
         |v| s.directive = v,
     );
+    when(d.get("ticketId").is_some_and(Value::is_null), || {
+        s.ticket_id = None
+    });
     on_some(
         str_field(d, "ticketId").filter(|x| !x.trim().is_empty()),
         |v| s.ticket_id = Some(v),
@@ -746,12 +749,27 @@ fn reduce_goal_amended(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let mode = str_field(d, "mode")
         .map(|m| ha_types::GoalPatchMode::parse_loose(&m))
         .unwrap_or_default();
+    let goal_id = str_field(d, "goalId")
+        .map(|g| ha_types::normalize_goal_short_tag(&g))
+        .filter(|g| !g.is_empty());
+    let goal_status = str_field(d, "goalStatus")
+        .map(|st| st.trim().to_string())
+        .filter(|st| !st.is_empty());
+    let linked_task_ids: Vec<String> = str_vec_field(d, "linkedTaskIds")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect();
     s.goal_patches.push(ha_types::GoalPatchEntry {
         patch_seq,
         mode,
         text: text.clone(),
         ts: entry.ts.clone(),
         delivery_event_id,
+        goal_id,
+        goal_status,
+        linked_task_ids,
     });
     s.active_goal_patch_seq = s.active_goal_patch_seq.max(patch_seq);
     let label = mux::mux2(
@@ -1593,12 +1611,19 @@ fn reduce_checkpoint_edited(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let new_title = str_field(d, "title");
     let new_summary = str_field(d, "summary");
     let new_detail = str_field(d, "detail");
+    let new_tags = str_vec_field(d, "tags").map(|arr| {
+        arr.into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+    });
     for ckpt in acc
         .snap
         .checkpoints
         .iter_mut()
         .filter(|ckpt| ckpt.checkpoint_id == cid)
     {
+        on_some(new_tags.as_ref(), |tags| ckpt.tags = tags.clone());
         on_some(new_title.as_ref(), |t| {
             ckpt.title = t.chars().take(50).collect()
         });

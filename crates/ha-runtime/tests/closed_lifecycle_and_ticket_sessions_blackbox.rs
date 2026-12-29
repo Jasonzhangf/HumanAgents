@@ -30,11 +30,11 @@ fn to_args(v: Value) -> BTreeMap<String, Value> {
     v.as_object().cloned().expect("object args").into_iter().collect()
 }
 
-#[tokio::test]
-async fn explicit_close_cascades_stops_live_detached_implicit_and_workers() {
-    let (rt, dir) = make_temp_runtime("explicit-cascade");
-    let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
-    let pid = ws.projects[0].id.clone();
+fn seed_explicit_with_detached_lead_and_worker(
+    rt: &Arc<KernelRuntime>,
+    pid: &str,
+    session_id: &str,
+) -> (ha_types::TaskSnapshot, ha_types::TaskSnapshot, ha_types::TaskSnapshot) {
     let exp_ak = format!("{pid}:explicit");
     let imp_ak = format!("{pid}:implicit");
 
@@ -43,11 +43,11 @@ async fn explicit_close_cascades_stops_live_detached_implicit_and_workers() {
             TaskCreateInput {
                 title: "Root Explicit".into(),
                 directive: "Coordinate feature".into(),
-                project_id: Some(pid.clone()),
+                project_id: Some(pid.to_string()),
                 creator_id: Some("user".into()),
                 initial_owner: Some(exp_ak.clone()),
                 agent_key: Some(exp_ak.clone()),
-                session_id: Some("main".into()),
+                session_id: Some(session_id.to_string()),
                 ..Default::default()
             },
             false,
@@ -61,13 +61,13 @@ async fn explicit_close_cascades_stops_live_detached_implicit_and_workers() {
             TaskCreateInput {
                 title: "Detached Implicit".into(),
                 directive: "Execute feature".into(),
-                project_id: Some(pid.clone()),
+                project_id: Some(pid.to_string()),
                 parent_task_id: None,
                 creator_id: Some(exp_ak.clone()),
                 manager_id: Some(exp_ak.clone()),
                 initial_owner: Some(imp_ak.clone()),
-                agent_key: Some(imp_ak.clone()),
-                session_id: Some("main".into()),
+                agent_key: Some(imp_ak),
+                session_id: Some(session_id.to_string()),
                 ..Default::default()
             },
             false,
@@ -93,14 +93,14 @@ async fn explicit_close_cascades_stops_live_detached_implicit_and_workers() {
             TaskCreateInput {
                 title: "Running Worker".into(),
                 directive: "Work".into(),
-                project_id: Some(pid.clone()),
+                project_id: Some(pid.to_string()),
                 parent_task_id: Some(imp.task_id.clone()),
-                creator_id: Some(imp_ak.clone()),
-                manager_id: Some(imp_ak.clone()),
-                initial_owner: Some(imp_ak.clone()),
-                agent_key: Some(imp_ak.clone()),
+                creator_id: Some(format!("{pid}:implicit")),
+                manager_id: Some(format!("{pid}:implicit")),
+                initial_owner: Some(format!("{pid}:implicit")),
+                agent_key: Some(format!("{pid}:implicit")),
                 subagent_role: Some(SubagentRole::Worker),
-                session_id: Some("main".into()),
+                session_id: Some(session_id.to_string()),
                 ..Default::default()
             },
             false,
@@ -114,6 +114,103 @@ async fn explicit_close_cascades_stops_live_detached_implicit_and_workers() {
     rt.commit_task_state_and_broadcast(&worker.task_id, "task.updated", json!({}))
         .expect("refresh worker snapshot");
     rt.mark_task_active_for_test(&worker.task_id);
+
+    (exp, imp, worker)
+}
+
+#[tokio::test]
+async fn explicit_turn_end_with_executed_pending_review_waits_and_never_kills_live_detached_lead_or_workers() {
+    let (rt, dir) = make_temp_runtime("explicit-wait-epr");
+    let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let exp_ak = format!("{pid}:explicit");
+    let (exp, imp, worker) = seed_explicit_with_detached_lead_and_worker(&rt, &pid, "main");
+
+    let exp_now = rt.get_task(&exp.task_id).unwrap().snapshot;
+    let res = rt
+        .handle_kernel_tool(
+            &exp.task_id,
+            &exp_now,
+            &exp_ak,
+            &ToolCall {
+                call_id: "c-exp-epr".into(),
+                name: "turn.end".into(),
+                arguments: to_args(json!({
+                    "outcome": "succeeded",
+                    "deliveryOutcome": DeliveryOutcome::ExecutedPendingReview.as_str(),
+                    "summary": "Handled downstream escalation; lead still running.",
+                    "userSummary": "局部请示已裁决，主线仍在执行。",
+                    "needsUserCorrection": false
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("explicit turn.end");
+    assert!(res.ok, "turn.end failed: {}", res.output);
+    let out: Value = serde_json::from_str(&res.output).expect("json output");
+    assert_eq!(out["standbyWaitingChildren"], json!(true), "must wait for live detached lead: {out}");
+
+    let exp_after = rt.get_task(&exp.task_id).unwrap().snapshot;
+    let imp_after = rt.get_task(&imp.task_id).unwrap().snapshot;
+    let worker_after = rt.get_task(&worker.task_id).unwrap().snapshot;
+    assert_ne!(exp_after.stage, Some(TaskStage::Closed));
+    assert_eq!(exp_after.status, TaskStatus::Waiting);
+    assert_ne!(imp_after.stage, Some(TaskStage::Closed));
+    assert_ne!(worker_after.stage, Some(TaskStage::Closed));
+    assert!(rt.is_task_active(&worker.task_id), "worker must remain active");
+    assert!(
+        rt.read_chat_history_for_session(Some(&exp_ak), Some("main"))
+            .iter()
+            .all(|e| e.data.get("isTaskConclusion").and_then(Value::as_bool) != Some(true)),
+        "must NOT emit conclusion card while detached lead/worker are live"
+    );
+}
+
+#[tokio::test]
+async fn explicit_turn_end_stopped_with_live_detached_lead_is_rejected_and_preserves_workers() {
+    let (rt, dir) = make_temp_runtime("explicit-stopped-live");
+    let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let exp_ak = format!("{pid}:explicit");
+    let (exp, imp, worker) = seed_explicit_with_detached_lead_and_worker(&rt, &pid, "main");
+
+    let exp_now = rt.get_task(&exp.task_id).unwrap().snapshot;
+    let res = rt
+        .handle_kernel_tool(
+            &exp.task_id,
+            &exp_now,
+            &exp_ak,
+            &ToolCall {
+                call_id: "c-exp-stop".into(),
+                name: "turn.end".into(),
+                arguments: to_args(json!({
+                    "outcome": "stopped",
+                    "deliveryOutcome": DeliveryOutcome::HandedOff.as_str(),
+                    "summary": "Yield without closing parent.",
+                    "userSummary": "非结案让出。",
+                    "needsUserCorrection": false
+                })),
+            },
+            &[],
+        )
+        .await
+        .expect("explicit turn.end stopped");
+    assert!(!res.ok, "turn.end(stopped) must be rejected when live detached lead exists");
+
+    assert_ne!(rt.get_task(&exp.task_id).unwrap().snapshot.stage, Some(TaskStage::Closed));
+    assert_ne!(rt.get_task(&imp.task_id).unwrap().snapshot.stage, Some(TaskStage::Closed));
+    assert_ne!(rt.get_task(&worker.task_id).unwrap().snapshot.stage, Some(TaskStage::Closed));
+    assert!(rt.is_task_active(&worker.task_id));
+}
+
+#[tokio::test]
+async fn explicit_task_close_with_live_detached_lead_is_rejected_and_preserves_workers() {
+    let (rt, dir) = make_temp_runtime("explicit-close-rejected");
+    let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let exp_ak = format!("{pid}:explicit");
+    let (exp, imp, worker) = seed_explicit_with_detached_lead_and_worker(&rt, &pid, "main");
 
     let exp_now = rt.get_task(&exp.task_id).unwrap().snapshot;
     let res = rt
@@ -136,31 +233,16 @@ async fn explicit_close_cascades_stops_live_detached_implicit_and_workers() {
         )
         .await
         .expect("task.close explicit");
-    assert!(res.ok, "explicit close failed: {}", res.output);
+    assert!(!res.ok, "explicit close must be rejected while detached lead/worker are live, got: {}", res.output);
 
-    let imp_after = rt.get_task(&imp.task_id).unwrap().snapshot;
-    let worker_after = rt.get_task(&worker.task_id).unwrap().snapshot;
-    assert_eq!(
-        imp_after.stage,
-        Some(TaskStage::Closed),
-        "detached implicit must close when explicit closes, got status={:?} stage={:?}",
-        imp_after.status,
-        imp_after.stage
-    );
-    assert_eq!(
-        worker_after.stage,
-        Some(TaskStage::Closed),
-        "live worker under detached implicit must close when explicit closes, got status={:?} stage={:?}",
-        worker_after.status,
-        worker_after.stage
-    );
-    assert!(worker_after.status.is_terminal());
-    assert!(!rt.is_task_active(&worker.task_id));
+    assert_ne!(rt.get_task(&imp.task_id).unwrap().snapshot.stage, Some(TaskStage::Closed));
+    assert_ne!(rt.get_task(&worker.task_id).unwrap().snapshot.stage, Some(TaskStage::Closed));
+    assert!(rt.is_task_active(&worker.task_id));
 }
 
 #[tokio::test]
-async fn implicit_return_handoff_closes_lingering_children() {
-    let (rt, dir) = make_temp_runtime("implicit-return");
+async fn implicit_turn_end_verified_delivered_with_running_worker_waits_and_never_kills_worker() {
+    let (rt, dir) = make_temp_runtime("implicit-wait-vd");
     let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
     let pid = ws.projects[0].id.clone();
     let exp_ak = format!("{pid}:explicit");
@@ -173,7 +255,7 @@ async fn implicit_return_handoff_closes_lingering_children() {
                 directive: "Run wave".into(),
                 project_id: Some(pid.clone()),
                 creator_id: Some(exp_ak.clone()),
-                manager_id: Some(exp_ak.clone()),
+                manager_id: Some(exp_ak),
                 initial_owner: Some(imp_ak.clone()),
                 agent_key: Some(imp_ak.clone()),
                 session_id: Some("main".into()),
@@ -188,9 +270,9 @@ async fn implicit_return_handoff_closes_lingering_children() {
     let worker = rt
         .create_task(
             TaskCreateInput {
-                title: "Lingering Worker".into(),
-                directive: "Leftover".into(),
-                project_id: Some(pid.clone()),
+                title: "Running Worker".into(),
+                directive: "Still working".into(),
+                project_id: Some(pid),
                 parent_task_id: Some(imp.task_id.clone()),
                 creator_id: Some(imp_ak.clone()),
                 manager_id: Some(imp_ak.clone()),
@@ -219,13 +301,13 @@ async fn implicit_return_handoff_closes_lingering_children() {
             &imp_now,
             &imp_ak,
             &ToolCall {
-                call_id: "c-imp-ret".into(),
+                call_id: "c-imp-vd".into(),
                 name: "turn.end".into(),
                 arguments: to_args(json!({
                     "outcome": "succeeded",
                     "deliveryOutcome": "verified_delivered",
-                    "summary": "All work complete",
-                    "userSummary": "All work complete"
+                    "summary": "Wait for running worker",
+                    "userSummary": "Wait for running worker"
                 })),
             },
             &[],
@@ -233,16 +315,12 @@ async fn implicit_return_handoff_closes_lingering_children() {
         .await
         .expect("implicit turn.end");
     assert!(res.ok, "implicit turn.end failed: {}", res.output);
+    let out: Value = serde_json::from_str(&res.output).expect("json output");
+    assert_eq!(out["standbyWaitingChildren"], json!(true), "must wait for running worker: {out}");
 
     let worker_after = rt.get_task(&worker.task_id).unwrap().snapshot;
-    assert_eq!(
-        worker_after.stage,
-        Some(TaskStage::Closed),
-        "lingering worker must close when implicit returns verified_delivered, got status={:?} stage={:?}",
-        worker_after.status,
-        worker_after.stage
-    );
-    assert!(!rt.is_task_active(&worker.task_id));
+    assert_ne!(worker_after.stage, Some(TaskStage::Closed));
+    assert!(rt.is_task_active(&worker.task_id));
 }
 
 #[test]
@@ -277,8 +355,8 @@ fn snapshot_failed_and_accepted_converge_stage_to_closed() {
 }
 
 #[tokio::test]
-async fn explicit_turn_end_conclusion_closes_task() {
-    let (rt, dir) = make_temp_runtime("explicit-turn-end-close");
+async fn explicit_turn_end_without_delegations_stays_idle_yielded_without_forced_admin_close() {
+    let (rt, dir) = make_temp_runtime("explicit-turn-end-idle");
     let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
     let pid = ws.projects[0].id.clone();
     let exp_ak = format!("{pid}:explicit");
@@ -323,13 +401,56 @@ async fn explicit_turn_end_conclusion_closes_task() {
         .expect("explicit turn.end");
     assert!(res.ok, "explicit turn.end failed: {}", res.output);
     let after = rt.get_task(&exp.task_id).unwrap().snapshot;
-    assert_eq!(
+    assert_ne!(
         after.stage,
         Some(TaskStage::Closed),
-        "explicit turn.end emitting conclusion card must close task stage=Closed, got status={:?} stage={:?}",
-        after.status,
-        after.stage
+        "explicit turn.end without task.close must remain IdleYielded, not forcibly closed by admin"
     );
+    let entries = rt.store.replay(&rt.store.journal_path(&exp.task_id));
+    assert!(
+        entries.iter().all(|e| e.kind != "task.closed"),
+        "must not append admin task.closed on Idle turn.end"
+    );
+    assert!(
+        rt.read_chat_history_for_session(Some(&exp_ak), Some("main"))
+            .iter()
+            .all(|e| e.data.get("isTaskConclusion").and_then(Value::as_bool) != Some(true)),
+        "must NOT emit isTaskConclusion card on Idle turn.end"
+    );
+}
+
+#[tokio::test]
+async fn boot_reconcile_preserves_idle_yielded_tasks_and_never_kills_live_descendants() {
+    let (rt, dir) = make_temp_runtime("reconcile-preserves-idle");
+    let ws = rt.create_workspace_with_machine("App", dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let (exp, imp, worker) = seed_explicit_with_detached_lead_and_worker(&rt, &pid, "main");
+
+    // Yield explicit task as IdleYielded (status=Succeeded, stage!=Closed)
+    rt.store
+        .append(
+            &rt.store.journal_path(&exp.task_id),
+            "task.updated",
+            BTreeMap::from([("status".into(), json!("succeeded"))]),
+        )
+        .expect("mark idle yielded");
+    rt.commit_task_state_and_broadcast(&exp.task_id, "task.updated", json!({}))
+        .expect("refresh explicit snapshot");
+
+    let summary = rt.reconcile_global_ticket_and_bug_states();
+    assert_eq!(summary["convergedZombieTasks"], json!(0));
+
+    let exp_after = rt.get_task(&exp.task_id).unwrap().snapshot;
+    let imp_after = rt.get_task(&imp.task_id).unwrap().snapshot;
+    let worker_after = rt.get_task(&worker.task_id).unwrap().snapshot;
+    assert_ne!(
+        exp_after.stage,
+        Some(TaskStage::Closed),
+        "reconcile must NOT forcibly close IdleYielded task"
+    );
+    assert_ne!(imp_after.stage, Some(TaskStage::Closed));
+    assert_ne!(worker_after.stage, Some(TaskStage::Closed));
+    assert!(rt.is_task_active(&worker.task_id));
 }
 
 #[tokio::test]
@@ -358,13 +479,19 @@ async fn settled_ticket_auto_archives_sub_session_and_reconcile_cleans_stale_emp
         })
         .expect("create cross-project ticket");
     assert!(created);
-    let sid = ha_types::ticket_session_id(&tkt.ticket_id);
     assert!(
-        rt.list_sessions_for_agent(&exp_b, false, Some(20))
+        rt.list_sessions_for_agent(&exp_b, true, Some(20))
             .iter()
-            .any(|s| s.session_id == sid),
-        "ticket sub-session must exist while open"
+            .all(|s| !s.session_id.starts_with("tkt-")),
+        "cross-project ticket must route to the unique main session without spawning #tkt-* sub-session"
     );
+    let triage_task = rt
+        .list_tasks(Some(&pid_b))
+        .into_iter()
+        .find(|t| t.snapshot.ticket_id.as_deref() == Some(tkt.ticket_id.as_str()))
+        .expect("ticket triage task created on unique main session")
+        .snapshot;
+    assert_eq!(triage_task.session_id.as_deref(), Some("main"));
 
     rt.resolve_or_reject_ticket_with_outcome(
         &tkt.ticket_id,
@@ -376,15 +503,9 @@ async fn settled_ticket_auto_archives_sub_session_and_reconcile_cleans_stale_emp
     .expect("resolve ticket");
 
     assert!(
-        !rt.list_sessions_for_agent(&exp_b, false, Some(20))
-            .iter()
-            .any(|s| s.session_id == sid),
-        "resolved ticket sub-session must be auto-archived"
-    );
-    assert!(
         rt.list_sessions_for_agent(&exp_b, true, Some(20))
             .iter()
-            .any(|s| s.session_id == sid && s.archived),
-        "resolved ticket sub-session must remain readable as archived history"
+            .all(|s| !s.session_id.starts_with("tkt-")),
+        "still zero #tkt-* sub-sessions after ticket resolves"
     );
 }

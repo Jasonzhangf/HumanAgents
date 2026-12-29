@@ -482,17 +482,23 @@ async fn full_fidelity_agents_md_skills_yaml_and_dollar_skill_body_blackbox() {
         "wire req0 truncated $big-skill directive body"
     );
 
-    // 4. Follow-up live task.input referencing `$big-skill` -> full 24K body on wire.
-    let task_id = created.task_id.clone();
-    rt.receive_chat(
-        "run $big-skill again",
-        Some(&explicit_key),
-        Some(&task_id),
-        vec![],
-    )
-    .await
-    .expect("send follow-up input with $big-skill");
-    wait_for_req_and_idle(&rt, &captured, &task_id, 2).await;
+    // 4. Follow-up chat referencing `$big-skill` -> full 24K body on wire.
+    // Terminal task convergence closes the first turn task, so a new chat turn dispatches a
+    // fresh task rather than steering a Closed task_id.
+    let follow = rt
+        .receive_chat(
+            "run $big-skill again",
+            Some(&explicit_key),
+            None,
+            vec![],
+        )
+        .await
+        .expect("send follow-up input with $big-skill");
+    let follow_task_id = follow["task"]["taskId"]
+        .as_str()
+        .expect("follow-up dispatch returns taskId")
+        .to_string();
+    wait_for_req_and_idle(&rt, &captured, &follow_task_id, 2).await;
 
     let req1 = captured.lock().unwrap()[1].to_string();
     assert!(

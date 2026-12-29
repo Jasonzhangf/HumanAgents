@@ -1355,14 +1355,257 @@ impl KernelRuntime {
     }
 
     pub fn snapshot_cluster_peers_for_patrol(&self) -> (String, usize, Vec<String>) {
+        let (local_id, total, offline, _, _) = self.snapshot_cluster_health_for_patrol();
+        (local_id, total, offline)
+    }
+
+    /// Returns `(local_node_id, total_peers, offline_peers, overloaded_peer_alerts, disconnected_from_active_ceo)`
+    /// across all cluster machines so `builtin:host-cluster-health` detects remote CPU/RAM/Disk >= 92%
+    /// and disconnected follower overload without extra network round-trips.
+    pub fn snapshot_cluster_health_for_patrol(
+        &self,
+    ) -> (String, usize, Vec<String>, Vec<String>, bool) {
         let cluster = self.read_cluster();
-        let offline: Vec<String> = cluster
-            .peers
-            .values()
-            .filter(|p| !p.online)
-            .map(|p| p.node_id.clone())
+        let mut offline = Vec::new();
+        let mut overloaded = Vec::new();
+        for p in cluster.peers.values() {
+            let is_draining = cluster
+                .node_overrides
+                .get(&p.node_id)
+                .is_some_and(|ov| ov.draining);
+            if !p.online {
+                offline.push(p.node_id.clone());
+                continue;
+            }
+            if let Some(ref m) = p.system_metrics {
+                let mut reasons = Vec::new();
+                if m.cpu_usage_pct >= 92.0 {
+                    reasons.push(format!("CPU {:.1}%", m.cpu_usage_pct));
+                }
+                if m.memory_used_pct >= 92.0 {
+                    reasons.push(format!("RAM {:.1}%", m.memory_used_pct));
+                }
+                if m.disk.used_pct >= 92.0 {
+                    reasons.push(format!("Disk {:.1}%", m.disk.used_pct));
+                }
+                if !reasons.is_empty() {
+                    let drain_note = if is_draining { " [draining]" } else { "" };
+                    overloaded.push(format!(
+                        "{}{} ({})",
+                        p.node_id,
+                        drain_note,
+                        reasons.join(", ")
+                    ));
+                }
+            }
+        }
+        let disconnected_from_active_ceo = cluster
+            .active_ceo_node_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && *id != cluster.local_node_id)
+            .is_some_and(|ceo_nid| {
+                cluster
+                    .peers
+                    .get(ceo_nid)
+                    .is_none_or(|peer| !peer.online)
+            });
+        (
+            cluster.local_node_id.clone(),
+            cluster.peers.len(),
+            offline,
+            overloaded,
+            disconnected_from_active_ceo,
+        )
+    }
+
+    /// Purges expired internal runtime temporary spills under `data_root/.ha-tmp` and `data_root/tmp`
+    /// older than `min_age_secs` (clamped >= 60s). Never touches user source workspaces or git worktrees.
+    pub fn cleanup_expired_runtime_temp_spills(&self, min_age_secs: u64) -> (usize, u64) {
+        ha_store::cleanup_expired_runtime_temp_spills(&self.config.data_root, min_age_secs)
+    }
+
+    /// Executes reversible local self-protection when a follower machine suffers >= 92% resource pressure
+    /// while temporarily disconnected from the remote `active_ceo` node: enables `low_power` concurrency
+    /// throttling and purges expired internal `.ha-tmp` spills (>= 600s).
+    pub fn apply_disconnected_local_self_protection(&self, reason: &str) -> serde_json::Value {
+        let (removed_files, freed_bytes) = self.cleanup_expired_runtime_temp_spills(600);
+        let tier = ha_operators::system_metrics_op::PowerTier::LowPower;
+        let next_pm = {
+            let mut cur = self.read_config().power_mode.clone();
+            cur.enabled = true;
+            cur.tier = Some(tier);
+            cur.sanitized()
+        };
+        let pm_path = self.config.data_root.join("power-mode.json");
+        if let Ok(body) = serde_json::to_string_pretty(&next_pm) {
+            if let Err(err) = ha_store::write_file_atomic(&pm_path, &body) {
+                eprintln!("[ha-runtime][self_protection] persist power-mode.json failed: {err}");
+            }
+        }
+        {
+            let mut st = self.write_config();
+            st.power_mode = next_pm;
+        }
+        let receipt = serde_json::json!({
+            "selfProtected": true,
+            "powerTier": "low_power",
+            "removedTempFiles": removed_files,
+            "freedTempBytes": freed_bytes,
+            "reason": reason,
+        });
+        self.broadcast_update("cluster.local_self_protection", receipt.clone());
+        receipt
+    }
+
+    /// Formats the KV-cache-safe dynamic tail `<global-ceo-situation-digest>` for `global:ceo` turns,
+    /// aggregating CEO portfolio tasks, per-workspace `:explicit` status, and single/multi-machine resource watermarks.
+    pub fn format_global_ceo_situation_digest(
+        &self,
+        current_task_id: &str,
+        snap: &ha_types::TaskSnapshot,
+    ) -> String {
+        let (_, _, portfolio_items) =
+            ha_operators::goal_patch_op::fold_portfolio_goals(&snap.goal_patches, None);
+        let portfolio_line = if portfolio_items.is_empty() {
+            "none (新多目标请求可通过 task.op(action=\"update_goal\", goalId=\"goal:A\", ...) 挂载动态浮标)".to_string()
+        } else {
+            portfolio_items
+                .iter()
+                .map(|it| {
+                    if it.linked_task_ids.is_empty() {
+                        format!("{}[{}]: {}", it.goal_id, it.status, it.primary_text)
+                    } else {
+                        format!(
+                            "{}[{};linked={}]: {}",
+                            it.goal_id,
+                            it.status,
+                            it.linked_task_ids.join(","),
+                            it.primary_text
+                        )
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+
+        let projects = self.list_workspace_projects_for_patrol();
+        let paused_set: std::collections::BTreeSet<String> = self
+            .read_scheduler()
+            .inference_pause
+            .paused_projects
+            .keys()
+            .cloned()
             .collect();
-        (cluster.local_node_id.clone(), cluster.peers.len(), offline)
+        let open_tickets_by_proj = {
+            let mut counts = std::collections::BTreeMap::<String, usize>::new();
+            for tk in self.list_structured_tickets(None) {
+                if !tk.status.is_terminal() {
+                    *counts.entry(tk.project_id.clone()).or_insert(0) += 1;
+                }
+            }
+            counts
+        };
+        let ws_lines: Vec<String> = {
+            let sched = self.read_scheduler();
+            projects
+                .into_iter()
+                .filter(|(pid, _, _)| !ha_types::is_global_project(pid))
+                .take(16)
+                .map(|(pid, pname, _)| {
+                    let mut live = 0usize;
+                    let mut waiting = 0usize;
+                    let mut failed = 0usize;
+                    for t in sched.tasks.values() {
+                        if t.archived
+                            || t.task_id == current_task_id
+                            || t.project_id.as_deref() != Some(pid.as_str())
+                        {
+                            continue;
+                        }
+                        match t.status {
+                            ha_types::TaskStatus::Running | ha_types::TaskStatus::Queued => {
+                                live += 1;
+                            }
+                            ha_types::TaskStatus::Waiting | ha_types::TaskStatus::Blocked => {
+                                waiting += 1;
+                            }
+                            ha_types::TaskStatus::Failed
+                                if t.stage != Some(ha_types::TaskStage::Closed) =>
+                            {
+                                failed += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let paused_flag = if paused_set.contains(&pid) {
+                        ", PAUSED"
+                    } else {
+                        ""
+                    };
+                    let open_tk = open_tickets_by_proj.get(&pid).copied().unwrap_or(0);
+                    format!(
+                        "  - {pname} (`{pid}` -> `{pid}:explicit`{paused_flag}): live={live}, waiting={waiting}, failed={failed}, openTickets={open_tk}"
+                    )
+                })
+                .collect()
+        };
+
+        let local_metrics = self.latest_system_metrics();
+        let power_tier = self.read_config().power_mode.effective_tier();
+        let cluster = self.read_cluster();
+        let local_line = match local_metrics {
+            Some(m) => format!(
+                "  - local `{}` (power={:?}): CPU {:.1}%, RAM {:.1}%, Disk {:.1}%, active={}, queued={}",
+                cluster.local_node_id,
+                power_tier,
+                m.cpu_usage_pct,
+                m.memory_used_pct,
+                m.disk.used_pct,
+                m.active_tasks,
+                m.queued_tasks
+            ),
+            None => format!(
+                "  - local `{}` (power={:?}): metrics warming up",
+                cluster.local_node_id, power_tier
+            ),
+        };
+        let mut machine_lines = vec![local_line];
+        for p in cluster.peers.values().take(12) {
+            let draining = cluster
+                .node_overrides
+                .get(&p.node_id)
+                .is_some_and(|ov| ov.draining);
+            let state_tag = match (p.online, draining) {
+                (true, false) => "online",
+                (true, true) => "online+DRAINING",
+                (false, false) => "OFFLINE",
+                (false, true) => "OFFLINE+DRAINING",
+            };
+            let metric_str = match p.system_metrics.as_ref() {
+                Some(m) => format!(
+                    "CPU {:.1}%, RAM {:.1}%, Disk {:.1}%, live={}, waiting={}",
+                    m.cpu_usage_pct, m.memory_used_pct, m.disk.used_pct, p.live_tasks, p.waiting_tasks
+                ),
+                None => format!("live={}, waiting={}", p.live_tasks, p.waiting_tasks),
+            };
+            machine_lines.push(format!("  - peer `{}` ({state_tag}): {metric_str}", p.node_id));
+        }
+
+        let ws_body = if ws_lines.is_empty() {
+            "  - (尚无已注册业务工作区)".to_string()
+        } else {
+            ws_lines.join("\n")
+        };
+        format!(
+            "<global-ceo-situation-digest>
+             - CEO 多目标任务栏: {portfolio_line}
+             - 各工作区小 Manager (`<projectId>:explicit`) 实时态势:
+{ws_body}
+             - 本机与集群机器水位:
+{}
+             </global-ceo-situation-digest>",
+            machine_lines.join("\n")
+        )
     }
 
     pub fn list_workspace_projects_for_patrol(&self) -> Vec<(String, String, Option<String>)> {

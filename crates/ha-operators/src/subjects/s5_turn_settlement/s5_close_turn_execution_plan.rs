@@ -60,7 +60,7 @@ pub enum TurnEndPostCommitRoute {
 
 #[derive(Debug, Clone, Copy)]
 pub struct TurnEndEffectChoreographyRow {
-    pub matches: fn(CloseTurnEffectKind, bool, bool) -> bool,
+    pub matches: fn(CloseTurnEffectKind, bool) -> bool,
     pub ensure_checkpoint_index: bool,
     pub route: TurnEndPostCommitRoute,
 }
@@ -68,22 +68,19 @@ pub struct TurnEndEffectChoreographyRow {
 // @table:decisions object=TurnEndEffectChoreography module=s5_close_turn_execution_plan
 pub const TURN_END_EFFECT_CHOREOGRAPHY_TABLE: &[TurnEndEffectChoreographyRow] = &[
     TurnEndEffectChoreographyRow {
-        matches: |effect, _, _| effect == CloseTurnEffectKind::Rollback,
+        matches: |effect, _| effect == CloseTurnEffectKind::Rollback,
         ensure_checkpoint_index: false,
         route: TurnEndPostCommitRoute::SkipRollback,
     },
     TurnEndEffectChoreographyRow {
-        matches: |effect, _, emits_conclusion_card| {
-            effect == CloseTurnEffectKind::Close || emits_conclusion_card
-        },
+        matches: |effect, _| effect == CloseTurnEffectKind::Close,
         ensure_checkpoint_index: true,
         route: TurnEndPostCommitRoute::CommitAdmittedClose,
     },
     TurnEndEffectChoreographyRow {
-        matches: |effect, check_board, emits_conclusion_card| {
+        matches: |effect, check_board| {
             effect != CloseTurnEffectKind::Rollback
                 && effect != CloseTurnEffectKind::Close
-                && !emits_conclusion_card
                 && check_board
                 && effect == CloseTurnEffectKind::Wait
         },
@@ -93,10 +90,9 @@ pub const TURN_END_EFFECT_CHOREOGRAPHY_TABLE: &[TurnEndEffectChoreographyRow] = 
         },
     },
     TurnEndEffectChoreographyRow {
-        matches: |effect, check_board, emits_conclusion_card| {
+        matches: |effect, check_board| {
             effect != CloseTurnEffectKind::Rollback
                 && effect != CloseTurnEffectKind::Close
-                && !emits_conclusion_card
                 && check_board
                 && effect != CloseTurnEffectKind::Wait
         },
@@ -106,17 +102,14 @@ pub const TURN_END_EFFECT_CHOREOGRAPHY_TABLE: &[TurnEndEffectChoreographyRow] = 
         },
     },
     TurnEndEffectChoreographyRow {
-        matches: |effect, check_board, emits_conclusion_card| {
-            !emits_conclusion_card && !check_board && effect == CloseTurnEffectKind::Return
-        },
+        matches: |effect, check_board| !check_board && effect == CloseTurnEffectKind::Return,
         ensure_checkpoint_index: true,
         route: TurnEndPostCommitRoute::AuthorizedReturnHandoff,
     },
     TurnEndEffectChoreographyRow {
-        matches: |effect, check_board, emits_conclusion_card| {
+        matches: |effect, check_board| {
             effect != CloseTurnEffectKind::Rollback
                 && effect != CloseTurnEffectKind::Close
-                && !emits_conclusion_card
                 && !check_board
                 && effect != CloseTurnEffectKind::Return
         },
@@ -158,7 +151,7 @@ pub const TURN_END_USER_DELIVERY_TABLE: &[TurnEndUserDeliveryRow] = &[
         effect: Some(CloseTurnEffectKind::Idle),
         can_emit_user_chat: Some(true),
         has_inflight_delegations: Some(false),
-        mode: TurnEndUserDeliveryMode::StructuredConclusionCard,
+        mode: TurnEndUserDeliveryMode::PlainStandbyNote,
     },
     TurnEndUserDeliveryRow {
         effect: Some(CloseTurnEffectKind::Close),
@@ -711,13 +704,8 @@ fn adjudicate_post_commit_effect_choreography(
     _ctx: &TurnEndPostCommitContext<'_>,
     req: TurnEndPostCommitRequest,
 ) -> Result<PostCommitChoreographyPort, String> {
-    let emits_conclusion_card = logic::and3(
-        cmp::eq(req.effect, CloseTurnEffectKind::Idle),
-        req.emit_user_chat,
-        logic::not(req.has_inflight_delegations),
-    );
     let row = appsdk_table_engine::find_rule(TURN_END_EFFECT_CHOREOGRAPHY_TABLE, |r| {
-        (r.matches)(req.effect, req.check_board_lost_wakeup, emits_conclusion_card)
+        (r.matches)(req.effect, req.check_board_lost_wakeup)
     }).expect("unique table rule")
     .ok_or_else(|| {
         format!(

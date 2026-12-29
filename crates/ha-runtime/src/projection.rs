@@ -1129,6 +1129,24 @@ impl KernelRuntime {
             "pauseState": self.get_inference_pause_state(),
             "topology": self.get_runtime_topology(),
             "patrolJobs": self.project_patrol_jobs_for_overview(None),
+            "pendingTimers": self
+                .list_pending_timers(None, None)
+                .into_iter()
+                .map(|t| {
+                    let project_id = t
+                        .project_id
+                        .clone()
+                        .unwrap_or_else(|| ha_types::project_id_from_agent_key(&t.holder_agent).to_string());
+                    json!({
+                        "timerId": t.timer_id,
+                        "projectId": project_id,
+                        "holderAgent": t.holder_agent,
+                        "title": t.title,
+                        "recurring": t.recurring,
+                        "fireAt": t.fire_at,
+                    })
+                })
+                .collect::<Vec<_>>(),
         })
     }
 

@@ -187,6 +187,78 @@ pub fn on_confirm_ingress_transfer(
     });
 }
 
+pub fn on_ui_state_changed(store: &mut UiV2AppStore) {
+    let should_save = store.live_sync_enabled
+        && (store.ui_state_hydrated
+            || store.ui_state_user_mutated_prefs
+            || store.ui_state_user_navigated);
+    let Some(()) = should_save.then_some(()) else { return; };
+    store
+        .pending_http_effects
+        .retain(|eff| eff.tag != "op:runtime.save_ui_state");
+    let mut parts = Vec::with_capacity(10);
+    when(!store.active_project_id.trim().is_empty(), || {
+        parts.push(format!("\"activeProjectId\":{}", q(store.active_project_id.trim())));
+    });
+    when(!store.active_agent_key.trim().is_empty(), || {
+        parts.push(format!("\"activeAgentKey\":{}", q(store.active_agent_key.trim())));
+    });
+    when(!store.active_session_id.trim().is_empty(), || {
+        parts.push(format!("\"activeSessionId\":{}", q(store.active_session_id.trim())));
+    });
+    let session_entries: Vec<String> = store
+        .active_session_by_agent
+        .iter()
+        .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+        .map(|(k, v)| format!("{}:{}", q(k.trim()), q(v.trim())))
+        .collect();
+    parts.push(format!("\"activeSessionByAgent\":{{{}}}", session_entries.join(",")));
+    when(!store.active_center_tab.trim().is_empty(), || {
+        parts.push(format!("\"activeCenterTab\":{}", q(store.active_center_tab.trim())));
+    });
+    let tm_agents: Vec<String> = store
+        .tech_master_mode_agents
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| q(s.trim()))
+        .collect();
+    parts.push(format!("\"techMasterModeAgents\":[{}]", tm_agents.join(",")));
+    let hist_projs: Vec<String> = store
+        .expanded_history_projects
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| q(s.trim()))
+        .collect();
+    parts.push(format!("\"expandedHistoryProjects\":[{}]", hist_projs.join(",")));
+    let expanded_folds: Vec<String> = store
+        .folds
+        .expanded_keys()
+        .into_iter()
+        .filter(|k| k != "composer_more" && !k.starts_with("proj_menu:"))
+        .map(|k| q(&k))
+        .collect();
+    parts.push(format!("\"expandedFolds\":[{}]", expanded_folds.join(",")));
+    let collapsed_folds: Vec<String> = store
+        .folds
+        .collapsed_keys()
+        .into_iter()
+        .filter(|k| k != "composer_more" && !k.starts_with("proj_menu:"))
+        .map(|k| q(&k))
+        .collect();
+    parts.push(format!("\"collapsedFolds\":[{}]", collapsed_folds.join(",")));
+    let sidebar_flag = mux2_lazy(store.drawer.left_sidebar_collapsed, || "true", || "false");
+    parts.push(format!("\"leftSidebarCollapsed\":{sidebar_flag}"));
+    let extra = parts.join(",");
+    push_op_json(
+        store,
+        "op:runtime.save_ui_state",
+        "runtime",
+        "global",
+        "save_ui_state",
+        &extra,
+    );
+}
+
 pub fn on_turbo_toggled(store: &mut UiV2AppStore) {
     let mode = mux2_lazy(store.provider_model.turbo_enabled, || { "turbo" }, || { "re-auto" });
     store.remote_flags.status_notice = Some(format!("执行沙箱模式已切换为 `{mode}`"));
@@ -407,253 +479,119 @@ pub fn on_allowed_path_added(store: &mut UiV2AppStore, path: &str) {
     );
 }
 
-pub fn on_provider_defaults_changed(store: &mut UiV2AppStore, provider_id: &str, model: &str) {
-    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let mut extra = format!("\"defaultProvider\":{}", q(provider_id));
-    let clean_m = model.trim();
-    when(!clean_m.is_empty() && clean_m != "加载中...", || { extra.push_str(&format!(",\"defaultModel\":{}", q(clean_m))); });
-    when(store.provider_model.project_override_enabled
-        && !store.active_project_id.is_empty()
-        && store.active_project_id != "global", || { extra.push_str(&format!(",\"projectId\":{}", q(&store.active_project_id))); });
-    push_op_json(
-        store,
-        "op:provider.set_defaults",
-        "provider",
-        "defaults",
-        "set_defaults",
-        &extra,
-    );
-}
-
-pub fn on_project_tech_master_override_synced(store: &mut UiV2AppStore, project_id: &str) {
-    let Some(()) = (!(!store.live_sync_enabled || project_id.trim().is_empty())).then_some(()) else { return; };
-    let pid = project_id.trim();
-    let ak = mux2_lazy(
-        store.active_agent_key.trim().is_empty(),
-        || format!("{pid}:explicit"),
-        || store.active_agent_key.clone(),
-    );
-    let mut parts = vec![format!("\"projectId\":{}", q(pid))];
-    on_some(store.project_provider_overrides.get(pid), |ov| {
-        when(!ov.default_provider.trim().is_empty(), || {
-            parts.push(format!("\"defaultProvider\":{}", q(ov.default_provider.trim())));
-        });
-        when(!ov.default_model.trim().is_empty(), || {
-            parts.push(format!("\"defaultModel\":{}", q(ov.default_model.trim())));
-        });
-        when(!ov.default_fallback_provider.trim().is_empty(), || {
-            parts.push(format!("\"defaultFallbackProvider\":{}", q(ov.default_fallback_provider.trim())));
-        });
-        when(!ov.default_fallback_model.trim().is_empty(), || {
-            parts.push(format!("\"defaultFallbackModel\":{}", q(ov.default_fallback_model.trim())));
-        });
-        when(!ov.default_failover_strategy.trim().is_empty(), || {
-            parts.push(format!("\"defaultFailoverStrategy\":{}", q(ov.default_failover_strategy.trim())));
-        });
-        let sub_json = super::generic_ops::serialize_role_routing_map(&ov.subagent_defaults);
-        parts.push(format!("\"subagentDefaults\":{sub_json}"));
-    });
-    parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(&ak)));
-    let extra = parts.join(",");
-    push_op_json(
-        store,
-        "op:provider.set_defaults",
-        "provider",
-        "defaults",
-        "set_defaults",
-        &extra,
-    );
-}
-
-pub fn on_session_provider_changed(store: &mut UiV2AppStore, provider_id: &str, model: &str) {
-    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let scope = store.resolve_active_provider_scope();
-    let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
-    let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
-    when(is_project_tm, || {
-        let pid = store.active_project_id.clone();
-        on_project_tech_master_override_synced(store, &pid);
-    });
-    let Some(()) = (!is_project_tm).then_some(()) else { return; };
-    when(is_global_tm, || {
-        let ak = mux2_lazy(
-            store.active_agent_key.trim().is_empty(),
-            || store.ceo_agent_key.clone(),
-            || store.active_agent_key.clone(),
-        );
-        let mut tm_only = std::collections::BTreeMap::new();
-        tm_only.insert(
-            "tech_master".to_string(),
-            store.role_routing.get("tech_master").cloned().unwrap_or_default(),
-        );
-        let sub_json = super::generic_ops::serialize_role_routing_map(&tm_only);
-        let extra = format!(
-            "\"subagentDefaults\":{sub_json},\"syncOpenSessionAgentKey\":{}",
-            q(&ak)
-        );
-        push_op_json(
-            store,
-            "op:provider.set_defaults",
-            "provider",
-            "defaults",
-            "set_defaults",
-            &extra,
-        );
-    });
-    let Some(()) = (!is_global_tm).then_some(()) else { return; };
-
-    let mut extra = format!("\"defaultProvider\":{}", q(provider_id));
-    let clean_m = model.trim();
-    when(!clean_m.is_empty() && clean_m != "加载中...", || { extra.push_str(&format!(",\"defaultModel\":{}", q(clean_m))); });
-    let is_project = matches!(scope, crate::store::UiV2ProviderScope::Project);
-    let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
-    when(is_project, || {
-        let pid = store.active_project_id.clone();
-        let ak = mux2_lazy(
-            store.active_agent_key.trim().is_empty(),
-            || format!("{pid}:explicit"),
-            || store.active_agent_key.clone(),
-        );
-        let sub_json = store
-            .project_provider_overrides
-            .get(&pid)
-            .map(|ov| super::generic_ops::serialize_role_routing_map(&ov.subagent_defaults))
-            .unwrap_or_else(|| "{}".to_string());
-        extra.push_str(&format!(
-            ",\"projectId\":{},\"subagentDefaults\":{},\"syncOpenSessionAgentKey\":{}",
-            q(&pid),
-            sub_json,
-            q(&ak)
-        ));
-    });
-    when(is_ceo, || {
-        let ak = mux2_lazy(
-            store.active_agent_key.trim().is_empty(),
-            || store.ceo_agent_key.clone(),
-            || store.active_agent_key.clone(),
-        );
-        extra.push_str(&format!(
-            ",\"routingScope\":\"ceo\",\"syncOpenSessionAgentKey\":{}",
-            q(&ak)
-        ));
-    });
-
-    push_op_json(
-        store,
-        "op:provider.set_defaults",
-        "provider",
-        "defaults",
-        "set_defaults",
-        &extra,
-    );
-}
-
-pub fn on_session_effort_changed(store: &mut UiV2AppStore) {
-    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let scope = store.resolve_active_provider_scope();
-    let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
-    let is_project = matches!(scope, crate::store::UiV2ProviderScope::Project);
-    let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
-    let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
-
-    when(is_project_tm || is_project, || {
-        let pid = store.active_project_id.clone();
-        on_project_tech_master_override_synced(store, &pid);
-    });
-    let Some(()) = (!(is_project_tm || is_project)).then_some(()) else { return; };
-
-    let role_key = mux2_lazy(
-        is_global_tm,
-        || "tech_master",
-        || mux2_lazy(is_ceo, || "ceo", || "explicit"),
-    );
-    let ak = mux2_lazy(
-        store.active_agent_key.trim().is_empty(),
-        || store.ceo_agent_key.clone(),
-        || store.active_agent_key.clone(),
-    );
-    let mut role_only = std::collections::BTreeMap::new();
-    role_only.insert(
-        role_key.to_string(),
-        store.role_routing.get(role_key).cloned().unwrap_or_default(),
-    );
-    let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(&role_only);
-    let mut extra = format!(
-        "\"subagentDefaults\":{sub_json},\"syncOpenSessionAgentKey\":{}",
-        q(&ak)
-    );
-    when(is_ceo, || {
-        extra.push_str(",\"routingScope\":\"ceo\"");
-    });
-    push_op_json(
-        store,
-        "op:provider.set_defaults",
-        "provider",
-        "defaults",
-        "set_defaults",
-        &extra,
-    );
-}
-
-pub fn on_worker_effort_changed(store: &mut UiV2AppStore) {
-    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let scope = store.resolve_active_provider_scope();
-    let is_project = matches!(
-        scope,
-        crate::store::UiV2ProviderScope::Project
-            | crate::store::UiV2ProviderScope::ProjectTechMaster
-    );
-    when(is_project, || {
-        let pid = store.active_project_id.clone();
-        let mut parts = vec![format!("\"projectId\":{}", q(pid.trim()))];
-        on_some(store.project_provider_overrides.get(pid.trim()), |ov| {
-            when(!ov.default_provider.trim().is_empty(), || {
-                parts.push(format!("\"defaultProvider\":{}", q(ov.default_provider.trim())));
+/// Single authoritative HTTP persistence emitter for all provider / model / effort / fallback mutations.
+pub fn sync_provider_persist_plan(
+    store: &mut UiV2AppStore,
+    plan: crate::provider_routing::ProviderPersistPlan,
+) {
+    let Some(()) = store.live_sync_enabled.then_some(()) else { return; };
+    let extra = match plan {
+        crate::provider_routing::ProviderPersistPlan::None => return,
+        crate::provider_routing::ProviderPersistPlan::ProjectOverride {
+            project_id,
+            clear,
+            sync_agent_key,
+        } => {
+            let pid = project_id.trim();
+            let Some(()) = (!pid.is_empty()).then_some(()) else { return; };
+            let mut parts = vec![format!("\"projectId\":{}", q(pid))];
+            when(clear, || {
+                parts.push("\"clearProjectOverride\":true".to_string());
             });
-            when(!ov.default_model.trim().is_empty(), || {
-                parts.push(format!("\"defaultModel\":{}", q(ov.default_model.trim())));
+            when(!clear, || {
+                on_some(store.project_provider_overrides.get(pid), |ov| {
+                    when(!ov.default_provider.trim().is_empty(), || {
+                        parts.push(format!("\"defaultProvider\":{}", q(ov.default_provider.trim())));
+                    });
+                    when(!ov.default_model.trim().is_empty(), || {
+                        parts.push(format!("\"defaultModel\":{}", q(ov.default_model.trim())));
+                    });
+                    when(!ov.default_fallback_provider.trim().is_empty(), || {
+                        parts.push(format!(
+                            "\"defaultFallbackProvider\":{}",
+                            q(ov.default_fallback_provider.trim())
+                        ));
+                    });
+                    when(!ov.default_fallback_model.trim().is_empty(), || {
+                        parts.push(format!(
+                            "\"defaultFallbackModel\":{}",
+                            q(ov.default_fallback_model.trim())
+                        ));
+                    });
+                    when(!ov.default_failover_strategy.trim().is_empty(), || {
+                        parts.push(format!(
+                            "\"defaultFailoverStrategy\":{}",
+                            q(ov.default_failover_strategy.trim())
+                        ));
+                    });
+                    let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(
+                        &ov.subagent_defaults,
+                    );
+                    parts.push(format!("\"subagentDefaults\":{sub_json}"));
+                });
             });
-            when(!ov.default_fallback_provider.trim().is_empty(), || {
+            on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
+                parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
+            });
+            parts.join(",")
+        }
+        crate::provider_routing::ProviderPersistPlan::CeoOverride { sync_agent_key } => {
+            let mut parts = vec!["\"routingScope\":\"ceo\"".to_string()];
+            let ceo_slot = store.role_routing.get("ceo").cloned().unwrap_or_default();
+            parts.push(format!("\"defaultProvider\":{}", q(ceo_slot.provider.trim())));
+            parts.push(format!("\"defaultModel\":{}", q(ceo_slot.model.trim())));
+            let mut ceo_only = std::collections::BTreeMap::new();
+            ceo_only.insert("ceo".to_string(), ceo_slot);
+            let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(&ceo_only);
+            parts.push(format!("\"subagentDefaults\":{sub_json}"));
+            on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
+                parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
+            });
+            parts.join(",")
+        }
+        crate::provider_routing::ProviderPersistPlan::GlobalDefaults {
+            include_global_defaults,
+            role_only,
+            sync_agent_key,
+        } => {
+            let mut parts = Vec::new();
+            when(include_global_defaults, || {
+                parts.push(format!(
+                    "\"defaultProvider\":{}",
+                    q(store.default_provider_id.trim())
+                ));
+                parts.push(format!(
+                    "\"defaultModel\":{}",
+                    q(store.default_model_id.trim())
+                ));
                 parts.push(format!(
                     "\"defaultFallbackProvider\":{}",
-                    q(ov.default_fallback_provider.trim())
+                    q(store.default_fallback_provider.trim())
                 ));
-            });
-            when(!ov.default_fallback_model.trim().is_empty(), || {
                 parts.push(format!(
                     "\"defaultFallbackModel\":{}",
-                    q(ov.default_fallback_model.trim())
+                    q(store.default_fallback_model.trim())
                 ));
             });
-            when(!ov.default_failover_strategy.trim().is_empty(), || {
-                parts.push(format!(
-                    "\"defaultFailoverStrategy\":{}",
-                    q(ov.default_failover_strategy.trim())
-                ));
-            });
-            let sub_json =
-                super::generic_ops::serialize_role_routing_map_with_effort(&ov.subagent_defaults);
+            let sub_json = mux_opt_lazy(
+                role_only.as_deref().filter(|s| !s.trim().is_empty()),
+                |rk| {
+                    let mut single = std::collections::BTreeMap::new();
+                    single.insert(
+                        rk.trim().to_string(),
+                        store.role_routing.get(rk.trim()).cloned().unwrap_or_default(),
+                    );
+                    super::generic_ops::serialize_role_routing_map_with_effort(&single)
+                },
+                || super::generic_ops::serialize_role_routing_map_with_effort(&store.role_routing),
+            );
             parts.push(format!("\"subagentDefaults\":{sub_json}"));
-        });
-        let extra = parts.join(",");
-        push_op_json(
-            store,
-            "op:provider.set_defaults",
-            "provider",
-            "defaults",
-            "set_defaults",
-            &extra,
-        );
-    });
-    let Some(()) = (!is_project).then_some(()) else { return; };
-
-    let mut worker_only = std::collections::BTreeMap::new();
-    worker_only.insert(
-        "worker".to_string(),
-        store.role_routing.get("worker").cloned().unwrap_or_default(),
-    );
-    let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(&worker_only);
-    let extra = format!("\"subagentDefaults\":{sub_json}");
+            on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
+                parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
+            });
+            parts.join(",")
+        }
+    };
     push_op_json(
         store,
         "op:provider.set_defaults",
@@ -661,23 +599,6 @@ pub fn on_worker_effort_changed(store: &mut UiV2AppStore) {
         "defaults",
         "set_defaults",
         &extra,
-    );
-}
-
-pub fn on_project_override_cleared(store: &mut UiV2AppStore, project_id: &str) {
-    let Some(()) = (!(!store.live_sync_enabled || project_id.trim().is_empty())).then_some(()) else { return; };
-    let ak = mux2_lazy(store.active_agent_key.trim().is_empty(), || { format!("{}:explicit", project_id.trim()) }, || { store.active_agent_key.clone() });
-    push_op_json(
-        store,
-        "op:provider.set_defaults",
-        "provider",
-        "defaults",
-        "set_defaults",
-        &format!(
-            "\"projectId\":{},\"clearProjectOverride\":true,\"syncOpenSessionAgentKey\":{}",
-            q(project_id.trim()),
-            q(&ak)
-        ),
     );
 }
 
@@ -875,6 +796,10 @@ pub fn ingest_http_response(
     content_type: &str,
     body: &str,
 ) {
+    when(tag == "op:provider.set_defaults", || {
+        store.provider_config_writes_in_flight =
+            store.provider_config_writes_in_flight.saturating_sub(1);
+    });
     let is_vscreen_pdp_deny = tag.starts_with("op:vscreen.")
         && status_code == 403
         && serde_json::from_str::<Value>(body).ok().is_some_and(|v| {
@@ -912,6 +837,9 @@ pub fn ingest_http_response(
     let Some(()) = (!has_issue).then_some(()) else { return; };
     let status_error = status_code >= 400;
     when(status_error, || {
+        when(tag == "op:provider.set_defaults", || {
+            push_get_effect(store, "providers_config", "api/providers");
+        });
         when(tag == "put:safety_guard", || {
             store.remote_flags.sandbox_fence_on = !store.remote_flags.sandbox_fence_on;
         });
@@ -1088,7 +1016,9 @@ pub fn ingest_http_response(
     store.conn.last_probe_ok = Some(true);
     store.live_hydrating = false;
     when(
-        tag.starts_with("op:") || tag.starts_with("put:") || tag == "chat_send",
+        (tag.starts_with("op:") && tag != "op:runtime.save_ui_state")
+            || tag.starts_with("put:")
+            || tag == "chat_send",
         || {
             store.remote_flags.status_error_notice = None;
         },
@@ -1112,8 +1042,10 @@ pub fn ingest_http_response(
     when(tag == "startup_gate", || hydrate_startup_gate(store, &val));
     when(tag == "workspaces", || {
         hydrate_workspaces(store, &val);
+        store.sync_active_provider_model_from_scope_preserving_picker();
         queue_self_source_tech_master_sessions(store);
     });
+    when(tag == "ui_state", || hydrate_ui_state(store, &val));
     when(tag == "fs_dirs", || {
         let current = val
             .get("current")
@@ -1533,6 +1465,20 @@ pub fn ingest_http_response(
             .unwrap_or(&store.active_agent_key)
             .to_string();
         let archived_sid = str_or(&val, "archivedSessionId", "sessionId").map(str::to_string);
+        on_some(archived_sid.as_deref(), |asid| {
+            on_some(store.sessions_by_agent.get_mut(&ak), |list| {
+                for s in list.iter_mut() {
+                    when(s.session_id == asid, || {
+                        s.archived = true;
+                    });
+                }
+            });
+            for h in &mut store.global_search_hits {
+                when(h.agent_key == ak && h.session_id == asid, || {
+                    h.archived = true;
+                });
+            }
+        });
         on_some(str_or(&val, "nextSessionId", "next_session_id"), |next_sid| {
             when(
                 store.active_agent_key == ak
@@ -1548,6 +1494,7 @@ pub fn ingest_http_response(
                 },
             );
         });
+        store.remote_flags.status_notice = Some("会话已归档".to_string());
         let enc = urlencode_component(&ak);
         push_get_effect(
             store,

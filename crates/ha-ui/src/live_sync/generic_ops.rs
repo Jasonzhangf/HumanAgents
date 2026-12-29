@@ -1,7 +1,7 @@
 // @chip:circuit-pure
 use super::*;
 use pipeline_runtime::operators::mux;
-use ha_types::circuit_ops::{mux2_lazy, mux_opt_lazy, on_ok, on_some, value_into_object, when};
+use ha_types::circuit_ops::{mux2_lazy, on_ok, on_some, value_into_object, when};
 
 pub(crate) fn normalize_ticket_kind(raw: &str) -> &'static str {
     let key = raw.trim().to_ascii_lowercase();
@@ -57,10 +57,6 @@ fn resolve_provider_kind(store: &UiV2AppStore, pid: &str, raw_kind: &str) -> Str
         .map(|p| p.kind.clone())
         .filter(|k| !k.is_empty())
         .unwrap_or_else(|| "http".to_string())
-}
-
-pub(crate) fn serialize_role_routing_map(map: &BTreeMap<String, RoleRoutingSlot>) -> String {
-    serialize_role_routing_map_inner(map, false)
 }
 
 pub(crate) fn serialize_role_routing_map_with_effort(
@@ -1729,255 +1725,47 @@ pub fn on_generic_backend_op(
     when(resource == "provider" && op == "set_session_model", || {
         let pid = target_id.trim();
         let model = arg1.trim();
-        let pid_empty = pid.is_empty();
-        when(pid_empty, || {
-            let scope = store.resolve_active_provider_scope();
-            let is_project = matches!(scope, crate::store::UiV2ProviderScope::Project);
-            let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
-            let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
-            let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
-            when(is_project, || {
-                let proj_id = store.active_project_id.clone();
-                store.project_provider_overrides.remove(&proj_id);
-                store.sync_active_provider_model_from_scope();
-                store.remote_flags.status_notice =
-                    Some(format!("已恢复项目 `{proj_id}` 跟随全局默认"));
-                when(store.live_sync_enabled, || {
-                    on_project_override_cleared(store, &proj_id);
-                });
-            });
-            when(is_project_tm, || {
-                let proj_id = store.active_project_id.clone();
-                let mut now_empty = false;
-                on_some(store.project_provider_overrides.get_mut(&proj_id), |ov| {
-                    ov.subagent_defaults.remove("tech_master");
-                    now_empty = ov.default_provider.trim().is_empty()
-                        && ov.default_model.trim().is_empty()
-                        && ov.default_fallback_provider.trim().is_empty()
-                        && ov.default_fallback_model.trim().is_empty()
-                        && ov.default_failover_strategy.trim().is_empty()
-                        && ov.subagent_defaults.is_empty();
-                });
-                when(now_empty, || {
-                    store.project_provider_overrides.remove(&proj_id);
-                });
-                store.sync_active_provider_model_from_scope();
-                store.remote_flags.status_notice =
-                    Some(format!("已恢复项目 `{proj_id}` 技术大师跟随默认路由"));
-                when(store.live_sync_enabled && now_empty, || {
-                    on_project_override_cleared(store, &proj_id);
-                });
-                when(store.live_sync_enabled && !now_empty, || {
-                    on_project_tech_master_override_synced(store, &proj_id);
-                });
-            });
-            when(is_ceo, || {
-                store.role_routing.remove("ceo");
-                store.sync_active_provider_model_from_scope();
-                let sub_json = serialize_role_routing_map(&store.role_routing);
-                let extra = format!("\"routingScope\":\"ceo\",\"subagentDefaults\":{sub_json}");
-                notify_push_op(
-                    store,
-                    "已恢复 CEO 跟随全局默认",
-                    "op:provider.set_defaults",
-                    "provider",
-                    "defaults",
-                    "set_defaults",
-                    &extra,
-                );
-            });
-            when(is_global_tm, || {
-                let mut slot_empty = false;
-                on_some(store.role_routing.get_mut("tech_master"), |slot| {
-                    slot.provider.clear();
-                    slot.model.clear();
-                    slot_empty = slot.effort.trim().is_empty()
-                        && slot.failover_strategy.trim().is_empty()
-                        && slot.fallback_provider.trim().is_empty()
-                        && slot.fallback_model.trim().is_empty();
-                });
-                let kept_slot = (!slot_empty)
-                    .then(|| store.role_routing.get("tech_master").cloned())
-                    .flatten()
-                    .unwrap_or_default();
-                when(slot_empty, || {
-                    store.role_routing.remove("tech_master");
-                });
-                store.sync_active_provider_model_from_scope();
-                let mut tm_only = BTreeMap::new();
-                tm_only.insert("tech_master".to_string(), kept_slot);
-                let sub_json = serialize_role_routing_map(&tm_only);
-                let ak = mux2_lazy(
-                    store.active_agent_key.trim().is_empty(),
-                    || store.ceo_agent_key.clone(),
-                    || store.active_agent_key.clone(),
-                );
-                let extra = format!(
-                    "\"subagentDefaults\":{sub_json},\"syncOpenSessionAgentKey\":{}",
-                    q(&ak)
-                );
-                notify_push_op(
-                    store,
-                    "已恢复技术大师跟随全局默认",
-                    "op:provider.set_defaults",
-                    "provider",
-                    "defaults",
-                    "set_defaults",
-                    &extra,
-                );
-            });
-        });
-        let Some(()) = (!pid_empty).then_some(()) else {
-            return;
-        };
-        let effective_model = mux2_lazy(
-            !model.is_empty(),
-            || model.to_string(),
-            || {
-                store
-                    .provider_pool
-                    .iter()
-                    .find(|p| p.id == pid)
-                    .and_then(|p| p.models.first().cloned())
-                    .unwrap_or_default()
+        let mutation = mux2_lazy(
+            pid.is_empty(),
+            || crate::provider_routing::ProviderRouteMutation::ClearModel {
+                target: crate::provider_routing::ProviderMutationTarget::ActiveSession,
+            },
+            || crate::provider_routing::ProviderRouteMutation::SetModel {
+                target: crate::provider_routing::ProviderMutationTarget::ActiveSession,
+                provider_id: pid.to_string(),
+                model: model.to_string(),
             },
         );
-        let scope = store.resolve_active_provider_scope();
-        let is_project = matches!(scope, crate::store::UiV2ProviderScope::Project);
-        let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
-        let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
-        let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
-        when(is_project, || {
-            let ov = store
-                .project_provider_overrides
-                .entry(store.active_project_id.clone())
-                .or_default();
-            ov.default_provider = pid.to_string();
-            ov.default_model = effective_model.clone();
+        let outcome = crate::provider_routing::apply_provider_route_mutation(store, mutation);
+        on_some(outcome.notice, |notice| {
+            store.remote_flags.status_notice = Some(notice);
         });
-        when(is_project_tm, || {
-            let ov = store
-                .project_provider_overrides
-                .entry(store.active_project_id.clone())
-                .or_default();
-            let slot = ov
-                .subagent_defaults
-                .entry("tech_master".to_string())
-                .or_default();
-            slot.provider = pid.to_string();
-            slot.model = effective_model.clone();
-        });
-        when(is_ceo, || {
-            let slot = store.role_routing.entry("ceo".to_string()).or_default();
-            slot.provider = pid.to_string();
-            slot.model = effective_model.clone();
-        });
-        when(is_global_tm, || {
-            let slot = store
-                .role_routing
-                .entry("tech_master".to_string())
-                .or_default();
-            slot.provider = pid.to_string();
-            slot.model = effective_model.clone();
-        });
-        when(!is_project && !is_project_tm && !is_ceo && !is_global_tm, || {
-            store.default_provider_id = pid.to_string();
-            store.default_model_id = effective_model.clone();
-        });
-        store.provider_model.active_provider = store
-            .provider_pool
-            .iter()
-            .find(|p| p.id == pid)
-            .map(|p| p.label.clone())
-            .unwrap_or_else(|| pid.to_string());
-        when(!effective_model.is_empty(), || {
-            store.provider_model.active_model = effective_model.clone();
-        });
-        store.provider_ui_picker_provider = pid.to_string();
-        store.sync_active_provider_model_from_scope();
-        store.remote_flags.status_notice = Some(format!(
-            "已切换至 {pid}{}",
-            mux2_lazy(
-                effective_model.is_empty(),
-                String::new,
-                || format!(" / {effective_model}"),
-            )
-        ));
-        on_session_provider_changed(store, pid, &effective_model);
+        sync_provider_persist_plan(store, outcome.persist);
     });
     when(resource == "provider" && op == "set_session_effort", || {
-        let eff_raw = arg1.trim().to_ascii_lowercase();
-        let eff = mux2_lazy(
-            eff_raw == "default" || eff_raw == "inherit",
-            String::new,
-            || eff_raw.clone(),
+        let outcome = crate::provider_routing::apply_provider_route_mutation(
+            store,
+            crate::provider_routing::ProviderRouteMutation::SetEffort {
+                target: crate::provider_routing::ProviderMutationTarget::ActiveSession,
+                effort: arg1.to_string(),
+            },
         );
-        let scope = store.resolve_active_provider_scope();
-        let is_project = matches!(scope, crate::store::UiV2ProviderScope::Project);
-        let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
-        let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
-        let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
-        when(is_project || is_project_tm, || {
-            let role_key = mux2_lazy(is_project_tm, || "tech_master", || "explicit");
-            let ov = store
-                .project_provider_overrides
-                .entry(store.active_project_id.clone())
-                .or_default();
-            let slot = ov
-                .subagent_defaults
-                .entry(role_key.to_string())
-                .or_default();
-            slot.effort = eff.clone();
+        on_some(outcome.notice, |notice| {
+            store.remote_flags.status_notice = Some(notice);
         });
-        when(is_ceo || is_global_tm || (!is_project && !is_project_tm), || {
-            let role_key = mux2_lazy(
-                is_global_tm,
-                || "tech_master",
-                || mux2_lazy(is_ceo, || "ceo", || "explicit"),
-            );
-            let slot = store.role_routing.entry(role_key.to_string()).or_default();
-            slot.effort = eff.clone();
-        });
-        store.composer_effort_open = false;
-        store.sync_active_provider_model_from_scope();
-        let disp = crate::micro_chips::resolve_v2_effort_display(&eff);
-        store.remote_flags.status_notice = Some(format!("思考深度已设为：{}", disp.full_label));
-        crate::live_sync::actions::on_session_effort_changed(store);
+        sync_provider_persist_plan(store, outcome.persist);
     });
     when(resource == "provider" && op == "set_worker_effort", || {
-        let eff_raw = arg1.trim().to_ascii_lowercase();
-        let eff = mux2_lazy(
-            eff_raw == "default" || eff_raw == "inherit",
-            String::new,
-            || eff_raw.clone(),
+        let outcome = crate::provider_routing::apply_provider_route_mutation(
+            store,
+            crate::provider_routing::ProviderRouteMutation::SetWorkerEffort {
+                effort: arg1.to_string(),
+            },
         );
-        let scope = store.resolve_active_provider_scope();
-        let is_project = matches!(
-            scope,
-            crate::store::UiV2ProviderScope::Project
-                | crate::store::UiV2ProviderScope::ProjectTechMaster
-        );
-        when(is_project, || {
-            let ov = store
-                .project_provider_overrides
-                .entry(store.active_project_id.clone())
-                .or_default();
-            let slot = ov
-                .subagent_defaults
-                .entry("worker".to_string())
-                .or_default();
-            slot.effort = eff.clone();
+        on_some(outcome.notice, |notice| {
+            store.remote_flags.status_notice = Some(notice);
         });
-        when(!is_project, || {
-            let slot = store.role_routing.entry("worker".to_string()).or_default();
-            slot.effort = eff.clone();
-        });
-        store.composer_effort_open = false;
-        store.sync_active_provider_model_from_scope();
-        let disp = crate::micro_chips::resolve_v2_effort_display(&eff);
-        store.remote_flags.status_notice =
-            Some(format!("Spawn Worker 思考深度已设为：{}", disp.full_label));
-        crate::live_sync::actions::on_worker_effort_changed(store);
+        sync_provider_persist_plan(store, outcome.persist);
     });
     when(resource == "provider" && op == "set_scoped_route", || {
         let scope = mux2_lazy(
@@ -1988,212 +1776,87 @@ pub fn on_generic_backend_op(
         let role = arg1.trim();
         let field_kind = arg2.trim();
         let val = arg3.trim();
-        let is_project_scope = scope != "global" && scope != "ceo";
-        let is_ceo_scope = scope == "ceo";
-        let apply_field = |slot: &mut RoleRoutingSlot| {
-            when(field_kind == "model", || {
-                let mut parts = val.splitn(2, '|');
-                slot.provider = parts.next().unwrap_or("").trim().to_string();
-                slot.model = parts.next().unwrap_or("").trim().to_string();
-            });
-            when(field_kind == "effort", || {
-                slot.effort = val.to_string();
-            });
-            when(field_kind == "fallback", || {
-                when(val == "disabled", || {
-                    slot.failover_strategy = "disabled".to_string();
-                    slot.fallback_provider.clear();
-                    slot.fallback_model.clear();
-                });
-                when(val == "none" || val.is_empty(), || {
-                    slot.failover_strategy.clear();
-                    slot.fallback_provider.clear();
-                    slot.fallback_model.clear();
-                });
-                when(val != "disabled" && val != "none" && !val.is_empty(), || {
-                    let mut parts = val.splitn(2, '|');
-                    let fb_p = parts.next().unwrap_or("").trim();
-                    let fb_m = parts.next().unwrap_or("").trim();
-                    slot.failover_strategy = mux2_lazy(
-                        fb_p.is_empty(),
-                        String::new,
-                        || "on_failure".to_string(),
-                    );
-                    slot.fallback_provider = fb_p.to_string();
-                    slot.fallback_model = fb_m.to_string();
-                });
-            });
+        let target = crate::provider_routing::ProviderMutationTarget::Explicit {
+            scope: scope.to_string(),
+            role: role.to_string(),
         };
-
-        let mut extra = String::new();
-        when(is_project_scope, || {
-            let ov = store
-                .project_provider_overrides
-                .entry(scope.to_string())
-                .or_default();
-            let is_default_role = role == "default";
-            when(is_default_role && field_kind == "model", || {
-                let mut parts = val.splitn(2, '|');
-                ov.default_provider = parts.next().unwrap_or("").trim().to_string();
-                ov.default_model = parts.next().unwrap_or("").trim().to_string();
-            });
-            when(is_default_role && field_kind == "fallback", || {
-                when(val == "disabled", || {
-                    ov.default_failover_strategy = "disabled".to_string();
-                    ov.default_fallback_provider.clear();
-                    ov.default_fallback_model.clear();
-                });
-                when(val == "none" || val.is_empty(), || {
-                    ov.default_failover_strategy.clear();
-                    ov.default_fallback_provider.clear();
-                    ov.default_fallback_model.clear();
-                });
-                when(val != "disabled" && val != "none" && !val.is_empty(), || {
-                    let mut parts = val.splitn(2, '|');
-                    let fb_p = parts.next().unwrap_or("").trim();
-                    let fb_m = parts.next().unwrap_or("").trim();
-                    ov.default_failover_strategy = mux2_lazy(
-                        fb_p.is_empty(),
-                        String::new,
-                        || "on_failure".to_string(),
-                    );
-                    ov.default_fallback_provider = fb_p.to_string();
-                    ov.default_fallback_model = fb_m.to_string();
-                });
-            });
-            when(!is_default_role && !role.is_empty(), || {
-                let slot = ov.subagent_defaults.entry(role.to_string()).or_default();
-                apply_field(slot);
-            });
-            let sub_json = serialize_role_routing_map(&ov.subagent_defaults);
-            let mut s = format!(
-                "\"projectId\":{},\"defaultFallbackProvider\":{},\"defaultFallbackModel\":{},\"defaultFailoverStrategy\":{},\"subagentDefaults\":{sub_json}",
-                q(scope),
-                q(&ov.default_fallback_provider),
-                q(&ov.default_fallback_model),
-                q(&ov.default_failover_strategy),
+        let is_model_clear = field_kind == "model" && val.is_empty();
+        let is_model_set = field_kind == "model" && !val.is_empty();
+        let is_effort = field_kind == "effort";
+        let is_fallback = field_kind == "fallback";
+        when(is_model_clear, || {
+            let outcome = crate::provider_routing::apply_provider_route_mutation(
+                store,
+                crate::provider_routing::ProviderRouteMutation::ClearModel {
+                    target: target.clone(),
+                },
             );
-            when(!ov.default_provider.is_empty(), || {
-                s.push_str(&format!(",\"defaultProvider\":{}", q(&ov.default_provider)));
+            on_some(outcome.notice, |notice| {
+                store.remote_flags.status_notice = Some(notice);
             });
-            when(!ov.default_model.is_empty(), || {
-                s.push_str(&format!(",\"defaultModel\":{}", q(&ov.default_model)));
-            });
-            extra = s;
+            sync_provider_persist_plan(store, outcome.persist);
         });
-        when(is_ceo_scope, || {
-            let slot = store.role_routing.entry("ceo".to_string()).or_default();
-            apply_field(slot);
-            let sub_json = serialize_role_routing_map(&store.role_routing);
-            let mut s = format!(
-                "\"routingScope\":\"ceo\",\"defaultFallbackProvider\":{},\"defaultFallbackModel\":{},\"subagentDefaults\":{sub_json}",
-                q(&store.default_fallback_provider),
-                q(&store.default_fallback_model),
+        when(is_model_set, || {
+            let mut parts = val.splitn(2, '|');
+            let pid = parts.next().unwrap_or("").trim().to_string();
+            let model = parts.next().unwrap_or("").trim().to_string();
+            let outcome = crate::provider_routing::apply_provider_route_mutation(
+                store,
+                crate::provider_routing::ProviderRouteMutation::SetModel {
+                    target: target.clone(),
+                    provider_id: pid,
+                    model,
+                },
             );
-            when(!store.default_provider_id.is_empty(), || {
-                s.push_str(&format!(
-                    ",\"defaultProvider\":{}",
-                    q(&store.default_provider_id)
-                ));
+            on_some(outcome.notice, |notice| {
+                store.remote_flags.status_notice = Some(notice);
             });
-            when(!store.default_model_id.is_empty(), || {
-                s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id)));
-            });
-            extra = s;
+            sync_provider_persist_plan(store, outcome.persist);
         });
-        when(!is_project_scope && !is_ceo_scope, || {
-            let is_default_role = role == "default";
-            when(is_default_role && field_kind == "model", || {
-                let mut parts = val.splitn(2, '|');
-                store.default_provider_id = parts.next().unwrap_or("").trim().to_string();
-                store.default_model_id = parts.next().unwrap_or("").trim().to_string();
-            });
-            when(is_default_role && field_kind == "fallback", || {
-                when(val == "disabled" || val == "none" || val.is_empty(), || {
-                    store.default_fallback_provider.clear();
-                    store.default_fallback_model.clear();
-                });
-                when(val != "disabled" && val != "none" && !val.is_empty(), || {
-                    let mut parts = val.splitn(2, '|');
-                    store.default_fallback_provider =
-                        parts.next().unwrap_or("").trim().to_string();
-                    store.default_fallback_model = parts.next().unwrap_or("").trim().to_string();
-                });
-            });
-            when(!is_default_role && !role.is_empty(), || {
-                let slot = store.role_routing.entry(role.to_string()).or_default();
-                apply_field(slot);
-            });
-            let sub_json = serialize_role_routing_map(&store.role_routing);
-            let mut s = format!(
-                "\"defaultFallbackProvider\":{},\"defaultFallbackModel\":{},\"subagentDefaults\":{sub_json}",
-                q(&store.default_fallback_provider),
-                q(&store.default_fallback_model),
+        when(is_effort, || {
+            let outcome = crate::provider_routing::apply_provider_route_mutation(
+                store,
+                crate::provider_routing::ProviderRouteMutation::SetEffort {
+                    target: target.clone(),
+                    effort: val.to_string(),
+                },
             );
-            when(!store.default_provider_id.is_empty(), || {
-                s.push_str(&format!(
-                    ",\"defaultProvider\":{}",
-                    q(&store.default_provider_id)
-                ));
+            on_some(outcome.notice, |notice| {
+                store.remote_flags.status_notice = Some(notice);
             });
-            when(!store.default_model_id.is_empty(), || {
-                s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id)));
-            });
-            extra = s;
+            sync_provider_persist_plan(store, outcome.persist);
         });
-        store.provider_ui_open_cell = None;
-        store.sync_active_provider_model_from_scope();
-        notify_push_op(
-            store,
-            format!("已自动保存 {scope} · {role}"),
-            "op:provider.set_defaults",
-            "provider",
-            "defaults",
-            "set_defaults",
-            &extra,
-        );
+        when(is_fallback, || {
+            let outcome = crate::provider_routing::apply_provider_route_mutation(
+                store,
+                crate::provider_routing::ProviderRouteMutation::SetFallback {
+                    target: target.clone(),
+                    value: val.to_string(),
+                },
+            );
+            on_some(outcome.notice, |notice| {
+                store.remote_flags.status_notice = Some(notice);
+            });
+            sync_provider_persist_plan(store, outcome.persist);
+        });
     });
     when(resource == "provider" && op == "set_defaults", || {
         let (pid, model) = (target_id.trim(), arg1.trim());
-        store.default_provider_id = pid.to_string();
-        let found = store.provider_pool.iter().find(|x| x.id == pid).cloned();
-        let has_found = found.is_some();
-        on_some(found, |p| {
-            store.provider_model.active_provider = p.label.clone();
-            let model_pick = mux_opt_lazy(
-                (!model.is_empty()).then(|| model.to_string()),
-                |m| m,
-                || p.models.first().cloned().unwrap_or_default(),
-            );
-            when(!model_pick.is_empty(), || {
-                store.provider_model.active_model = model_pick.clone();
-                store.default_model_id = model_pick.clone();
-            });
-        });
-        when(!has_found && !pid.is_empty(), || {
-            store.provider_model.active_provider = pid.to_string();
-            when(!model.is_empty(), || {
-                store.provider_model.active_model = model.to_string();
-                store.default_model_id = model.to_string();
-            });
-        });
-        let eff_m = mux2_lazy(
-            !model.is_empty(),
-            || model.to_string(),
-            || {
-                mux2_lazy(
-                    store.provider_model.active_model == "加载中...",
-                    String::new,
-                    || store.provider_model.active_model.clone(),
-                )
+        let outcome = crate::provider_routing::apply_provider_route_mutation(
+            store,
+            crate::provider_routing::ProviderRouteMutation::SetModel {
+                target: crate::provider_routing::ProviderMutationTarget::Explicit {
+                    scope: "global".to_string(),
+                    role: "default".to_string(),
+                },
+                provider_id: pid.to_string(),
+                model: model.to_string(),
             },
         );
-        store.remote_flags.status_notice = Some(mux2_lazy(
-            eff_m.is_empty(),
-            || format!("已切换全局默认路由至 `{pid}`"),
-            || format!("已切换全局默认路由至 `{pid}` ({eff_m})"),
-        ));
-        on_provider_defaults_changed(store, pid, &eff_m);
+        on_some(outcome.notice, |notice| {
+            store.remote_flags.status_notice = Some(notice);
+        });
+        sync_provider_persist_plan(store, outcome.persist);
     });
     when(resource == "provider" && op == "upsert", || {
         on_some(
@@ -2310,113 +1973,35 @@ pub fn on_generic_backend_op(
         },
     );
     when(resource == "provider" && op == "set_role_route", || {
-        let (role, prov, model) = (target_id.trim(), arg1.trim(), arg2.trim());
-        let failover = mux2_lazy(arg3.trim() == "disabled", || "disabled", || "on_failure");
-        when(!role.is_empty() && !prov.is_empty(), || {
-            let is_proj_override = store.provider_model.project_override_enabled
-                && !store.active_project_id.is_empty()
-                && store.active_project_id != "global";
-            let slot = RoleRoutingSlot {
-                provider: prov.to_string(),
-                model: model.to_string(),
-                effort: String::new(),
-                failover_strategy: failover.to_string(),
-                fallback_provider: String::new(),
-                fallback_model: String::new(),
-            };
-            let slot_for_proj = slot.clone();
-            let slot_for_global = slot;
-            let mut extra = String::new();
-            when(is_proj_override, || {
-                let entry = store
-                    .project_provider_overrides
-                    .entry(store.active_project_id.clone())
-                    .or_default();
-                entry
-                    .subagent_defaults
-                    .insert(role.to_string(), slot_for_proj);
-                let sub_json = serialize_role_routing_map(&entry.subagent_defaults);
-                let mut s = format!(
-                    "\"subagentDefaults\":{sub_json},\"projectId\":{}",
-                    q(&store.active_project_id)
-                );
-                when(!entry.default_provider.is_empty(), || {
-                    s.push_str(&format!(
-                        ",\"defaultProvider\":{}",
-                        q(&entry.default_provider)
-                    ));
-                });
-                when(!entry.default_model.is_empty(), || {
-                    s.push_str(&format!(",\"defaultModel\":{}", q(&entry.default_model)));
-                });
-                extra = s;
-            });
-            when(!is_proj_override, || {
-                store.role_routing.insert(role.to_string(), slot_for_global);
-                let sub_json = serialize_role_routing_map(&store.role_routing);
-                let mut s = format!("\"subagentDefaults\":{sub_json}");
-                when(!store.default_provider_id.is_empty(), || {
-                    s.push_str(&format!(
-                        ",\"defaultProvider\":{}",
-                        q(&store.default_provider_id)
-                    ));
-                });
-                when(!store.default_model_id.is_empty(), || {
-                    s.push_str(&format!(
-                        ",\"defaultModel\":{}",
-                        q(&store.default_model_id)
-                    ));
-                });
-                extra = s;
-            });
-            let notice = format!(
-                "已更新角色 `{role}` 路由：{prov} / {} ({})",
-                mux2_lazy(model.is_empty(), || "默认模型", || model),
-                mux2_lazy(failover == "disabled", || "禁止回退", || "故障回退")
-            );
-            notify_push_op(
-                store,
-                notice,
-                "op:provider.set_defaults",
-                "provider",
-                "defaults",
-                "set_defaults",
-                &extra,
-            );
+        let use_proj = store.provider_model.project_override_enabled;
+        let outcome = crate::provider_routing::apply_provider_route_mutation(
+            store,
+            crate::provider_routing::ProviderRouteMutation::SetRoleRoute {
+                role: target_id.to_string(),
+                provider_id: arg1.to_string(),
+                model: arg2.to_string(),
+                failover_strategy: arg3.to_string(),
+                use_active_project_override: use_proj,
+            },
+        );
+        on_some(outcome.notice, |notice| {
+            store.remote_flags.status_notice = Some(notice);
         });
+        sync_provider_persist_plan(store, outcome.persist);
     });
     when(
         resource == "provider" && op == "clear_project_override",
         || {
-            let pid = mux2_lazy(
-                target_id.trim().is_empty(),
-                || store.active_project_id.clone(),
-                || target_id.trim().to_string(),
+            let outcome = crate::provider_routing::apply_provider_route_mutation(
+                store,
+                crate::provider_routing::ProviderRouteMutation::ClearProjectOverride {
+                    project_id: target_id.to_string(),
+                },
             );
-            store.project_provider_overrides.remove(&pid);
-            store.sync_active_provider_model_from_scope();
-            store.remote_flags.status_notice =
-                Some(format!("已清除项目 `{pid}` 的独立模型覆盖，恢复跟随全局路由"));
-            when(!pid.is_empty() && store.live_sync_enabled, || {
-                let prefix = format!("{pid}:");
-                let ak = mux2_lazy(
-                    store.active_agent_key.starts_with(&prefix),
-                    || store.active_agent_key.clone(),
-                    || format!("{pid}:explicit"),
-                );
-                push_op_json(
-                    store,
-                    "op:provider.set_defaults",
-                    "provider",
-                    "defaults",
-                    "set_defaults",
-                    &format!(
-                        "\"projectId\":{},\"clearProjectOverride\":true,\"syncOpenSessionAgentKey\":{}",
-                        q(&pid),
-                        q(&ak)
-                    ),
-                );
+            on_some(outcome.notice, |notice| {
+                store.remote_flags.status_notice = Some(notice);
             });
+            sync_provider_persist_plan(store, outcome.persist);
         },
     );
     when(resource == "provider" && op == "health_probe", || {

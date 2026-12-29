@@ -841,7 +841,11 @@
                 agent_mode: None,
             })
             .unwrap();
-        let chat_body = store.pending_http_effects[0]
+        let chat_body = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "chat_send")
+            .expect("chat_send effect queued")
             .request
             .body_json
             .as_deref()
@@ -1248,4 +1252,968 @@
             store.remote_flags.status_error_notice.is_none(),
             "subsequent successful user op must clear status_error_notice"
         );
+    }
+
+    fn seed_picker_race_store() -> UiV2AppStore {
+        let mut store = UiV2AppStore::new(1280);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_tm_picker"), None);
+        store.live_hydrating = false;
+        store.projects.push(WorkspaceProjectEntry {
+            id: "proj-tm".into(),
+            name: "humanagent".into(),
+            raw_name: "humanagent".into(),
+            workspace_id: "ws-1".into(),
+            workspace_group: "ws-1".into(),
+            host_id: "local".into(),
+            cwd: "/tmp/proj-tm".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 4,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 10,
+            auto_dispatch_cooldown_secs: 300,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: "proj-tm:explicit".into(),
+            is_self_source: true,
+            agents: Vec::new(),
+        });
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "p1".into(),
+                label: "codex-oauth".into(),
+                kind: "codex-oauth".into(),
+                protocol: "responses".into(),
+                base_url: String::new(),
+                enabled: true,
+                max_tokens: 32768,
+                models: vec!["gpt-5.4".into(), "gpt-6.2-sol".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "p_bottom".into(),
+                label: "rcc-responses".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: String::new(),
+                enabled: true,
+                max_tokens: 32768,
+                models: vec!["auto".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "p_bottom".into();
+        store.default_model_id = "auto".into();
+        store.role_routing.insert(
+            "tech_master".into(),
+            RoleRoutingSlot {
+                provider: "p_bottom".into(),
+                model: "auto".into(),
+                ..Default::default()
+            },
+        );
+        store.active_project_id = "proj-tm".into();
+        store.active_agent_key = "proj-tm:explicit".into();
+        store.sync_active_provider_model_from_scope();
+        store
+    }
+
+    #[test]
+    fn model_picker_browsing_survives_sse_and_providers_hydration_without_jumping_to_default() {
+        use crate::store::{UiV2Action, UiV2ProviderScope};
+        let mut store = seed_picker_race_store();
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_ui_picker_provider, "p_bottom");
+
+        // Open ModelPicker drawer -> initializes cursor once to active provider.
+        store
+            .apply_action(UiV2Action::Route {
+                action_key: "nav.drawer.model_picker".into(),
+            })
+            .unwrap();
+        assert!(store.is_provider_picker_browsing());
+        assert_eq!(store.provider_ui_picker_provider, "p_bottom");
+
+        // User clicks `p1` (top provider) in the left column.
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider_ui",
+            "p1",
+            "select_picker_provider",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_ui_picker_provider, "p1");
+
+        // Background GET api/providers and SSE runtime_status arrive while user is browsing.
+        let pool_json = json!([
+            { "id": "p1", "label": "codex-oauth", "kind": "codex-oauth", "protocol": "responses", "enabled": true, "models": ["gpt-5.4", "gpt-6.2-sol"] },
+            { "id": "p_bottom", "label": "rcc-responses", "kind": "http", "protocol": "responses", "enabled": true, "models": ["auto"] }
+        ]);
+        let stale_providers_body = json!({
+            "defaultProvider": "p_bottom",
+            "defaultModel": "auto",
+            "pool": pool_json,
+            "subagentDefaults": {
+                "tech_master": { "provider": "p_bottom", "model": "auto" }
+            },
+            "projectOverrides": {}
+        })
+        .to_string();
+        ingest_http_response(
+            &mut store,
+            "providers_config",
+            200,
+            "application/json",
+            &stale_providers_body,
+        );
+        assert_eq!(
+            store.provider_ui_picker_provider, "p1",
+            "providers_config hydration must not jump picker back to bottom default"
+        );
+
+        let rt_body = json!({
+            "defaultProvider": "p_bottom",
+            "defaultModel": "auto",
+            "providers": pool_json,
+            "activeTasks": []
+        })
+        .to_string();
+        ingest_http_response(
+            &mut store,
+            "runtime_status",
+            200,
+            "application/json",
+            &rt_body,
+        );
+        assert_eq!(
+            store.provider_ui_picker_provider, "p1",
+            "SSE runtime_status hydration must not jump picker back to bottom default"
+        );
+
+        // User selects `p1 / gpt-5.4` for ProjectTechMaster.
+        store.pending_http_effects.clear();
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider",
+            "p1",
+            "set_session_model",
+            "gpt-5.4",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_config_writes_in_flight, 1);
+        assert_eq!(store.provider_model.active_model, "gpt-5.4");
+        assert!(store.provider_model.project_override_enabled);
+        let ov = store.project_provider_overrides.get("proj-tm").unwrap();
+        assert_eq!(ov.subagent_defaults["tech_master"].provider, "p1");
+        assert_eq!(ov.subagent_defaults["tech_master"].model, "gpt-5.4");
+        assert!(
+            store
+                .pending_http_effects
+                .iter()
+                .any(|e| e.tag == "op:provider.set_defaults")
+        );
+
+        // Stale GET api/providers returns BEFORE op:provider.set_defaults ack -> must NOT clobber!
+        ingest_http_response(
+            &mut store,
+            "providers_config",
+            200,
+            "application/json",
+            &stale_providers_body,
+        );
+        assert_eq!(store.provider_config_writes_in_flight, 1);
+        assert_eq!(store.provider_model.active_model, "gpt-5.4");
+        let ov_after_stale = store.project_provider_overrides.get("proj-tm").unwrap();
+        assert_eq!(ov_after_stale.subagent_defaults["tech_master"].provider, "p1");
+        assert_eq!(ov_after_stale.subagent_defaults["tech_master"].model, "gpt-5.4");
+
+        // Final op:provider.set_defaults 200 OK ack arrives with persisted project override.
+        let persisted_body = json!({
+            "defaultProvider": "p_bottom",
+            "defaultModel": "auto",
+            "pool": pool_json,
+            "subagentDefaults": {
+                "tech_master": { "provider": "p_bottom", "model": "auto" }
+            },
+            "projectOverrides": {
+                "proj-tm": {
+                    "subagentDefaults": {
+                        "tech_master": { "provider": "p1", "model": "gpt-5.4" }
+                    }
+                }
+            }
+        })
+        .to_string();
+        ingest_http_response(
+            &mut store,
+            "op:provider.set_defaults",
+            200,
+            "application/json",
+            &persisted_body,
+        );
+        assert_eq!(store.provider_config_writes_in_flight, 0);
+        assert_eq!(store.provider_model.active_model, "gpt-5.4");
+        assert!(store.provider_model.project_override_enabled);
+        assert_eq!(store.provider_ui_picker_provider, "p1");
+    }
+
+    #[test]
+    fn settings_inline_picker_browsing_survives_sse_hydration() {
+        let mut store = seed_picker_race_store();
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider_ui",
+            "model",
+            "open_cell",
+            "tech_master",
+            "p_bottom",
+            "",
+        );
+        assert!(store.is_provider_picker_browsing());
+        assert_eq!(store.provider_ui_picker_provider, "p_bottom");
+
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider_ui",
+            "p1",
+            "select_picker_provider",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_ui_picker_provider, "p1");
+
+        let rt_body = json!({
+            "defaultProvider": "p_bottom",
+            "defaultModel": "auto",
+            "activeTasks": []
+        })
+        .to_string();
+        ingest_http_response(
+            &mut store,
+            "runtime_status",
+            200,
+            "application/json",
+            &rt_body,
+        );
+        assert_eq!(
+            store.provider_ui_picker_provider, "p1",
+            "Settings inline model picker must not jump back to default on SSE hydration"
+        );
+    }
+
+    #[test]
+    fn toggle_project_override_does_not_bounce_or_wipe_sibling_overrides() {
+        use crate::store::{ProjectProviderOverrideState, UiV2Action};
+        let mut store = seed_picker_race_store();
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        assert!(!store.provider_model.project_override_enabled);
+
+        // Inheriting global default: toggling queues NO HTTP write and shows guidance notice.
+        store.pending_http_effects.clear();
+        store
+            .apply_action(UiV2Action::ToggleProjectOverride)
+            .unwrap();
+        assert!(store.pending_http_effects.is_empty());
+        assert!(
+            store
+                .remote_flags
+                .status_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("直接点选"))
+        );
+
+        // Unrelated effort override alone must NOT light up model override toggle.
+        store.project_provider_overrides.insert(
+            "proj-tm".into(),
+            ProjectProviderOverrideState {
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        effort: "medium".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        store.sync_active_provider_model_from_scope();
+        assert!(!store.provider_model.project_override_enabled);
+
+        // Clearing TechMaster model override preserves `tech_master.effort` AND project `default_provider`.
+        store.project_provider_overrides.insert(
+            "proj-tm".into(),
+            ProjectProviderOverrideState {
+                default_provider: "p1".into(),
+                default_model: "gpt-5.4".into(),
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "p1".into(),
+                        model: "gpt-6.2-sol".into(),
+                        effort: "high".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        store.sync_active_provider_model_from_scope();
+        assert!(store.provider_model.project_override_enabled);
+        store.pending_http_effects.clear();
+        store
+            .apply_action(UiV2Action::ToggleProjectOverride)
+            .unwrap();
+        let ov = store.project_provider_overrides.get("proj-tm").unwrap();
+        assert_eq!(ov.default_provider, "p1");
+        assert_eq!(ov.default_model, "gpt-5.4");
+        assert_eq!(ov.subagent_defaults["tech_master"].provider, "");
+        assert_eq!(ov.subagent_defaults["tech_master"].model, "");
+        assert_eq!(ov.subagent_defaults["tech_master"].effort, "high");
+        assert!(
+            store
+                .pending_http_effects
+                .iter()
+                .any(|e| e.tag == "op:provider.set_defaults")
+        );
+    }
+
+    #[test]
+    fn hydrates_scheduled_patrol_and_timer_counts_separately_and_marks_archived_notice() {
+        let mut store = UiV2AppStore::new(1280);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_sched"), None);
+        store.live_hydrating = false;
+
+        hydrate_patrol_array(
+            &mut store,
+            &[
+                json!({"jobId": "p1", "name": "enabled-global", "projectId": "global", "enabled": true}),
+                json!({"jobId": "p2", "name": "disabled-global", "projectId": "global", "enabled": false}),
+                json!({"jobId": "p3", "name": "enabled-news", "projectId": "proj-news", "enabled": true}),
+            ],
+        );
+        hydrate_pending_timers(
+            &mut store,
+            &[
+                json!({"timerId": "t1", "projectId": "global", "holderAgent": "global:ceo"}),
+                json!({"timerId": "t2", "holderAgent": "proj-news:explicit"}),
+            ],
+        );
+        assert_eq!(store.project_scheduled_count("global"), 2);
+        assert_eq!(store.project_scheduled_count("proj-news"), 2);
+        assert_eq!(store.project_scheduled_count("proj-empty"), 0);
+
+        store.sessions_by_agent.insert(
+            "proj-news:explicit".into(),
+            vec![crate::store::ChatSessionSummary {
+                session_id: "main".into(),
+                title: "新闻主会话".into(),
+                is_main: true,
+                is_sub_session: false,
+                has_live_task: false,
+                accepts_external_ingress: true,
+                last_message_preview: String::new(),
+                updated_at: "2026-12-28T10:00:00Z".into(),
+                archived: false,
+            }],
+        );
+        ingest_http_response(
+            &mut store,
+            "op:agent.session_archive:proj-news:explicit",
+            200,
+            "application/json",
+            &json!({"ok": true, "archivedSessionId": "main", "nextSessionId": "main"}).to_string(),
+        );
+        assert!(store.sessions_by_agent["proj-news:explicit"][0].archived);
+        assert_eq!(store.remote_flags.status_notice.as_deref(), Some("会话已归档"));
+    }
+
+    #[test]
+    fn ui_state_hydration_restores_before_and_after_workspaces_and_syncs_model() {
+        use crate::store::{
+            ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2ProviderScope,
+        };
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_ui_1"), None);
+        assert!(store.pending_http_effects.iter().any(|e| e.tag == "ui_state"));
+        store.pending_http_effects.clear();
+
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "p1".into(),
+                label: "Provider One".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m1".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "p2".into(),
+                label: "Provider Two".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:10000".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m2-tm".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "p1".into();
+        store.default_model_id = "m1".into();
+        store.project_provider_overrides.insert(
+            "proj-ntework".into(),
+            ProjectProviderOverrideState {
+                default_provider: "p1".into(),
+                default_model: "m1".into(),
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "p2".into(),
+                        model: "m2-tm".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+
+        // Case A: ui_state arrives BEFORE workspaces.
+        ingest_http_response(
+            &mut store,
+            "ui_state",
+            200,
+            "application/json",
+            &json!({
+                "ok": true,
+                "state": {
+                    "activeProjectId": "proj-ntework",
+                    "activeAgentKey": "proj-ntework:explicit",
+                    "activeSessionId": "sess-saved",
+                    "activeSessionByAgent": { "proj-ntework:explicit": "sess-saved" },
+                    "activeCenterTab": "session",
+                    "techMasterModeAgents": ["proj-ntework:explicit"],
+                    "expandedHistoryProjects": ["proj-ntework"],
+                    "expandedFolds": ["space_proj:proj-ntework", "composer_more"],
+                    "collapsedFolds": ["live_plan:task-1"],
+                    "leftSidebarCollapsed": true
+                }
+            })
+            .to_string(),
+        );
+        assert!(store.ui_state_hydrated);
+        assert_eq!(store.active_project_id, "proj-ntework");
+        assert_eq!(store.active_agent_key, "proj-ntework:explicit");
+        assert_eq!(store.active_session_id, "sess-saved");
+        assert!(store.tech_master_mode_agents.contains("proj-ntework:explicit"));
+        assert!(store.expanded_history_projects.contains("proj-ntework"));
+        assert!(store.folds.is_open("space_proj:proj-ntework"));
+        assert!(!store.folds.is_open("composer_more"));
+        assert!(!store.folds.is_open_or("live_plan:task-1", true));
+        assert!(store.drawer.left_sidebar_collapsed);
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_model.active_model, "m2-tm");
+        assert!(
+            store
+                .pending_http_effects
+                .iter()
+                .any(|e| e.tag.starts_with("agent_state:proj-ntework:explicit")),
+            "ui_state before workspaces must queue session hydration for restored agent"
+        );
+
+        // Workspaces arrive afterward and preserve restored project & mode.
+        ingest_http_response(
+            &mut store,
+            "workspaces",
+            200,
+            "application/json",
+            &json!({
+                "workspaces": [{
+                    "id": "ws-1",
+                    "name": "Main",
+                    "cwd": "/srv/main",
+                    "projects": [
+                        { "id": "proj-other", "name": "Other", "cwd": "/srv/other" },
+                        { "id": "proj-ntework", "name": "ntework", "cwd": "/srv/ntework" }
+                    ]
+                }]
+            })
+            .to_string(),
+        );
+        assert_eq!(store.active_project_id, "proj-ntework");
+        assert_eq!(store.active_agent_key, "proj-ntework:explicit");
+    }
+
+    #[test]
+    fn ui_state_save_coalesces_rapid_mutations_and_drops_transient_folds() {
+        use crate::store::UiV2Action;
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_ui_2"), None);
+        store.pending_http_effects.clear();
+        store.ui_state_hydrated = true;
+
+        // Transient popover folds do not trigger a save.
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "proj_menu:proj-a".into(),
+            })
+            .unwrap();
+        assert!(store.pending_http_effects.is_empty());
+
+        // Multiple rapid structural mutations coalesce into a single save_ui_state effect.
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "space_proj:proj-a".into(),
+            })
+            .unwrap();
+        store
+            .apply_action(UiV2Action::ToggleProjectHistoryExpand {
+                project_id: "proj-a".into(),
+            })
+            .unwrap();
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "proj-b".into(),
+            })
+            .unwrap();
+
+        let saves: Vec<_> = store
+            .pending_http_effects
+            .iter()
+            .filter(|e| e.tag == "op:runtime.save_ui_state")
+            .collect();
+        assert_eq!(saves.len(), 1, "rapid UI mutations must coalesce to one save");
+        let body: Value = serde_json::from_str(saves[0].request.body_json.as_deref().unwrap()).unwrap();
+        assert_eq!(body["op"], "save_ui_state");
+        assert_eq!(body["activeProjectId"], "proj-b");
+        assert_eq!(body["expandedHistoryProjects"], json!(["proj-a"]));
+        let expanded = body["expandedFolds"].as_array().unwrap();
+        assert!(expanded.iter().any(|v| v == "space_proj:proj-a"));
+        assert!(!expanded.iter().any(|v| v == "proj_menu:proj-a"));
+
+        // Preserves existing error banner when background save finishes.
+        store.remote_flags.status_error_notice = Some("保留其他错误".into());
+        ingest_http_response(
+            &mut store,
+            "op:runtime.save_ui_state",
+            200,
+            "application/json",
+            r#"{"ok":true}"#,
+        );
+        assert_eq!(
+            store.remote_flags.status_error_notice.as_deref(),
+            Some("保留其他错误")
+        );
+    }
+
+    #[test]
+    fn tech_master_mode_survives_project_switch_and_legacy_tech_master_navigation() {
+        use crate::store::{
+            ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2Action,
+            UiV2ProviderScope,
+        };
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_tm_switch"), None);
+        store.pending_http_effects.clear();
+        store.ui_state_hydrated = true;
+
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "p-exp".into(),
+                label: "Explicit".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m-exp".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "p-tm".into(),
+                label: "TechMaster".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:10000".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m-tm".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "p-exp".into();
+        store.default_model_id = "m-exp".into();
+        store.project_provider_overrides.insert(
+            "proj-a".into(),
+            ProjectProviderOverrideState {
+                default_provider: "p-exp".into(),
+                default_model: "m-exp".into(),
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "p-tm".into(),
+                        model: "m-tm".into(),
+                        effort: "medium".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+
+        // Select proj-a, turn TechMaster ON.
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "proj-a".into(),
+            })
+            .unwrap();
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        assert!(store.is_tech_master_mode_active());
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_model.active_model, "m-tm");
+        assert_eq!(store.provider_model.active_effort, "medium");
+
+        // Switch to proj-b -> NOT TechMaster.
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "proj-b".into(),
+            })
+            .unwrap();
+        assert!(!store.is_tech_master_mode_active());
+        assert_eq!(store.provider_model.active_model, "m-exp");
+
+        // Return to proj-a via SelectProject -> STILL TechMaster!
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "proj-a".into(),
+            })
+            .unwrap();
+        assert!(store.is_tech_master_mode_active());
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_model.active_model, "m-tm");
+        assert_eq!(
+            store.resolved_active_provider_id_and_model(),
+            Some(("p-tm".into(), "m-tm".into()))
+        );
+
+        // Return to proj-a via SelectChatSession -> STILL TechMaster!
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "proj-b".into(),
+            })
+            .unwrap();
+        store
+            .apply_action(UiV2Action::SelectChatSession {
+                agent_key: "proj-a:explicit".into(),
+                session_id: "main".into(),
+            })
+            .unwrap();
+        assert!(store.is_tech_master_mode_active());
+        assert_eq!(store.provider_model.active_model, "m-tm");
+
+        // Legacy :tech_master session click normalizes into canonical :explicit key.
+        store
+            .apply_action(UiV2Action::SelectChatSession {
+                agent_key: "proj-c:tech_master".into(),
+                session_id: "main".into(),
+            })
+            .unwrap();
+        assert!(store.tech_master_mode_agents.contains("proj-c:explicit"));
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "proj-b".into(),
+            })
+            .unwrap();
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "proj-c".into(),
+            })
+            .unwrap();
+        assert!(store.is_tech_master_mode_active());
+    }
+
+    #[test]
+    fn boot_url_route_never_overwrites_ui_state_and_restores_tech_master_prefs() {
+        use crate::store::{
+            ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2Action,
+            UiV2ProviderScope,
+        };
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_boot_url"), None);
+        store.pending_http_effects.clear();
+
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "p-exp".into(),
+                label: "Explicit".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m-exp".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "p-tm".into(),
+                label: "TechMaster".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:10000".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m-tm".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "p-exp".into();
+        store.default_model_id = "m-exp".into();
+        store.project_provider_overrides.insert(
+            "proj-url".into(),
+            ProjectProviderOverrideState {
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "p-tm".into(),
+                        model: "m-tm".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+
+        store
+            .apply_action(UiV2Action::ApplyBootUrlRoute {
+                project_id: "proj-url".into(),
+                agent_key: "proj-url:explicit".into(),
+                session_id: "main".into(),
+                panel_tab: String::new(),
+                drill_task_id: String::new(),
+            })
+            .unwrap();
+        assert!(store.ui_state_url_pinned);
+        assert!(!store.ui_state_user_navigated);
+        assert!(!store.ui_state_user_mutated_prefs);
+        assert!(
+            !store
+                .pending_http_effects
+                .iter()
+                .any(|e| e.tag == "op:runtime.save_ui_state"),
+            "ApplyBootUrlRoute must NEVER overwrite daemon ui-state.json"
+        );
+
+        // Daemon ui_state arrives later with saved TechMaster mode and a different last project.
+        ingest_http_response(
+            &mut store,
+            "ui_state",
+            200,
+            "application/json",
+            &json!({
+                "ok": true,
+                "state": {
+                    "activeProjectId": "proj-other",
+                    "activeAgentKey": "proj-other:explicit",
+                    "techMasterModeAgents": ["proj-url:tech_master"],
+                    "expandedHistoryProjects": ["proj-url"],
+                    "leftSidebarCollapsed": true
+                }
+            })
+            .to_string(),
+        );
+        // URL-pinned project is preserved, AND TechMaster pref + provider route ARE restored!
+        assert_eq!(store.active_project_id, "proj-url");
+        assert_eq!(store.active_agent_key, "proj-url:explicit");
+        assert!(store.tech_master_mode_agents.contains("proj-url:explicit"));
+        assert!(store.is_tech_master_mode_active());
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_model.active_model, "m-tm");
+        assert!(store.expanded_history_projects.contains("proj-url"));
+        assert!(store.drawer.left_sidebar_collapsed);
+    }
+
+    #[test]
+    fn single_entry_provider_mutations_preserve_effort_and_isolate_ceo_scope() {
+        use crate::provider_routing::{
+            apply_provider_route_mutation, ProviderMutationTarget, ProviderRouteMutation,
+        };
+        use crate::store::ProviderPoolOption;
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_single_prov"), None);
+        store.pending_http_effects.clear();
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "global-p".into(),
+                label: "Global".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["global-m".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "ceo-p".into(),
+                label: "CEO".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:5555".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["ceo-m".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "global-p".into();
+        store.default_model_id = "global-m".into();
+        store.active_project_id = "global".into();
+        store.active_agent_key = "global:ceo".into();
+
+        // Setting CEO effort must NOT leak global-p/global-m into CEO override payload!
+        let outcome = apply_provider_route_mutation(
+            &mut store,
+            ProviderRouteMutation::SetEffort {
+                target: ProviderMutationTarget::ActiveSession,
+                effort: "high".into(),
+            },
+        );
+        sync_provider_persist_plan(&mut store, outcome.persist);
+        let body_str = store
+            .pending_http_effects
+            .last()
+            .unwrap()
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        let body: Value = serde_json::from_str(body_str).unwrap();
+        assert_eq!(body["routingScope"], "ceo");
+        assert_eq!(body["defaultProvider"], "", "{body}");
+        assert_eq!(body["defaultModel"], "", "{body}");
+        assert_eq!(body["subagentDefaults"]["ceo"]["effort"], "high");
+
+        // Setting then clearing CEO model emits explicit empty strings while preserving CEO effort.
+        store.pending_http_effects.clear();
+        let set_model = apply_provider_route_mutation(
+            &mut store,
+            ProviderRouteMutation::SetModel {
+                target: ProviderMutationTarget::ActiveSession,
+                provider_id: "ceo-p".into(),
+                model: "ceo-m".into(),
+            },
+        );
+        sync_provider_persist_plan(&mut store, set_model.persist);
+        let body_set: Value = serde_json::from_str(
+            store
+                .pending_http_effects
+                .last()
+                .unwrap()
+                .request
+                .body_json
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body_set["routingScope"], "ceo");
+        assert_eq!(body_set["defaultProvider"], "ceo-p");
+        assert_eq!(body_set["defaultModel"], "ceo-m");
+        assert_eq!(body_set["subagentDefaults"]["ceo"]["effort"], "high");
+
+        store.pending_http_effects.clear();
+        let clear_model = apply_provider_route_mutation(
+            &mut store,
+            ProviderRouteMutation::ClearModel {
+                target: ProviderMutationTarget::ActiveSession,
+            },
+        );
+        sync_provider_persist_plan(&mut store, clear_model.persist);
+        let body_clear: Value = serde_json::from_str(
+            store
+                .pending_http_effects
+                .last()
+                .unwrap()
+                .request
+                .body_json
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body_clear["routingScope"], "ceo");
+        assert_eq!(body_clear["defaultProvider"], "");
+        assert_eq!(body_clear["defaultModel"], "");
+        assert_eq!(body_clear["subagentDefaults"]["ceo"]["effort"], "high");
+
+        // Clearing CEO effort sends explicit empty string so daemon actually clears it.
+        store.pending_http_effects.clear();
+        let clear_eff = apply_provider_route_mutation(
+            &mut store,
+            ProviderRouteMutation::SetEffort {
+                target: ProviderMutationTarget::ActiveSession,
+                effort: "default".into(),
+            },
+        );
+        sync_provider_persist_plan(&mut store, clear_eff.persist);
+        let body2: Value = serde_json::from_str(
+            store
+                .pending_http_effects
+                .last()
+                .unwrap()
+                .request
+                .body_json
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body2["subagentDefaults"]["ceo"]["effort"], "");
     }

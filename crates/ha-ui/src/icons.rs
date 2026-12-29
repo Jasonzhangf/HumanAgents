@@ -117,6 +117,7 @@ pub enum IconId {
     ActCollapse,
     ActCheck,
     ActReject,
+    ActSchedule,
     DelivMd,
 
     // 5. Swarm Role Icons (7 distinct monochrome geometric symbols)
@@ -211,6 +212,7 @@ pub static HA_ICON_TABLE: &[IconGlyphRow] = &[
     icon(IconId::ActCollapse, "act_collapse", "收起", r#"<path d="M6.5 14.5L12 9l5.5 5.5"/>"#),
     icon(IconId::ActCheck, "act_check", "批准通过", r#"<path d="M4.8 12.6l4.6 4.6 9.8-10"/>"#),
     icon(IconId::ActReject, "act_reject", "驳回拒绝", r#"<circle cx="12" cy="12" r="8.6"/><path d="M8.8 8.8l6.4 6.4M15.2 8.8l-6.4 6.4"/>"#),
+    icon(IconId::ActSchedule, "act_schedule", "定时任务", r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3.2 2"/>"#),
     icon(IconId::DelivMd, "deliv_md", "Markdown 文档", r#"<rect x="3" y="4.8" width="18" height="14.4" rx="2.8"/><path d="M6.6 15.2V8.8l2.7 3.2 2.7-3.2v6.4M16.2 8.8v6.4m0 0l-2-2.1m2 2.1l2-2.1"/>"#),
     // 5. Swarm Role Icons (strictly Codex-style plump hollow monochrome geometric symbols)
     icon(IconId::AgentCeo, "agent_ceo", "CEO", r#"<path d="M4.1 17.3L3.1 9.1a1 1 0 0 1 1.6-.92l3.45 2.55a1 1 0 0 0 1.44-.27L11.2 7.3a.92.92 0 0 1 1.6 0l1.61 3.16a1 1 0 0 0 1.44.27l3.45-2.55a1 1 0 0 1 1.6.92l-1 8.2a2.2 2.2 0 0 1-2.18 1.92H6.28a2.2 2.2 0 0 1-2.18-1.92z"/><path d="M6.8 15.9h10.4"/>"#),

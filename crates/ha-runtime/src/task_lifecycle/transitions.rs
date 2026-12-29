@@ -793,140 +793,6 @@ impl KernelRuntime {
         Ok(stopped)
     }
 
-    /// Zero-orphan Leader invariant: whenever a parent task involuntarily enters a terminal
-    /// dead state (`Failed`, `Stopped`, `Succeeded`, or `stage == Closed`), immediately stop and
-    /// close all live descendants so no Worker can outlive a dead Leader.
-    pub(crate) fn cascade_stop_live_descendants_on_parent_death(
-        &self,
-        parent_task_id: &str,
-        parent_status: TaskStatus,
-        parent_stage_closed: bool,
-        death_reason: &str,
-    ) {
-        let live_descendants = self.collect_live_descendants(&[parent_task_id.to_string()]);
-        let parent_is_terminal_dead = parent_stage_closed || parent_status.is_terminal();
-        let action = match ha_operators::dag_sched_op::evaluate_parent_death_descendant_cascade(
-            ha_operators::dag_sched_op::ParentDeathCascadeFacts {
-                parent_is_terminal_dead,
-                has_live_descendants: !live_descendants.is_empty(),
-            },
-        ) {
-            Ok(a) => a,
-            Err(err) => {
-                eprintln!("[leader-guard] parent death cascade table error: {err}");
-                return;
-            }
-        };
-        if action
-            != ha_operators::dag_sched_op::ParentDeathCascadeAction::CascadeStopLiveDescendants
-        {
-            return;
-        }
-        let cascade_reason = format!(
-            "父级 Leader（{parent_task_id}）已终止（{death_reason}），自动级联停止在途子任务以防止孤儿 Worker"
-        );
-        let id_set: HashSet<String> = live_descendants.iter().cloned().collect();
-        let mut exec_txs = Vec::new();
-        let mut exec_changed = false;
-        let mut removed_any_timer = false;
-        let mut abort_txs = Vec::new();
-        {
-            let mut st = self.write_scheduler();
-            let mut mailbox = self.write_mailbox();
-            let mut exec_pool = self.write_exec_pool();
-            st.queue.retain(|id| !id_set.contains(id));
-            for id in &live_descendants {
-                st.active.remove(id);
-                st.pending_requeue.remove(id);
-                Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, id);
-                removed_any_timer |= Self::cancel_timers_for_task_in_state(&mut exec_pool, id);
-                let (etxs, echanged) =
-                    Self::cancel_managed_exec_for_task_in_state(&mut exec_pool, id, &cascade_reason);
-                exec_txs.extend(etxs);
-                exec_changed |= echanged;
-                if let Some(tx) = st.abort_txs.get(id).cloned() {
-                    abort_txs.push(tx);
-                }
-            }
-        }
-        for tx in exec_txs {
-            if let Err(_closed) = tx.send(true) {}
-        }
-        if removed_any_timer {
-            self.save_pending_timers();
-        }
-        if exec_changed {
-            self.save_managed_exec_jobs();
-        }
-        for tx in abort_txs {
-            if let Err(_closed) = tx.send(true) {}
-        }
-
-        for tid in &live_descendants {
-            let snap_opt = self
-                .read_scheduler()
-                .tasks
-                .get(tid)
-                .cloned();
-            let Some(snap) = snap_opt else {
-                continue;
-            };
-            if snap.status.is_terminal() || snap.stage == Some(TaskStage::Closed) {
-                continue;
-            }
-            let stop_summary = format!("任务「{}」已停止：{cascade_reason}", snap.title);
-            if let Err(err) = commit_checkpoint(
-                &self.store,
-                tid,
-                CommitCheckpointInput {
-                    outcome: "stopped".into(),
-                    summary: stop_summary.clone(),
-                    turn_count: snap.turn_count,
-                    compressed: Some(ha_types::CompressedCheckpoint {
-                        summary: stop_summary.clone(),
-                        purpose: Some(snap.title.clone()),
-                        process: Some("父级 Leader 终止触发同步级联停止".into()),
-                        result: Some(stop_summary.clone()),
-                        key_facts: Vec::new(),
-                        artifacts: Vec::new(),
-                        file_changes: Vec::new(),
-                    }),
-                    recovery_state: None,
-                },
-            ) {
-                if self
-                    .store
-                    .rebuild_task_snapshot(tid)
-                    .is_some_and(|s| s.status.is_terminal() || s.stage == Some(TaskStage::Closed))
-                {
-                    continue;
-                }
-                eprintln!("[leader-guard] sync checkpoint failed for {tid}: {err}");
-                continue;
-            }
-            if let Err(err) = ha_operators::task_ops::task_close_op(
-                &self.store,
-                tid,
-                "admin",
-                &[],
-                "stopped",
-                Some(&stop_summary),
-            ) {
-                eprintln!("[leader-guard] sync close failed for {tid}: {err}");
-                continue;
-            }
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(tid) {
-                self.cache_task_snapshot(tid, rebuilt);
-            }
-            self.write_scheduler().active.remove(tid);
-            self.reconcile_plan_steps_on_terminal(tid, "stopped");
-            self.broadcast_update(
-                "task.stopped",
-                json!({ "taskId": tid, "reason": cascade_reason }),
-            );
-        }
-    }
-
     pub async fn stop_task(
         self: &Arc<Self>,
         task_id: &str,
@@ -1547,6 +1413,24 @@ impl KernelRuntime {
         images: Vec<ImageAttachment>,
         (delivery_event_id, emit_task_input): (Option<&str>, bool),
     ) -> Result<ProjectedTask, KernelError> {
+        self.amend_task_goal_portfolio(
+            task_id,
+            (mode, patch_text, optional_title),
+            ha_types::GoalPortfolioPatchMeta::default(),
+            images,
+            (delivery_event_id, emit_task_input),
+        )
+        .await
+    }
+
+    pub async fn amend_task_goal_portfolio(
+        self: &Arc<Self>,
+        task_id: &str,
+        (mode, patch_text, optional_title): (ha_types::GoalPatchMode, &str, Option<&str>),
+        portfolio_meta: ha_types::GoalPortfolioPatchMeta,
+        images: Vec<ImageAttachment>,
+        (delivery_event_id, emit_task_input): (Option<&str>, bool),
+    ) -> Result<ProjectedTask, KernelError> {
         let trimmed = patch_text.trim();
         if trimmed.is_empty() {
             return Err(KernelError::Invalid("目标内容不能为空".to_string()));
@@ -1585,10 +1469,37 @@ impl KernelRuntime {
             if already_recorded {
                 None
             } else {
+                let clean_goal_id = portfolio_meta
+                    .goal_id
+                    .as_deref()
+                    .map(ha_types::normalize_goal_short_tag)
+                    .filter(|s| !s.is_empty());
+                let clean_goal_status = portfolio_meta
+                    .goal_status
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let clean_linked_ids: Vec<Value> = portfolio_meta
+                    .linked_task_ids
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Value::String(s.to_string()))
+                    .collect();
                 let mut amend_data = BTreeMap::new();
                 amend_data.insert("patchSeq".into(), Value::from(next_seq));
                 amend_data.insert("mode".into(), Value::String(mode.as_str().to_string()));
                 amend_data.insert("patchText".into(), Value::String(trimmed.to_string()));
+                if let Some(ref gid) = clean_goal_id {
+                    amend_data.insert("goalId".into(), Value::String(gid.clone()));
+                }
+                if let Some(ref gst) = clean_goal_status {
+                    amend_data.insert("goalStatus".into(), Value::String(gst.clone()));
+                }
+                if !clean_linked_ids.is_empty() {
+                    amend_data.insert("linkedTaskIds".into(), Value::Array(clean_linked_ids));
+                }
                 if emit_task_input {
                     amend_data.insert("rawUserText".into(), Value::String(trimmed.to_string()));
                 }

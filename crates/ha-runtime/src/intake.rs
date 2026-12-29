@@ -286,6 +286,7 @@ struct RealIntakeRun<'a> {
     images: &'a [ImageAttachment],
     cutoff: Option<(u64, &'a str)>,
     guard: Option<&'a ActiveIntakeGuard>,
+    interactive_mode: Option<ha_types::InteractiveMode>,
     explicit_provider_id: Option<&'a str>,
     explicit_model_override: Option<&'a str>,
 }
@@ -1490,6 +1491,7 @@ impl KernelRuntime {
                         dispatch_title_override: Some(title),
                     },
                     &images,
+                    interactive_mode,
                     chosen_provider.as_deref(),
                     chosen_model.as_deref(),
                     guard,
@@ -1509,6 +1511,7 @@ impl KernelRuntime {
                         dispatch_title_override: None,
                     },
                     &images,
+                    interactive_mode,
                     chosen_provider.as_deref(),
                     chosen_model.as_deref(),
                     guard,
@@ -2185,6 +2188,7 @@ impl KernelRuntime {
             images,
             cutoff,
             guard,
+            interactive_mode,
             explicit_provider_id,
             explicit_model_override,
         } = run;
@@ -2195,9 +2199,10 @@ impl KernelRuntime {
             Some(&eff_sid),
             cutoff,
         );
-        let (mut live_endpoint, mut live_provider_id, mut live_key_id) = crate::provider_router::resolve_live_intake_endpoint_with_override_via_chip(
+        let (mut live_endpoint, mut live_provider_id, mut live_key_id) = crate::provider_router::resolve_live_intake_endpoint_for_mode_via_chip(
             self,
             agent_key,
+            interactive_mode,
             explicit_provider_id,
             explicit_model_override,
         )
@@ -2626,6 +2631,7 @@ struct IntakeFastpathFallbackInput<'a> {
     cutoff: Option<(u64, &'a str)>,
     dispatch_title_override: Option<String>,
     guard: &'a ActiveIntakeGuard,
+    interactive_mode: Option<ha_types::InteractiveMode>,
     chosen_provider: Option<&'a str>,
     chosen_model: Option<&'a str>,
 }
@@ -2742,6 +2748,7 @@ impl KernelRuntime {
         &self,
         fastpath_args: DeterministicIntakeFastpathInput<'_>,
         images: &[ImageAttachment],
+        interactive_mode: Option<ha_types::InteractiveMode>,
         chosen_provider: Option<&str>,
         chosen_model: Option<&str>,
         guard: ActiveIntakeGuard,
@@ -2773,6 +2780,7 @@ impl KernelRuntime {
                 cutoff: fastpath_args.cutoff,
                 dispatch_title_override: fastpath_args.dispatch_title_override,
                 guard: &guard,
+                interactive_mode,
                 chosen_provider,
                 chosen_model,
             })
@@ -2801,6 +2809,7 @@ impl KernelRuntime {
             cutoff,
             dispatch_title_override,
             guard,
+            interactive_mode,
             chosen_provider,
             chosen_model,
         } = input;
@@ -2826,6 +2835,7 @@ impl KernelRuntime {
                     images,
                     cutoff,
                     guard: Some(guard),
+                    interactive_mode,
                     explicit_provider_id: chosen_provider,
                     explicit_model_override: chosen_model,
                 })

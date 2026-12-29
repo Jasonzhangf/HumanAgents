@@ -12,7 +12,11 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "HumanAgentMac",
-            path: "Sources/HumanAgentMac"
+            path: "Sources/HumanAgentMac",
+            linkerSettings: [
+                .linkedFramework("Carbon"),
+                .linkedFramework("ServiceManagement")
+            ]
         ),
         .testTarget(
             name: "HumanAgentMacTests",

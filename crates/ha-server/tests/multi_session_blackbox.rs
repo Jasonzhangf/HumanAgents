@@ -205,14 +205,58 @@ async fn explicit_and_tech_master_keep_unique_main_support_side_subsessions_and_
         assert!(sessions.iter().any(|s| s["sessionId"] == "main" && s["isMain"] == true));
         assert!(sessions.iter().any(|s| s["sessionId"] == sub_id && s["isSubSession"] == true));
 
-        // The unique main session cannot be archived.
+        // Project explicit / tech_master main session can be archived, hidden from active list,
+        // preserved in includeArchived=true, and restored cleanly.
         let arch_main = client
             .post(format!("{base}/api/op/agent/{agent_key}"))
             .json(&json!({ "op": "session_archive", "sessionId": "main" }))
             .send()
             .await
             .unwrap();
-        assert!(!arch_main.status().is_success(), "archiving main must fail");
+        assert!(
+            arch_main.status().is_success(),
+            "archiving {agent_key} main must succeed, got {}",
+            arch_main.status()
+        );
+        let active_after_arch: Value = client
+            .get(format!("{base}/api/query/agent/sessions?agentKey={agent_key}&includeArchived=false"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            !active_after_arch["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["sessionId"] == "main"),
+            "archived main must disappear from includeArchived=false"
+        );
+        let all_after_arch: Value = client
+            .get(format!("{base}/api/query/agent/sessions?agentKey={agent_key}&includeArchived=true"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            all_after_arch["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["sessionId"] == "main" && s["archived"] == true),
+            "archived main must remain visible in includeArchived=true"
+        );
+        let restore_main = client
+            .post(format!("{base}/api/op/agent/{agent_key}"))
+            .json(&json!({ "op": "session_restore", "sessionId": "main" }))
+            .send()
+            .await
+            .unwrap();
+        assert!(restore_main.status().is_success(), "restoring {agent_key} main must succeed");
 
         // /new from a side session resets the main session in place (no new session created).
         let new_res: Value = client

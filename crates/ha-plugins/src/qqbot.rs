@@ -15,9 +15,10 @@ use ha_operators::qqbot_op::{
     evaluate_qq_batch_coalesce_decision, evaluate_qq_pairing_bind_decision,
     extract_qq_legacy_project_from_preview, extract_qq_task_id_from_text, format_qq_targets_reply,
     is_qq_non_address_badge, lookup_qq_media_upload_kind, parse_qq_leading_bracket_header,
-    parse_qq_slash_command, qq_batch_target_key_from_route, qq_message_specifies_target,
-    qq_reconnect_delay_ms, qqbot_slash_command_for_kind, resolve_qq_attachment_ext,
-    resolve_qqbot_route_pure, sanitize_qq_path_segment, QqBatchCoalesceAction, QqBatchTargetKey,
+    format_qq_quoted_preview, parse_qq_slash_command, qq_batch_target_key_from_route,
+    qq_message_specifies_target, qq_reconnect_delay_ms, qqbot_slash_command_for_kind,
+    resolve_qq_attachment_ext, resolve_qqbot_route_with_quote_outcome, sanitize_qq_path_segment,
+    QqBatchCoalesceAction, QqBatchTargetKey,
     QqDispatchEventKind, QqGatewayOpcodeKind, QqOutboundDeliveryPlan, QqPairingBindAction,
     QqQuoteRouteInput, QqResolvedRoute, QqWorkspaceRouteView, QqWsFrameKind, QQ_FULL_INTENTS,
     QQ_HELP_TEXT, QQ_OP_HEARTBEAT, QQ_OP_IDENTIFY, QQ_OP_RESUME,
@@ -1126,13 +1127,14 @@ impl QqbotBatchCoalescer {
             quoted_project_id: msg.quoted_project_id.as_deref(),
             quoted_text: msg.quoted_text.as_deref(),
         };
-        let route = resolve_qqbot_route_pure(
+        let route_outcome = resolve_qqbot_route_with_quote_outcome(
             &msg.content,
             &quote_input,
             local_node_id,
             workspaces,
             peer_ids,
         );
+        let route = route_outcome.route;
         let resolved_target_key = qq_batch_target_key_from_route(&route);
         let has_pending = self.batches.contains_key(&msg.sender_id);
         let matches_pending = self
@@ -1209,16 +1211,27 @@ impl QqbotBatchCoalescer {
                     .batches
                     .get_mut(&msg.sender_id)
                     .expect("AppendToExistingBatch guarantees existing batch");
-                let append_text = if incoming_specifies_target {
-                    let (explicit_hdr, stripped_body) =
-                        parse_qq_leading_bracket_header(&msg.content);
-                    if explicit_hdr.is_some() {
-                        stripped_body
-                    } else {
-                        msg.content.trim().to_string()
-                    }
+                use ha_operators::subjects::s9_edge_channels::DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE;
+
+                let (QqResolvedRoute::LocalAgent { body, .. }
+                | QqResolvedRoute::RemoteProject { body, .. }) = route
+                else {
+                    return Vec::new();
+                };
+                // S9 renders the opening quote. Keep each later fallback preview with its body.
+                let preview = quote_input
+                    .quoted_text
+                    .filter(|_| route_outcome.quote_unresolved_fallback)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty());
+                let append_text = if let Some(text) = preview {
+                    let line = format_qq_quoted_preview(
+                        text,
+                        DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE.quoted_preview_max_chars,
+                    );
+                    format!("{line}\n{body}")
                 } else {
-                    msg.content.trim().to_string()
+                    body
                 };
                 if !append_text.is_empty() {
                     pending.texts.push(append_text);
@@ -2790,5 +2803,136 @@ impl ha_runtime::plugins::EdgeGatewayPlugin for QqbotEdgeGatewayPlugin {
         payload: QqbotInboundPayload,
     ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, KernelError>> {
         Box::pin(rt.plugin_qqbot_receive_inbound(payload))
+    }
+}
+
+#[cfg(test)]
+mod batch_quote_preview_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn ingest_batch(messages: Vec<QqbotBatchInboundMessage>, now: Instant) -> QqbotInboundPayload {
+        let mut coalescer = QqbotBatchCoalescer::new(Duration::from_secs(30), Duration::from_secs(60));
+        let mut immediate = Vec::new();
+        for msg in messages {
+            immediate.extend(coalescer.ingest(msg, "local", &[], &[], now));
+        }
+        assert!(immediate.is_empty(), "CEO batch must not flush before deadline");
+        let mut due = coalescer.drain_due(now + Duration::from_secs(30));
+        assert_eq!(due.len(), 1, "must deliver one CEO batch");
+        due.remove(0)
+    }
+
+    fn admitted_prompt(payload: &QqbotInboundPayload) -> String {
+        use ha_operators::subjects::s9_edge_channels::{
+            s9_qqbot_inbound, QqbotInboundRequest, S9QqbotInboundContext,
+            DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE,
+        };
+        use pipeline_runtime::ontology::CompositeChip;
+        let ctx = S9QqbotInboundContext {
+            policy: &DEFAULT_S9_QQBOT_INBOUND_POLICY_TABLE,
+            local_node_id: "local",
+            workspaces: &[],
+            peer_ids: &[],
+            attachments: &[],
+            failed_attachments: &[],
+            is_quote_reply: payload.is_quote_reply,
+            quoted_address: payload.quoted_address.as_deref(),
+            quoted_agent_key: payload.quoted_agent_key.as_deref(),
+            quoted_project_id: payload.quoted_project_id.as_deref(),
+            quoted_text: payload.quoted_text.as_deref(),
+        };
+        let admitted = s9_qqbot_inbound()
+            .run(&ctx, QqbotInboundRequest {
+                channel: "qqbot",
+                batch_id: payload.batch_id.as_deref(),
+                sender_id: &payload.sender_id,
+                text: &payload.text,
+            })
+            .unwrap();
+        match admitted.route {
+            QqbotDispatchRoute::LocalChatDeliver { agent_key, assembled_prompt, .. } => {
+                assert_eq!(agent_key, DEFAULT_CEO_AGENT_KEY);
+                assembled_prompt
+            }
+            other => panic!("expected local CEO delivery, got {other:?}"),
+        }
+    }
+
+    fn msg(id: &str, content: &str, quote: Option<(&str, &str)>) -> QqbotBatchInboundMessage {
+        QqbotBatchInboundMessage {
+            sender_id: "qq-u1".into(),
+            message_id: id.into(),
+            content: content.into(),
+            attachments: vec![],
+            failed_attachments: vec![],
+            newly_bound: false,
+            is_quote_reply: quote.is_some(),
+            quoted_address: quote.map(|(a, _)| a.into()),
+            quoted_agent_key: None,
+            quoted_project_id: None,
+            quoted_task_id: None,
+            quoted_text: quote.map(|(_, t)| t.into()),
+        }
+    }
+
+    #[test]
+    fn plain_ceo_then_unresolved_quote_keeps_all_text_and_preview() {
+        let mut reply = msg("m2", "第二段正文", Some(("ghost-proj", "缺失引用的预览")));
+        reply.quoted_task_id = Some("task-followup".into());
+        let payload = ingest_batch(vec![msg("m1", "第一段正文", None), reply], Instant::now());
+        assert_eq!(payload.message_ids, ["m1", "m2"]);
+        // An appended quote must not turn the opening text into an approval reply.
+        assert!(!payload.is_quote_reply);
+        assert_eq!(payload.quoted_task_id.as_deref(), Some("task-followup"));
+        let prompt = admitted_prompt(&payload);
+        assert_eq!(
+            prompt.split_once('\n').unwrap().1,
+            "第一段正文\n\n（引用消息：缺失引用的预览）\n第二段正文"
+        );
+    }
+
+    #[test]
+    fn explicit_ceo_quote_append_keeps_resolved_semantics_without_extra_preview() {
+        let payload = ingest_batch(
+            vec![
+                msg("m1", "[CEO] 第一段正文", None),
+                msg("m2", "  第二段正文  ", Some(("ceo", "已解析CEO预览"))),
+            ],
+            Instant::now(),
+        );
+        assert_eq!(payload.message_ids, ["m1", "m2"]);
+        assert!(!payload.is_quote_reply);
+        let prompt = admitted_prompt(&payload);
+        let body = prompt.split_once('\n').unwrap().1;
+        assert_eq!(body, "第一段正文\n\n第二段正文");
+    }
+
+    #[test]
+    fn consecutive_unresolved_quotes_keep_each_preview_without_rerouting() {
+        let mut missing = msg("m2", "第二段正文", Some(("ghost-b", "")));
+        missing.quoted_text = None;
+        let payload = ingest_batch(
+            vec![
+                msg("m1", "第一段正文", Some(("ghost-a", "第一条缺失引用"))),
+                missing,
+                msg("m3", "第三段正文", Some(("ghost-c", "第三条缺失引用"))),
+                msg("m4", "第四段正文", Some(("ghost-d", "第四条缺失引用"))),
+            ],
+            Instant::now(),
+        );
+        assert_eq!(payload.message_ids, ["m1", "m2", "m3", "m4"]);
+        assert!(payload.is_quote_reply);
+        assert_eq!(payload.quoted_address.as_deref(), Some("ghost-a"));
+        assert_eq!(payload.quoted_text.as_deref(), Some("第一条缺失引用"));
+        let prompt = admitted_prompt(&payload);
+        assert_eq!(
+            prompt.split_once('\n').unwrap().1,
+            concat!(
+                "（引用消息：第一条缺失引用）\n第一段正文\n\n第二段正文\n\n",
+                "（引用消息：第三条缺失引用）\n第三段正文\n\n",
+                "（引用消息：第四条缺失引用）\n第四段正文"
+            )
+        );
     }
 }

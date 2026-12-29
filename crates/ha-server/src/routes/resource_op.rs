@@ -1488,6 +1488,27 @@ fn op_runtime_reload_settings((st, _, _body): ResourceOpCall) -> ResourceOpOutco
     }))
 }
 
+fn op_runtime_save_ui_state((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_ok((|| -> Result<Value, String> {
+        let payload = if let Some(inner) = body.get("state") {
+            inner.clone()
+        } else {
+            let mut stripped = body.clone();
+            if let Some(obj) = stripped.as_object_mut() {
+                obj.remove("op");
+            }
+            stripped
+        };
+        let patch: ha_runtime::ui_state::PersistedUiStatePatch = serde_json::from_value(payload)
+            .map_err(|e| format!("invalid ui_state payload: {e}"))?;
+        let saved = st.runtime.save_ui_state(patch)?;
+        Ok(json!({
+            "ok": true,
+            "state": saved,
+        }))
+    })())
+}
+
 fn op_runtime_resolve_startup_gate((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
     let allow_inference = opt_bool(&body, "allowInference", false);
     let gate = st.runtime.resolve_startup_inference_gate(allow_inference);
@@ -2643,6 +2664,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("runtime.set_self_source_repo", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_self_source_repo),
     op_row("runtime.set_bedrock_tunables", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_set_bedrock_tunables),
     op_row("runtime.reload_settings", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_reload_settings),
+    op_row("runtime.save_ui_state", "RuntimeGovernanceState", None, "human_ui_only", op_runtime_save_ui_state),
     op_row("runtime.resolve_startup_gate", "PauseAndGateState", None, "human_ui_only", op_runtime_resolve_startup_gate),
     op_row("runtime.stop_all", "PauseAndGateState", None, "human_ui_only", op_runtime_stop_all),
     op_row("runtime.resume_all", "PauseAndGateState", None, "human_ui_only", op_runtime_resume_all),
@@ -2814,6 +2836,7 @@ mod tests {
             "runtime.set_self_source_repo",
             "runtime.set_bedrock_tunables",
             "runtime.reload_settings",
+            "runtime.save_ui_state",
         ] {
             assert!(catalog.resolve(route).is_some(), "{route} must resolve in op catalog");
             assert!(ha_config::HTTP_UI_OP_CONTRACT_TABLE
@@ -2822,6 +2845,89 @@ mod tests {
             assert!(ha_config::authorize_route_permission("human", "http_api", route).is_ok());
             assert!(ha_config::authorize_route_permission("cluster_peer", "http_api", route).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn runtime_ui_state_http_roundtrip_persists_and_merges_on_disk() {
+        let root = test_temp_dir("ui-state-http");
+        let rt = ha_runtime::KernelRuntime::new(
+            ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+                data_root: Some(root.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let app = crate::build_router_with_options(
+            rt,
+            None,
+            std::sync::Arc::new(crate::auth::AllowAllPolicy),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let saved: Value = client
+            .post(format!("http://{addr}/api/op/runtime/global"))
+            .json(&json!({
+                "op": "save_ui_state",
+                "activeProjectId": "proj-4c3a9f85",
+                "activeAgentKey": "proj-4c3a9f85:explicit",
+                "activeSessionId": "sess-9",
+                "techMasterModeAgents": ["proj-4c3a9f85:explicit"],
+                "expandedFolds": ["space_proj:proj-4c3a9f85", "composer_more"],
+                "leftSidebarCollapsed": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved["ok"], json!(true));
+
+        let merged: Value = client
+            .post(format!("http://{addr}/api/op/runtime/global"))
+            .json(&json!({
+                "op": "save_ui_state",
+                "activeCenterTab": "board"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(merged["ok"], json!(true));
+
+        let queried: Value = client
+            .get(format!("http://{addr}/api/query/runtime/ui_state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(queried["ok"], json!(true));
+        assert_eq!(queried["state"]["activeProjectId"], json!("proj-4c3a9f85"));
+        assert_eq!(queried["state"]["activeSessionId"], json!("sess-9"));
+        assert_eq!(queried["state"]["activeCenterTab"], json!("board"));
+        assert_eq!(
+            queried["state"]["techMasterModeAgents"],
+            json!(["proj-4c3a9f85:explicit"])
+        );
+        assert_eq!(
+            queried["state"]["expandedFolds"],
+            json!(["space_proj:proj-4c3a9f85"])
+        );
+        assert_eq!(queried["state"]["leftSidebarCollapsed"], json!(true));
+        assert!(root.join("ui-state.json").is_file());
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

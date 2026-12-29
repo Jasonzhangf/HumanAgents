@@ -53,6 +53,7 @@ pub struct ProjectSessionsVm {
     pub menu_open: bool,
     pub worker_count: usize,
     pub unlisted_worker_count: usize,
+    pub scheduled_count: usize,
     pub has_live_execution: bool,
     pub pending_count: usize,
     pub unreviewed_count: usize,
@@ -152,9 +153,10 @@ fn session_rows_for_agent(
                     is_main,
                 ),
             );
-            let has_live = s.has_live_task
-                || store.session_has_live_execution(agent_key, &s.session_id)
-                || workers > 0;
+            let has_live = !s.archived
+                && (s.has_live_task
+                    || store.session_has_live_execution(agent_key, &s.session_id)
+                    || workers > 0);
             let is_active = store.active_agent_key == agent_key
                 && store.active_session_id == s.session_id
                 && store.active_center_tab != "board";
@@ -184,8 +186,7 @@ fn session_rows_for_agent(
                 preview_short,
             );
             let is_search_highlight = highlight_sid == Some(s.session_id.as_str());
-            let is_tech_master =
-                ha_types::ConsoleAgentRole::from_agent_key(agent_key) == ha_types::ConsoleAgentRole::TechMaster;
+            let is_tech_master = store.is_tech_master_mode_for_agent(agent_key);
             let archived = s.archived;
             let can_swipe_manage = !(store.is_ceo_agent_key(agent_key) && is_main);
             let relative_age = format_session_relative_age(&s.updated_at, store.boot_now_ms);
@@ -252,6 +253,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         menu_open: false,
         worker_count: ceo_worker_count,
         unlisted_worker_count: ceo_worker_count,
+        scheduled_count: store.project_scheduled_count("global"),
         has_live_execution: ceo_worker_count > 0,
         pending_count: ceo_pending,
         unreviewed_count: ceo_unreviewed_count,
@@ -296,8 +298,8 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             && store.active_project_id == proj.id;
         let has_live_execution = store.project_has_live_execution(&proj.id)
             || worker_count > 0
-            || sessions.iter().any(|s| s.dot_cls == "live")
-            || tech_master_sessions.iter().any(|s| s.dot_cls == "live");
+            || sessions.iter().any(|s| !s.archived && s.dot_cls == "live")
+            || tech_master_sessions.iter().any(|s| !s.archived && s.dot_cls == "live");
         let unreviewed_count = sessions.iter().filter(|s| s.has_unreviewed).count()
             + tech_master_sessions.iter().filter(|s| s.has_unreviewed).count();
         let default_expanded = store.is_space_project_default_open(&proj.id)
@@ -306,6 +308,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             || upgrade_pending_count > 0
             || unreviewed_count > 0;
         let history_expanded = store.expanded_history_projects.contains(&proj.id);
+        let scheduled_count = store.project_scheduled_count(&proj.id);
         projects.push(ProjectSessionsVm {
             id: proj.id.clone(),
             name,
@@ -316,6 +319,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             menu_open: store.folds.is_open(&format!("proj_menu:{}", proj.id)),
             worker_count,
             unlisted_worker_count,
+            scheduled_count,
             has_live_execution,
             pending_count,
             unreviewed_count,
@@ -352,33 +356,60 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     })
 }
 
-fn project_state_html(proj: &ProjectSessionsVm) -> String {
-    if !proj.is_expanded {
-        if proj.worker_count > 0 {
-            return format!(
-                r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
-                proj.worker_count
-            );
-        }
-    } else if proj.unlisted_worker_count > 0 {
-        return format!(
-            r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>后台 +{}</span>"#,
-            proj.unlisted_worker_count
-        );
-    } else if proj.worker_count > 0 {
-        // Visible session rows below already show the running count once — never double-display.
-        return String::new();
-    }
+fn proj_schedule_badge_html(proj: &ProjectSessionsVm) -> String {
     mux::mux2_lazy(
-        proj.has_live_execution,
-        (),
-        |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
-        |_| {
+        proj.scheduled_count > 0,
+        proj.scheduled_count,
+        |n| {
+            let ic = render_icon_svg(IconId::ActSchedule, 13, DotSemantic::None);
+            format!(
+                r#"<span class="proj-schedule-badge" title="有 {n} 个定时任务" aria-label="有 {n} 个定时任务">{ic}</span>"#
+            )
+        },
+        |_| String::new(),
+    )
+}
+
+fn project_state_html(proj: &ProjectSessionsVm) -> String {
+    mux::priority_mux_lazy(
+        proj,
+        [
+            (
+                !proj.is_expanded && proj.worker_count > 0,
+                |p: &ProjectSessionsVm| {
+                    format!(
+                        r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
+                        p.worker_count
+                    )
+                },
+            ),
+            (
+                proj.is_expanded && proj.unlisted_worker_count > 0,
+                |p: &ProjectSessionsVm| {
+                    format!(
+                        r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>后台 +{}</span>"#,
+                        p.unlisted_worker_count
+                    )
+                },
+            ),
+            (
+                proj.is_expanded && proj.worker_count > 0,
+                |_: &ProjectSessionsVm| String::new(),
+            ),
+        ],
+        |p: &ProjectSessionsVm| {
             mux::mux2_lazy(
-                proj.unreviewed_count > 0,
+                p.has_live_execution,
                 (),
-                |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-unread"><span class="dot unread" aria-hidden="true"></span>已完成</span>"#),
-                |_| String::new(),
+                |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
+                |_| {
+                    mux::mux2_lazy(
+                        p.unreviewed_count > 0,
+                        (),
+                        |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-unread"><span class="dot unread" aria-hidden="true"></span>已完成</span>"#),
+                        |_| String::new(),
+                    )
+                },
             )
         },
     )
@@ -569,10 +600,11 @@ fn emit_ceo_pin_html(ceo: &ProjectSessionsVm) -> String {
         },
         |_| String::new(),
     );
+    let ceo_schedule = proj_schedule_badge_html(ceo);
     let pending_badge = project_pending_badge_html(ceo);
     let ceo_ic = render_icon_svg(IconId::AgentCeo, 15, DotSemantic::None);
     format!(
-        r#"<div class="sb-ceo-pin"><button type="button" class="sb-ceo-row{active_cls}" data-select-project="global"><span class="{dot_cls}" aria-hidden="true"></span><span class="sb-ceo-ic" aria-hidden="true">{ceo_ic}</span><span class="sb-ceo-meta"><span class="sb-ceo-title">CEO</span><span class="sb-ceo-sub">{esc_preview}</span></span></button>{ceo_state}{pending_badge}</div>"#
+        r#"<div class="sb-ceo-pin"><button type="button" class="sb-ceo-row{active_cls}" data-select-project="global"><span class="{dot_cls}" aria-hidden="true"></span><span class="sb-ceo-ic" aria-hidden="true">{ceo_ic}</span><span class="sb-ceo-meta"><span class="sb-ceo-title">CEO</span><span class="sb-ceo-sub">{esc_preview}</span></span></button>{ceo_schedule}{ceo_state}{pending_badge}</div>"#
     )
 }
 
@@ -588,6 +620,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
     let fold_key = format!("space_proj:{}", proj.id);
     let esc_id = escape_html(&proj.id);
     let esc_name = escape_html(&proj.name);
+    let proj_schedule = proj_schedule_badge_html(proj);
     let proj_state = project_state_html(proj);
     let pending_badge = project_pending_badge_html(proj);
     let proj_search_btn = {
@@ -680,7 +713,7 @@ fn emit_project_node_html(proj: &ProjectSessionsVm) -> String {
         |_| (),
     );
     format!(
-        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="proj-folder-icon" aria-hidden="true">{proj_folder_icon}</span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_state}{pending_badge}{proj_search_btn}{proj_menu_btn}</span></div>{menu}{sessions_html}</div>"#,
+        r#"<div class="proj-node rail-proj-wrap{selected_cls}{busy_cls}{expanded_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="proj-folder-icon" aria-hidden="true">{proj_folder_icon}</span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span><span class="proj-row-right">{proj_schedule}{proj_state}{pending_badge}{proj_search_btn}{proj_menu_btn}</span></div>{menu}{sessions_html}</div>"#,
         escape_html(&fold_key),
         proj.is_expanded,
         menu = emit_project_menu_html(proj),
@@ -2287,5 +2320,202 @@ mod tests {
         assert!(shell_html.contains("3 Workers"), "global topbar must match ceo (2) + projects (1) = 3 running Workers: {shell_html}");
         assert!(shell_html.contains(r#"data-open-drawer="global_workers""#), "{shell_html}");
         assert_eq!(ceo.worker_count + proj_a.worker_count, 3);
+    }
+
+    #[test]
+    fn archive_project_main_optimistically_hides_while_ceo_main_stays_protected() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = false;
+        store.projects = vec![crate::store::WorkspaceProjectEntry {
+            id: "proj-a".into(),
+            name: "Alpha".into(),
+            raw_name: "Alpha".into(),
+            workspace_id: "ws".into(),
+            workspace_group: "ws".into(),
+            host_id: "local".into(),
+            cwd: "/tmp/proj-a".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 1,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 0,
+            auto_dispatch_cooldown_secs: 0,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: "proj-a:explicit".into(),
+            is_self_source: false,
+            agents: vec![],
+        }];
+        store.active_project_id = "proj-a".into();
+        store.active_agent_key = "proj-a:explicit".into();
+        store.active_session_id = "main".into();
+        store.sessions_by_agent.insert(
+            "proj-a:explicit".into(),
+            vec![ChatSessionSummary {
+                session_id: "main".into(),
+                title: "项目主会话".into(),
+                is_main: true,
+                is_sub_session: false,
+                has_live_task: false,
+                accepts_external_ingress: true,
+                last_message_preview: String::new(),
+                updated_at: "2026-12-28T10:00:00Z".into(),
+                archived: false,
+            }],
+        );
+        store.sessions_by_agent.insert(
+            "global:ceo".into(),
+            vec![ChatSessionSummary {
+                session_id: "main".into(),
+                title: "CEO主会话".into(),
+                is_main: true,
+                is_sub_session: false,
+                has_live_task: false,
+                accepts_external_ingress: true,
+                last_message_preview: String::new(),
+                updated_at: "2026-12-28T10:00:00Z".into(),
+                archived: false,
+            }],
+        );
+
+        store
+            .apply_action(crate::store::UiV2Action::ArchiveChatSession {
+                agent_key: "proj-a:explicit".into(),
+                session_id: "main".into(),
+            })
+            .unwrap();
+        let proj_main = store
+            .sessions_by_agent
+            .get("proj-a:explicit")
+            .unwrap()
+            .iter()
+            .find(|s| s.session_id == "main")
+            .unwrap();
+        assert!(proj_main.archived, "project main session must be archived optimistically");
+        let html = render_space_index_chip(&store).unwrap();
+        assert!(
+            !html.contains("项目主会话"),
+            "archived project main session must disappear from sidebar: {html}"
+        );
+
+        store
+            .apply_action(crate::store::UiV2Action::ArchiveChatSession {
+                agent_key: "global:ceo".into(),
+                session_id: "main".into(),
+            })
+            .unwrap();
+        let ceo_main = store
+            .sessions_by_agent
+            .get("global:ceo")
+            .unwrap()
+            .iter()
+            .find(|s| s.session_id == "main")
+            .unwrap();
+        assert!(!ceo_main.archived, "CEO main session must remain protected");
+    }
+
+    #[test]
+    fn archived_or_waiting_sessions_never_show_running_and_scheduled_shows_clock_icon() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = false;
+        store.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        store.approval_items.clear();
+        store.active_intakes.clear();
+        store.pending_submission = None;
+        store.projects = vec![crate::store::WorkspaceProjectEntry {
+            id: "proj-news".into(),
+            name: "每日科技早晚报".into(),
+            raw_name: "每日科技早晚报".into(),
+            workspace_id: "ws".into(),
+            workspace_group: "ws".into(),
+            host_id: "local".into(),
+            cwd: "/tmp/proj-news".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 1,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 0,
+            auto_dispatch_cooldown_secs: 0,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: "proj-news:explicit".into(),
+            is_self_source: false,
+            agents: vec![],
+        }];
+        store.sessions_by_agent.insert(
+            "proj-news:explicit".into(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "main".into(),
+                    title: "主会话".into(),
+                    is_main: true,
+                    is_sub_session: false,
+                    has_live_task: false,
+                    accepts_external_ingress: true,
+                    last_message_preview: String::new(),
+                    updated_at: "2026-12-28T10:00:00Z".into(),
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "tkt-ceo-0041".into(),
+                    title: "已归档工单".into(),
+                    is_main: false,
+                    is_sub_session: true,
+                    has_live_task: true,
+                    accepts_external_ingress: false,
+                    last_message_preview: String::new(),
+                    updated_at: "2026-12-28T10:00:00Z".into(),
+                    archived: true,
+                },
+            ],
+        );
+        let waiting_snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-wait-news",
+            "title": "等待中任务",
+            "directive": "d",
+            "projectId": "proj-news",
+            "agentKey": "proj-news:explicit",
+            "currentOwner": "proj-news:explicit",
+            "sessionId": "main",
+            "ownerEpoch": 1,
+            "status": "waiting",
+            "stage": "executing",
+            "createdAt": "2026-12-28T10:00:00Z",
+            "updatedAt": "2026-12-28T10:01:00Z"
+        }))
+        .unwrap();
+        store.sse_store.upsert_task_snapshot(None, waiting_snap);
+        store
+            .task_runtime_status
+            .insert("task-wait-news".into(), ha_types::AgentRuntimeStatus::Idle);
+
+        let vm = project_space_index_vm(&store).unwrap();
+        let proj = vm.projects.iter().find(|p| p.id == "proj-news").unwrap();
+        assert!(
+            !proj.has_live_execution,
+            "archived has_live_task or waiting/idle task must NOT mark project live"
+        );
+        let html = emit_project_node_html(proj);
+        assert!(!html.contains("运行中"), "idle project must NEVER show 运行中: {html}");
+
+        // Scheduled timer / enabled patrol job shows monochrome clock icon, never 运行中.
+        store.scheduled_timer_counts_by_project.insert("proj-news".into(), 2);
+        let vm_sched = project_space_index_vm(&store).unwrap();
+        let proj_sched = vm_sched.projects.iter().find(|p| p.id == "proj-news").unwrap();
+        assert_eq!(proj_sched.scheduled_count, 2);
+        assert!(!proj_sched.has_live_execution);
+        let html_sched = emit_project_node_html(proj_sched);
+        assert!(
+            html_sched.contains(r#"class="proj-schedule-badge""#),
+            "scheduled project must render monochrome clock badge: {html_sched}"
+        );
+        assert!(
+            !html_sched.contains("运行中"),
+            "scheduled project must NEVER show 运行中: {html_sched}"
+        );
     }
 }

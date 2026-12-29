@@ -1229,6 +1229,13 @@ pub enum UiV2Action {
     SetTechMasterMode {
         enabled: bool,
     },
+    ApplyBootUrlRoute {
+        project_id: String,
+        agent_key: String,
+        session_id: String,
+        panel_tab: String,
+        drill_task_id: String,
+    },
     SubmitPrompt {
         text: String,
         mode: Option<String>,
@@ -1560,6 +1567,13 @@ impl UiV2Action {
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false),
             }),
+            "apply_boot_url_route" => Ok(Self::ApplyBootUrlRoute {
+                project_id: str_field("project_id"),
+                agent_key: str_field("agent_key"),
+                session_id: str_field("session_id"),
+                panel_tab: str_field("panel_tab"),
+                drill_task_id: str_field("drill_task_id"),
+            }),
             "submit_prompt" => Ok(Self::SubmitPrompt {
                 text: str_field("text"),
                 mode: v
@@ -1792,6 +1806,7 @@ pub struct UiV2AppStore {
     pub provider_ui_open_cell: Option<(String, String)>,
     pub provider_ui_picker_provider: String,
     pub provider_ui_show_advanced: bool,
+    pub provider_config_writes_in_flight: u32,
     pub mcp_servers: Vec<McpServerRow>,
     pub mcp_candidates: Vec<McpCandidateRow>,
     pub selected_mcp_servers: Vec<String>,
@@ -1818,6 +1833,8 @@ pub struct UiV2AppStore {
     pub pending_submission: Option<PendingSubmissionEntry>,
     pub tickets: Vec<TicketLedgerRow>,
     pub patrol_items: Vec<PatrolStatusRow>,
+    pub scheduled_patrol_counts_by_project: BTreeMap<String, usize>,
+    pub scheduled_timer_counts_by_project: BTreeMap<String, usize>,
     pub design_sessions: Vec<DesignSessionRow>,
     pub allowed_paths: Vec<String>,
     pub agent_primary_path: String,
@@ -1874,6 +1891,10 @@ pub struct UiV2AppStore {
     pub live_sync_enabled: bool,
     pub live_hydrating: bool,
     pub live_tasks_hydrated: bool,
+    pub ui_state_hydrated: bool,
+    pub ui_state_user_navigated: bool,
+    pub ui_state_url_pinned: bool,
+    pub ui_state_user_mutated_prefs: bool,
     pub live_base_url: String,
     pub sse_stream_url: Option<String>,
     pub bootstrap: ClientBootstrap,
@@ -1898,6 +1919,21 @@ impl UiV2AppStore {
 
     pub fn is_task_online(&self, snap: &TaskSnapshot) -> bool {
         crate::ops::is_task_runtime_online(snap, self.task_runtime_status_for(&snap.task_id))
+    }
+
+    pub fn project_scheduled_count(&self, project_id: &str) -> usize {
+        let key = project_id.trim();
+        let patrols = self
+            .scheduled_patrol_counts_by_project
+            .get(key)
+            .copied()
+            .unwrap_or(0);
+        let timers = self
+            .scheduled_timer_counts_by_project
+            .get(key)
+            .copied()
+            .unwrap_or(0);
+        patrols.saturating_add(timers)
     }
 
     #[cfg(test)]
@@ -1989,6 +2025,7 @@ impl UiV2AppStore {
             provider_ui_open_cell: None,
             provider_ui_picker_provider: String::new(),
             provider_ui_show_advanced: false,
+            provider_config_writes_in_flight: 0,
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
@@ -2015,6 +2052,8 @@ impl UiV2AppStore {
             pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
+            scheduled_patrol_counts_by_project: BTreeMap::new(),
+            scheduled_timer_counts_by_project: BTreeMap::new(),
             design_sessions: Vec::new(),
             allowed_paths: Vec::new(),
             agent_primary_path: String::new(),
@@ -2071,6 +2110,10 @@ impl UiV2AppStore {
             live_sync_enabled: false,
             live_hydrating: false,
             live_tasks_hydrated: false,
+            ui_state_hydrated: false,
+            ui_state_user_navigated: false,
+            ui_state_url_pinned: false,
+            ui_state_user_mutated_prefs: false,
             live_base_url: String::new(),
             sse_stream_url: None,
             bootstrap: ClientBootstrap::default(),
@@ -2480,6 +2523,7 @@ impl UiV2AppStore {
             provider_ui_open_cell: None,
             provider_ui_picker_provider: String::new(),
             provider_ui_show_advanced: false,
+            provider_config_writes_in_flight: 0,
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
@@ -2506,6 +2550,8 @@ impl UiV2AppStore {
             pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
+            scheduled_patrol_counts_by_project: BTreeMap::new(),
+            scheduled_timer_counts_by_project: BTreeMap::new(),
             design_sessions: Vec::new(),
             allowed_paths: Vec::new(),
             agent_primary_path: String::new(),
@@ -2565,6 +2611,10 @@ impl UiV2AppStore {
             live_sync_enabled: false,
             live_hydrating: false,
             live_tasks_hydrated: false,
+            ui_state_hydrated: false,
+            ui_state_user_navigated: false,
+            ui_state_url_pinned: false,
+            ui_state_user_mutated_prefs: false,
             live_base_url: String::new(),
             sse_stream_url: None,
             bootstrap: ClientBootstrap::default(),
@@ -2588,29 +2638,56 @@ impl UiV2AppStore {
             .count()
     }
 
-    pub fn is_tech_master_mode_active(&self) -> bool {
-        let ak = self.active_agent_key.trim();
+    /// Canonical key owner for interactive mode (`Normal` vs `TechMaster`).
+    /// Both `<project>:explicit` and legacy `<project>:tech_master` map to `<project>:explicit`.
+    pub fn canonical_interactive_mode_key(agent_key: &str) -> Option<String> {
+        let ak = agent_key.trim();
+        if ak.eq_ignore_ascii_case("global:ceo") {
+            Some("global:ceo".to_string())
+        } else if ak.ends_with(":explicit") {
+            Some(ak.to_string())
+        } else if let Some(prefix) = ak.strip_suffix(":tech_master") {
+            let clean = prefix.trim();
+            (!clean.is_empty()).then(|| format!("{clean}:explicit"))
+        } else {
+            None
+        }
+    }
+
+    /// Single authoritative read exit for interactive TechMaster mode of any agent key.
+    pub fn is_tech_master_mode_for_agent(&self, agent_key: &str) -> bool {
+        let ak = agent_key.trim();
         if ak.ends_with(":tech_master") {
             return true;
         }
-        let is_interactive = ak == self.ceo_agent_key
-            || ak.eq_ignore_ascii_case("global:ceo")
-            || ak.ends_with(":explicit");
-        is_interactive && self.tech_master_mode_agents.contains(ak)
+        Self::canonical_interactive_mode_key(ak)
+            .is_some_and(|canon| self.tech_master_mode_agents.contains(&canon))
+    }
+
+    pub fn is_tech_master_mode_active(&self) -> bool {
+        self.is_tech_master_mode_for_agent(&self.active_agent_key)
+    }
+
+    /// Single authoritative write entry for interactive TechMaster mode.
+    pub fn set_interactive_mode_for_agent(&mut self, agent_key: &str, enabled: bool) -> bool {
+        let Some(canon) = Self::canonical_interactive_mode_key(agent_key) else {
+            return false;
+        };
+        let changed = if enabled {
+            self.tech_master_mode_agents.insert(canon)
+        } else {
+            self.tech_master_mode_agents.remove(&canon)
+        };
+        self.sync_active_provider_model_from_scope();
+        changed
     }
 
     pub fn resolved_active_provider_id_and_model(&self) -> Option<(String, String)> {
-        let opt = self.provider_pool.iter().find(|p| {
-            p.id == self.provider_model.active_provider
-                || p.label == self.provider_model.active_provider
-        })?;
-        let raw_model = self.provider_model.active_model.trim();
-        let model = if !raw_model.is_empty() && raw_model != "加载中..." {
-            raw_model.to_string()
-        } else {
-            opt.models.first().cloned().unwrap_or_default()
-        };
-        Some((opt.id.clone(), model))
+        let route = crate::provider_routing::resolve_active_provider_route(self);
+        if route.provider_id.is_empty() || !route.pool_matched {
+            return None;
+        }
+        Some((route.provider_id, route.model))
     }
 
     pub fn resolve_active_provider_scope(&self) -> UiV2ProviderScope {
@@ -2631,222 +2708,66 @@ impl UiV2AppStore {
         .scope
     }
 
+    pub fn is_provider_picker_browsing(&self) -> bool {
+        (self.drawer.drawer_open
+            && matches!(
+                self.drawer.drawer_kind,
+                DrawerKind::ModelPicker | DrawerKind::ComposerInject
+            ))
+            || self
+                .provider_ui_open_cell
+                .as_ref()
+                .is_some_and(|(kind, _)| matches!(kind.as_str(), "model" | "fallback"))
+    }
+
     /// Synchronizes `provider_model.{active_provider, active_model, quota_*, project_override_enabled}`
-    /// from the current session scope (project override, project/global TechMaster role override,
-    /// CEO override, or global default) without ever mutating `default_provider_id` / `default_model_id`.
+    /// from the single authoritative [`crate::provider_routing::resolve_active_provider_route`] exit.
     pub fn sync_active_provider_model_from_scope(&mut self) {
-        let scope = self.resolve_active_provider_scope();
-        let resolve_role_global_base = |role_key: &str| -> (String, String, bool) {
-            let slot = self.role_routing.get(role_key);
-            let role_prov = slot
-                .map(|c| c.provider.trim())
-                .filter(|s| !s.is_empty());
-            let pid = role_prov
-                .map(ToString::to_string)
-                .unwrap_or_else(|| self.default_provider_id.clone());
-            let model = slot
-                .map(|c| c.model.trim())
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| {
-                    if pid == self.default_provider_id {
-                        self.default_model_id.clone()
-                    } else {
-                        String::new()
-                    }
-                });
-            (pid, model, role_prov.is_none())
-        };
-        let (eff_pid, eff_model, is_proj_override) = match scope {
-            UiV2ProviderScope::Project => {
-                if let Some(ov) = self.project_provider_overrides.get(&self.active_project_id) {
-                    let has_any = !ov.default_provider.is_empty()
-                        || !ov.default_model.is_empty()
-                        || !ov.subagent_defaults.is_empty();
-                    let pid = if !ov.default_provider.is_empty() {
-                        ov.default_provider.clone()
-                    } else {
-                        self.default_provider_id.clone()
-                    };
-                    let model = if !ov.default_model.is_empty() {
-                        ov.default_model.clone()
-                    } else if !ov.default_provider.is_empty() {
-                        String::new()
-                    } else {
-                        self.default_model_id.clone()
-                    };
-                    (pid, model, has_any)
-                } else {
-                    (
-                        self.default_provider_id.clone(),
-                        self.default_model_id.clone(),
-                        false,
-                    )
-                }
+        self.sync_active_provider_model_from_scope_inner(true);
+    }
+
+    /// Same as [`Self::sync_active_provider_model_from_scope`], but keeps the user's current
+    /// left-column provider cursor intact while a provider/model picker is open.
+    pub fn sync_active_provider_model_from_scope_preserving_picker(&mut self) {
+        self.sync_active_provider_model_from_scope_inner(false);
+    }
+
+    fn sync_active_provider_model_from_scope_inner(&mut self, reset_picker_cursor: bool) {
+        let route = crate::provider_routing::resolve_active_provider_route(self);
+        self.provider_model.project_override_enabled = route.is_project_override;
+        self.provider_model.worker_effort = route.worker_effort;
+        self.provider_model.effective_worker_effort = route.effective_worker_effort;
+        self.provider_model.active_effort = route.explicit_effort;
+        self.provider_model.effective_effort = route.effective_effort;
+        if route.unconfigured {
+            self.provider_model.active_provider = route.provider_label;
+            self.provider_model.active_model.clear();
+            self.provider_model.active_protocol.clear();
+            self.provider_model.quota_summary = route.quota_summary;
+            self.provider_model.quota_healthy = route.quota_healthy;
+            return;
+        }
+        if route.pool_matched {
+            self.provider_model.active_provider = route.provider_label;
+            self.provider_model.active_protocol = route.protocol;
+            if !route.model.is_empty() {
+                self.provider_model.active_model = route.model;
             }
-            UiV2ProviderScope::ProjectTechMaster => {
-                let (g_pid, g_model, global_tm_inherits_prov) =
-                    resolve_role_global_base("tech_master");
-                if let Some(ov) = self.project_provider_overrides.get(&self.active_project_id) {
-                    let has_any = !ov.default_provider.is_empty()
-                        || !ov.default_model.is_empty()
-                        || !ov.subagent_defaults.is_empty();
-                    let (base_pid, base_model) = if !ov.default_provider.is_empty() {
-                        (ov.default_provider.clone(), ov.default_model.clone())
-                    } else if !ov.default_model.is_empty()
-                        && (global_tm_inherits_prov || g_pid == self.default_provider_id)
-                    {
-                        (g_pid, ov.default_model.clone())
-                    } else {
-                        (g_pid, g_model)
-                    };
-                    if let Some(p_tm) = ov.subagent_defaults.get("tech_master") {
-                        let p_prov = p_tm.provider.trim();
-                        let p_model = p_tm.model.trim();
-                        if !p_prov.is_empty() {
-                            (p_prov.to_string(), p_model.to_string(), has_any)
-                        } else if !p_model.is_empty() {
-                            (base_pid, p_model.to_string(), has_any)
-                        } else {
-                            (base_pid, base_model, has_any)
-                        }
-                    } else {
-                        (base_pid, base_model, has_any)
-                    }
-                } else {
-                    (g_pid, g_model, false)
-                }
+            self.provider_model.quota_summary = route.quota_summary;
+            self.provider_model.quota_healthy = route.quota_healthy;
+            let picker_valid = !self.provider_ui_picker_provider.trim().is_empty()
+                && self
+                    .provider_pool
+                    .iter()
+                    .any(|p| p.enabled && p.id == self.provider_ui_picker_provider);
+            if reset_picker_cursor || !self.is_provider_picker_browsing() || !picker_valid {
+                self.provider_ui_picker_provider = route.provider_id;
             }
-            UiV2ProviderScope::Ceo => {
-                let (pid, model, _) = resolve_role_global_base("ceo");
-                (pid, model, false)
+        } else if !route.provider_id.is_empty() {
+            self.provider_model.active_provider = route.provider_label;
+            if !route.model.is_empty() {
+                self.provider_model.active_model = route.model;
             }
-            UiV2ProviderScope::GlobalTechMaster => {
-                let (pid, model, _) = resolve_role_global_base("tech_master");
-                (pid, model, false)
-            }
-            UiV2ProviderScope::Global => (
-                self.default_provider_id.clone(),
-                self.default_model_id.clone(),
-                false,
-            ),
-        };
-        self.provider_model.project_override_enabled = is_proj_override;
-        let active_role_key = match scope {
-            UiV2ProviderScope::ProjectTechMaster | UiV2ProviderScope::GlobalTechMaster => {
-                "tech_master"
-            }
-            UiV2ProviderScope::Ceo => "ceo",
-            UiV2ProviderScope::Project | UiV2ProviderScope::Global => "explicit",
-        };
-        let clean_eff = |s: &str| {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_ascii_lowercase())
-        };
-        let proj_role_effort = self
-            .project_provider_overrides
-            .get(&self.active_project_id)
-            .and_then(|ov| ov.subagent_defaults.get(active_role_key))
-            .and_then(|s| clean_eff(&s.effort));
-        let global_role_effort = self
-            .role_routing
-            .get(active_role_key)
-            .and_then(|s| clean_eff(&s.effort));
-        let explicit_effort = match scope {
-            UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster => {
-                proj_role_effort.clone()
-            }
-            UiV2ProviderScope::Ceo
-            | UiV2ProviderScope::GlobalTechMaster
-            | UiV2ProviderScope::Global => global_role_effort.clone(),
-        };
-        let built_in_role_effort = match active_role_key {
-            "explicit" | "implicit" | "ceo" | "tech_master" | "planner" => Some("high".to_string()),
-            "worker" | "auditor" | "reviewer" | "task_review" | "memory_review" => {
-                Some("medium".to_string())
-            }
-            _ => None,
-        };
-        let proj_worker_effort = self
-            .project_provider_overrides
-            .get(&self.active_project_id)
-            .and_then(|ov| ov.subagent_defaults.get("worker"))
-            .and_then(|s| clean_eff(&s.effort));
-        let global_worker_effort = self
-            .role_routing
-            .get("worker")
-            .and_then(|s| clean_eff(&s.effort));
-        let explicit_worker_effort = match scope {
-            UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster => {
-                proj_worker_effort.clone()
-            }
-            UiV2ProviderScope::Ceo
-            | UiV2ProviderScope::GlobalTechMaster
-            | UiV2ProviderScope::Global => global_worker_effort.clone(),
-        };
-        self.provider_model.worker_effort = explicit_worker_effort.clone().unwrap_or_default();
-        self.provider_model.effective_worker_effort = explicit_worker_effort
-            .or(global_worker_effort)
-            .unwrap_or_else(|| "medium".to_string());
-        if let Some(opt) = self
-            .provider_pool
-            .iter()
-            .find(|p| p.id == eff_pid || p.label == eff_pid)
-        {
-            self.provider_model.active_provider = opt.label.clone();
-            self.provider_model.active_protocol = opt.protocol.clone();
-            self.provider_ui_picker_provider = opt.id.clone();
-            if !eff_model.is_empty() {
-                self.provider_model.active_model = eff_model;
-            } else if let Some(first_m) = opt.models.first() {
-                self.provider_model.active_model = first_m.clone();
-            }
-            self.provider_model.quota_summary = opt.quota_note.clone();
-            self.provider_model.quota_healthy = opt.healthy;
-            let prov_effort = clean_eff(&opt.effort);
-            self.provider_model.active_effort = explicit_effort.clone().unwrap_or_default();
-            self.provider_model.effective_effort = explicit_effort
-                .or(global_role_effort)
-                .or(prov_effort)
-                .or(built_in_role_effort)
-                .unwrap_or_default();
-        } else if !eff_pid.is_empty() {
-            let enabled_cnt = self.provider_pool.iter().filter(|p| p.enabled).count();
-            if enabled_cnt == 0 && !self.live_hydrating {
-                self.provider_model.active_provider = "未配置 Provider".to_string();
-                self.provider_model.active_model = String::new();
-                self.provider_model.active_protocol = String::new();
-                self.provider_model.active_effort = String::new();
-                self.provider_model.effective_effort = String::new();
-                self.provider_model.quota_summary = "请在设置中添加并启用 Provider".to_string();
-                self.provider_model.quota_healthy = false;
-            } else {
-                self.provider_model.active_provider = eff_pid;
-                if !eff_model.is_empty() {
-                    self.provider_model.active_model = eff_model;
-                }
-                self.provider_model.active_effort = explicit_effort.clone().unwrap_or_default();
-                self.provider_model.effective_effort = explicit_effort
-                    .or(global_role_effort)
-                    .or(built_in_role_effort)
-                    .unwrap_or_default();
-            }
-        } else if self.provider_pool.iter().filter(|p| p.enabled).count() == 0
-            && !self.live_hydrating
-        {
-            self.provider_model.active_provider = "未配置 Provider".to_string();
-            self.provider_model.active_model = String::new();
-            self.provider_model.active_protocol = String::new();
-            self.provider_model.active_effort = String::new();
-            self.provider_model.effective_effort = String::new();
-            self.provider_model.quota_summary = "请在设置中添加并启用 Provider".to_string();
-            self.provider_model.quota_healthy = false;
-        } else {
-            self.provider_model.active_effort = explicit_effort.clone().unwrap_or_default();
-            self.provider_model.effective_effort = explicit_effort
-                .or(global_role_effort)
-                .or(built_in_role_effort)
-                .unwrap_or_default();
         }
     }
 
@@ -3281,7 +3202,7 @@ impl UiV2AppStore {
         }
         let target_sid = ha_types::normalize_session_id(Some(session_id));
         if self.sse_store.tasks().values().any(|t| {
-            t.status.is_live()
+            self.is_task_actually_working(t)
                 && (t.agent_key.as_deref() == Some(ak) || t.current_owner.as_deref() == Some(ak))
                 && self.resolve_task_session_id(t) == target_sid
         }) {
@@ -4195,9 +4116,13 @@ impl UiV2AppStore {
                         if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX {
                             self.drawer.close_overlays();
                         }
+                        self.ui_state_user_navigated = true;
+                        live_sync::on_ui_state_changed(self);
                     }
                     RouteTarget::LeftSpaceIndex => {
                         self.drawer.toggle_left_space_sheet();
+                        self.ui_state_user_mutated_prefs = true;
+                        live_sync::on_ui_state_changed(self);
                     }
                     RouteTarget::Drawer { kind, panel_tab } => {
                         if kind == DrawerKind::ProjectOrGlobalPanel && !panel_tab.is_empty() {
@@ -4216,6 +4141,9 @@ impl UiV2AppStore {
                                 | DrawerKind::McpPicker
                                 | DrawerKind::AllowedPaths
                         ) {
+                            if matches!(kind, DrawerKind::ModelPicker | DrawerKind::ComposerInject) {
+                                self.sync_active_provider_model_from_scope();
+                            }
                             live_sync::on_composer_inject_opened(self);
                         }
                         if kind == DrawerKind::ContextLayers {
@@ -4276,6 +4204,8 @@ impl UiV2AppStore {
                 self.close_transient_popovers();
                 self.sync_active_provider_model_from_scope();
                 live_sync::on_project_selected(self, clean_id, &explicit_ak);
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX
                     || self.drawer.drawer_kind == DrawerKind::GlobalWorkers
@@ -4295,6 +4225,9 @@ impl UiV2AppStore {
                     self.pending_submission = None;
                 }
                 self.active_agent_key = clean_ak.to_string();
+                if clean_ak.ends_with(":tech_master") {
+                    let _ = self.set_interactive_mode_for_agent(clean_ak, true);
+                }
                 self.remote_flags.status_error_notice = None;
                 self.remote_flags.status_notice = None;
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
@@ -4326,6 +4259,8 @@ impl UiV2AppStore {
                 self.sync_active_provider_model_from_scope();
                 self.reveal_active_project_fold();
                 live_sync::on_session_selected(self, clean_ak);
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX
                     || self.drawer.drawer_kind == DrawerKind::GlobalWorkers
@@ -4344,6 +4279,9 @@ impl UiV2AppStore {
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
                 self.active_agent_key = clean_ak.clone();
+                if clean_ak.ends_with(":tech_master") {
+                    let _ = self.set_interactive_mode_for_agent(&clean_ak, true);
+                }
                 self.remote_flags.status_error_notice = None;
                 self.remote_flags.status_notice = None;
                 self.active_session_id = sid.clone();
@@ -4383,6 +4321,8 @@ impl UiV2AppStore {
                 self.sync_active_provider_model_from_scope();
                 self.reveal_active_project_fold();
                 live_sync::on_chat_session_selected(self, &clean_ak, &sid);
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
                     self.drawer.close_overlays();
@@ -4426,6 +4366,8 @@ impl UiV2AppStore {
                     self.remote_flags.status_notice =
                         Some("已新建主会话；旧主会话已归档为历史".to_string());
                 }
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
             }
             UiV2Action::ArchiveChatSession {
                 agent_key,
@@ -4437,14 +4379,28 @@ impl UiV2AppStore {
                     agent_key.trim().to_string()
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
-                let protected_main = ha_types::is_main_session_id(&sid);
+                let protected_main = self.is_ceo_agent_key(&clean_ak) && ha_types::is_main_session_id(&sid);
                 if !protected_main {
-                    if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
-                        for s in list.iter_mut() {
-                            if s.session_id == sid {
-                                s.archived = true;
-                            }
+                    let list = self.sessions_by_agent.entry(clean_ak.clone()).or_default();
+                    let mut matched = false;
+                    for s in list.iter_mut() {
+                        if s.session_id == sid {
+                            s.archived = true;
+                            matched = true;
                         }
+                    }
+                    if !matched {
+                        list.push(ChatSessionSummary {
+                            session_id: sid.clone(),
+                            title: "主会话".to_string(),
+                            is_main: ha_types::is_main_session_id(&sid),
+                            is_sub_session: !ha_types::is_main_session_id(&sid),
+                            has_live_task: false,
+                            accepts_external_ingress: false,
+                            last_message_preview: String::new(),
+                            updated_at: String::new(),
+                            archived: true,
+                        });
                     }
                     for h in &mut self.global_search_hits {
                         if h.agent_key == clean_ak && h.session_id == sid {
@@ -4479,7 +4435,7 @@ impl UiV2AppStore {
                     agent_key.trim().to_string()
                 };
                 let sid = ha_types::normalize_session_id(Some(&session_id));
-                let protected_main = ha_types::is_main_session_id(&sid);
+                let protected_main = self.is_ceo_agent_key(&clean_ak) && ha_types::is_main_session_id(&sid);
                 if !protected_main {
                     if let Some(list) = self.sessions_by_agent.get_mut(&clean_ak) {
                         list.retain(|s| s.session_id != sid);
@@ -4607,6 +4563,8 @@ impl UiV2AppStore {
                     }
                     live_sync::on_panel_opened(self, &norm);
                 }
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
             }
             UiV2Action::SetStatsRange { range } => {
                 let norm = match range.trim().to_ascii_lowercase().as_str() {
@@ -4755,7 +4713,7 @@ impl UiV2AppStore {
                     let was_open = self.folds.is_open(&fold_key);
                     self.folds.close_with_prefix("ceo_proj_tile:");
                     if !was_open {
-                        self.folds.open(fold_key);
+                        self.folds.open(&fold_key);
                     }
                 } else if fold_key.starts_with("live_plan:") {
                     self.folds.toggle_or(&fold_key, true);
@@ -4766,7 +4724,7 @@ impl UiV2AppStore {
                         self.folds.close(&fold_key);
                         self.folds.close(&format!("live_stream:{tid}"));
                     } else {
-                        self.folds.open(fold_key);
+                        self.folds.open(&fold_key);
                     }
                 } else if fold_key.starts_with("live_stream:") {
                     self.folds.toggle_or(&fold_key, false);
@@ -4774,6 +4732,10 @@ impl UiV2AppStore {
                     self.folds.toggle_or(&fold_key, false);
                 } else {
                     self.folds.toggle(&fold_key);
+                }
+                if fold_key != "composer_more" && !fold_key.starts_with("proj_menu:") {
+                    self.ui_state_user_mutated_prefs = true;
+                    live_sync::on_ui_state_changed(self);
                 }
             }
             UiV2Action::ToggleTriageItem { domain, item_id } => match domain.as_str() {
@@ -4954,50 +4916,15 @@ impl UiV2AppStore {
                         .first()
                         .cloned()
                         .unwrap_or_else(|| self.provider_model.active_model.clone());
-                    self.provider_model.active_provider = next.label.clone();
-                    self.provider_model.active_model = next_model.clone();
-                    self.provider_model.quota_summary = next.quota_note.clone();
-                    self.provider_model.quota_healthy = next.healthy;
-                    match self.resolve_active_provider_scope() {
-                        UiV2ProviderScope::Project => {
-                            let pid = self.active_project_id.clone();
-                            let ov = self.project_provider_overrides.entry(pid).or_default();
-                            ov.default_provider = next_id.clone();
-                            ov.default_model = next_model.clone();
-                            self.provider_model.project_override_enabled = true;
-                        }
-                        UiV2ProviderScope::ProjectTechMaster => {
-                            let pid = self.active_project_id.clone();
-                            let ov = self.project_provider_overrides.entry(pid).or_default();
-                            let tm = ov
-                                .subagent_defaults
-                                .entry("tech_master".to_string())
-                                .or_default();
-                            tm.provider = next_id.clone();
-                            tm.model = next_model.clone();
-                            self.provider_model.project_override_enabled = true;
-                        }
-                        UiV2ProviderScope::Ceo => {
-                            let ceo = self.role_routing.entry("ceo".to_string()).or_default();
-                            ceo.provider = next_id.clone();
-                            ceo.model = next_model.clone();
-                        }
-                        UiV2ProviderScope::GlobalTechMaster => {
-                            let tm = self
-                                .role_routing
-                                .entry("tech_master".to_string())
-                                .or_default();
-                            tm.provider = next_id.clone();
-                            tm.model = next_model.clone();
-                        }
-                        UiV2ProviderScope::Global => {
-                            self.default_provider_id = next_id.clone();
-                            if !next_model.is_empty() {
-                                self.default_model_id = next_model.clone();
-                            }
-                        }
-                    }
-                    live_sync::on_session_provider_changed(self, &next_id, &next_model);
+                    let outcome = crate::provider_routing::apply_provider_route_mutation(
+                        self,
+                        crate::provider_routing::ProviderRouteMutation::SetModel {
+                            target: crate::provider_routing::ProviderMutationTarget::ActiveSession,
+                            provider_id: next_id,
+                            model: next_model,
+                        },
+                    );
+                    live_sync::sync_provider_persist_plan(self, outcome.persist);
                 } else {
                     let next = match self.provider_model.active_provider.as_str() {
                         "Codex OAuth" => ("AGY Antigravity", "claude-opus-4-6", "MAX · 周剩 91%"),
@@ -5026,44 +4953,15 @@ impl UiV2AppStore {
                         .position(|m| *m == self.provider_model.active_model)
                         .unwrap_or(0);
                     let next_m = models[(idx + 1) % models.len()].clone();
-                    self.provider_model.active_model = next_m.clone();
-                    match self.resolve_active_provider_scope() {
-                        UiV2ProviderScope::Project => {
-                            let proj_id = self.active_project_id.clone();
-                            let ov = self.project_provider_overrides.entry(proj_id).or_default();
-                            ov.default_provider = pid.clone();
-                            ov.default_model = next_m.clone();
-                            self.provider_model.project_override_enabled = true;
-                        }
-                        UiV2ProviderScope::ProjectTechMaster => {
-                            let proj_id = self.active_project_id.clone();
-                            let ov = self.project_provider_overrides.entry(proj_id).or_default();
-                            let tm = ov
-                                .subagent_defaults
-                                .entry("tech_master".to_string())
-                                .or_default();
-                            tm.provider = pid.clone();
-                            tm.model = next_m.clone();
-                            self.provider_model.project_override_enabled = true;
-                        }
-                        UiV2ProviderScope::Ceo => {
-                            let ceo = self.role_routing.entry("ceo".to_string()).or_default();
-                            ceo.provider = pid.clone();
-                            ceo.model = next_m.clone();
-                        }
-                        UiV2ProviderScope::GlobalTechMaster => {
-                            let tm = self
-                                .role_routing
-                                .entry("tech_master".to_string())
-                                .or_default();
-                            tm.provider = pid.clone();
-                            tm.model = next_m.clone();
-                        }
-                        UiV2ProviderScope::Global => {
-                            self.default_model_id = next_m.clone();
-                        }
-                    }
-                    live_sync::on_session_provider_changed(self, &pid, &next_m);
+                    let outcome = crate::provider_routing::apply_provider_route_mutation(
+                        self,
+                        crate::provider_routing::ProviderRouteMutation::SetModel {
+                            target: crate::provider_routing::ProviderMutationTarget::ActiveSession,
+                            provider_id: pid,
+                            model: next_m,
+                        },
+                    );
+                    live_sync::sync_provider_persist_plan(self, outcome.persist);
                 } else {
                     self.provider_model.active_model =
                         match self.provider_model.active_model.as_str() {
@@ -5079,37 +4977,22 @@ impl UiV2AppStore {
                     scope,
                     UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster
                 ) {
-                    let proj_id = self.active_project_id.clone();
                     if self.provider_model.project_override_enabled {
-                        self.project_provider_overrides.remove(&proj_id);
-                        self.provider_model.project_override_enabled = false;
-                        self.sync_active_provider_model_from_scope();
-                        live_sync::on_project_override_cleared(self, &proj_id);
-                    } else {
-                        let cur_pid = self
-                            .provider_pool
-                            .iter()
-                            .find(|p| {
-                                p.label == self.provider_model.active_provider
-                                    || p.id == self.provider_model.active_provider
-                            })
-                            .map(|p| p.id.clone())
-                            .unwrap_or_else(|| self.default_provider_id.clone());
-                        let cur_model = self.provider_model.active_model.clone();
-                        let ov = self.project_provider_overrides.entry(proj_id).or_default();
-                        if scope == UiV2ProviderScope::ProjectTechMaster {
-                            let tm = ov
-                                .subagent_defaults
-                                .entry("tech_master".to_string())
-                                .or_default();
-                            tm.provider = cur_pid.clone();
-                            tm.model = cur_model.clone();
-                        } else {
-                            ov.default_provider = cur_pid.clone();
-                            ov.default_model = cur_model.clone();
+                        let outcome = crate::provider_routing::apply_provider_route_mutation(
+                            self,
+                            crate::provider_routing::ProviderRouteMutation::ClearModel {
+                                target:
+                                    crate::provider_routing::ProviderMutationTarget::ActiveSession,
+                            },
+                        );
+                        if let Some(notice) = outcome.notice {
+                            self.remote_flags.status_notice = Some(notice);
                         }
-                        self.provider_model.project_override_enabled = true;
-                        live_sync::on_session_provider_changed(self, &cur_pid, &cur_model);
+                        live_sync::sync_provider_persist_plan(self, outcome.persist);
+                    } else {
+                        self.remote_flags.status_notice = Some(
+                            "直接点选上方 Provider 与模型即可覆盖并持久化到当前项目".to_string(),
+                        );
                     }
                 } else {
                     self.provider_model.project_override_enabled =
@@ -5268,25 +5151,96 @@ impl UiV2AppStore {
             UiV2Action::SetTechMasterMode { enabled } => {
                 self.composer_mode_open = false;
                 let ak = self.active_agent_key.trim().to_string();
-                let is_interactive = ak == self.ceo_agent_key
-                    || ak.eq_ignore_ascii_case("global:ceo")
-                    || ak.ends_with(":explicit");
-                if is_interactive {
-                    if enabled {
-                        self.tech_master_mode_agents.insert(ak);
-                    } else {
-                        self.tech_master_mode_agents.remove(&ak);
-                    }
-                    self.session_subview = "interactive".to_string();
-                    self.sync_active_provider_model_from_scope();
-                } else if ak.ends_with(":tech_master") && !enabled {
+                if ak.ends_with(":tech_master") && !enabled {
                     let explicit_ak =
                         format!("{}:explicit", ak.trim_end_matches(":tech_master"));
-                    self.tech_master_mode_agents.remove(&explicit_ak);
+                    let _ = self.set_interactive_mode_for_agent(&explicit_ak, false);
+                    self.ui_state_user_mutated_prefs = true;
                     return self.apply_action(UiV2Action::SelectSession {
                         agent_key: explicit_ak,
                     });
                 }
+                if Self::canonical_interactive_mode_key(&ak).is_some() {
+                    let _ = self.set_interactive_mode_for_agent(&ak, enabled);
+                    self.session_subview = "interactive".to_string();
+                    self.ui_state_user_mutated_prefs = true;
+                    live_sync::on_ui_state_changed(self);
+                }
+            }
+            UiV2Action::ApplyBootUrlRoute {
+                project_id,
+                agent_key,
+                session_id,
+                panel_tab,
+                drill_task_id,
+            } => {
+                let p = project_id.trim();
+                let a = agent_key.trim();
+                let s = session_id.trim();
+                let tab = panel_tab.trim();
+                let tid = drill_task_id.trim();
+                if p.is_empty() && a.is_empty() && s.is_empty() && tab.is_empty() && tid.is_empty() {
+                    return Ok(patches);
+                }
+                self.ui_state_url_pinned = true;
+                self.close_transient_popovers();
+                if !a.is_empty() {
+                    self.active_agent_key = a.to_string();
+                    if a.ends_with(":tech_master") {
+                        let _ = self.set_interactive_mode_for_agent(a, true);
+                    }
+                    if a == self.ceo_agent_key || a.eq_ignore_ascii_case("global:ceo") {
+                        self.active_project_id = "global".to_string();
+                        self.scene = PrimaryScene::CeoOriginHome;
+                    } else if let Some((proj_prefix, _)) = a.split_once(':') {
+                        if proj_prefix != "global" {
+                            self.active_project_id = proj_prefix.to_string();
+                        }
+                        self.scene = PrimaryScene::ProjectExplicitSession;
+                    }
+                } else if !p.is_empty() {
+                    if p.eq_ignore_ascii_case("global") {
+                        self.active_project_id = "global".to_string();
+                        self.active_agent_key = self.ceo_agent_key.clone();
+                        self.scene = PrimaryScene::CeoOriginHome;
+                    } else {
+                        self.active_project_id = p.to_string();
+                        self.active_agent_key = format!("{p}:explicit");
+                        self.scene = PrimaryScene::ProjectExplicitSession;
+                    }
+                }
+                if !s.is_empty() {
+                    let norm_sid = ha_types::normalize_session_id(Some(s));
+                    self.active_session_id = norm_sid.clone();
+                    if !self.is_ceo_agent_key(&self.active_agent_key) {
+                        self.active_session_by_agent
+                            .insert(self.active_agent_key.clone(), norm_sid);
+                    }
+                } else if !a.is_empty() || !p.is_empty() {
+                    let ak_cur = self.active_agent_key.clone();
+                    self.active_session_id = self.default_session_id_for_agent(&ak_cur);
+                }
+                if !tab.is_empty() && tab != "session" {
+                    let norm_tab = tab.to_ascii_lowercase();
+                    self.active_center_tab = norm_tab.clone();
+                    if norm_tab == "approvals" {
+                        self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
+                        live_sync::on_panel_opened(self, "inbox");
+                    } else {
+                        self.drawer.active_panel_tab = norm_tab.clone();
+                        self.drawer.drawer_kind = DrawerKind::ProjectOrGlobalPanel;
+                        live_sync::on_panel_opened(self, &norm_tab);
+                    }
+                }
+                if !tid.is_empty() {
+                    self.active_drill_task_id = Some(tid.to_string());
+                    self.scene = PrimaryScene::ImplicitReadonlyDrill;
+                    live_sync::on_task_drilled(self, tid);
+                }
+                self.reveal_active_project_fold();
+                self.sync_active_provider_model_from_scope();
+                let ak_hyd = self.active_agent_key.clone();
+                live_sync::queue_session_hydration(self, &ak_hyd);
             }
             UiV2Action::SubmitPrompt { text, mode, agent_mode } => {
                 let clean = text.trim();
@@ -5315,8 +5269,9 @@ impl UiV2AppStore {
                     base_text.to_string()
                 };
                 let tech_master_mode = (agent_mode.as_deref() == Some("tech_master")
-                    || self.tech_master_mode_agents.contains(&self.active_agent_key))
-                    && (self.active_agent_key == "global:ceo"
+                    || self.is_tech_master_mode_active())
+                    && (self.active_agent_key == self.ceo_agent_key
+                        || self.active_agent_key.eq_ignore_ascii_case("global:ceo")
                         || self.active_agent_key.ends_with(":explicit"));
                 let active_ak = self.active_agent_key.clone();
                 let active_sid = self.active_session_id.clone();
@@ -5873,6 +5828,8 @@ impl UiV2AppStore {
                     if !self.expanded_history_projects.remove(pid) {
                         self.expanded_history_projects.insert(pid.to_string());
                     }
+                    self.ui_state_user_mutated_prefs = true;
+                    live_sync::on_ui_state_changed(self);
                 }
             }
             UiV2Action::SelectSearchHit {

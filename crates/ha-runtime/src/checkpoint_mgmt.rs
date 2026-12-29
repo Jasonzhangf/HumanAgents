@@ -6,6 +6,18 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use pipeline_runtime::operators::parse_gate;
 
+#[derive(Debug, Clone, Default)]
+pub struct CheckpointSearchOptions<'a> {
+    pub keyword: Option<&'a str>,
+    pub tags: &'a [String],
+    pub match_all: bool,
+    pub before: Option<&'a str>,
+    pub on_date: Option<&'a str>,
+    pub sort_asc: bool,
+    pub only_completed: bool,
+    pub include_all_milestones: bool,
+}
+
 impl KernelRuntime {
     /// Manually edit a checkpoint's title (<=50 chars), summary, or detail.
     pub fn edit_checkpoint(
@@ -16,9 +28,23 @@ impl KernelRuntime {
         summary: Option<&str>,
         detail: Option<&str>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.read_scheduler().tasks.contains_key(task_id) {
+        self.edit_checkpoint_with_tags(task_id, checkpoint_id, title, summary, detail, None)
+    }
+
+    /// Manually edit a checkpoint's title (<=50 chars), summary, detail, or tags.
+    pub fn edit_checkpoint_with_tags(
+        &self,
+        task_id: &str,
+        checkpoint_id: &str,
+        title: Option<&str>,
+        summary: Option<&str>,
+        detail: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
+        let snap_opt = self.read_scheduler().tasks.get(task_id).cloned();
+        let Some(snap) = snap_opt else {
             return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
-        }
+        };
         let mut m = BTreeMap::new();
         m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
         if let Some(t) = title {
@@ -29,6 +55,14 @@ impl KernelRuntime {
         }
         if let Some(d) = detail {
             m.insert("detail".into(), Value::String(d.to_string()));
+        }
+        if let Some(raw_tags) = tags {
+            let enriched = ha_operators::checkpoint_op::enrich_checkpoint_tags(
+                raw_tags,
+                None,
+                Some(snap.as_ref()),
+            );
+            m.insert("tags".into(), json!(enriched));
         }
         self.store
             .append(&self.store.journal_path(task_id), "checkpoint.edited", m)?;
@@ -76,15 +110,95 @@ impl KernelRuntime {
         on_date: Option<&str>,
         sort_asc: bool,
     ) -> Vec<Value> {
-        let kw = keyword
+        self.search_checkpoints_with_tags(
+            agent_key,
+            keyword,
+            (&[], false),
+            before,
+            on_date,
+            sort_asc,
+        )
+    }
+
+    /// Search checkpoints across tasks by task/semantic tags (`tags`, `match_all`), keyword, date, and timeline sort order.
+    pub fn search_checkpoints_with_tags(
+        &self,
+        agent_key: Option<&str>,
+        keyword: Option<&str>,
+        (tags, match_all): (&[String], bool),
+        before: Option<&str>,
+        on_date: Option<&str>,
+        sort_asc: bool,
+    ) -> Vec<Value> {
+        self.search_checkpoints_filtered(
+            agent_key,
+            &CheckpointSearchOptions {
+                keyword,
+                tags,
+                match_all,
+                before,
+                on_date,
+                sort_asc,
+                only_completed: false,
+                include_all_milestones: false,
+            },
+        )
+    }
+
+    /// Cold-aware checkpoint & completed-task search:
+    /// - Warm tasks inspect `snapshot.checkpoints` directly in RAM.
+    /// - Slimmed completed/archived tasks (`snapshot.checkpoints.is_empty()`) inspect the retained
+    ///   terminal `snapshot.checkpoint` in RAM with zero disk I/O (or rebuild full milestones from
+    ///   `ha-store` on demand when `include_all_milestones = true` or `snapshot.checkpoint.is_none()`).
+    pub fn search_checkpoints_filtered(
+        &self,
+        agent_key: Option<&str>,
+        opts: &CheckpointSearchOptions<'_>,
+    ) -> Vec<Value> {
+        let kw = opts
+            .keyword
             .map(|k| k.trim().to_ascii_lowercase())
             .filter(|k| !k.is_empty());
-        let before_str = parse_gate::first_non_empty(&[before.as_deref()]);
-        let on_date_str = parse_gate::first_non_empty(&[on_date.as_deref()]);
+        let before_str = parse_gate::first_non_empty(&[opts.before]);
+        let on_date_str = parse_gate::first_non_empty(&[opts.on_date]);
         let tasks = self.list_tasks_for_agent_raw(agent_key, true);
         let mut matches: Vec<(String, Value)> = Vec::new();
         for t in tasks {
-            for c in &t.snapshot.checkpoints {
+            let is_completed = t.snapshot.stage == Some(ha_types::TaskStage::Closed)
+                || t.snapshot.status == ha_types::TaskStatus::Succeeded;
+            if opts.only_completed && !is_completed {
+                continue;
+            }
+            let disk_rebuilt: Option<Vec<ha_types::CheckpointData>> =
+                if t.snapshot.checkpoints.is_empty()
+                    && (opts.include_all_milestones || t.snapshot.checkpoint.is_none())
+                {
+                    self.store
+                        .rebuild_task_snapshot(&t.snapshot.task_id)
+                        .map(|full| full.checkpoints)
+                } else {
+                    None
+                };
+            let single_terminal: [ha_types::CheckpointData; 1];
+            let candidates: &[ha_types::CheckpointData] = if !t.snapshot.checkpoints.is_empty() {
+                &t.snapshot.checkpoints
+            } else if let Some(ref full_ckpts) = disk_rebuilt {
+                full_ckpts.as_slice()
+            } else if let Some(ref term) = t.snapshot.checkpoint {
+                single_terminal = [term.clone()];
+                &single_terminal
+            } else {
+                &[]
+            };
+            let task_status_str = format!("{:?}", t.snapshot.status).to_ascii_lowercase();
+            for c in candidates {
+                if !ha_operators::checkpoint_op::checkpoint_matches_tag_filter(
+                    &c.tags,
+                    opts.tags,
+                    opts.match_all,
+                ) {
+                    continue;
+                }
                 let ts = if c.created_at.is_empty() {
                     t.snapshot.updated_at.as_str()
                 } else {
@@ -103,7 +217,7 @@ impl KernelRuntime {
                 }
                 if let Some(ref k) = kw {
                     let hay = format!(
-                        "{} {} {} {} {} {} {}",
+                        "{} {} {} {} {} {} {} {}",
                         t.snapshot.title,
                         c.title,
                         c.summary,
@@ -111,6 +225,7 @@ impl KernelRuntime {
                         c.checkpoint_id,
                         c.learned.as_deref().unwrap_or(""),
                         c.note.as_deref().unwrap_or(""),
+                        c.tags.join(" "),
                     )
                     .to_ascii_lowercase();
                     if !hay.contains(k.as_str()) {
@@ -122,9 +237,12 @@ impl KernelRuntime {
                     json!({
                         "taskId": t.snapshot.task_id,
                         "taskTitle": t.snapshot.title,
+                        "taskStatus": task_status_str,
+                        "isTaskCompleted": is_completed,
                         "checkpointId": c.checkpoint_id,
                         "title": c.title,
                         "summary": c.summary,
+                        "tags": c.tags,
                         "learned": c.learned,
                         "note": c.note,
                         "createdAt": ts,
@@ -134,7 +252,7 @@ impl KernelRuntime {
                 ));
             }
         }
-        if sort_asc {
+        if opts.sort_asc {
             matches.sort_by(|a, b| a.0.cmp(&b.0));
         } else {
             matches.sort_by(|a, b| b.0.cmp(&a.0));

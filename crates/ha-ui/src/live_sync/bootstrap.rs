@@ -41,6 +41,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.pending_submission = None;
     store.tickets.clear();
     store.patrol_items.clear();
+    store.scheduled_patrol_counts_by_project.clear();
+    store.scheduled_timer_counts_by_project.clear();
     store.design_sessions.clear();
     store.allowed_paths.clear();
     store.agent_primary_path.clear();
@@ -110,6 +112,10 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.remote_flags.status_notice = None;
     store.remote_flags.status_error_notice = None;
     store.live_hydrating = true;
+    store.ui_state_hydrated = false;
+    store.ui_state_user_navigated = false;
+    store.ui_state_url_pinned = false;
+    store.ui_state_user_mutated_prefs = false;
 }
 
 pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
@@ -494,6 +500,10 @@ pub(crate) fn push_op_json(
     body.push('}');
     let enc_res = urlencode_component(resource);
     let enc_id = urlencode_component(target_id);
+    when(tag == "op:provider.set_defaults", || {
+        store.provider_config_writes_in_flight =
+            store.provider_config_writes_in_flight.saturating_add(1);
+    });
     push_post_raw(
         store,
         tag,
@@ -637,6 +647,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "meta", "api/meta");
     push_get_effect(store, "startup_gate", "runtime/startup_gate");
     push_get_effect(store, "workspaces", "api/workspaces");
+    push_get_effect(store, "ui_state", "api/query/runtime/ui_state");
     push_get_effect(store, "agent_sessions", "agent/sessions?limit=30&includeArchived=true");
     push_get_effect(store, "providers_config", "api/providers");
     push_get_effect(store, "nodes", "api/nodes");

@@ -4787,7 +4787,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                     "",
                 );
                 let arch = mux::mux2_lazy(
-                    !s.is_main,
+                    !s.is_main || !vm.session_strip_is_ceo,
                     s,
                     |s| {
                         format!(

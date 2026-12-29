@@ -695,7 +695,7 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         });
     }
     if runtime.is_active_ceo_node() && runtime.is_peripheral_plugin_allowed("qqbot") {
-        let qqbot_rt = runtime;
+        let qqbot_rt = Arc::clone(&runtime);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             let st = qqbot_rt.qqbot_status().await;
@@ -714,14 +714,75 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         "HumanAgent Rust Daemon listening on http://{local} [mode: {mode_label}, acp: /acp, concurrency: {}, context: {}]",
         cfg.max_concurrent_tasks, cfg.context_window_tokens
     );
+    let lock_path = cfg.data_root.join("runtime.lock");
+    let shutdown = wait_for_shutdown_signal(Arc::clone(&runtime), lock_path);
     if let Err(err) = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown)
     .await
     {
         eprintln!("humanagent-rs startup failed: axum server failed: {err}");
         std::process::exit(1);
+    }
+}
+
+/// SIGTERM/SIGINT handler for the `serve` loop owned by the macOS App: freeze new scheduling,
+/// let active turns settle at their nearest safe boundary (flushing live-turn context and
+/// journal), stop accepting new connections, then release `runtime.lock` and exit inside a
+/// bounded drain window. Long-lived SSE streams would otherwise keep axum's graceful shutdown
+/// waiting forever, so the drain window is bounded and the host App never needs SIGKILL.
+fn wait_for_shutdown_signal(
+    runtime: Arc<KernelRuntime>,
+    lock_path: PathBuf,
+) -> impl std::future::Future<Output = ()> {
+    async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut sigterm = match signal(SignalKind::terminate()) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("[ha-server][main] install SIGTERM handler failed: {err}");
+                    return;
+                }
+            };
+            let mut sigint = match signal(SignalKind::interrupt()) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("[ha-server][main] install SIGINT handler failed: {err}");
+                    return;
+                }
+            };
+            tokio::select! {
+                _ = sigterm.recv() => {}
+                _ = sigint.recv() => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if let Err(err) = tokio::signal::ctrl_c().await {
+                eprintln!("[ha-server][main] ctrl_c handler failed: {err}");
+                return;
+            }
+        }
+        eprintln!("[ha-server][main] termination signal received; freezing active turns for graceful shutdown");
+        let freeze = runtime.freeze_for_graceful_restart("sigterm", 3000).await;
+        eprintln!("[ha-server][main] freeze complete: {freeze}");
+        let own_pid = std::process::id().to_string();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            eprintln!("[ha-server][main] graceful drain window elapsed; releasing runtime.lock and exiting");
+            if let Ok(raw) = std::fs::read_to_string(&lock_path) {
+                if raw.trim() == own_pid {
+                    if let Err(err) = std::fs::remove_file(&lock_path) {
+                        eprintln!("[ha-server][main] remove runtime lock failed: {err}");
+                    }
+                }
+            }
+            std::process::exit(0);
+        });
     }
 }
 

@@ -39,6 +39,7 @@ final class ContractVectorTests: XCTestCase {
         for cap in vectors.bootstrapV1.capabilities {
             XCTAssertTrue(js.contains(cap), cap)
         }
-        XCTAssertTrue(js.contains("platform: \"macos\""))
+        XCTAssertTrue(js.contains("\"platform\":\"macos\""))
+        XCTAssertTrue(vectors.bootstrapV1.platforms.contains("macos"))
     }
 }

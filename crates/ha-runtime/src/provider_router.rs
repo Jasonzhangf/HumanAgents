@@ -180,6 +180,7 @@ impl KernelRuntime {
             let mut st = self.write_provider();
             st.provider_pool.insert(saved.id.clone(), saved);
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -231,6 +232,7 @@ impl KernelRuntime {
                 st.default_fallback_model_id = None;
             }
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -289,6 +291,7 @@ impl KernelRuntime {
                 }
             }
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -363,6 +366,7 @@ impl KernelRuntime {
                 st.subagent_defaults.insert("ceo".to_string(), next_ceo);
             }
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -414,6 +418,9 @@ impl KernelRuntime {
                 );
                 updated_count += 1;
             }
+        }
+        if updated_count > 0 {
+            self.bump_provider_routing_epoch();
         }
         Ok(updated_count)
     }
@@ -555,6 +562,7 @@ impl KernelRuntime {
                 st.project_provider_overrides.insert(clean_pid, next_override);
             }
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -1070,8 +1078,43 @@ pub fn admit_provider_select(
     (explicit_provider_id, explicit_model_override): (Option<&str>, Option<&str>),
     (allow_default_fallback, require_enabled, require_auth_and_circuit): (bool, bool, bool),
 ) -> Result<AdmittedProviderSelect, String> {
-    let task_role_key = task.map(|snap| role_routing_key_for_task(snap).to_string());
-    let project_id = resolve_scope_project_id(task, agent_key);
+    admit_provider_select_for_mode(
+        rt,
+        mode,
+        (task, agent_key, None),
+        (explicit_provider_id, explicit_model_override),
+        (allow_default_fallback, require_enabled, require_auth_and_circuit),
+    )
+}
+
+pub fn admit_provider_select_for_mode(
+    rt: &KernelRuntime,
+    mode: ProviderSelectMode,
+    (task, agent_key, interactive_mode): (
+        Option<&TaskSnapshot>,
+        Option<&str>,
+        Option<ha_types::InteractiveMode>,
+    ),
+    (explicit_provider_id, explicit_model_override): (Option<&str>, Option<&str>),
+    (allow_default_fallback, require_enabled, require_auth_and_circuit): (bool, bool, bool),
+) -> Result<AdmittedProviderSelect, String> {
+    let task_role_key = task
+        .map(|snap| role_routing_key_for_task(snap).to_string())
+        .or_else(|| {
+            (interactive_mode == Some(ha_types::InteractiveMode::TechMaster))
+                .then(|| "tech_master".to_string())
+        });
+    let mode_agent_key = (mode == ProviderSelectMode::Intake
+        && interactive_mode == Some(ha_types::InteractiveMode::TechMaster))
+    .then(|| {
+        let proj = agent_key
+            .map(ha_types::project_id_from_agent_key)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        format!("{proj}:tech_master")
+    });
+    let effective_agent_key = mode_agent_key.as_deref().or(agent_key);
+    let project_id = resolve_scope_project_id(task, effective_agent_key);
     let ctx = build_routing_context(rt, project_id, task_role_key);
     let (provider_id, model_override) = match mode {
         ProviderSelectMode::TaskTurn => (
@@ -1085,12 +1128,13 @@ pub fn admit_provider_select(
         is_subagent: task.is_some_and(|t| t.subagent_role.is_some()),
         provider_id,
         model_override,
-        agent_key,
+        agent_key: effective_agent_key,
         allow_default_fallback,
         require_enabled,
         require_auth_and_circuit,
     };
-    s10_provider_select().run(&ctx, req)
+    let res = s10_provider_select().run(&ctx, req);
+    res
 }
 
 fn admit_provider_failover(
@@ -1300,10 +1344,28 @@ pub async fn resolve_live_intake_endpoint_with_override_via_chip(
     explicit_provider_id: Option<&str>,
     explicit_model_override: Option<&str>,
 ) -> Result<(ModelEndpointConfig, String, String), String> {
-    let admitted = admit_provider_select(
+    resolve_live_intake_endpoint_for_mode_via_chip(
+        rt,
+        agent_key,
+        None,
+        explicit_provider_id,
+        explicit_model_override,
+    )
+    .await
+}
+
+/// Authoritative S10 runtime Intake endpoint resolver honoring interactive mode (`TechMaster`).
+pub async fn resolve_live_intake_endpoint_for_mode_via_chip(
+    rt: &KernelRuntime,
+    agent_key: &str,
+    interactive_mode: Option<ha_types::InteractiveMode>,
+    explicit_provider_id: Option<&str>,
+    explicit_model_override: Option<&str>,
+) -> Result<(ModelEndpointConfig, String, String), String> {
+    let admitted = admit_provider_select_for_mode(
         rt,
         ProviderSelectMode::Intake,
-        (None, Some(agent_key)),
+        (None, Some(agent_key), interactive_mode),
         (explicit_provider_id, explicit_model_override),
         (true, false, false),
     )?;

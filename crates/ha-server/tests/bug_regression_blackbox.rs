@@ -289,6 +289,9 @@ async fn blackbox_bug_0005_manager_approval_reject_preserves_task_contract() {
         )
         .unwrap();
     let tid = task.snapshot.task_id.clone();
+    // Freeze project scheduling so the async approval wakeup task cannot run ahead of this
+    // HTTP assertion under the fake provider and cascade-stop the pending-approval task.
+    rt.pause_project("p2").await;
     let _ = rt
         .escalate_task_blocked(
             &tid,

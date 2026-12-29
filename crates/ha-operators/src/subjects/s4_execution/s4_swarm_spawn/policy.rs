@@ -121,15 +121,15 @@ pub fn evaluate_swarm_fanout_admission(
     has_unsatisfied_live_dep: bool,
     exceeds_project_fanout_cap: bool,
 ) -> SwarmFanoutAdmissionDecision {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(SWARM_FANOUT_ADMISSION_TABLE, |r| {
-        m(r.is_worker_role, is_worker_role)
-            && m(r.has_unsatisfied_live_dep, has_unsatisfied_live_dep)
-            && m(r.exceeds_project_fanout_cap, exceeds_project_fanout_cap)
-    })
-    .expect("SWARM_FANOUT_ADMISSION_TABLE rules must be disjoint")
-    .expect("SWARM_FANOUT_ADMISSION_TABLE must be exhaustive")
-    .decision
+    crate::qqbot_op::find_decision_rule(
+        SWARM_FANOUT_ADMISSION_TABLE,
+        |r| {
+            crate::qqbot_op::opt_flag_matches(r.is_worker_role, is_worker_role)
+                && crate::qqbot_op::opt_flag_matches(r.has_unsatisfied_live_dep, has_unsatisfied_live_dep)
+                && crate::qqbot_op::opt_flag_matches(r.exceeds_project_fanout_cap, exceeds_project_fanout_cap)
+        },
+        |r| r.decision,
+    )
 }
 
 /// Pure shard expander enforcing per-project `ProjectSwarmConcurrencyPolicy` for Worker batches.

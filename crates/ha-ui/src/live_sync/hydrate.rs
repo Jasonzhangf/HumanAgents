@@ -1089,12 +1089,173 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
     });
     store.workspaces = next_workspaces;
     store.projects = next_projects;
-    when(!store.projects.is_empty()
-        && !store
-            .projects
-            .iter()
-            .any(|p| p.id == store.active_project_id), || { store.active_project_id = store.projects[0].id.clone(); });
+    let keep_global_ceo =
+        store.active_project_id == "global" && store.scene == crate::PrimaryScene::CeoOriginHome;
+    when(
+        !store.projects.is_empty()
+            && !keep_global_ceo
+            && !store
+                .projects
+                .iter()
+                .any(|p| p.id == store.active_project_id),
+        || {
+            let first_pid = store.projects[0].id.clone();
+            let first_ak = store.projects[0].explicit_agent_key.clone();
+            store.active_project_id = first_pid;
+            when(store.scene == crate::PrimaryScene::ProjectExplicitSession, || {
+                store.active_agent_key = first_ak.clone();
+                queue_session_hydration(store, &first_ak);
+            });
+            store.sync_active_provider_model_from_scope_preserving_picker();
+        },
+    );
     recompute_project_task_counts(store);
+}
+
+pub(crate) fn hydrate_ui_state(store: &mut UiV2AppStore, val: &Value) {
+    let state_val = val.get("state").unwrap_or(val);
+    let restore_nav = !store.ui_state_user_navigated && !store.ui_state_url_pinned;
+    let restore_prefs = !store.ui_state_user_mutated_prefs;
+    store.ui_state_hydrated = true;
+
+    let prev_ak = store.active_agent_key.clone();
+    when(restore_nav, || {
+        on_some(str_or(state_val, "activeProjectId", "active_project_id"), |pid| {
+            let trimmed = pid.trim();
+            when(!trimmed.is_empty(), || {
+                store.active_project_id = trimmed.to_string();
+            });
+        });
+        on_some(str_or(state_val, "activeAgentKey", "active_agent_key"), |ak| {
+            let trimmed = ak.trim();
+            when(!trimmed.is_empty(), || {
+                store.active_agent_key = trimmed.to_string();
+            });
+        });
+        on_some(str_or(state_val, "activeSessionId", "active_session_id"), |sid| {
+            let trimmed = sid.trim();
+            when(!trimmed.is_empty(), || {
+                store.active_session_id = trimmed.to_string();
+            });
+        });
+        on_some(
+            state_val
+                .get("activeSessionByAgent")
+                .or_else(|| state_val.get("active_session_by_agent"))
+                .and_then(Value::as_object),
+            |obj| {
+                let map: BTreeMap<String, String> = obj
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let val_s = v.as_str()?.trim();
+                        let key_s = k.trim();
+                        (!key_s.is_empty() && !val_s.is_empty())
+                            .then(|| (key_s.to_string(), val_s.to_string()))
+                    })
+                    .collect();
+                store.active_session_by_agent = map;
+            },
+        );
+        on_some(str_or(state_val, "activeCenterTab", "active_center_tab"), |tab| {
+            let trimmed = tab.trim();
+            when(!trimmed.is_empty(), || {
+                store.active_center_tab = trimmed.to_string();
+            });
+        });
+        let is_ceo = store.active_agent_key == store.ceo_agent_key
+            || store.active_agent_key.eq_ignore_ascii_case("global:ceo");
+        store.scene = mux2_lazy(
+            is_ceo,
+            || crate::PrimaryScene::CeoOriginHome,
+            || crate::PrimaryScene::ProjectExplicitSession,
+        );
+        when(is_ceo, || {
+            store.active_project_id = "global".to_string();
+        });
+    });
+    when(restore_prefs, || {
+        on_some(
+            state_val
+                .get("techMasterModeAgents")
+                .or_else(|| state_val.get("tech_master_mode_agents"))
+                .and_then(Value::as_array),
+            |arr| {
+                store.tech_master_mode_agents = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(UiV2AppStore::canonical_interactive_mode_key)
+                    .collect();
+            },
+        );
+        on_some(
+            state_val
+                .get("expandedHistoryProjects")
+                .or_else(|| state_val.get("expanded_history_projects"))
+                .and_then(Value::as_array),
+            |arr| {
+                store.expanded_history_projects = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+            },
+        );
+        let expanded_opt = state_val
+            .get("expandedFolds")
+            .or_else(|| state_val.get("expanded_folds"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "composer_more" && !s.starts_with("proj_menu:"))
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            });
+        let collapsed_opt = state_val
+            .get("collapsedFolds")
+            .or_else(|| state_val.get("collapsed_folds"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "composer_more" && !s.starts_with("proj_menu:"))
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            });
+        when(expanded_opt.is_some() || collapsed_opt.is_some(), || {
+            store.folds.restore_keys(
+                expanded_opt.unwrap_or_default(),
+                collapsed_opt.unwrap_or_default(),
+            );
+        });
+        on_some(
+            state_val
+                .get("leftSidebarCollapsed")
+                .or_else(|| state_val.get("left_sidebar_collapsed"))
+                .and_then(Value::as_bool),
+            |collapsed| {
+                store.drawer.left_sidebar_collapsed = collapsed;
+            },
+        );
+    });
+    store.sync_active_provider_model_from_scope_preserving_picker();
+    when(restore_nav, || {
+        let tab = store.active_center_tab.clone();
+        when(tab != "session" && tab != "approvals" && !tab.is_empty(), || {
+            store.drawer.active_panel_tab = tab.clone();
+            store.drawer.drawer_kind = crate::ops::DrawerKind::ProjectOrGlobalPanel;
+            on_panel_opened(store, &tab);
+        });
+        let ak_changed = store.active_agent_key != prev_ak;
+        when(ak_changed, || {
+            let next_ak = store.active_agent_key.clone();
+            queue_session_hydration(store, &next_ak);
+        });
+    });
 }
 
 pub(crate) fn display_cluster_role_label(raw: &str) -> &'static str {
@@ -1595,62 +1756,88 @@ fn parse_role_routing_map(val: Option<&Value>) -> BTreeMap<String, RoleRoutingSl
 }
 
 pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
-    let def_prov = str_or(val, "defaultProvider", "defaultProviderId").unwrap_or("");
-    let def_model = str_or(val, "defaultModel", "defaultModelId").unwrap_or("");
-    when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.to_string(); });
-    when(!def_model.is_empty(), || { store.default_model_id = def_model.to_string(); });
-    on_some(str_or(val, "defaultFallbackProvider", "default_fallback_provider"), |fbp| {
-        store.default_fallback_provider = fbp.trim().to_string();
+    let apply_routing = store.provider_config_writes_in_flight == 0;
+    on_some(
+        val.get("pool")
+            .or_else(|| val.get("providers"))
+            .and_then(Value::as_array),
+        |arr| {
+            let mut pool = Vec::with_capacity(arr.len());
+            for p in arr {
+                on_some(parse_provider_pool_entry(p), |opt| {
+                    pool.push(opt);
+                });
+            }
+            store.provider_pool = pool;
+        },
+    );
+    when(apply_routing, || {
+        let def_prov = str_or(val, "defaultProvider", "defaultProviderId").unwrap_or("");
+        let def_model = str_or(val, "defaultModel", "defaultModelId").unwrap_or("");
+        when(!def_prov.is_empty(), || {
+            store.default_provider_id = def_prov.to_string();
+        });
+        when(!def_model.is_empty(), || {
+            store.default_model_id = def_model.to_string();
+        });
+        on_some(
+            str_or(val, "defaultFallbackProvider", "default_fallback_provider"),
+            |fbp| {
+                store.default_fallback_provider = fbp.trim().to_string();
+            },
+        );
+        on_some(
+            str_or(val, "defaultFallbackModel", "default_fallback_model"),
+            |fbm| {
+                store.default_fallback_model = fbm.trim().to_string();
+            },
+        );
+        when(val.get("subagentDefaults").is_some(), || {
+            store.role_routing = parse_role_routing_map(val.get("subagentDefaults"));
+        });
+        on_some(
+            val.get("projectOverrides").and_then(Value::as_object),
+            |po_obj| {
+                let mut overrides = BTreeMap::new();
+                for (pid, pval) in po_obj {
+                    let dp = str_or(pval, "defaultProvider", "default_provider")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dm = str_or(pval, "defaultModel", "default_model")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dfp = str_or(pval, "defaultFallbackProvider", "default_fallback_provider")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dfm = str_or(pval, "defaultFallbackModel", "default_fallback_model")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dfs = str_or(pval, "defaultFailoverStrategy", "default_failover_strategy")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let sub = parse_role_routing_map(pval.get("subagentDefaults"));
+                    overrides.insert(
+                        pid.clone(),
+                        crate::store::ProjectProviderOverrideState {
+                            default_provider: dp,
+                            default_model: dm,
+                            default_fallback_provider: dfp,
+                            default_fallback_model: dfm,
+                            default_failover_strategy: dfs,
+                            subagent_defaults: sub,
+                        },
+                    );
+                }
+                store.project_provider_overrides = overrides;
+            },
+        );
     });
-    on_some(str_or(val, "defaultFallbackModel", "default_fallback_model"), |fbm| {
-        store.default_fallback_model = fbm.trim().to_string();
-    });
-    on_some(val
-        .get("pool")
-        .or_else(|| val.get("providers"))
-        .and_then(Value::as_array), |arr| { let mut pool = Vec::with_capacity(arr.len());
-        for p in arr {
-            on_some(parse_provider_pool_entry(p), |opt| { pool.push(opt); });
-        }
-        store.provider_pool = pool; });
-    when(val.get("subagentDefaults").is_some(), || { store.role_routing = parse_role_routing_map(val.get("subagentDefaults")); });
-    on_some(val.get("projectOverrides").and_then(Value::as_object), |po_obj| { let mut overrides = BTreeMap::new();
-        for (pid, pval) in po_obj {
-            let dp = str_or(pval, "defaultProvider", "default_provider")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let dm = str_or(pval, "defaultModel", "default_model")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let dfp = str_or(pval, "defaultFallbackProvider", "default_fallback_provider")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let dfm = str_or(pval, "defaultFallbackModel", "default_fallback_model")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let dfs = str_or(pval, "defaultFailoverStrategy", "default_failover_strategy")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let sub = parse_role_routing_map(pval.get("subagentDefaults"));
-            overrides.insert(
-                pid.clone(),
-                crate::store::ProjectProviderOverrideState {
-                    default_provider: dp,
-                    default_model: dm,
-                    default_fallback_provider: dfp,
-                    default_fallback_model: dfm,
-                    default_failover_strategy: dfs,
-                    subagent_defaults: sub,
-                },
-            );
-        }
-        store.project_provider_overrides = overrides; });
-    store.sync_active_provider_model_from_scope();
+    store.sync_active_provider_model_from_scope_preserving_picker();
 }
 
 pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
@@ -1670,19 +1857,20 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
         .get("defaultModel")
         .and_then(Value::as_str)
         .unwrap_or("");
-    when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.to_string(); });
-    when(!def_model.is_empty(), || { store.default_model_id = def_model.to_string(); });
+    when(store.provider_config_writes_in_flight == 0, || {
+        when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.to_string(); });
+        when(!def_model.is_empty(), || { store.default_model_id = def_model.to_string(); });
+    });
 
     on_some(val.get("providers").and_then(Value::as_array), |provs| { let mut pool = Vec::new();
         for p in provs {
             on_some(parse_provider_pool_entry(p), |opt| { pool.push(opt); });
         }
         when(!pool.is_empty() && store.provider_pool.is_empty(), || { store.provider_pool = pool; }); });
-    store.sync_active_provider_model_from_scope();
-    when(!def_prov.is_empty() && store.provider_model.active_provider == "自动路由", || { store.provider_model.active_provider = def_prov.to_string();
-        store.provider_model.quota_summary = "守护进程默认路由已连接".to_string(); });
+    store.sync_active_provider_model_from_scope_preserving_picker();
 
     on_some(val.get("patrolJobs").and_then(Value::as_array), |pjobs| { hydrate_patrol_array(store, pjobs); });
+    on_some(val.get("pendingTimers").and_then(Value::as_array), |timers| { hydrate_pending_timers(store, timers); });
 
     hydrate_active_intakes(store, val);
     hydrate_projection_runtime_statuses(store, val);
@@ -1750,10 +1938,17 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
 
 pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
     let mut rows = Vec::new();
+    let mut patrol_counts: BTreeMap<String, usize> = BTreeMap::new();
     for j in pjobs {
         let jid = str_or(j, "jobId", "id").map(str::to_string);
         let name = str_or(j, "name", "id").unwrap_or("定时巡检");
         let status = str_or(j, "status", "lastOutcome").unwrap_or("active");
+        let enabled = j.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let pid = str_or(j, "projectId", "project_id").unwrap_or("global");
+        when(enabled, || {
+            let entry = patrol_counts.entry(pid.to_string()).or_insert(0);
+            *entry = entry.saturating_add(1);
+        });
         let interval = j
             .get("intervalSecs")
             .and_then(Value::as_u64)
@@ -1767,6 +1962,7 @@ pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
             dot: mux2_lazy(healthy, || { DotSemantic::Normal }, || { DotSemantic::Abnormal }),
         });
     }
+    store.scheduled_patrol_counts_by_project = patrol_counts;
     rows.extend(
         store
             .patrol_items
@@ -1774,6 +1970,19 @@ pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
             .filter(|r| r.job_id.is_none()),
     );
     store.patrol_items = rows;
+}
+
+pub(crate) fn hydrate_pending_timers(store: &mut UiV2AppStore, timers: &[Value]) {
+    let mut timer_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for t in timers {
+        let holder = str_or(t, "holderAgent", "holder_agent").unwrap_or("");
+        let pid = str_or(t, "projectId", "project_id")
+            .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder));
+        let clean_pid = mux2_lazy(pid.trim().is_empty(), || "global", || pid.trim());
+        let entry = timer_counts.entry(clean_pid.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+    store.scheduled_timer_counts_by_project = timer_counts;
 }
 
 pub(crate) fn hydrate_patrol_jobs(store: &mut UiV2AppStore, val: &Value) {
