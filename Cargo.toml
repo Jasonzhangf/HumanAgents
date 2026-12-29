@@ -44,7 +44,6 @@ mimalloc = { version = "0.1", default-features = false }
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
 
 [profile.release-tiny]
 inherits = "release"

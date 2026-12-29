@@ -61,18 +61,26 @@ async fn single_crashing_task_quarantines_while_healthy_sibling_continues() {
         .store
         .append(&p_journal, "task.started", BTreeMap::new())
         .unwrap();
-    for _ in 0..2 {
+    for _ in 0..ha_types::POISON_PILL_CRASH_THRESHOLD {
         rt_seed
             .store
-            .append(&p_journal, "task.startup_self_check", BTreeMap::new())
+            .append(&p_journal, "task.runtime_fault", BTreeMap::new())
             .unwrap();
     }
     rt_seed
         .store
         .append(&h_journal, "task.started", BTreeMap::new())
         .unwrap();
+    // Daemon-level restart markers on the bystander sibling must never be counted as
+    // task-attributable poison-pill strikes.
+    for _ in 0..3 {
+        rt_seed
+            .store
+            .append(&h_journal, "task.startup_self_check", BTreeMap::new())
+            .unwrap();
+    }
 
-    // Boot 3 triggers quarantine on poison task, while healthy sibling is recovered & queued.
+    // Boot quarantines only the task with attributed runtime faults; the sibling keeps going.
     let rt_boot = KernelRuntime::new(cfg, false);
 
     let q_rec = rt_boot
@@ -140,10 +148,10 @@ async fn single_poison_pill_never_trips_global_startup_gate() {
         .store
         .append(&p_journal, "task.started", BTreeMap::new())
         .unwrap();
-    for _ in 0..2 {
+    for _ in 0..ha_types::POISON_PILL_CRASH_THRESHOLD {
         rt_seed
             .store
-            .append(&p_journal, "task.startup_self_check", BTreeMap::new())
+            .append(&p_journal, "task.runtime_fault", BTreeMap::new())
             .unwrap();
     }
     // Seed 12 recent startups inside the 5-minute window to simulate a restart storm.
@@ -206,13 +214,23 @@ async fn retry_exhaustion_quarantines_task_and_clean_turn_resets_strikes() {
     for _ in 0..2 {
         rt_seed
             .store
-            .append(&r_journal, "task.startup_self_check", BTreeMap::new())
+            .append(&r_journal, "task.runtime_fault", BTreeMap::new())
             .unwrap();
     }
     rt_seed
         .store
         .append(&r_journal, "turn.end", BTreeMap::new())
         .unwrap();
+    rt_seed
+        .store
+        .append(&r_journal, "task.runtime_fault", BTreeMap::new())
+        .unwrap();
+    for _ in 0..2 {
+        rt_seed
+            .store
+            .append(&r_journal, "task.startup_self_check", BTreeMap::new())
+            .unwrap();
+    }
     rt_seed
         .store
         .append(&r_journal, "task.started", BTreeMap::new())
@@ -536,5 +554,70 @@ async fn planned_ota_restarts_do_not_quarantine_running_task() {
         drop(rt_boot);
     }
 
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn unplanned_restart_storm_pauses_auto_resume_without_quarantining_tasks() {
+    let (dir, cfg) = test_cfg("storm-no-quarantine");
+    let rt_seed = KernelRuntime::new(cfg.clone(), true);
+    let mut tids = Vec::new();
+    for (idx, key) in ["proj-storm:implicit", "proj-storm:implicit"]
+        .into_iter()
+        .enumerate()
+    {
+        let task = rt_seed
+            .create_task(
+                TaskCreateInput {
+                    title: format!("Bystander {idx}"),
+                    directive: "Long-running work interrupted by daemon crashes".into(),
+                    project_id: Some("proj-storm".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(key.into()),
+                    agent_key: Some(key.into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create bystander task");
+        let jpath = rt_seed.store.journal_path(&task.snapshot.task_id);
+        let mut lease = BTreeMap::new();
+        lease.insert("status".into(), serde_json::Value::String("running".into()));
+        rt_seed
+            .store
+            .append(&jpath, "task.started", lease)
+            .unwrap();
+        // Two prior crash-interrupted boots (daemon-level, not attributed to the task).
+        for _ in 0..2 {
+            rt_seed
+                .store
+                .append(&jpath, "task.startup_self_check", BTreeMap::new())
+                .unwrap();
+        }
+        tids.push(task.snapshot.task_id);
+    }
+    // Two recent startups in the window -> this boot is the 3rd non-planned restart.
+    let now = chrono::Utc::now().timestamp();
+    let history: Vec<i64> = vec![now - 20, now - 10];
+    ha_store::write_json_document(&dir.join("startup-history.json"), &history).unwrap();
+
+    let rt_boot = KernelRuntime::new(cfg, false);
+    for tid in &tids {
+        assert!(
+            rt_boot.store.has_task_quarantine(tid).is_none(),
+            "daemon restart storms must never quarantine bystander task {tid}"
+        );
+        assert_eq!(rt_boot.store.count_consecutive_task_crash_strikes(tid), 0);
+        let after = rt_boot.get_task(tid).expect("task exists");
+        assert_ne!(after.snapshot.status, TaskStatus::Failed);
+    }
+    let gate = rt_boot.get_startup_inference_gate();
+    assert!(
+        gate.paused,
+        "3rd unplanned restart within the window must pause auto-resume for human confirmation"
+    );
+    assert!(gate.recent_restarts >= 3);
+    assert_eq!(gate.pending_task_ids.len(), 2);
     drop(std::fs::remove_dir_all(&dir));
 }

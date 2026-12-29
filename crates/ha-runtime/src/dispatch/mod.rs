@@ -415,9 +415,39 @@ impl KernelRuntime {
                 .flatten(),
             in_live_turn_loop,
         };
-        let outcome = match bound.invoke(invoke_args) {
-            KernelToolOutcome::Ready(res) => res,
-            KernelToolOutcome::Future(fut) => fut.await,
+        let raw_outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            bound.invoke(invoke_args)
+        })) {
+            Ok(KernelToolOutcome::Ready(res)) => Ok(res),
+            Ok(KernelToolOutcome::Future(fut)) => {
+                futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fut)).await
+            }
+            Err(payload) => Err(payload),
+        };
+        let outcome = match raw_outcome {
+            Ok(res) => res,
+            Err(payload) => {
+                let panic_msg = format_panic_payload(payload.as_ref());
+                eprintln!(
+                    "[ha-runtime][dispatch] isolated tool panic task={task_id} tool={} panic={panic_msg}",
+                    call.name
+                );
+                let mut fault = std::collections::BTreeMap::new();
+                fault.insert("tool".to_string(), serde_json::Value::String(call.name.clone()));
+                fault.insert("message".to_string(), serde_json::Value::String(panic_msg.clone()));
+                fault.insert("callId".to_string(), serde_json::Value::String(call.call_id.clone()));
+                fault.insert("taskId".to_string(), serde_json::Value::String(task_id.to_string()));
+                if let Err(err) = self.store.append(
+                    &self.store.journal_path(task_id),
+                    "task.runtime_fault",
+                    fault,
+                ) {
+                    eprintln!(
+                        "[ha-runtime][dispatch] failed to persist task.runtime_fault for {task_id}: {err}"
+                    );
+                }
+                Err(format!("internal tool panic in {}: {}", call.name, panic_msg))
+            }
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let (ok, output) = match outcome {
@@ -603,3 +633,13 @@ pub(super) fn parse_needs_user_correction_flag(
 }
 
 
+
+fn format_panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
