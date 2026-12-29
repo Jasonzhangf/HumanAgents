@@ -10352,7 +10352,7 @@
           "backend": "workspace_tool_op",
           "description": "Read local image once.",
           "execClass": "pure_readonly",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "path": {
