@@ -725,6 +725,7 @@ const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
     req("directive", Str, ""),
     opt("writeScope", StrArray, ""),
     opt("dependsOn", StrArray, ""),
+    opt_for("cloneContext", Bool, "", R::TECH_MASTER),
 ];
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, ""),
@@ -748,6 +749,7 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     opt("providerId", Str, ""),
     opt("wakePolicy", StrEnum(&["each", "all"]), ""),
     opt_for("forkFromTaskId", Str, "", R::IMPLICIT),
+    opt_for("cloneContext", Bool, "", R::TECH_MASTER),
     opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "", R::ORCH.or(R::TECH_MASTER)),
 ];
 
@@ -822,7 +824,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Spawn task.",
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).expose(R::ORCH.or(R::TECH_MASTER))
-        .with_l2("Alias: task.create. Soft role routing: Explicit understands user intent and delegates execution to Implicit (omit role) rather than executing or spawning workers directly by default. Implicit executes simple tasks directly, or draws a full DAG and uses shards=[...] in one turn for >=2 independent read-only tracks or orthogonal disjoint writeScope slices in the same Git worktree (wakePolicy=\"each\" wakes per shard and \"all\" waits for the full wave barrier), then spawns role=\"reviewer\" for 4D pre-delivery review before returning. Direct TechMaster dispatches workers inheriting its provider/model. Format directive / shards[].directive with the soft Standard Dispatch Task Sheet (`目标/问题清单`, `目标路径与范围`, `约束与边界`, `交付与验收`; soft, unvalidated). Example: swarm.spawn(title=\"...\", directive=\"...\")."),
+        .with_l2("Alias: task.create. Soft role routing: Explicit understands user intent and delegates execution to Implicit (omit role) rather than executing or spawning workers directly by default. Implicit executes simple tasks directly, or draws a full DAG and uses shards=[...] in one turn for >=2 independent read-only tracks or orthogonal disjoint writeScope slices in the same Git worktree (wakePolicy=\"each\" wakes per shard and \"all\" waits for the full wave barrier), then spawns role=\"reviewer\" for 4D pre-delivery review before returning. Direct TechMaster dispatches workers inheriting its provider/model (and may pass cloneContext=true ONLY as Stage-3 fallback after steer + blank-context respawn both still refuse, cloning TechMaster's own partial breakthrough execution context into the worker). Format directive / shards[].directive with the soft Standard Dispatch Task Sheet (`目标/问题清单`, `目标路径与范围`, `约束与边界`, `交付与验收`; soft, unvalidated). Example: swarm.spawn(title=\"...\", directive=\"...\")."),
     kr_mut("swarm.send", R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer task.",
         &[req("targetTaskId", Str, ""), req("message", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), "")])
