@@ -181,12 +181,16 @@ pub fn format_folded_directive(
         } else if !base_directive.trim().is_empty() {
             sections.push(base_directive.to_owned());
         }
-        if !items.is_empty() {
+        let active_items: Vec<&PortfolioGoalItem> = items
+            .iter()
+            .filter(|it| !is_terminal_portfolio_goal_status(&it.status))
+            .collect();
+        if !active_items.is_empty() {
             let mut ledger = format!(
                 "<task-portfolio-ledger through-seq=\"{through_seq}\" goal-count=\"{}\">\n当前并行多目标任务栏（收到用户新指令须先核对归属哪一个 goal，不明确时先 ask.user；更新单个 goal 时传 goalId 避免误覆盖兄弟目标）：",
-                items.len()
+                active_items.len()
             );
-            for it in &items {
+            for it in &active_items {
                 ledger.push('\n');
                 ledger.push_str(&format_portfolio_item_line(it));
             }
@@ -682,7 +686,40 @@ mod tests {
 
         let folded = format_folded_directive("全局多项目统筹入口", &patches, 4);
         assert!(folded.starts_with("全局多项目统筹入口\n\n<task-portfolio-ledger"));
-        assert!(folded.contains("[goal:A | status=done | linked=ticket-auth-1] 重构认证模块登录态"));
+        assert!(folded.contains("goal-count=\"1\""));
+        assert!(
+            !folded.contains("goal:A"),
+            "terminal done goal:A must be removed from folded <task-portfolio-ledger>: {folded}"
+        );
         assert!(folded.contains("[goal:B | status=active | linked=ticket-pay-2,task-pay-worker] 排查结算网关超时并补齐幂等重试"));
+    }
+
+    #[test]
+    fn all_done_portfolio_goals_drop_ledger_from_folded_directive() {
+        let patches = vec![
+            GoalPatchEntry {
+                patch_seq: 1,
+                mode: GoalPatchMode::Append,
+                text: "重构认证模块".into(),
+                ts: "2026-12-28T01:00:00Z".into(),
+                delivery_event_id: None,
+                goal_id: Some("goal:A".into()),
+                goal_status: Some("active".into()),
+                linked_task_ids: Vec::new(),
+            },
+            GoalPatchEntry {
+                patch_seq: 2,
+                mode: GoalPatchMode::Append,
+                text: "认证模块已完成".into(),
+                ts: "2026-12-28T01:05:00Z".into(),
+                delivery_event_id: None,
+                goal_id: Some("goal:A".into()),
+                goal_status: Some("done".into()),
+                linked_task_ids: Vec::new(),
+            },
+        ];
+        let folded = format_folded_directive("全局多项目统筹入口", &patches, 2);
+        assert_eq!(folded, "全局多项目统筹入口");
+        assert!(!folded.contains("<task-portfolio-ledger"));
     }
 }
