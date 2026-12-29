@@ -1518,9 +1518,520 @@ mod tests {
         assert!(!is_task_runtime_online(&mk(TaskStatus::Failed, false), Some(AgentRuntimeStatus::Idle)));
         assert!(!is_task_runtime_online(&mk(TaskStatus::Stopped, false), None));
     }
+
+    #[test]
+    fn global_workers_distribution_counts_only_running_and_separates_pending_queue() {
+        let mut store = crate::store::UiV2AppStore::new(1440);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.projects = vec![
+            crate::store::WorkspaceProjectEntry {
+                id: "proj-a".into(),
+                name: "Alpha".into(),
+                raw_name: "Alpha".into(),
+                workspace_id: "ws-a".into(),
+                workspace_group: "WS".into(),
+                host_id: "local".into(),
+                cwd: "/srv/alpha".into(),
+                pinned: false,
+                paused: false,
+                high_concurrency: false,
+                max_concurrency: 1,
+                berserk_mode: false,
+                auto_dispatch_bugs_enabled: false,
+                auto_dispatch_idle_threshold: 0,
+                auto_dispatch_cooldown_secs: 0,
+                running_count: 0,
+                alert_count: 0,
+                explicit_agent_key: "proj-a:explicit".into(),
+                is_self_source: false,
+                agents: Vec::new(),
+            },
+            crate::store::WorkspaceProjectEntry {
+                id: "proj-idle".into(),
+                name: "apktry".into(),
+                raw_name: "apktry".into(),
+                workspace_id: "ws-b".into(),
+                workspace_group: "WS".into(),
+                host_id: "local".into(),
+                cwd: "/srv/apktry".into(),
+                pinned: false,
+                paused: false,
+                high_concurrency: false,
+                max_concurrency: 1,
+                berserk_mode: false,
+                auto_dispatch_bugs_enabled: false,
+                auto_dispatch_idle_threshold: 0,
+                auto_dispatch_cooldown_secs: 0,
+                running_count: 0,
+                alert_count: 0,
+                explicit_agent_key: "proj-idle:explicit".into(),
+                is_self_source: false,
+                agents: Vec::new(),
+            },
+        ];
+        let mk = |tid: &str, pid: &str, ak: &str, role: Option<&str>, status: &str, sid: Option<&str>, rt: AgentRuntimeStatus| {
+            let mut v = serde_json::json!({
+                "taskId": tid,
+                "title": tid,
+                "directive": "d",
+                "projectId": pid,
+                "agentKey": ak,
+                "currentOwner": ak,
+                "subagentRole": role,
+                "ownerEpoch": 1,
+                "status": status,
+                "createdAt": "2026-12-28T10:00:00Z",
+                "updatedAt": "2026-12-28T10:01:00Z"
+            });
+            if let Some(s) = sid {
+                v["sessionId"] = serde_json::json!(s);
+            }
+            let snap: TaskSnapshot = serde_json::from_value(v).unwrap();
+            (snap, rt)
+        };
+        for (snap, rt) in [
+            mk("t-w1", "proj-a", "proj-a:implicit", Some("worker"), "running", Some("tkt-ceo-0044"), AgentRuntimeStatus::Busy),
+            mk("t-rev", "proj-a", "proj-a:implicit", Some("reviewer"), "running", Some("main"), AgentRuntimeStatus::Busy),
+            mk("t-wait", "proj-a", "proj-a:explicit", None, "waiting", Some("tkt-ceo-0044"), AgentRuntimeStatus::Idle),
+            mk("t-blk", "proj-a", "proj-a:implicit", Some("worker"), "blocked", Some("main"), AgentRuntimeStatus::Idle),
+            mk("t-patrol-q", "proj-idle", "global:patrol", None, "queued", None, AgentRuntimeStatus::Idle),
+            mk("t-mem-q", "proj-a", "global:memory", None, "queued", None, AgentRuntimeStatus::Idle),
+            mk("t-ceo-run", "global", "global:implicit", Some("worker"), "running", Some("main"), AgentRuntimeStatus::Busy),
+            mk("t-offline", "proj-a", "proj-a:implicit", Some("worker"), "running", Some("main"), AgentRuntimeStatus::Offline),
+        ] {
+            let tid = snap.task_id.clone();
+            store.sse_store.upsert_task_snapshot(None, snap);
+            store.task_runtime_status.insert(tid, rt);
+        }
+
+        let dist = build_global_workers_distribution(&store);
+        assert_eq!(dist.running_total, 3);
+        assert_eq!(dist.waiting_total, 1);
+        assert_eq!(dist.queued_total, 2);
+        assert_eq!(dist.blocked_total, 1);
+        assert_eq!(dist.project_running_count("proj-a"), 2);
+        assert_eq!(dist.project_running_count("proj-idle"), 0, "queued patrol must NOT count as running worker");
+        assert_eq!(dist.ceo_running_count(), 1);
+        assert_eq!(dist.ceo_running_count() + dist.project_running_count("proj-a") + dist.project_running_count("proj-idle"), dist.running_total);
+
+        let html = render_global_workers_drawer(&store);
+        assert!(html.contains(r#"data-global-workers-drawer="1""#));
+        assert!(html.contains("各项目运行中分布"));
+        assert!(html.contains("等待与排队中（不计入运行中 Workers）"));
+        assert!(html.contains("工单 tkt-ceo-0044"));
+        assert!(html.contains("后台巡检"));
+        assert!(html.contains("后台记忆"));
+        assert!(html.contains(r#"data-select-project="proj-a""#));
+        assert!(html.contains(r#"data-drill-task="t-w1""#));
+    }
 }
 
 /// Single-owner optimistic view-model status string setter for UI live-sync projections.
 pub fn set_ui_optimistic_status(slot: &mut String, next: &str) {
     *slot = next.to_string();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GlobalWorkerRoleRule {
+    role_key: &'static str,
+    role_label: &'static str,
+    short_label: &'static str,
+    order: u8,
+}
+
+// @table:config object=GlobalWorkerRole module=task_fsm_gate_op
+const GLOBAL_WORKER_ROLE_TABLE: &[GlobalWorkerRoleRule] = &[
+    GlobalWorkerRoleRule { role_key: "worker",      role_label: "Worker",          short_label: "Worker",       order: 0 },
+    GlobalWorkerRoleRule { role_key: "reviewer",    role_label: "Reviewer",        short_label: "Reviewer",     order: 1 },
+    GlobalWorkerRoleRule { role_key: "implicit",    role_label: "后台编排",         short_label: "编排",          order: 2 },
+    GlobalWorkerRoleRule { role_key: "tech_master", role_label: "技术大师",         short_label: "技术大师",      order: 3 },
+    GlobalWorkerRoleRule { role_key: "explicit",    role_label: "交互 Agent",       short_label: "交互",          order: 4 },
+    GlobalWorkerRoleRule { role_key: "patrol",      role_label: "巡检 Patrol",      short_label: "巡检",          order: 5 },
+    GlobalWorkerRoleRule { role_key: "memory",      role_label: "记忆 Memory",      short_label: "记忆",          order: 6 },
+    GlobalWorkerRoleRule { role_key: "ceo",         role_label: "CEO 总控",         short_label: "CEO",          order: 7 },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GlobalWorkerStatusRule {
+    status_key: &'static str,
+    status_label: &'static str,
+    dot_cls: &'static str,
+    order: u8,
+}
+
+// @table:config object=GlobalWorkerStatus module=task_fsm_gate_op
+const GLOBAL_WORKER_STATUS_TABLE: &[GlobalWorkerStatusRule] = &[
+    GlobalWorkerStatusRule { status_key: "running", status_label: "运行中", dot_cls: "live",  order: 0 },
+    GlobalWorkerStatusRule { status_key: "blocked", status_label: "受阻",   dot_cls: "alert", order: 1 },
+    GlobalWorkerStatusRule { status_key: "queued",  status_label: "排队中", dot_cls: "idle",  order: 2 },
+    GlobalWorkerStatusRule { status_key: "waiting", status_label: "等待中", dot_cls: "wait",  order: 3 },
+];
+
+fn classify_global_worker_role(snap: &TaskSnapshot) -> &'static GlobalWorkerRoleRule {
+    let sub = snap.policy_subagent_role();
+    let ak = snap
+        .agent_key
+        .as_deref()
+        .or(snap.current_owner.as_deref())
+        .unwrap_or("")
+        .trim();
+    let key = if sub == Some(ha_types::SubagentRole::Worker) {
+        "worker"
+    } else if sub == Some(ha_types::SubagentRole::Reviewer) {
+        "reviewer"
+    } else if ak == "global:patrol" {
+        "patrol"
+    } else if ak == "global:memory" {
+        "memory"
+    } else if ak == "global:ceo" {
+        "ceo"
+    } else if ak.ends_with(":tech_master") {
+        "tech_master"
+    } else if ak.ends_with(":explicit") {
+        "explicit"
+    } else {
+        "implicit"
+    };
+    appsdk_table_engine::find_rule(GLOBAL_WORKER_ROLE_TABLE, |r| r.role_key == key)
+        .ok()
+        .flatten()
+        .unwrap_or(&GLOBAL_WORKER_ROLE_TABLE[2])
+}
+
+fn classify_global_worker_status(
+    snap: &TaskSnapshot,
+    is_working: bool,
+) -> &'static GlobalWorkerStatusRule {
+    let key = if is_working {
+        "running"
+    } else {
+        match snap.status {
+            TaskStatus::Blocked => "blocked",
+            TaskStatus::Queued => "queued",
+            TaskStatus::Waiting | TaskStatus::Running => "waiting",
+            _ => "waiting",
+        }
+    };
+    appsdk_table_engine::find_rule(GLOBAL_WORKER_STATUS_TABLE, |r| r.status_key == key)
+        .ok()
+        .flatten()
+        .unwrap_or(&GLOBAL_WORKER_STATUS_TABLE[3])
+}
+
+fn format_global_worker_session_label(role_key: &str, raw_sid: Option<&str>) -> String {
+    let sid = raw_sid.map(str::trim).unwrap_or("");
+    if role_key == "patrol" && (sid.is_empty() || sid == ha_types::DEFAULT_MAIN_SESSION_ID) {
+        return "后台巡检".to_string();
+    }
+    if role_key == "memory" && (sid.is_empty() || sid == ha_types::DEFAULT_MAIN_SESSION_ID) {
+        return "后台记忆".to_string();
+    }
+    if sid.starts_with("tkt-") {
+        return format!("工单 {sid}");
+    }
+    if sid.is_empty() || sid == ha_types::DEFAULT_MAIN_SESSION_ID {
+        return "主会话".to_string();
+    }
+    format!("会话 {sid}")
+}
+
+/// Resolves the sidebar project bucket id for an online task (`None` maps to CEO/global).
+pub fn resolve_online_task_project_bucket<'a>(
+    store: &'a crate::store::UiV2AppStore,
+    task: &TaskSnapshot,
+) -> Option<&'a str> {
+    store
+        .projects
+        .iter()
+        .find(|proj| store.task_belongs_to_project(task, &proj.id))
+        .map(|proj| proj.id.as_str())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalWorkerTaskItem {
+    pub task_id: String,
+    pub title: String,
+    pub role_key: &'static str,
+    pub role_label: &'static str,
+    pub status_key: &'static str,
+    pub status_label: &'static str,
+    pub dot_cls: &'static str,
+    pub status_order: u8,
+    pub session_label: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalWorkerProjectGroup {
+    pub project_id: String,
+    pub project_name: String,
+    pub is_global: bool,
+    pub running: usize,
+    pub waiting: usize,
+    pub queued: usize,
+    pub blocked: usize,
+    pub tasks: Vec<GlobalWorkerTaskItem>,
+}
+
+impl GlobalWorkerProjectGroup {
+    pub fn total(&self) -> usize {
+        self.tasks.len()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalWorkersDistribution {
+    pub running_total: usize,
+    pub waiting_total: usize,
+    pub queued_total: usize,
+    pub blocked_total: usize,
+    pub running_role_counts: Vec<(&'static str, usize)>,
+    pub running_groups: Vec<GlobalWorkerProjectGroup>,
+    pub pending_groups: Vec<GlobalWorkerProjectGroup>,
+    project_running_map: std::collections::BTreeMap<String, usize>,
+    ceo_running: usize,
+}
+
+impl GlobalWorkersDistribution {
+    pub fn project_running_count(&self, project_id: &str) -> usize {
+        self.project_running_map.get(project_id).copied().unwrap_or(0)
+    }
+
+    pub fn ceo_running_count(&self) -> usize {
+        self.ceo_running
+    }
+
+    pub fn non_running_total(&self) -> usize {
+        self.waiting_total + self.queued_total + self.blocked_total
+    }
+}
+
+/// Single-owner projection of all online tasks split strictly into genuinely executing
+/// (`running`) Workers versus non-executing (`waiting` / `queued` / `blocked`) tasks.
+/// Guarantees `running_total == ceo_running_count() + sum(project_running_count())`.
+pub fn build_global_workers_distribution(
+    store: &crate::store::UiV2AppStore,
+) -> GlobalWorkersDistribution {
+    let mut running_total = 0usize;
+    let mut waiting_total = 0usize;
+    let mut queued_total = 0usize;
+    let mut blocked_total = 0usize;
+    let mut ceo_running = 0usize;
+    let mut project_running_map: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut role_counts_arr = [0usize; 8];
+    let mut running_buckets: std::collections::BTreeMap<String, GlobalWorkerProjectGroup> =
+        std::collections::BTreeMap::new();
+    let mut pending_buckets: std::collections::BTreeMap<String, GlobalWorkerProjectGroup> =
+        std::collections::BTreeMap::new();
+
+    for task in store.sse_store.tasks().values() {
+        if !store.is_task_online(task) {
+            continue;
+        }
+        let is_working = store.is_task_actually_working(task);
+        let role = classify_global_worker_role(task);
+        let st = classify_global_worker_status(task, is_working);
+        let bucket_opt = resolve_online_task_project_bucket(store, task);
+        let (proj_id, proj_name, is_global) = match bucket_opt {
+            Some(pid) => (
+                pid.to_string(),
+                store.project_display_name(Some(pid), None),
+                false,
+            ),
+            None => ("global".to_string(), "CEO · 全局".to_string(), true),
+        };
+        let title_trimmed = task.title.trim();
+        let item = GlobalWorkerTaskItem {
+            task_id: task.task_id.clone(),
+            title: if title_trimmed.is_empty() {
+                task.task_id.clone()
+            } else {
+                title_trimmed.to_string()
+            },
+            role_key: role.role_key,
+            role_label: role.role_label,
+            status_key: st.status_key,
+            status_label: st.status_label,
+            dot_cls: st.dot_cls,
+            status_order: st.order,
+            session_label: format_global_worker_session_label(
+                role.role_key,
+                task.session_id.as_deref(),
+            ),
+            updated_at: task.updated_at.clone(),
+        };
+
+        let target_map = if is_working {
+            running_total += 1;
+            role_counts_arr[role.order as usize] += 1;
+            if is_global {
+                ceo_running += 1;
+            } else {
+                *project_running_map.entry(proj_id.clone()).or_insert(0) += 1;
+            }
+            &mut running_buckets
+        } else {
+            match st.status_key {
+                "blocked" => blocked_total += 1,
+                "queued" => queued_total += 1,
+                _ => waiting_total += 1,
+            }
+            &mut pending_buckets
+        };
+
+        let grp = target_map
+            .entry(proj_id.clone())
+            .or_insert_with(|| GlobalWorkerProjectGroup {
+                project_id: proj_id,
+                project_name: proj_name,
+                is_global,
+                running: 0,
+                waiting: 0,
+                queued: 0,
+                blocked: 0,
+                tasks: Vec::new(),
+            });
+        match st.status_key {
+            "running" => grp.running += 1,
+            "blocked" => grp.blocked += 1,
+            "queued" => grp.queued += 1,
+            _ => grp.waiting += 1,
+        }
+        grp.tasks.push(item);
+    }
+
+    let finalize_groups = |map: std::collections::BTreeMap<String, GlobalWorkerProjectGroup>| {
+        let mut groups: Vec<GlobalWorkerProjectGroup> = map.into_values().collect();
+        for g in &mut groups {
+            g.tasks.sort_by(|a, b| {
+                a.status_order
+                    .cmp(&b.status_order)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+        }
+        groups.sort_by(|a, b| {
+            b.total()
+                .cmp(&a.total())
+                .then_with(|| a.is_global.cmp(&b.is_global))
+                .then_with(|| a.project_name.cmp(&b.project_name))
+        });
+        groups
+    };
+
+    let running_role_counts = GLOBAL_WORKER_ROLE_TABLE
+        .iter()
+        .filter_map(|r| {
+            let n = role_counts_arr[r.order as usize];
+            (n > 0).then_some((r.short_label, n))
+        })
+        .collect();
+
+    GlobalWorkersDistribution {
+        running_total,
+        waiting_total,
+        queued_total,
+        blocked_total,
+        running_role_counts,
+        running_groups: finalize_groups(running_buckets),
+        pending_groups: finalize_groups(pending_buckets),
+        project_running_map,
+        ceo_running,
+    }
+}
+
+fn render_gw_group_html(grp: &GlobalWorkerProjectGroup, is_running_section: bool) -> String {
+    use crate::ops::escape_html;
+    let esc_pid = escape_html(&grp.project_id);
+    let esc_pname = escape_html(&grp.project_name);
+    let mut parts: Vec<String> = Vec::new();
+    if grp.running > 0 {
+        parts.push(format!("运行 {}", grp.running));
+    }
+    if grp.blocked > 0 {
+        parts.push(format!("受阻 {}", grp.blocked));
+    }
+    if grp.queued > 0 {
+        parts.push(format!("排队 {}", grp.queued));
+    }
+    if grp.waiting > 0 {
+        parts.push(format!("等待 {}", grp.waiting));
+    }
+    let summary = parts.join(" · ");
+    let badge_lbl = if is_running_section {
+        format!("{} 运行中", grp.total())
+    } else {
+        format!("{} 项", grp.total())
+    };
+    let rows: String = grp
+        .tasks
+        .iter()
+        .map(|t| {
+            let esc_tid = escape_html(&t.task_id);
+            let esc_title = escape_html(&t.title);
+            let esc_meta = escape_html(&format!(
+                "{} · {} · {}",
+                t.role_label, t.status_label, t.session_label
+            ));
+            format!(
+                r#"<button type="button" class="gw-task-row" data-drill-task="{esc_tid}"><span class="dot {dot}" aria-hidden="true"></span><span class="gw-task-main"><span class="gw-task-title">{esc_title}</span><span class="gw-task-meta">{esc_meta}</span></span><span class="gw-task-go">轨迹 ›</span></button>"#,
+                dot = t.dot_cls,
+            )
+        })
+        .collect();
+    let enter_lbl = if grp.is_global { "进入 CEO ›" } else { "进入项目 ›" };
+    format!(
+        r#"<section class="gw-group" data-gw-project="{esc_pid}"><div class="gw-group-head"><div class="gw-group-meta"><span class="gw-group-title">{esc_pname}</span><span class="gw-group-sub tabular">{summary}</span></div><div class="gw-group-actions"><span class="gw-group-count tabular">{badge_lbl}</span><button type="button" class="gw-enter-btn" data-select-project="{esc_pid}">{enter_lbl}</button></div></div><div class="gw-task-list">{rows}</div></section>"#
+    )
+}
+
+pub fn render_global_workers_drawer(store: &crate::store::UiV2AppStore) -> String {
+    let dist = build_global_workers_distribution(store);
+    let non_running = dist.non_running_total();
+
+    let role_strip = if dist.running_role_counts.is_empty() {
+        String::new()
+    } else {
+        let chips: String = dist
+            .running_role_counts
+            .iter()
+            .map(|(lbl, n)| {
+                format!(r#"<span class="gw-role-chip tabular">{lbl} {n}</span>"#)
+            })
+            .collect();
+        format!(r#"<div class="gw-role-strip">{chips}</div>"#)
+    };
+
+    let running_body = if dist.running_groups.is_empty() {
+        r#"<div class="gw-empty">当前没有正在运行的 Worker。</div>"#.to_string()
+    } else {
+        dist.running_groups
+            .iter()
+            .map(|g| render_gw_group_html(g, true))
+            .collect::<Vec<_>>()
+            .join("")
+    };
+
+    let pending_section = if non_running == 0 {
+        String::new()
+    } else {
+        let pending_body = dist
+            .pending_groups
+            .iter()
+            .map(|g| render_gw_group_html(g, false))
+            .collect::<Vec<_>>()
+            .join("");
+        format!(
+            r#"<div class="gw-section-head"><span>等待与排队中（不计入运行中 Workers）</span><span class="tabular">{non_running} 项</span></div>{pending_body}"#
+        )
+    };
+
+    format!(
+        r#"<div class="gw-drawer" data-global-workers-drawer="1"><div class="gw-summary"><div class="gw-summary-title tabular">全局运行中 {running} 个</div><div class="gw-summary-sub">顶部与左侧仅统计运行中（{running} 个）；等待与排队任务单独列在下方，不计入运行中 Workers。</div></div><div class="gw-kpi-grid"><div class="gw-kpi-cell"><span class="gw-kpi-label"><span class="dot live" aria-hidden="true"></span>运行中</span><span class="gw-kpi-val tabular">{running}</span></div><div class="gw-kpi-cell"><span class="gw-kpi-label"><span class="dot wait" aria-hidden="true"></span>等待中</span><span class="gw-kpi-val tabular">{waiting}</span></div><div class="gw-kpi-cell"><span class="gw-kpi-label"><span class="dot idle" aria-hidden="true"></span>排队中</span><span class="gw-kpi-val tabular">{queued}</span></div><div class="gw-kpi-cell"><span class="gw-kpi-label"><span class="dot alert" aria-hidden="true"></span>受阻</span><span class="gw-kpi-val tabular">{blocked}</span></div></div>{role_strip}<div class="gw-section-head"><span>各项目运行中分布</span><span class="tabular">{running} 个</span></div>{running_body}{pending_section}</div>"#,
+        running = dist.running_total,
+        waiting = dist.waiting_total,
+        queued = dist.queued_total,
+        blocked = dist.blocked_total,
+    )
 }

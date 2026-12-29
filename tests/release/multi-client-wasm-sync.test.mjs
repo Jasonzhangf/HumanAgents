@@ -844,7 +844,7 @@ test('shipped docs/ui/v2/ha_ui.wasm sidebar shows single project status and work
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   assert.ok(c2.includes('ha-sessions-sidebar'), 'sidebar renders in Sessions-only mode');
-  assert.ok(c2.includes('3 workers'), 'project row summarizes all 3 online tasks (excluding offline)');
+  assert.ok(c2.includes('1 worker') && !c2.includes('3 workers'), `project row counts only the 1 genuinely running worker (excluding waiting/idle): ${c2}`);
   assert.ok(c2.includes('data-select-chat-session=') || c2.includes('session-empty'), 'sessions list or its empty state is present');
   assert.ok(!c2.includes('role-label-text') && !c2.includes('ws-peek-name'), 'old role headers and peeks are gone');
 });
@@ -957,7 +957,7 @@ test('shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instea
   assert.ok(c3.includes('rc-old-fail-1'), 'session workers overview retains closed tasks for review');
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
-  assert.ok(c2.includes('routecodex') && c2.includes('1 workers'), 'c2 Sessions sidebar summarizes working workers without listing task rows');
+  assert.ok(c2.includes('routecodex') && c2.includes('1 worker') && !c2.includes('1 workers'), `c2 Sessions sidebar shows 1 worker once on its session row without duplicating on expanded header: ${c2}`);
   assert.ok(!c2.includes('rc-live-1'), 'c2 Sessions sidebar no longer lists individual task titles');
   assert.ok(!c2.includes('rc-old-fail-1'), 'c2 left rail must NOT display closed failed task rc-old-fail-1');
 
@@ -1030,7 +1030,20 @@ test('shipped docs/ui/v2/ha_ui.wasm left-rail CEO and project online counts cons
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   const shellHtml = hydrated.payload.shellHtml || '';
-  assert.ok(c2.includes('2 workers'), `CEO pin row must display 2 online global tasks (excluding offline): ${c2}`);
-  assert.ok(c2.includes('4 workers'), `Project row must display 4 online tasks including patrol/memory/waiting (excluding offline): ${c2}`);
-  assert.ok(shellHtml.includes('6 Workers'), `Global topbar must conserve CEO (2) + project (4) = 6 Workers: ${shellHtml}`);
+  assert.ok(c2.includes('1 workers'), `CEO pin row must count only the 1 running global task (excluding waiting/offline): ${c2}`);
+  assert.ok(c2.includes('1 worker') && !c2.includes('后台 +1'), `Expanded project row must display 1 worker once on its session row without duplicating on the header: ${c2}`);
+  assert.ok(shellHtml.includes('2 Workers'), `Global topbar must conserve CEO (1) + project (1) = 2 running Workers: ${shellHtml}`);
+  assert.ok(shellHtml.includes('data-open-drawer="global_workers"'), `Topbar pill must open global_workers drawer: ${shellHtml}`);
+
+  const opened = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    include_shell_html: true,
+    action: { act: 'open_preview', kind: 'global_workers', target: '' },
+  });
+  const drawerHtml = opened.payload.shellHtml || '';
+  assert.ok(drawerHtml.includes('全局 Workers 分布'), `Drawer title missing: ${drawerHtml}`);
+  assert.ok(drawerHtml.includes('data-global-workers-drawer="1"'), `Drawer body missing: ${drawerHtml}`);
+  assert.ok(drawerHtml.includes('各项目运行中分布'), `Running section missing: ${drawerHtml}`);
+  assert.ok(drawerHtml.includes('等待与排队中（不计入运行中 Workers）'), `Pending section missing: ${drawerHtml}`);
+  assert.ok(drawerHtml.includes('data-select-project="proj-48522357"'), `Project jump button missing: ${drawerHtml}`);
 });
