@@ -512,7 +512,7 @@ impl KernelRuntime {
             "unregistered runtime event `{kind}` missing from ha_config::RUNTIME_EVENTS_TABLE"
         );
         let static_kind = row.map(|r| r.event).unwrap_or("unknown");
-        let payload = if static_kind == "task.updated" {
+        let payload = if matches!(static_kind, "task.updated" | "task.model_switched") {
             self.enrich_task_updated_payload(payload)
         } else {
             payload
@@ -568,6 +568,17 @@ impl KernelRuntime {
             );
         }
         payload
+    }
+
+    /// Single producer for effective model-route switches: all call sites (single-task switch,
+    /// live routing epoch sync, stream failover switch) emit the same `task.model_switched` event
+    /// and the `broadcast_update` choke point attaches the authoritative inline `ProjectedTask`
+    /// plus the monotonic `tasksVersion`.
+    pub(crate) fn emit_task_model_switched(&self, task_id: &str, mut payload: Value) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("taskId".into(), Value::String(task_id.to_string()));
+        }
+        self.broadcast_update("task.model_switched", payload);
     }
 
     /// Subscribe to live frames and resolve ordered catch-up for a reconnect cursor.

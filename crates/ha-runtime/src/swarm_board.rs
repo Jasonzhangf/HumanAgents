@@ -633,10 +633,9 @@ impl KernelRuntime {
             .insert(task_id.to_string(), Arc::new(rebuilt.clone()));
         self.bump_tasks_version();
         self.bump_provider_routing_epoch();
-        self.broadcast_update(
-            "task.model_switched",
+        self.emit_task_model_switched(
+            task_id,
             json!({
-                "taskId": task_id,
                 "providerId": rebuilt.provider_id,
                 "modelOverride": rebuilt.model_override,
                 "reason": clean_reason,
