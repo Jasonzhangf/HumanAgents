@@ -577,3 +577,175 @@ async fn steering_minor_tweak_protects_root_goal_blocks_unconfirmed_replace_and_
 
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn multi_goal_portfolio_buoy_tagged_checkpoints_and_scope_bounded_stabilize() {
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from(ha_types::test_tmp_root())
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = temp_root.join(format!(
+        "ha-goal-update-portfolio-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp root");
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".to_string()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ceo = ha_types::DEFAULT_CEO_AGENT_KEY;
+
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "CEO 多目标统筹会话".to_string(),
+                directive: "统筹多工作区并行需求与本机稳定性".to_string(),
+                project_id: Some("global".to_string()),
+                creator_id: Some("user".to_string()),
+                initial_owner: Some(ceo.to_string()),
+                agent_key: Some(ceo.to_string()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .expect("create ceo task");
+    let tid = created.snapshot.task_id.clone();
+
+    // 1. Mount Goal A and Goal B via dynamic buoy without mutating frozen base directive
+    for (gid, status, linked, text) in [
+        ("A", "active", json!(["ticket-ws1-a"]), "完成工作区 Alpha 登录重构"),
+        ("goal:B", "waiting", json!(["ticket-ws2-b"]), "推进工作区 Beta 压测基线"),
+    ] {
+        let call = mk_call(
+            &format!("ug-{gid}"),
+            "task.op",
+            json!({
+                "action": "update_goal",
+                "mode": "append",
+                "goalId": gid,
+                "goalStatus": status,
+                "linkedTaskIds": linked,
+                "goal": text,
+            }),
+        );
+        let lowered =
+            ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&call).expect("lower");
+        let cur_snap = rt.store.rebuild_task_snapshot(&tid).expect("snap");
+        let res = rt
+            .handle_kernel_tool(&tid, &cur_snap, ceo, &lowered, &[])
+            .await
+            .expect("dispatch update_goal");
+        assert!(res.ok, "portfolio update_goal failed: {}", res.output);
+    }
+
+    // Scoped replace on goal:B must NOT overwrite goal:A or emit global full-pivot warning
+    let replace_b = mk_call(
+        "ug-replace-b",
+        "task.op",
+        json!({
+            "action": "update_goal",
+            "mode": "replace",
+            "goalId": "goal:B",
+            "goalStatus": "active",
+            "goal": "推进工作区 Beta 压测基线并导出火焰图",
+        }),
+    );
+    let lowered_b =
+        ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&replace_b).expect("lower b");
+    let snap_before_b = rt.store.rebuild_task_snapshot(&tid).expect("snap before b");
+    let res_b = rt
+        .handle_kernel_tool(&tid, &snap_before_b, ceo, &lowered_b, &[])
+        .await
+        .expect("replace goal:B");
+    assert!(res_b.ok);
+    let receipt_b: Value = serde_json::from_str(&res_b.output).expect("receipt_b json");
+    assert!(
+        receipt_b.get("pivotReviewAdvisory").is_none(),
+        "scoped goalId replace must not trigger global pivot advisory"
+    );
+    assert_eq!(
+        receipt_b["activePortfolioGoals"],
+        json!(["goal:A", "goal:B"])
+    );
+
+    // 2. Save tagged checkpoints for Task A and Task B, then search `tags=["goal:A", "goal:B"]` sorted chronologically (`sort="asc"`)
+    for (idx, gid, title, conclusion) in [
+        (1, "goal:A", "Alpha 登录态切流", "Alpha Ticket 已派发并完成首轮核验"),
+        (2, "goal:B", "Beta 压测火焰图采集", "Beta 压测 P99 达标"),
+    ] {
+        let save_call = mk_call(
+            &format!("ckpt-save-{idx}"),
+            "checkpoint.op",
+            json!({
+                "action": "save",
+                "title": title,
+                "conclusion": conclusion,
+                "goalId": gid,
+                "tags": [gid, format!("phase-{idx}")],
+                "verifiedFacts": [conclusion],
+            }),
+        );
+        let lowered_save =
+            ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&save_call)
+                .expect("lower save");
+        let cur_snap = rt.store.rebuild_task_snapshot(&tid).expect("snap before save");
+        let save_res = rt
+            .handle_kernel_tool(&tid, &cur_snap, ceo, &lowered_save, &[])
+            .await
+            .expect("save ckpt");
+        assert!(save_res.ok, "checkpoint.save failed: {}", save_res.output);
+    }
+
+    let search_ab = mk_call(
+        "ckpt-search-ab",
+        "checkpoint.op",
+        json!({
+            "action": "search",
+            "tags": ["A", "B"],
+            "sort": "asc",
+        }),
+    );
+    let lowered_search =
+        ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&search_ab)
+            .expect("lower search");
+    let snap_after_saves = rt.store.rebuild_task_snapshot(&tid).expect("snap after saves");
+    let search_res = rt
+        .handle_kernel_tool(&tid, &snap_after_saves, ceo, &lowered_search, &[])
+        .await
+        .expect("search ckpts");
+    assert!(search_res.ok);
+    let search_json: Value = serde_json::from_str(&search_res.output).expect("search json");
+    assert_eq!(search_json["count"], 2);
+    let arr = search_json["checkpoints"].as_array().expect("checkpoints array");
+    assert_eq!(arr[0]["title"], "Alpha 登录态切流");
+    assert_eq!(arr[1]["title"], "Beta 压测火焰图采集");
+
+    // 3. Reversible cluster.stabilize obeys Big-Manager (CEO) vs Small-Manager (Explicit) Scope boundary
+    let ceo_power = mk_call(
+        "stab-ceo",
+        "cluster.stabilize",
+        json!({ "action": "set_power_mode", "tier": "low_power", "reason": "test_overload" }),
+    );
+    let ceo_stab_res = rt
+        .handle_kernel_tool(&tid, &snap_after_saves, ceo, &ceo_power, &[])
+        .await
+        .expect("ceo set_power_mode");
+    assert!(ceo_stab_res.ok, "CEO must govern host power tier: {}", ceo_stab_res.output);
+
+    let mut exp_snap = snap_after_saves.clone();
+    exp_snap.project_id = Some("proj-alpha".into());
+    let exp_denied = rt
+        .handle_kernel_tool(&tid, &exp_snap, "proj-alpha:explicit", &ceo_power, &[])
+        .await
+        .expect("explicit set_power_mode");
+    assert!(
+        !exp_denied.ok && exp_denied.output.contains("Scope"),
+        "Small Manager (:explicit) must not mutate global host power mode across workspaces"
+    );
+
+    drop(std::fs::remove_dir_all(&dir));
+}

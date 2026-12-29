@@ -10,7 +10,7 @@
 //!   and earlier patches, emit the latest `Replace` text as `<effective-goal>`, and append
 //!   any subsequent `Append` details right after it.
 
-use ha_types::{GoalPatchEntry, GoalPatchMode, JournalEntry};
+use ha_types::{normalize_goal_short_tag, GoalPatchEntry, GoalPatchMode, JournalEntry};
 use pipeline_runtime::operators::parse_gate;
 use serde_json::Value;
 
@@ -18,6 +18,134 @@ const MAX_ROOT_GOAL_PREVIEW_CHARS: usize = 360;
 const MAX_PATCH_PREVIEW_CHARS: usize = 160;
 const MAX_STEERING_PREVIEW_CHARS: usize = 160;
 const MAX_VISIBLE_STEERING_STEPS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortfolioGoalItem {
+    pub goal_id: String,
+    pub status: String,
+    pub primary_text: String,
+    pub details: Vec<(u64, String, String)>,
+    pub linked_task_ids: Vec<String>,
+    pub last_patch_seq: u64,
+}
+
+fn is_terminal_portfolio_goal_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "done" | "succeeded" | "completed" | "closed" | "cancelled" | "canceled" | "dropped"
+    )
+}
+
+/// Folds multi-goal portfolio state from ordered patches up to `through_seq` (or all patches when `None`).
+pub fn fold_portfolio_goals(
+    patches: &[GoalPatchEntry],
+    through_seq: Option<u64>,
+) -> (Option<(u64, String)>, Vec<(u64, String, String)>, Vec<PortfolioGoalItem>) {
+    let mut selected: Vec<&GoalPatchEntry> = patches
+        .iter()
+        .filter(|p| through_seq.is_none_or(|max_seq| p.patch_seq <= max_seq))
+        .collect();
+    selected.sort_by_key(|p| p.patch_seq);
+
+    let mut global_replace: Option<(u64, String)> = None;
+    let mut global_appends: Vec<(u64, String, String)> = Vec::new();
+    let mut items: Vec<PortfolioGoalItem> = Vec::new();
+
+    for p in selected {
+        let gid = p
+            .goal_id
+            .as_deref()
+            .map(normalize_goal_short_tag)
+            .filter(|s| !s.is_empty());
+        match gid {
+            None => match p.mode {
+                GoalPatchMode::Replace => {
+                    global_replace = Some((p.patch_seq, p.text.clone()));
+                    global_appends.clear();
+                    items.clear();
+                }
+                GoalPatchMode::Append => {
+                    global_appends.push((p.patch_seq, p.ts.clone(), p.text.clone()));
+                }
+            },
+            Some(goal_id) => {
+                let next_status = p
+                    .goal_status
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                if let Some(existing) = items
+                    .iter_mut()
+                    .find(|it| it.goal_id.eq_ignore_ascii_case(&goal_id))
+                {
+                    existing.last_patch_seq = p.patch_seq;
+                    if let Some(st) = next_status {
+                        existing.status = st;
+                    }
+                    for lid in &p.linked_task_ids {
+                        let clean = lid.trim();
+                        if !clean.is_empty() && !existing.linked_task_ids.iter().any(|x| x == clean) {
+                            existing.linked_task_ids.push(clean.to_string());
+                        }
+                    }
+                    match p.mode {
+                        GoalPatchMode::Replace => {
+                            existing.primary_text = p.text.clone();
+                            existing.details.clear();
+                        }
+                        GoalPatchMode::Append => {
+                            existing.details.push((p.patch_seq, p.ts.clone(), p.text.clone()));
+                        }
+                    }
+                } else {
+                    let mut linked = Vec::new();
+                    for lid in &p.linked_task_ids {
+                        let clean = lid.trim();
+                        if !clean.is_empty() && !linked.iter().any(|x| x == clean) {
+                            linked.push(clean.to_string());
+                        }
+                    }
+                    items.push(PortfolioGoalItem {
+                        goal_id,
+                        status: next_status.unwrap_or_else(|| "active".to_string()),
+                        primary_text: p.text.clone(),
+                        details: Vec::new(),
+                        linked_task_ids: linked,
+                        last_patch_seq: p.patch_seq,
+                    });
+                }
+            }
+        }
+    }
+    (global_replace, global_appends, items)
+}
+
+/// Returns all non-terminal portfolio goal short tags (e.g. `["goal:A", "goal:B"]`) in order.
+pub fn active_portfolio_goal_ids(patches: &[GoalPatchEntry]) -> Vec<String> {
+    let (_, _, items) = fold_portfolio_goals(patches, None);
+    items
+        .into_iter()
+        .filter(|it| !is_terminal_portfolio_goal_status(&it.status))
+        .map(|it| it.goal_id)
+        .collect()
+}
+
+fn format_portfolio_item_line(it: &PortfolioGoalItem) -> String {
+    let linked_part = if it.linked_task_ids.is_empty() {
+        String::new()
+    } else {
+        format!(" | linked={}", it.linked_task_ids.join(","))
+    };
+    let mut out = format!(
+        "- [{} | status={}{}] {}",
+        it.goal_id, it.status, linked_part, it.primary_text
+    );
+    for (seq, ts, det) in &it.details {
+        out.push_str(&format!("\n  * [Sub-patch #{seq} @ {ts}] {det}"));
+    }
+    out
+}
 
 /// Folds goal patches through `through_seq` into a single contiguous `Layer::Directive` body.
 pub fn format_folded_directive(
@@ -36,6 +164,47 @@ pub fn format_folded_directive(
         return base_directive.to_owned();
     }
     selected.sort_by_key(|p| p.patch_seq);
+
+    let has_portfolio_goals = selected.iter().any(|p| {
+        p.goal_id
+            .as_deref()
+            .is_some_and(|g| !g.trim().is_empty())
+    });
+    if has_portfolio_goals {
+        let (global_replace, global_appends, items) =
+            fold_portfolio_goals(patches, Some(through_seq));
+        let mut sections: Vec<String> = Vec::new();
+        if let Some((_, rep_text)) = global_replace {
+            sections.push(format!(
+                "<effective-goal patch-seq=\"{through_seq}\" mode=\"replace\">\n{rep_text}\n</effective-goal>"
+            ));
+        } else if !base_directive.trim().is_empty() {
+            sections.push(base_directive.to_owned());
+        }
+        if !items.is_empty() {
+            let mut ledger = format!(
+                "<task-portfolio-ledger through-seq=\"{through_seq}\" goal-count=\"{}\">\n当前并行多目标任务栏（收到用户新指令须先核对归属哪一个 goal，不明确时先 ask.user；更新单个 goal 时传 goalId 避免误覆盖兄弟目标）：",
+                items.len()
+            );
+            for it in &items {
+                ledger.push('\n');
+                ledger.push_str(&format_portfolio_item_line(it));
+            }
+            ledger.push_str("\n</task-portfolio-ledger>");
+            sections.push(ledger);
+        }
+        if !global_appends.is_empty() {
+            let mut block = format!(
+                "<folded-goal-patches through-seq=\"{through_seq}\">\n以下全局补充细节已合入当前主干："
+            );
+            for (seq, ts, txt) in &global_appends {
+                block.push_str(&format!("\n- [Patch #{seq} @ {ts}] {txt}"));
+            }
+            block.push_str("\n</folded-goal-patches>");
+            sections.push(block);
+        }
+        return sections.join("\n\n");
+    }
 
     if let Some(replace_idx) = selected
         .iter()
@@ -90,6 +259,66 @@ pub fn format_warm_tail_goal_patch_pointer(
         return None;
     }
     unseen.sort_by_key(|p| p.patch_seq);
+
+    let has_portfolio_goals = patches.iter().any(|p| {
+        p.goal_id
+            .as_deref()
+            .is_some_and(|g| !g.trim().is_empty())
+    });
+    if has_portfolio_goals {
+        let (_, _, all_items) = fold_portfolio_goals(patches, None);
+        let portfolio_summary = all_items
+            .iter()
+            .map(|it| {
+                if it.linked_task_ids.is_empty() {
+                    format!("{}({})", it.goal_id, it.status)
+                } else {
+                    format!(
+                        "{}({};linked={})",
+                        it.goal_id,
+                        it.status,
+                        it.linked_task_ids.join(",")
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut ptr = format!(
+            "<goal-patch-pointer task-id=\"{task_id}\" base-folded-seq=\"{folded_goal_patch_seq}\" active-patch-seq=\"{active_goal_patch_seq}\" patch-count=\"{}\" portfolio-mode=\"multi_goal\" active-portfolio=\"{portfolio_summary}\" cache-mode=\"warm_tail_patch\">\n多目标任务栏动态浮标更新（热缓存前缀 BP1-BP4 保持冻结未改写，将在压缩或冷重建时折叠进 <task-portfolio-ledger>）：",
+            unseen.len()
+        );
+        for p in unseen {
+            let gid = p
+                .goal_id
+                .as_deref()
+                .map(normalize_goal_short_tag)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "global".to_string());
+            let status_part = p
+                .goal_status
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!(" | status={}", s.trim()))
+                .unwrap_or_default();
+            let linked_part = if p.linked_task_ids.is_empty() {
+                String::new()
+            } else {
+                format!(" | linked={}", p.linked_task_ids.join(","))
+            };
+            ptr.push_str(&format!(
+                "\n- [Delta #{} @ {} | {} | mode={}{}{}] {}",
+                p.patch_seq,
+                p.ts,
+                gid,
+                p.mode.as_str(),
+                status_part,
+                linked_part,
+                p.text
+            ));
+        }
+        ptr.push_str("\n</goal-patch-pointer>");
+        return Some(ptr);
+    }
 
     if let Some(replace_idx) = unseen
         .iter()
@@ -259,6 +488,9 @@ mod tests {
             text: text.into(),
             ts: format!("2026-12-26T00:0{seq}:00Z"),
             delivery_event_id: None,
+            goal_id: None,
+            goal_status: None,
+            linked_task_ids: Vec::new(),
         }
     }
 
@@ -387,5 +619,70 @@ mod tests {
         assert!(check.contains("<goal-update-check>"));
         assert!(check.contains("【目标更新三思铁律】"));
         assert!(check.contains("confirmFullGoalPivot=true"));
+    }
+
+    #[test]
+    fn multi_goal_portfolio_buoy_preserves_siblings_and_folds_ledger() {
+        let patches = vec![
+            GoalPatchEntry {
+                patch_seq: 1,
+                mode: GoalPatchMode::Append,
+                text: "重构认证模块登录态".into(),
+                ts: "2026-12-28T01:00:00Z".into(),
+                delivery_event_id: None,
+                goal_id: Some("goal:A".into()),
+                goal_status: Some("active".into()),
+                linked_task_ids: vec!["ticket-auth-1".into()],
+            },
+            GoalPatchEntry {
+                patch_seq: 2,
+                mode: GoalPatchMode::Append,
+                text: "排查结算网关超时".into(),
+                ts: "2026-12-28T01:05:00Z".into(),
+                delivery_event_id: None,
+                goal_id: Some("goal:B".into()),
+                goal_status: Some("waiting".into()),
+                linked_task_ids: vec!["ticket-pay-2".into()],
+            },
+            GoalPatchEntry {
+                patch_seq: 3,
+                mode: GoalPatchMode::Replace,
+                text: "排查结算网关超时并补齐幂等重试".into(),
+                ts: "2026-12-28T01:10:00Z".into(),
+                delivery_event_id: None,
+                goal_id: Some("goal:B".into()),
+                goal_status: Some("active".into()),
+                linked_task_ids: vec!["task-pay-worker".into()],
+            },
+            GoalPatchEntry {
+                patch_seq: 4,
+                mode: GoalPatchMode::Append,
+                text: "认证模块回归通过".into(),
+                ts: "2026-12-28T01:15:00Z".into(),
+                delivery_event_id: None,
+                goal_id: Some("goal:A".into()),
+                goal_status: Some("done".into()),
+                linked_task_ids: Vec::new(),
+            },
+        ];
+
+        assert_eq!(
+            active_portfolio_goal_ids(&patches),
+            vec!["goal:B".to_string()],
+            "done goal:A must be excluded from active_portfolio_goal_ids"
+        );
+
+        let buoy = format_warm_tail_goal_patch_pointer("task-ceo-1", 0, 4, &patches, 2)
+            .expect("warm buoy emitted for unseen seq 3..=4");
+        assert!(buoy.contains("portfolio-mode=\"multi_goal\""));
+        assert!(buoy.contains("goal:A(done;linked=ticket-auth-1)"));
+        assert!(buoy.contains("goal:B(active;linked=ticket-pay-2,task-pay-worker)"));
+        assert!(buoy.contains("[Delta #3") && buoy.contains("[Delta #4"));
+        assert!(!buoy.contains("[Delta #1"), "seen patches must not re-emit in warm buoy");
+
+        let folded = format_folded_directive("全局多项目统筹入口", &patches, 4);
+        assert!(folded.starts_with("全局多项目统筹入口\n\n<task-portfolio-ledger"));
+        assert!(folded.contains("[goal:A | status=done | linked=ticket-auth-1] 重构认证模块登录态"));
+        assert!(folded.contains("[goal:B | status=active | linked=ticket-pay-2,task-pay-worker] 排查结算网关超时并补齐幂等重试"));
     }
 }

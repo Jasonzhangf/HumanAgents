@@ -218,6 +218,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("checkpoint.save", "Task", None, "active_task_only", sync_tool!(context_memory::op_checkpoint_save)),
     kt_op("checkpoint.load", "Task", None, "active_task_only", async_tool!(context_memory::op_checkpoint_load)),
     kt_op("workspace.create", "Workspace", None, "explicit_project_registration", async_tool!(context_memory::op_workspace_create)),
+    kt_op("cluster.stabilize", "ClusterNodeState", None, "scope_bounded_reversible_stabilization", async_tool!(edge_tools::op_cluster_stabilize)),
     kt_op("memory.commit_default", "MemoryEntry", None, "memory_root_only", sync_tool!(context_memory::op_memory_commit_default)),
     kt_op("memory.propose_approval", "MemoryEntry", None, "human_approve_required", sync_tool!(context_memory::op_memory_propose_approval)),
     kt_op("user.habits_read", "MemoryEntry", None, "readonly_query", sync_tool!(context_memory::op_user_habits_read)),

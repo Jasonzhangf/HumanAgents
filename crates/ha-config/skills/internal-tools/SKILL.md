@@ -40,3 +40,8 @@ user-invocable: true
   - `mode="approval_blocker"`（默认，仅不可逆高危或必须人类授权的阻塞）：必填 6 项审批要素与 `options`。
 - `escalate.op(action="request_permission"|"approve"|"reject"|"escalate"|"ask_agent")`（内部 Agent 间请示，`requiresHuman=false`） / `task.op(action="plan", ...)` / `turn.end`
 - `schedule.op(action="timer", subAction="schedule"|"list"|"cancel", ...)`：持久化定时器（跨重启保留于 `pending-timers.json`）。所有非记忆角色（含 `Worker`/`Reviewer`/`Auditor`/`TechMaster`）均可为自身任务创建、查看与取消一次性延迟唤醒（`scheduleKind="once"`，用于 `>120s` 零空转等待）；`interval`/`daily` 周期调度仅限 `CEO`/`Explicit`/`Implicit`/`Patrol` 编排角色。
+
+## Multi-Task Portfolio Buoy, Tagged Checkpoints & Reversible Cluster Stabilization
+- **Multi-Goal Portfolio Buoy**: `task.op(action="update_goal", mode="append"|"replace", goalId="goal:A", goalStatus="active"|"waiting"|"blocked"|"done", linkedTaskIds=["ticket-...","task-..."], goal="...")` updates one concurrent task via tail `<goal-patch-pointer>` without busting warm KV-cache prefixes or clobbering sibling goals.
+- **Tagged Checkpoints & Timeline Search**: Pass `goalId="goal:A"` and `tags=["goal:A", "<semantic-tag>"]` on `checkpoint.op(action="save", ...)` and `turn.end(...)` (kernel auto-enriches `proj:*`, `ticket:*`, `task:*`); query multi-task timelines via `checkpoint.op(action="search", tags=["goal:A", "goal:B"], sort="asc"|"desc")`.
+- **Reversible Stabilization (`R::MGR`)**: `tool.call(name="cluster.stabilize", arguments={"action":"status"|"cleanup_runtime_temp"|"pause_workspace"|"resume_workspace"|"set_power_mode"|"set_node_drain", ...})` performs scope-bounded reversible emergency relief (never kills external processes or deletes user source/worktrees).

@@ -963,3 +963,38 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         }
     }
 }
+
+#[test]
+fn isomorphic_scope_bounded_managers_and_tagged_checkpoint_buoy_contract() {
+    use ha_types::ConsoleAgentRole;
+
+    let ceo = ha_config::prompt_profile(ConsoleAgentRole::Ceo, None).prompt;
+    let explicit = ha_config::prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
+
+    for (label, prompt) in [("ceo", ceo), ("explicit", explicit)] {
+        for marker in [
+            "Isomorphic Scope-Bounded Self-Resolution",
+            "NEVER escalate problems upward",
+            "Multi-Goal Portfolio Attribution & KV-Cache Dynamic Buoy",
+            "Task-Linked Checkpoint Tags",
+            "goalId=",
+            "cluster.stabilize",
+        ] {
+            assert!(
+                prompt.contains(marker),
+                "{label} prompt must contain isomorphic manager marker `{marker}`"
+            );
+        }
+    }
+
+    assert!(
+        ceo.contains("<global-ceo-situation-digest>")
+            && ceo.contains("Hard Safety Redline")
+            && ceo.contains("QQBot defaults to CEO"),
+        "CEO prompt must encode global situation digest, reversible emergency SOP redline, and default QQBot entry"
+    );
+    assert!(
+        explicit.contains("single workspace") && explicit.contains("Supervision Escalation Boundary"),
+        "Explicit prompt must encode single-workspace Small-Manager scope and escalation boundary"
+    );
+}

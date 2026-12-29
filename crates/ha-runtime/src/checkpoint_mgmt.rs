@@ -16,9 +16,23 @@ impl KernelRuntime {
         summary: Option<&str>,
         detail: Option<&str>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        if !self.read_scheduler().tasks.contains_key(task_id) {
+        self.edit_checkpoint_with_tags(task_id, checkpoint_id, title, summary, detail, None)
+    }
+
+    /// Manually edit a checkpoint's title (<=50 chars), summary, detail, or tags.
+    pub fn edit_checkpoint_with_tags(
+        &self,
+        task_id: &str,
+        checkpoint_id: &str,
+        title: Option<&str>,
+        summary: Option<&str>,
+        detail: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
+        let snap_opt = self.read_scheduler().tasks.get(task_id).cloned();
+        let Some(snap) = snap_opt else {
             return Err(ha_types::KernelError::UnknownTask(task_id.to_string()));
-        }
+        };
         let mut m = BTreeMap::new();
         m.insert("checkpointId".into(), Value::String(checkpoint_id.to_string()));
         if let Some(t) = title {
@@ -29,6 +43,14 @@ impl KernelRuntime {
         }
         if let Some(d) = detail {
             m.insert("detail".into(), Value::String(d.to_string()));
+        }
+        if let Some(raw_tags) = tags {
+            let enriched = ha_operators::checkpoint_op::enrich_checkpoint_tags(
+                raw_tags,
+                None,
+                Some(snap.as_ref()),
+            );
+            m.insert("tags".into(), json!(enriched));
         }
         self.store
             .append(&self.store.journal_path(task_id), "checkpoint.edited", m)?;
@@ -76,6 +98,26 @@ impl KernelRuntime {
         on_date: Option<&str>,
         sort_asc: bool,
     ) -> Vec<Value> {
+        self.search_checkpoints_with_tags(
+            agent_key,
+            keyword,
+            (&[], false),
+            before,
+            on_date,
+            sort_asc,
+        )
+    }
+
+    /// Search checkpoints across tasks by task/semantic tags (`tags`, `match_all`), keyword, date, and timeline sort order.
+    pub fn search_checkpoints_with_tags(
+        &self,
+        agent_key: Option<&str>,
+        keyword: Option<&str>,
+        (tags, match_all): (&[String], bool),
+        before: Option<&str>,
+        on_date: Option<&str>,
+        sort_asc: bool,
+    ) -> Vec<Value> {
         let kw = keyword
             .map(|k| k.trim().to_ascii_lowercase())
             .filter(|k| !k.is_empty());
@@ -85,6 +127,11 @@ impl KernelRuntime {
         let mut matches: Vec<(String, Value)> = Vec::new();
         for t in tasks {
             for c in &t.snapshot.checkpoints {
+                if !ha_operators::checkpoint_op::checkpoint_matches_tag_filter(
+                    &c.tags, tags, match_all,
+                ) {
+                    continue;
+                }
                 let ts = if c.created_at.is_empty() {
                     t.snapshot.updated_at.as_str()
                 } else {
@@ -103,7 +150,7 @@ impl KernelRuntime {
                 }
                 if let Some(ref k) = kw {
                     let hay = format!(
-                        "{} {} {} {} {} {} {}",
+                        "{} {} {} {} {} {} {} {}",
                         t.snapshot.title,
                         c.title,
                         c.summary,
@@ -111,6 +158,7 @@ impl KernelRuntime {
                         c.checkpoint_id,
                         c.learned.as_deref().unwrap_or(""),
                         c.note.as_deref().unwrap_or(""),
+                        c.tags.join(" "),
                     )
                     .to_ascii_lowercase();
                     if !hay.contains(k.as_str()) {
@@ -125,6 +173,7 @@ impl KernelRuntime {
                         "checkpointId": c.checkpoint_id,
                         "title": c.title,
                         "summary": c.summary,
+                        "tags": c.tags,
                         "learned": c.learned,
                         "note": c.note,
                         "createdAt": ts,

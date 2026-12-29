@@ -940,12 +940,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Emit in your first tool batch on every new natural-language user request (parallel with read_file/swarm.list/ask.user/swarm.spawn/task.close). Never copy raw user text or markdown headings."),
     kr_mut("task.update_goal", R::USER_FACING.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
-        "Update or refine task goal (Root Goal stays anchored on minor steering).",
+        "Update single task goal or multi-goal portfolio item via KV-cache warm dynamic buoy.",
         &[
-            req("mode", StrEnum(&["append", "replace"]), "append=add local sub-constraint under unchanged Root Goal; replace=full Root Goal pivot (requires confirmFullGoalPivot=true after reviewing full [Root Goal -> all Steerings] path)."),
-            req("goal", Str, "Distilled sub-constraint (append, keeping Root Goal intact) or full new goal (replace), NOT raw user transcript."),
-            opt("confirmFullGoalPivot", Bool, "Soft self-check for mode=\"replace\": set true after reviewing [Root Goal -> all prior Steerings -> latest input] to confirm a true full-goal pivot (omitting emits a soft trajectory advisory)."),
-            opt("title", Str, "Optional updated task title (8-24 chars; ignored on append once root title is set)."),
+            req("mode", StrEnum(&["append", "replace"]), "append=add/supplement goal or portfolio item; replace=replace specific goalId item (when goalId set) or full Root Goal pivot (when goalId omitted, requires confirmFullGoalPivot=true)."),
+            req("goal", Str, "Distilled goal/sub-constraint text, NOT raw user transcript."),
+            opt("goalId", Str, "Optional multi-task portfolio short tag (e.g. 'goal:A', 'goal:B') so updating one goal never overwrites sibling goals and preserves KV-cache prefix."),
+            opt("goalStatus", StrEnum(&["active", "waiting", "blocked", "done", "cancelled"]), "Optional status for this portfolio goalId item."),
+            opt("linkedTaskIds", StrArray, "Optional child taskIds or cross-workspace ticketIds linked to this goalId."),
+            opt("confirmFullGoalPivot", Bool, "Soft self-check for global mode=\"replace\" (when goalId omitted): set true after reviewing [Root Goal -> all prior Steerings -> latest input]."),
+            opt("title", Str, "Optional updated task title (8-24 chars; ignored on append/scoped goalId once root title is set)."),
             opt("taskId", Str, ""),
         ])
         .with_group(G::Task).with_hot(R::NONE)
@@ -972,6 +975,20 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("name", Str, "Workspace name."), req("cwd", Str, "Absolute directory path."), opt("projectName", Str, "Project name."), opt("createIfMissing", Bool, "Create directory if missing."), opt("machineId", Str, "ZTerm machine ID."), opt("machineName", Str, "Machine name.")])
         .with_group(G::Admin).with_hot(R::NONE)
         .with_l2("Example: workspace.create(name=\"demo\", cwd=\"/Volumes/extension/code/demo\", createIfMissing=true)."),
+    kr_mut("cluster.stabilize", R::MGR, perm("explicit", "scope_bounded_reversible_stabilization", SRC),
+        "Reversible scope-bounded host/cluster/workspace stabilization & resource inspection (zero external process kill or user source deletion).",
+        &[
+            req("action", StrEnum(&["status", "pause_workspace", "resume_workspace", "set_power_mode", "set_node_drain", "cleanup_runtime_temp"]), "Reversible stabilization action."),
+            opt("projectId", Str, "Target projectId for pause_workspace/resume_workspace (Explicit restricted to own projectId; CEO governs any workspace)."),
+            opt("tier", StrEnum(&["normal", "low_power", "ultra_low_power"]), "Power tier for set_power_mode (CEO only)."),
+            opt("maxConcurrentTasks", Int, "Optional concurrency cap for set_power_mode (CEO only)."),
+            opt("nodeId", Str, "Target cluster nodeId for set_node_drain (CEO only)."),
+            opt("draining", Bool, "Drain overloaded/offline node so new placements steer to healthy machines (CEO only)."),
+            opt("minAgeSecs", Int, "Minimum age in seconds for cleanup_runtime_temp inside internal .ha-tmp/tmp dirs (default 1800, min 60)."),
+            opt("reason", Str, "Concise audit reason for stabilization action."),
+        ])
+        .with_group(G::Admin).with_hot(R::NONE)
+        .with_l2("Invoke via tool.call(name=\"cluster.stabilize\", arguments={...}). Reversible emergency actions may execute immediately before reporting to user; killing external processes or deleting user source/worktrees strictly requires ask.user."),
     kr_mut("policy.manage", R::MGR, perm("explicit", "explicit_or_ceo_policy", SRC),
         "Inspect or update permission policy and allowed paths.",
         &[req("action", StrEnum(&["inspect", "update_policy", "add_allowed_path", "remove_allowed_path"]), "Policy action."), opt("scope", StrEnum(&["global", "project"]), "Scope."), opt("projectId", Str, "Project ID."), opt("path", Str, "Filesystem path."), opt("roleSandboxUnrestricted", BoolMap, "Sandbox overrides."), opt("roleWriteScopeExtendsSandbox", BoolMap, "WriteScope extensions."), opt("approvalRouteOverrides", ObjArray(APPROVAL_ROUTE_OVERRIDE_PARAMS), "Approval routing overrides.")])
@@ -1196,6 +1213,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("includeTrace", Bool, "Include paginated trace entries."),
             opt("keyword", Str, "Case-insensitive substring search in journal trace entries (auto-enables trace search)."),
             opt("query", Str, "Alias for keyword."),
+            opt("tags", StrArray, "Optional task/semantic tag filter (e.g. ['goal:A', 'goal:B'])."),
+            opt("goalId", Str, "Optional portfolio goal short tag filter (e.g. 'A' or 'goal:A')."),
+            opt("tagMatch", StrEnum(&["any", "all"]), "Tag match mode (default 'any' for multi-task timeline union)."),
             opt("kinds", StrArray, "Optional journal event kind filter (e.g. tool.call, tool.result, checkpoint, task.input)."),
             opt("seq", Int, "Read one journal entry by exact seq in full (supports charOffset/charLimit)."),
             opt("fromSeq", Int, "Lower bound journal seq (inclusive)."),
@@ -1220,6 +1240,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("verifiedFacts", StrArray, "Concrete verified facts: file paths, symbols, commands, test/runtime evidence."),
             opt("artifacts", StrArray, "Key outcomes, edited files, commits, PRs, or deliverables."),
             opt("nextGoal", Str, "Immediate concrete next step."),
+            opt("goalId", Str, "Associated portfolio task short tag (e.g. 'goal:A', 'goal:B') for multi-task progress tracking."),
+            opt("tags", StrArray, "Task-linked & semantic tags (e.g. ['goal:A', 'auth-refactor']); kernel auto-enriches proj/ticket/task tags."),
         ])
         .with_group(G::Checkpoint).with_hot(R::NONE)
         .with_l2("Automatically extracts seq-indexed file/code/command lookup history from journal tool calls, embeds query-back trace commands, captures workspace fingerprint, commits under activeCheckpointId, and resets live context cleanly."),
@@ -1229,12 +1251,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Checkpoint).with_hot(R::NONE)
         .with_l2("Marks abandoned branch nodes with lessonLearned, stops/fences branch children when reclaimChildren=true, cancels own inflight jobs/timers, and injects workspace diff against saved fingerprint."),
     kr_ro("checkpoint.search", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "readonly_query", SRC),
-        "Search and sort checkpoints by keyword or date.",
-        &[opt("keyword", Str, ""), opt("before", Str, "ISO date prefix e.g. 2026-12-02"), opt("onDate", Str, "ISO date prefix e.g. 2026-12-01"), opt("sort", StrEnum(&["desc", "asc"]), "")])
+        "Search checkpoints by task/semantic tags (e.g. ['goal:A','goal:B']), keyword, or date, sorted chronologically.",
+        &[opt("tags", StrArray, "Task/semantic tags filter (e.g. ['goal:A', 'goal:B'] or ['A', 'B'])."), opt("goalId", Str, "Single portfolio goal tag shortcut (e.g. 'A' or 'goal:A')."), opt("tagMatch", StrEnum(&["any", "all"]), "Default 'any' (union across task A & B) or 'all' (intersection)."), opt("keyword", Str, ""), opt("before", Str, "ISO date prefix e.g. 2026-12-02"), opt("onDate", Str, "ISO date prefix e.g. 2026-12-01"), opt("sort", StrEnum(&["desc", "asc"]), "Timeline order: 'asc' (oldest->newest progress) or 'desc' (latest first).")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_mut("checkpoint.edit", R::MGR, perm("explicit", "active_task_only", SRC),
-        "Edit checkpoint title (<=50 chars), summary, or detail.",
-        &[opt("taskId", Str, ""), req("checkpointId", Str, ""), opt("title", Str, ""), opt("summary", Str, ""), opt("detail", Str, "")])
+        "Edit checkpoint title (<=50 chars), summary, detail, or tags.",
+        &[opt("taskId", Str, ""), req("checkpointId", Str, ""), opt("title", Str, ""), opt("summary", Str, ""), opt("detail", Str, ""), opt("tags", StrArray, "Updated task/semantic tags.")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_mut("checkpoint.prune", R::MGR, perm("explicit", "active_task_only", SRC),
         "Remove checkpoints by IDs, keyword, or date (dryRun=true first).",
@@ -1519,7 +1541,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md for pre-delivery 4D verification. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "End turn.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("goalId", Str, "Optional portfolio goal tag (e.g. 'goal:A') linked to this turn checkpoint."), opt("tags", StrArray, "Optional task/semantic tags persisted on this turn checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
         .with_group(G::Core).expose(R::ALL)
         .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Optional learned/note persist in checkpoint; pass closeoutChecklist: {goalsDone, verified, resourcesCleaned} (booleans) on succeeded closeout after write/exec tools. Root Explicit/CEO/TechMaster sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply to close."),
 
@@ -1605,9 +1627,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             req("action", StrEnum(&["set_title", "update_goal", "plan", "accept", "reject", "write_review", "close"]), ""),
             opt("taskId", Str, ""),
             opt("title", Str, ""),
-            opt("mode", StrEnum(&["append", "replace"]), "For update_goal: append=local steering sub-constraint keeping Root Goal; replace=full overarching goal pivot (requires confirmFullGoalPivot=true)."),
-            opt("goal", Str, "For update_goal: distilled sub-constraint (append) or full new goal (replace). Minor steering fixes need NO update_goal."),
-            opt("confirmFullGoalPivot", Bool, "For update_goal mode=\"replace\": set true after reviewing full [Root Goal -> all Steerings] path to confirm a full Big Goal pivot (soft advisory if omitted)."),
+            opt("mode", StrEnum(&["append", "replace"]), "For update_goal: append=add/supplement goal or portfolio item; replace=replace specific goalId item (when goalId set) or full overarching goal pivot (when goalId omitted, requires confirmFullGoalPivot=true)."),
+            opt("goal", Str, "For update_goal: distilled goal/sub-constraint text. Minor steering fixes need NO update_goal."),
+            opt("goalId", Str, "For update_goal: optional portfolio goal short tag (e.g. 'goal:A', 'goal:B') to manage concurrent tasks via warm KV-cache dynamic buoy without overwriting sibling goals."),
+            opt("goalStatus", StrEnum(&["active", "waiting", "blocked", "done", "cancelled"]), "For update_goal: optional status of this goalId."),
+            opt("linkedTaskIds", StrArray, "For update_goal: optional child taskIds or ticketIds linked to this goalId."),
+            opt("confirmFullGoalPivot", Bool, "For update_goal global mode=\"replace\" (when goalId omitted): set true after reviewing full [Root Goal -> all Steerings] path."),
             opt("summary", Str, ""),
             opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
             opt("deliveryOutcome", Str, ""),
@@ -1653,6 +1678,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("verifiedFacts", StrArray, "Concrete verified facts & evidence"),
             opt("artifacts", StrArray, "Key outcomes/files/commits"),
             opt("nextGoal", Str, "Next step"),
+            opt("goalId", Str, "Portfolio task short tag (e.g. 'goal:A', 'goal:B') for save/search/read"),
+            opt("tags", StrArray, "Task & semantic tags (e.g. ['goal:A', 'goal:B']) for save/search/read/edit"),
+            opt("tagMatch", StrEnum(&["any", "all"]), "Tag filter mode for search/read (default 'any')"),
+            opt("sort", StrEnum(&["desc", "asc"]), "Chronological sort order for search ('asc' or 'desc')"),
             opt("reason", Str, "Rollback why"),
             opt("lessonLearned", Str, "Lesson"),
             opt("reclaimChildren", Bool, "Stop children"),

@@ -353,32 +353,45 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
 }
 
 fn project_state_html(proj: &ProjectSessionsVm) -> String {
-    if !proj.is_expanded {
-        if proj.worker_count > 0 {
-            return format!(
-                r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
-                proj.worker_count
-            );
-        }
-    } else if proj.unlisted_worker_count > 0 {
-        return format!(
-            r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>后台 +{}</span>"#,
-            proj.unlisted_worker_count
-        );
-    } else if proj.worker_count > 0 {
-        // Visible session rows below already show the running count once — never double-display.
-        return String::new();
-    }
-    mux::mux2_lazy(
-        proj.has_live_execution,
-        (),
-        |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
-        |_| {
+    mux::priority_mux_lazy(
+        proj,
+        [
+            (
+                !proj.is_expanded && proj.worker_count > 0,
+                |p: &ProjectSessionsVm| {
+                    format!(
+                        r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
+                        p.worker_count
+                    )
+                },
+            ),
+            (
+                proj.is_expanded && proj.unlisted_worker_count > 0,
+                |p: &ProjectSessionsVm| {
+                    format!(
+                        r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>后台 +{}</span>"#,
+                        p.unlisted_worker_count
+                    )
+                },
+            ),
+            (
+                proj.is_expanded && proj.worker_count > 0,
+                |_: &ProjectSessionsVm| String::new(),
+            ),
+        ],
+        |p: &ProjectSessionsVm| {
             mux::mux2_lazy(
-                proj.unreviewed_count > 0,
+                p.has_live_execution,
                 (),
-                |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-unread"><span class="dot unread" aria-hidden="true"></span>已完成</span>"#),
-                |_| String::new(),
+                |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
+                |_| {
+                    mux::mux2_lazy(
+                        p.unreviewed_count > 0,
+                        (),
+                        |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-unread"><span class="dot unread" aria-hidden="true"></span>已完成</span>"#),
+                        |_| String::new(),
+                    )
+                },
             )
         },
     )

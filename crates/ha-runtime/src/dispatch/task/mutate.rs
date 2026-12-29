@@ -640,13 +640,25 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .ok_or_else(|| err_text(AgentErrorCode::InvalidInput, "task.update_goal 需要非空 goal 参数"))?
             .to_string();
         let confirm_full_pivot = ctx.args.bool_or("confirmFullGoalPivot", false);
+        let goal_id = ctx
+            .args
+            .trimmed("goalId")
+            .map(ha_types::normalize_goal_short_tag)
+            .filter(|s| !s.is_empty());
+        let goal_status = ctx
+            .args
+            .trimmed("goalStatus")
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let linked_task_ids = ctx.args.str_vec("linkedTaskIds");
         let target_snap = ctx
             .rt
             .get_task(&tid)
             .map(|p| p.snapshot)
             .unwrap_or_else(|| ctx.snap.clone());
 
-        let pivot_review_advisory = if mode == ha_types::GoalPatchMode::Replace && !confirm_full_pivot {
+        let pivot_review_advisory =
+            if mode == ha_types::GoalPatchMode::Replace && goal_id.is_none() && !confirm_full_pivot {
             let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(&tid));
             let human_steerings =
                 ha_operators::goal_patch_op::extract_human_steering_trajectory(&entries);
@@ -668,14 +680,22 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let title = ctx
             .args
             .trimmed("title")
-            .filter(|_| mode == ha_types::GoalPatchMode::Replace || title_is_placeholder)
+            .filter(|_| {
+                (mode == ha_types::GoalPatchMode::Replace && goal_id.is_none())
+                    || title_is_placeholder
+            })
             .map(String::from);
 
         let updated = ctx
             .rt
-            .amend_task_goal_with_mode(
+            .amend_task_goal_portfolio(
                 &tid,
                 (mode, &goal, title.as_deref()),
+                ha_types::GoalPortfolioPatchMeta {
+                    goal_id: goal_id.clone(),
+                    goal_status: goal_status.clone(),
+                    linked_task_ids: linked_task_ids.clone(),
+                },
                 Vec::new(),
                 (None, false),
             )
@@ -702,6 +722,23 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             &exec_jobs,
             &browser_sessions,
         );
+        if let Some(obj) = receipt.as_object_mut() {
+            if let Some(ref gid) = goal_id {
+                obj.insert("goalId".into(), Value::String(gid.clone()));
+            }
+            if let Some(ref gst) = goal_status {
+                obj.insert("goalStatus".into(), Value::String(gst.clone()));
+            }
+            if !linked_task_ids.is_empty() {
+                obj.insert("linkedTaskIds".into(), json!(linked_task_ids));
+            }
+            let active_goals = ha_operators::goal_patch_op::active_portfolio_goal_ids(
+                &updated.snapshot.goal_patches,
+            );
+            if !active_goals.is_empty() {
+                obj.insert("activePortfolioGoals".into(), json!(active_goals));
+            }
+        }
         if let (Some(advisory), Some(obj)) = (pivot_review_advisory, receipt.as_object_mut()) {
             obj.insert("pivotReviewAdvisory".into(), Value::String(advisory));
         }
