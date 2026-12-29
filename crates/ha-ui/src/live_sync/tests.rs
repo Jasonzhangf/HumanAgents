@@ -841,7 +841,11 @@
                 agent_mode: None,
             })
             .unwrap();
-        let chat_body = store.pending_http_effects[0]
+        let chat_body = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "chat_send")
+            .expect("chat_send effect queued")
             .request
             .body_json
             .as_deref()
@@ -1588,5 +1592,193 @@
                 .pending_http_effects
                 .iter()
                 .any(|e| e.tag == "op:provider.set_defaults")
+        );
+    }
+
+    #[test]
+    fn ui_state_hydration_restores_before_and_after_workspaces_and_syncs_model() {
+        use crate::store::{
+            ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2ProviderScope,
+        };
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_ui_1"), None);
+        assert!(store.pending_http_effects.iter().any(|e| e.tag == "ui_state"));
+        store.pending_http_effects.clear();
+
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "p1".into(),
+                label: "Provider One".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m1".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "p2".into(),
+                label: "Provider Two".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:10000".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m2-tm".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "p1".into();
+        store.default_model_id = "m1".into();
+        store.project_provider_overrides.insert(
+            "proj-ntework".into(),
+            ProjectProviderOverrideState {
+                default_provider: "p1".into(),
+                default_model: "m1".into(),
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "p2".into(),
+                        model: "m2-tm".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+
+        // Case A: ui_state arrives BEFORE workspaces.
+        ingest_http_response(
+            &mut store,
+            "ui_state",
+            200,
+            "application/json",
+            &json!({
+                "ok": true,
+                "state": {
+                    "activeProjectId": "proj-ntework",
+                    "activeAgentKey": "proj-ntework:explicit",
+                    "activeSessionId": "sess-saved",
+                    "activeSessionByAgent": { "proj-ntework:explicit": "sess-saved" },
+                    "activeCenterTab": "session",
+                    "techMasterModeAgents": ["proj-ntework:explicit"],
+                    "expandedHistoryProjects": ["proj-ntework"],
+                    "expandedFolds": ["space_proj:proj-ntework", "composer_more"],
+                    "collapsedFolds": ["live_plan:task-1"],
+                    "leftSidebarCollapsed": true
+                }
+            })
+            .to_string(),
+        );
+        assert!(store.ui_state_hydrated);
+        assert_eq!(store.active_project_id, "proj-ntework");
+        assert_eq!(store.active_agent_key, "proj-ntework:explicit");
+        assert_eq!(store.active_session_id, "sess-saved");
+        assert!(store.tech_master_mode_agents.contains("proj-ntework:explicit"));
+        assert!(store.expanded_history_projects.contains("proj-ntework"));
+        assert!(store.folds.is_open("space_proj:proj-ntework"));
+        assert!(!store.folds.is_open("composer_more"));
+        assert!(!store.folds.is_open_or("live_plan:task-1", true));
+        assert!(store.drawer.left_sidebar_collapsed);
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_model.active_model, "m2-tm");
+        assert!(
+            store
+                .pending_http_effects
+                .iter()
+                .any(|e| e.tag.starts_with("agent_state:proj-ntework:explicit")),
+            "ui_state before workspaces must queue session hydration for restored agent"
+        );
+
+        // Workspaces arrive afterward and preserve restored project & mode.
+        ingest_http_response(
+            &mut store,
+            "workspaces",
+            200,
+            "application/json",
+            &json!({
+                "workspaces": [{
+                    "id": "ws-1",
+                    "name": "Main",
+                    "cwd": "/srv/main",
+                    "projects": [
+                        { "id": "proj-other", "name": "Other", "cwd": "/srv/other" },
+                        { "id": "proj-ntework", "name": "ntework", "cwd": "/srv/ntework" }
+                    ]
+                }]
+            })
+            .to_string(),
+        );
+        assert_eq!(store.active_project_id, "proj-ntework");
+        assert_eq!(store.active_agent_key, "proj-ntework:explicit");
+    }
+
+    #[test]
+    fn ui_state_save_coalesces_rapid_mutations_and_drops_transient_folds() {
+        use crate::store::UiV2Action;
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_ui_2"), None);
+        store.pending_http_effects.clear();
+        store.ui_state_hydrated = true;
+
+        // Transient popover folds do not trigger a save.
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "proj_menu:proj-a".into(),
+            })
+            .unwrap();
+        assert!(store.pending_http_effects.is_empty());
+
+        // Multiple rapid structural mutations coalesce into a single save_ui_state effect.
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "space_proj:proj-a".into(),
+            })
+            .unwrap();
+        store
+            .apply_action(UiV2Action::ToggleProjectHistoryExpand {
+                project_id: "proj-a".into(),
+            })
+            .unwrap();
+        store
+            .apply_action(UiV2Action::SelectProject {
+                project_id: "proj-b".into(),
+            })
+            .unwrap();
+
+        let saves: Vec<_> = store
+            .pending_http_effects
+            .iter()
+            .filter(|e| e.tag == "op:runtime.save_ui_state")
+            .collect();
+        assert_eq!(saves.len(), 1, "rapid UI mutations must coalesce to one save");
+        let body: Value = serde_json::from_str(saves[0].request.body_json.as_deref().unwrap()).unwrap();
+        assert_eq!(body["op"], "save_ui_state");
+        assert_eq!(body["activeProjectId"], "proj-b");
+        assert_eq!(body["expandedHistoryProjects"], json!(["proj-a"]));
+        let expanded = body["expandedFolds"].as_array().unwrap();
+        assert!(expanded.iter().any(|v| v == "space_proj:proj-a"));
+        assert!(!expanded.iter().any(|v| v == "proj_menu:proj-a"));
+
+        // Preserves existing error banner when background save finishes.
+        store.remote_flags.status_error_notice = Some("保留其他错误".into());
+        ingest_http_response(
+            &mut store,
+            "op:runtime.save_ui_state",
+            200,
+            "application/json",
+            r#"{"ok":true}"#,
+        );
+        assert_eq!(
+            store.remote_flags.status_error_notice.as_deref(),
+            Some("保留其他错误")
         );
     }

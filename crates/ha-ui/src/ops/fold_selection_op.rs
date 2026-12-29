@@ -50,6 +50,23 @@ impl FoldSet {
         self.expanded.retain(|k| !k.starts_with(prefix));
     }
 
+    pub fn expanded_keys(&self) -> Vec<String> {
+        self.expanded.iter().cloned().collect()
+    }
+
+    pub fn collapsed_keys(&self) -> Vec<String> {
+        self.collapsed.iter().cloned().collect()
+    }
+
+    /// Replaces fold sets while enforcing disjointness (expanded wins over collapsed).
+    pub fn restore_keys(&mut self, expanded: Vec<String>, collapsed: Vec<String>) {
+        self.expanded = expanded.into_iter().collect();
+        self.collapsed = collapsed
+            .into_iter()
+            .filter(|k| !self.expanded.contains(k))
+            .collect();
+    }
+
     #[cfg(test)]
     pub fn set_open(&mut self, key: impl Into<String>, open: bool) {
         let k = key.into();

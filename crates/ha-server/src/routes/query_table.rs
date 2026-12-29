@@ -120,6 +120,15 @@ fn q_runtime_startup_gate((st, _q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
+fn q_runtime_ui_state((st, _q): ResourceQueryCall) -> QueryFuture {
+    sync_json(|| {
+        json!({
+            "ok": true,
+            "state": st.runtime.get_ui_state(),
+        })
+    })
+}
+
 fn q_runtime_bedrock_tunables((st, _q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| {
         json!({
@@ -740,6 +749,7 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("qqbot.status", "Gateway", None, "readonly_query", &[], q_qqbot_status),
     q_row("provider.quota", "KernelTomlConfig", None, "readonly_query", &["id", "refresh"], q_provider_quota),
     q_row("runtime.startup_gate", "PauseAndGateState", None, "readonly_query", &[], q_runtime_startup_gate),
+    q_row("runtime.ui_state", "RuntimeGovernanceState", None, "readonly_query", &[], q_runtime_ui_state),
     q_row("runtime.bedrock_tunables", "RuntimeGovernanceState", None, "readonly_query", &[], q_runtime_bedrock_tunables),
     q_row("bedrock.health", "RuntimeGovernanceState", None, "readonly_query", &[], q_bedrock_health),
     q_row("fs.dirs", "Workspace", None, "readonly_fs_browse", &["path", "includeFiles"], q_fs_dirs),
@@ -923,6 +933,7 @@ mod route_permission_tests {
             "plugin.list",
             "plugin.rehearsal_receipts",
             "runtime.bedrock_tunables",
+            "runtime.ui_state",
             "bedrock.health",
         ] {
             assert!(catalog.resolve(route).is_some(), "{route} must resolve");

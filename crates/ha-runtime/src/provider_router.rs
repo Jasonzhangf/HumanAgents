@@ -180,6 +180,7 @@ impl KernelRuntime {
             let mut st = self.write_provider();
             st.provider_pool.insert(saved.id.clone(), saved);
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -231,6 +232,7 @@ impl KernelRuntime {
                 st.default_fallback_model_id = None;
             }
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -289,6 +291,7 @@ impl KernelRuntime {
                 }
             }
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -363,6 +366,7 @@ impl KernelRuntime {
                 st.subagent_defaults.insert("ceo".to_string(), next_ceo);
             }
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
@@ -414,6 +418,9 @@ impl KernelRuntime {
                 );
                 updated_count += 1;
             }
+        }
+        if updated_count > 0 {
+            self.bump_provider_routing_epoch();
         }
         Ok(updated_count)
     }
@@ -555,6 +562,7 @@ impl KernelRuntime {
                 st.project_provider_overrides.insert(clean_pid, next_override);
             }
         }
+        self.bump_provider_routing_epoch();
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
         Ok(view)
