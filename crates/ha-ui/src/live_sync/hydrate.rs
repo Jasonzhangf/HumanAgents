@@ -1886,9 +1886,7 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     };
     let seq = val.get("tasksVersion").and_then(Value::as_u64);
     let applied = hydrate_task_slice(store, val, arr, is_active_slice, seq);
-    if applied {
-        recompute_project_task_counts(store);
-    }
+    when(applied, || { recompute_project_task_counts(store); });
     store.reconcile_interactive_mode_from_live_tasks();
     let pending_agent = store.pending_submission.as_ref().map(|p| p.agent_key.clone());
     on_some(pending_agent, |pending_ak| {
@@ -1918,51 +1916,61 @@ fn hydrate_task_slice(
 ) -> bool {
     // Stale HTTP watermarks (a slow-polled older snapshot landing after a newer SSE/HTTP update)
     // must never roll back task state or runtime telemetry.
-    if seq.is_some_and(|v| v < store.sse_store.last_tasks_version()) {
-        return false;
-    }
-    let mut parsed = Vec::new();
-    let mut next_task_rt = BTreeMap::new();
-    for item in arr {
-        on_some(extract_task_live_telemetry(item), |(tid, tele)| { merge_task_live_telemetry(store, tid, tele); });
-        on_some(extract_task_runtime_status(item), |(tid, rt)| { next_task_rt.insert(tid, rt); });
-        on_some(project_task_snapshot_value(item), |snap| { parsed.push(snap); });
-    }
-    store.live_tasks_hydrated = true;
-    let truncated_task_page = val
-        .get("tasksHasMore")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || val
-            .get("tasksTotal")
-            .and_then(Value::as_u64)
-            .is_some_and(|total| total > parsed.len() as u64);
-    // A truncated page only carries runtime status for the tasks on that page; wiping the whole
-    // map drops Idle/Offline markers for tasks beyond the page and flips them to busy.
-    if truncated_task_page {
-        for (tid, rt) in next_task_rt {
-            store.task_runtime_status.insert(tid, rt);
-        }
-    } else {
-        store.task_runtime_status = next_task_rt;
-    }
+    let stale = seq.is_some_and(|v| v < store.sse_store.last_tasks_version());
     pipeline_runtime::operators::mux::mux2_lazy(
-        is_active_slice,
-        (&mut *store, parsed),
-        |(st, tasks)| st.sse_store.reconcile_active_tasks(seq, tasks),
-        |(st, tasks)| {
+        stale,
+        (store, val, arr, is_active_slice, seq),
+        |_| false,
+        |(store, val, arr, is_active_slice, seq)| {
+            let mut parsed = Vec::new();
+            let mut next_task_rt = BTreeMap::new();
+            for item in arr {
+                on_some(extract_task_live_telemetry(item), |(tid, tele)| { merge_task_live_telemetry(store, tid, tele); });
+                on_some(extract_task_runtime_status(item), |(tid, rt)| { next_task_rt.insert(tid, rt); });
+                on_some(project_task_snapshot_value(item), |snap| { parsed.push(snap); });
+            }
+            store.live_tasks_hydrated = true;
+            let truncated_task_page = val
+                .get("tasksHasMore")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || val
+                    .get("tasksTotal")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|total| total > parsed.len() as u64);
+            // A truncated page only carries runtime status for the tasks on that page; wiping the
+            // whole map drops Idle/Offline markers for tasks beyond the page and flips them to busy.
             pipeline_runtime::operators::mux::mux2_lazy(
                 truncated_task_page,
-                (st, tasks),
-                // `/api/runtime/status?includeTasks=true&limit=150` returns only the latest page.
-                // Wiping absent tasks drops older waiting tasks and makes pending-approval UI flicker
-                // between present and empty as concurrent snapshot/runtime responses land.
-                |(st, tasks)| st.sse_store.merge_tasks(seq, tasks),
-                |(st, tasks)| st.sse_store.replace_all_tasks(seq, tasks),
-            )
+                (&mut *store, next_task_rt),
+                |(st, task_rt)| {
+                    for (tid, rt) in task_rt {
+                        st.task_runtime_status.insert(tid, rt);
+                    }
+                },
+                |(st, task_rt)| {
+                    st.task_runtime_status = task_rt;
+                },
+            );
+            pipeline_runtime::operators::mux::mux2_lazy(
+                is_active_slice,
+                (&mut *store, parsed),
+                |(st, tasks)| st.sse_store.reconcile_active_tasks(seq, tasks),
+                |(st, tasks)| {
+                    pipeline_runtime::operators::mux::mux2_lazy(
+                        truncated_task_page,
+                        (st, tasks),
+                        // `/api/runtime/status?includeTasks=true&limit=150` returns only the latest page.
+                        // Wiping absent tasks drops older waiting tasks and makes pending-approval UI flicker
+                        // between present and empty as concurrent snapshot/runtime responses land.
+                        |(st, tasks)| st.sse_store.merge_tasks(seq, tasks),
+                        |(st, tasks)| st.sse_store.replace_all_tasks(seq, tasks),
+                    )
+                },
+            );
+            true
         },
-    );
-    true
+    )
 }
 
 pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
