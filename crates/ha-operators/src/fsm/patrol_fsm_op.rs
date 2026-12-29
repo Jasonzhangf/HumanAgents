@@ -620,6 +620,26 @@ const PATROL_TASK_STATUS_ACTIVITY_TABLE: &[PatrolTaskStatusActivityRule] = &[
         active_for_slot: true,
         live_running: false,
     },
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::ReadyForReview,
+        active_for_slot: true,
+        live_running: false,
+    },
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::Succeeded,
+        active_for_slot: false,
+        live_running: false,
+    },
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::Stopped,
+        active_for_slot: false,
+        live_running: false,
+    },
+    PatrolTaskStatusActivityRule {
+        status: ha_types::TaskStatus::Failed,
+        active_for_slot: false,
+        live_running: false,
+    },
 ];
 
 pub fn is_patrol_task_active_status(
@@ -720,6 +740,16 @@ const PATROL_TASK_OUTCOME_CLASS_TABLE: &[PatrolTaskOutcomeClassRule] = &[
     PatrolTaskOutcomeClassRule {
         stage_is_closed: Some(false),
         status: ha_types::TaskStatus::Blocked,
+        outcome: PatrolRunOutcomeClass::NonTerminal,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(true),
+        status: ha_types::TaskStatus::ReadyForReview,
+        outcome: PatrolRunOutcomeClass::Succeeded,
+    },
+    PatrolTaskOutcomeClassRule {
+        stage_is_closed: Some(false),
+        status: ha_types::TaskStatus::ReadyForReview,
         outcome: PatrolRunOutcomeClass::NonTerminal,
     },
 ];
@@ -938,5 +968,55 @@ pub fn evaluate_patrol_reclassify_mode(raw: &str) -> Result<PatrolReclassifyActi
                 "无效的巡检归口类型 `{raw}`：仅支持 `project_timer`（转为单项目周期定时任务）或 `global_patrol`（收编入全局巡检）"
             )
         })
+}
+
+#[cfg(test)]
+mod patrol_status_table_coverage_tests {
+    use super::*;
+    use ha_types::{TaskStage, TaskStatus};
+
+    const ALL_STATUSES: [TaskStatus; 9] = [
+        TaskStatus::Created,
+        TaskStatus::Queued,
+        TaskStatus::Running,
+        TaskStatus::Waiting,
+        TaskStatus::Blocked,
+        TaskStatus::ReadyForReview,
+        TaskStatus::Succeeded,
+        TaskStatus::Stopped,
+        TaskStatus::Failed,
+    ];
+
+    #[test]
+    fn patrol_activity_and_outcome_tables_cover_every_task_status() {
+        for status in ALL_STATUSES {
+            let _ = is_patrol_task_active_status(false, None, status);
+            let _ = is_patrol_task_live_running(false, None, status);
+            for stage in [None, Some(TaskStage::Executing), Some(TaskStage::Closed)] {
+                let _ = classify_patrol_task_outcome(stage, status);
+            }
+            assert!(
+                matches!(
+                    classify_patrol_task_outcome(Some(TaskStage::Closed), status),
+                    PatrolRunOutcomeClass::Succeeded
+                        | PatrolRunOutcomeClass::Failed
+                        | PatrolRunOutcomeClass::Stopped
+                ),
+                "closed tasks must classify to a terminal outcome for {status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ready_for_review_non_closed_is_non_terminal_not_panic() {
+        assert_eq!(
+            classify_patrol_task_outcome(None, TaskStatus::ReadyForReview),
+            PatrolRunOutcomeClass::NonTerminal
+        );
+        assert_eq!(
+            classify_patrol_task_outcome(Some(TaskStage::Closed), TaskStatus::ReadyForReview),
+            PatrolRunOutcomeClass::Succeeded
+        );
+    }
 }
 

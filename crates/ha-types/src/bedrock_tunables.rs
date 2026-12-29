@@ -211,7 +211,9 @@ impl Default for StorageBootTunables {
             seq_cache_capacity: 4_096,
             checkpoint_index_batch_size: 100,
             startup_storm_window_secs: 300,
-            startup_storm_threshold: 10,
+            // Pause auto-resume after 3 unplanned restarts within the window, well before any
+            // destructive per-task action; requires explicit human confirmation to continue.
+            startup_storm_threshold: 3,
             poison_pill_crash_threshold: 3,
             poison_pill_retry_threshold: 10,
             graceful_restart_max_wait_ms: 15_000,
