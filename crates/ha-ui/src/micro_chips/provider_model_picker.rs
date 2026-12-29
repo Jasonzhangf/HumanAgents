@@ -308,10 +308,20 @@ pub struct ProviderModelViewState {
     pub active_effort: String,
     #[serde(default)]
     pub effective_effort: String,
+    #[serde(default = "default_true_flag")]
+    pub worker_follows_manager: bool,
+    #[serde(default)]
+    pub worker_provider: String,
+    #[serde(default)]
+    pub worker_model: String,
     #[serde(default)]
     pub worker_effort: String,
     #[serde(default)]
     pub effective_worker_effort: String,
+    #[serde(default)]
+    pub active_scope_label: String,
+    #[serde(default)]
+    pub picker_target_worker: bool,
     #[serde(default)]
     pub active_protocol: String,
     pub quota_summary: String,
@@ -323,6 +333,10 @@ pub struct ProviderModelViewState {
     pub context_layer_summary: String,
 }
 
+fn default_true_flag() -> bool {
+    true
+}
+
 impl Default for ProviderModelViewState {
     fn default() -> Self {
         Self {
@@ -330,8 +344,13 @@ impl Default for ProviderModelViewState {
             active_model: "gpt-5.3-codex".to_string(),
             active_effort: String::new(),
             effective_effort: "high".to_string(),
+            worker_follows_manager: true,
+            worker_provider: String::new(),
+            worker_model: String::new(),
             worker_effort: String::new(),
             effective_worker_effort: "medium".to_string(),
+            active_scope_label: "交互 Agent".to_string(),
+            picker_target_worker: false,
             active_protocol: "codex_responses".to_string(),
             quota_summary: "PLUS · 周剩 82%".to_string(),
             quota_healthy: true,
@@ -374,7 +393,18 @@ fn emit_provider_model_picker(
     include_auditor_lock_row: bool,
     include_context_budget_card: bool,
 ) -> String {
+    let target_worker = st.picker_target_worker;
     let enabled: Vec<&ProviderPoolOption> = pool.iter().filter(|p| p.enabled).collect();
+    let current_prov = mux::mux2(
+        target_worker && !st.worker_follows_manager && !st.worker_provider.trim().is_empty(),
+        st.worker_provider.as_str(),
+        st.active_provider.as_str(),
+    );
+    let current_model = mux::mux2(
+        target_worker && !st.worker_follows_manager && !st.worker_model.trim().is_empty(),
+        st.worker_model.as_str(),
+        st.active_model.as_str(),
+    );
     let selected_ok = !selected_left_provider.trim().is_empty()
         && enabled.iter().any(|p| p.id == selected_left_provider);
     let active_left = mux::mux2_lazy(
@@ -384,15 +414,32 @@ fn emit_provider_model_picker(
         |_| {
             enabled
                 .iter()
-                .find(|p| p.label == st.active_provider || p.id == st.active_provider)
+                .find(|p| p.label == current_prov || p.id == current_prov)
                 .or_else(|| enabled.first())
                 .map(|p| p.id.as_str())
                 .unwrap_or("")
         },
     );
 
-    let mut left_html = String::from(
-        r#"<button type="button" class="v2-pick-row" data-bop="provider::set_session_model"><span>跟随全局默认</span></button>"#,
+    let mut left_html = mux::mux2_lazy(
+        target_worker,
+        (),
+        |_| {
+            let sel_cls = mux::mux2(
+                st.worker_follows_manager,
+                "v2-pick-row is-selected",
+                "v2-pick-row",
+            );
+            let mark = mux::mux2(st.worker_follows_manager, "<span>✓</span>", "");
+            format!(
+                r#"<button type="button" class="{sel_cls}" data-bop="provider::follow_manager_worker_model"><span>跟随主模型（一起变）</span>{mark}</button>"#
+            )
+        },
+        |_| {
+            String::from(
+                r#"<button type="button" class="v2-pick-row" data-bop="provider::set_session_model"><span>跟随全局默认</span></button>"#,
+            )
+        },
     );
     for p in &enabled {
         let is_active = p.id == active_left;
@@ -405,6 +452,7 @@ fn emit_provider_model_picker(
         ));
     }
 
+    let model_op = mux::mux2(target_worker, "set_worker_model", "set_session_model");
     let mut right_html = String::new();
     let left_entry = enabled.iter().find(|p| p.id == active_left);
     right_html.push_str(&mux::mux_opt_lazy(
@@ -412,13 +460,13 @@ fn emit_provider_model_picker(
         |left_entry| {
             let mut out = String::new();
             for m in &left_entry.models {
-                let is_sel = *m == st.active_model
-                    && (left_entry.label == st.active_provider
-                        || left_entry.id == st.active_provider);
+                let is_sel = (!target_worker || !st.worker_follows_manager)
+                    && *m == current_model
+                    && (left_entry.label == current_prov || left_entry.id == current_prov);
                 let cls = mux::mux2(is_sel, "v2-pick-row is-selected", "v2-pick-row");
                 let mark = mux::mux2(is_sel, "<span>✓</span>", "");
                 out.push_str(&format!(
-                    r#"<button type="button" class="{cls}" data-bop="provider:{}:set_session_model" data-bop-arg1="{}"><span>{}</span>{mark}</button>"#,
+                    r#"<button type="button" class="{cls}" data-bop="provider:{}:{model_op}" data-bop-arg1="{}"><span>{}</span>{mark}</button>"#,
                     escape_html(&left_entry.id),
                     escape_html(m),
                     escape_html(m),
@@ -427,7 +475,7 @@ fn emit_provider_model_picker(
             out.extend(mux::gate_opt(
                 left_entry.models.is_empty(),
                 format!(
-                    r#"<button type="button" class="v2-pick-row" data-bop="provider:{}:set_session_model"><span>使用该 Provider 默认模型</span></button>"#,
+                    r#"<button type="button" class="v2-pick-row" data-bop="provider:{}:{model_op}"><span>使用该 Provider 默认模型</span></button>"#,
                     escape_html(&left_entry.id),
                 ),
             ));
@@ -436,14 +484,64 @@ fn emit_provider_model_picker(
         || {
             left_html.push_str(&format!(
                 r#"<button type="button" class="v2-pick-row is-active" data-ui-act="cycle-provider"><span>{}</span><span>›</span></button>"#,
-                escape_html(&st.active_provider),
+                escape_html(current_prov),
             ));
             format!(
                 r#"<button type="button" class="v2-pick-row is-selected" data-ui-act="cycle-model"><span>{}</span><span>›</span></button>"#,
-                escape_html(&st.active_model),
+                escape_html(current_model),
             )
         },
     ));
+
+    let scope_lbl = mux::mux2(
+        st.active_scope_label.trim().is_empty(),
+        "当前会话",
+        st.active_scope_label.trim(),
+    );
+    let mgr_tab_cls = mux::mux2(!target_worker, "v2-prov-target-tab is-active", "v2-prov-target-tab");
+    let wrk_tab_cls = mux::mux2(target_worker, "v2-prov-target-tab is-active", "v2-prov-target-tab");
+    let wrk_tab_lbl = mux::mux2(
+        st.worker_follows_manager,
+        "Worker 模型 · 跟随主模型",
+        "Worker 模型 · 固定",
+    );
+    let summary_html = mux::mux2_lazy(
+        target_worker,
+        (),
+        |_| {
+            mux::mux2_lazy(
+                st.worker_follows_manager,
+                (),
+                |_| {
+                    format!(
+                        r#"<span>Worker 模型 · <strong>跟随主模型</strong></span><span class="v2-pick-meta">{}</span>"#,
+                        escape_html(&st.active_model),
+                    )
+                },
+                |_| {
+                    format!(
+                        r#"<span>Worker 固定 · {} / <strong>{}</strong></span><span class="v2-pick-meta">不随主模型切换</span>"#,
+                        escape_html(&st.worker_provider),
+                        escape_html(&st.worker_model),
+                    )
+                },
+            )
+        },
+        |_| {
+            let link_note = mux::mux2_owned(
+                st.worker_follows_manager,
+                "Worker 联动：跟随主模型（一起变）".to_string(),
+                format!("Worker 联动：固定模型 {}", st.worker_model),
+            );
+            format!(
+                r#"<span>{} / <strong>{}</strong></span><span class="v2-pick-meta">{} · {}</span>"#,
+                escape_html(&st.active_provider),
+                escape_html(&st.active_model),
+                escape_html(&st.quota_summary),
+                escape_html(&link_note),
+            )
+        },
+    );
 
     let eff_profile = resolve_v2_model_effort_profile(&st.active_model, &st.active_protocol);
     let eff_pills = render_effort_pills_html(
@@ -465,10 +563,10 @@ fn emit_provider_model_picker(
         &st.active_protocol,
     );
     let mut out = format!(
-        r#"<div class="v2-prov-picker-card"><div class="v2-prov-picker-summary"><span>{} / <strong>{}</strong></span><span class="v2-pick-meta">{}</span></div><div class="v2-prov-picker-grid"><div class="v2-prov-picker-col" role="listbox" aria-label="Provider">{left_html}</div><div class="v2-prov-picker-col" role="listbox" aria-label="Model">{right_html}</div></div><div class="v2-prov-effort-strip"><div class="v2-prov-effort-head"><span>编排者思考深度</span><span class="v2-pick-meta">{}</span></div><div class="v2-prov-effort-row">{eff_pills}</div><div class="v2-prov-effort-divider"><div class="v2-prov-effort-head"><span>Spawn Worker 思考深度</span><span class="v2-pick-meta">默认中 · medium</span></div><div class="v2-prov-effort-row">{worker_eff_pills}</div></div></div></div>"#,
-        escape_html(&st.active_provider),
-        escape_html(&st.active_model),
-        escape_html(&st.quota_summary),
+        r#"<div class="v2-prov-picker-card"><div class="v2-prov-target-tabs" role="tablist" aria-label="模型配置对象"><button type="button" role="tab" aria-selected="{}" class="{mgr_tab_cls}" data-bop="provider_ui:manager:select_picker_target">主模型 · {}</button><button type="button" role="tab" aria-selected="{}" class="{wrk_tab_cls}" data-bop="provider_ui:worker:select_picker_target">{wrk_tab_lbl}</button></div><div class="v2-prov-picker-summary">{summary_html}</div><div class="v2-prov-picker-grid"><div class="v2-prov-picker-col" role="listbox" aria-label="Provider">{left_html}</div><div class="v2-prov-picker-col" role="listbox" aria-label="Model">{right_html}</div></div><div class="v2-prov-effort-strip"><div class="v2-prov-effort-head"><span>编排者思考深度</span><span class="v2-pick-meta">{}</span></div><div class="v2-prov-effort-row">{eff_pills}</div><div class="v2-prov-effort-divider"><div class="v2-prov-effort-head"><span>Spawn Worker 思考深度</span><span class="v2-pick-meta">默认中 · medium</span></div><div class="v2-prov-effort-row">{worker_eff_pills}</div></div></div></div>"#,
+        mux::mux2(!target_worker, "true", "false"),
+        escape_html(scope_lbl),
+        mux::mux2(target_worker, "true", "false"),
         escape_html(eff_profile.label),
     );
 

@@ -557,3 +557,132 @@ async fn tech_master_role_override_syncs_open_tasks_and_chat_applies_chosen_mode
     srv.abort();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn interactive_project_override_syncs_already_dispatched_workers_immediately() {
+    let (base, rt, dir, srv) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "dispatched root".into(),
+                directive: "run".into(),
+                project_id: Some("proj-live".into()),
+                agent_key: Some("proj-live:explicit".into()),
+                initial_owner: Some("proj-live:explicit".into()),
+                provider_id: Some("p1".into()),
+                model_override: Some("m1".into()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let lead = rt
+        .create_task(
+            TaskCreateInput {
+                title: "dispatched lead".into(),
+                directive: "coord".into(),
+                project_id: Some("proj-live".into()),
+                parent_task_id: Some(root.snapshot.task_id.clone()),
+                agent_key: Some("proj-live:implicit".into()),
+                initial_owner: Some("proj-live:implicit".into()),
+                provider_id: Some("p1".into()),
+                model_override: Some("m1".into()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let worker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "dispatched worker".into(),
+                directive: "exec".into(),
+                project_id: Some("proj-live".into()),
+                parent_task_id: Some(lead.snapshot.task_id.clone()),
+                agent_key: Some("proj-live:implicit".into()),
+                initial_owner: Some("proj-live:implicit".into()),
+                subagent_role: Some(SubagentRole::Worker),
+                provider_id: Some("p1".into()),
+                model_override: Some("m1".into()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let pinned = rt
+        .create_task(
+            TaskCreateInput {
+                title: "pinned worker".into(),
+                directive: "exec".into(),
+                project_id: Some("proj-live".into()),
+                parent_task_id: Some(lead.snapshot.task_id.clone()),
+                agent_key: Some("proj-live:implicit".into()),
+                initial_owner: Some("proj-live:implicit".into()),
+                subagent_role: Some(SubagentRole::Worker),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    client
+        .post(format!("{base}/api/op/task/{}", pinned.snapshot.task_id))
+        .json(&json!({
+            "op": "switch_model",
+            "providerId": "p1",
+            "model": "m1-alt",
+            "resume": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Update project override WITHOUT syncOpenSessionAgentKey -> must still sync root + lead + worker!
+    let res: Value = client
+        .post(format!("{base}/api/op/provider/defaults"))
+        .json(&json!({
+            "op": "set_defaults",
+            "projectId": "proj-live",
+            "defaultProvider": "p2",
+            "defaultModel": "m2",
+            "subagentDefaults": {}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res["ok"], true);
+
+    for tid in [
+        &root.snapshot.task_id,
+        &lead.snapshot.task_id,
+        &worker.snapshot.task_id,
+    ] {
+        let snap = rt.get_task(tid).unwrap().snapshot;
+        assert!(snap.provider_id.is_none() && snap.model_override.is_none(), "stale override cleared for {tid}");
+        let (ep, pid, _) = resolve_live_task_endpoint_via_chip(&rt, &snap)
+            .await
+            .unwrap();
+        assert_eq!((pid.as_str(), ep.model.as_str()), ("p2", "m2"), "live switch for {tid}");
+    }
+
+    let pinned_snap = rt.get_task(&pinned.snapshot.task_id).unwrap().snapshot;
+    let (pinned_ep, pinned_pid, _) = resolve_live_task_endpoint_via_chip(&rt, &pinned_snap)
+        .await
+        .unwrap();
+    assert_eq!((pinned_pid.as_str(), pinned_ep.model.as_str()), ("p1", "m1-alt"));
+
+    srv.abort();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
