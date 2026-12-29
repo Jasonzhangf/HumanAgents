@@ -493,7 +493,12 @@ fn emit_provider_model_picker(
         title: "项目独立覆盖".to_string(),
         subtitle: None,
         trailing_text: Some(
-            mux::mux2(st.project_override_enabled, "已启用", "跟随全局").to_string(),
+            mux::mux2(
+                st.project_override_enabled,
+                "已覆盖 · 点此恢复全局",
+                "跟随全局 · 选模型即覆盖",
+            )
+            .to_string(),
         ),
         trailing_dot: mux::mux2(
             st.project_override_enabled,

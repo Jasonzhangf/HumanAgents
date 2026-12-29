@@ -1595,62 +1595,88 @@ fn parse_role_routing_map(val: Option<&Value>) -> BTreeMap<String, RoleRoutingSl
 }
 
 pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
-    let def_prov = str_or(val, "defaultProvider", "defaultProviderId").unwrap_or("");
-    let def_model = str_or(val, "defaultModel", "defaultModelId").unwrap_or("");
-    when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.to_string(); });
-    when(!def_model.is_empty(), || { store.default_model_id = def_model.to_string(); });
-    on_some(str_or(val, "defaultFallbackProvider", "default_fallback_provider"), |fbp| {
-        store.default_fallback_provider = fbp.trim().to_string();
+    let apply_routing = store.provider_config_writes_in_flight == 0;
+    on_some(
+        val.get("pool")
+            .or_else(|| val.get("providers"))
+            .and_then(Value::as_array),
+        |arr| {
+            let mut pool = Vec::with_capacity(arr.len());
+            for p in arr {
+                on_some(parse_provider_pool_entry(p), |opt| {
+                    pool.push(opt);
+                });
+            }
+            store.provider_pool = pool;
+        },
+    );
+    when(apply_routing, || {
+        let def_prov = str_or(val, "defaultProvider", "defaultProviderId").unwrap_or("");
+        let def_model = str_or(val, "defaultModel", "defaultModelId").unwrap_or("");
+        when(!def_prov.is_empty(), || {
+            store.default_provider_id = def_prov.to_string();
+        });
+        when(!def_model.is_empty(), || {
+            store.default_model_id = def_model.to_string();
+        });
+        on_some(
+            str_or(val, "defaultFallbackProvider", "default_fallback_provider"),
+            |fbp| {
+                store.default_fallback_provider = fbp.trim().to_string();
+            },
+        );
+        on_some(
+            str_or(val, "defaultFallbackModel", "default_fallback_model"),
+            |fbm| {
+                store.default_fallback_model = fbm.trim().to_string();
+            },
+        );
+        when(val.get("subagentDefaults").is_some(), || {
+            store.role_routing = parse_role_routing_map(val.get("subagentDefaults"));
+        });
+        on_some(
+            val.get("projectOverrides").and_then(Value::as_object),
+            |po_obj| {
+                let mut overrides = BTreeMap::new();
+                for (pid, pval) in po_obj {
+                    let dp = str_or(pval, "defaultProvider", "default_provider")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dm = str_or(pval, "defaultModel", "default_model")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dfp = str_or(pval, "defaultFallbackProvider", "default_fallback_provider")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dfm = str_or(pval, "defaultFallbackModel", "default_fallback_model")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dfs = str_or(pval, "defaultFailoverStrategy", "default_failover_strategy")
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let sub = parse_role_routing_map(pval.get("subagentDefaults"));
+                    overrides.insert(
+                        pid.clone(),
+                        crate::store::ProjectProviderOverrideState {
+                            default_provider: dp,
+                            default_model: dm,
+                            default_fallback_provider: dfp,
+                            default_fallback_model: dfm,
+                            default_failover_strategy: dfs,
+                            subagent_defaults: sub,
+                        },
+                    );
+                }
+                store.project_provider_overrides = overrides;
+            },
+        );
     });
-    on_some(str_or(val, "defaultFallbackModel", "default_fallback_model"), |fbm| {
-        store.default_fallback_model = fbm.trim().to_string();
-    });
-    on_some(val
-        .get("pool")
-        .or_else(|| val.get("providers"))
-        .and_then(Value::as_array), |arr| { let mut pool = Vec::with_capacity(arr.len());
-        for p in arr {
-            on_some(parse_provider_pool_entry(p), |opt| { pool.push(opt); });
-        }
-        store.provider_pool = pool; });
-    when(val.get("subagentDefaults").is_some(), || { store.role_routing = parse_role_routing_map(val.get("subagentDefaults")); });
-    on_some(val.get("projectOverrides").and_then(Value::as_object), |po_obj| { let mut overrides = BTreeMap::new();
-        for (pid, pval) in po_obj {
-            let dp = str_or(pval, "defaultProvider", "default_provider")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let dm = str_or(pval, "defaultModel", "default_model")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let dfp = str_or(pval, "defaultFallbackProvider", "default_fallback_provider")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let dfm = str_or(pval, "defaultFallbackModel", "default_fallback_model")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let dfs = str_or(pval, "defaultFailoverStrategy", "default_failover_strategy")
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let sub = parse_role_routing_map(pval.get("subagentDefaults"));
-            overrides.insert(
-                pid.clone(),
-                crate::store::ProjectProviderOverrideState {
-                    default_provider: dp,
-                    default_model: dm,
-                    default_fallback_provider: dfp,
-                    default_fallback_model: dfm,
-                    default_failover_strategy: dfs,
-                    subagent_defaults: sub,
-                },
-            );
-        }
-        store.project_provider_overrides = overrides; });
-    store.sync_active_provider_model_from_scope();
+    store.sync_active_provider_model_from_scope_preserving_picker();
 }
 
 pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
@@ -1670,15 +1696,17 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
         .get("defaultModel")
         .and_then(Value::as_str)
         .unwrap_or("");
-    when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.to_string(); });
-    when(!def_model.is_empty(), || { store.default_model_id = def_model.to_string(); });
+    when(store.provider_config_writes_in_flight == 0, || {
+        when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.to_string(); });
+        when(!def_model.is_empty(), || { store.default_model_id = def_model.to_string(); });
+    });
 
     on_some(val.get("providers").and_then(Value::as_array), |provs| { let mut pool = Vec::new();
         for p in provs {
             on_some(parse_provider_pool_entry(p), |opt| { pool.push(opt); });
         }
         when(!pool.is_empty() && store.provider_pool.is_empty(), || { store.provider_pool = pool; }); });
-    store.sync_active_provider_model_from_scope();
+    store.sync_active_provider_model_from_scope_preserving_picker();
     when(!def_prov.is_empty() && store.provider_model.active_provider == "自动路由", || { store.provider_model.active_provider = def_prov.to_string();
         store.provider_model.quota_summary = "守护进程默认路由已连接".to_string(); });
 

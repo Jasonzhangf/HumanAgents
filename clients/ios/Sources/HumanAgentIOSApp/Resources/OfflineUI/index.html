@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="f8dbe594f795600d" />
+  <meta name="ha-ui-build-id" content="1c3b07d761fadfe0" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1331,9 +1331,21 @@
               deferredAny = true;
             } else {
               const curBody = curDrawer.querySelector('.drawer-scroll-body');
+              const prevPickerScroll = Array.from(curBody.querySelectorAll('.v2-prov-picker-col')).map((el) => el.scrollTop);
+              const prevActivePickerBtn = curBody.querySelector('.v2-prov-picker-col:first-child .v2-pick-row.is-active');
+              const prevActivePickerBop = prevActivePickerBtn ? (prevActivePickerBtn.getAttribute('data-bop') || '') : '';
               curBody.innerHTML = nextBodyHtml;
               scrollState.lastHtml.drawerBodyHtml = nextBodyHtml;
               scrollState.lastHtml.drawerFullHtml = nextDrawerFullHtml;
+              const nextPickerCols = curBody.querySelectorAll('.v2-prov-picker-col');
+              const nextActivePickerBtn = curBody.querySelector('.v2-prov-picker-col:first-child .v2-pick-row.is-active');
+              const nextActivePickerBop = nextActivePickerBtn ? (nextActivePickerBtn.getAttribute('data-bop') || '') : '';
+              if (nextPickerCols[0] && prevPickerScroll[0] > 0) nextPickerCols[0].scrollTop = prevPickerScroll[0];
+              if (nextPickerCols[1]) {
+                nextPickerCols[1].scrollTop = (isUserAction && nextActivePickerBop !== prevActivePickerBop)
+                  ? 0
+                  : (prevPickerScroll[1] || 0);
+              }
               restoreScrollTopAfterSwap(curBody, drawerTop, 'drawer', drawerScrollTsBefore);
             }
           }
@@ -1662,9 +1674,21 @@
               } else {
                 const curBody = curDrawer.querySelector('.drawer-scroll-body');
                 if (curBody) {
+                  const prevPickerScroll = Array.from(curBody.querySelectorAll('.v2-prov-picker-col')).map((el) => el.scrollTop);
+                  const prevActivePickerBtn = curBody.querySelector('.v2-prov-picker-col:first-child .v2-pick-row.is-active');
+                  const prevActivePickerBop = prevActivePickerBtn ? (prevActivePickerBtn.getAttribute('data-bop') || '') : '';
                   const tpl = document.createElement('template');
                   tpl.innerHTML = diff.drawerBodyHtml;
                   morphChildren(curBody, tpl.content);
+                  const nextPickerCols = curBody.querySelectorAll('.v2-prov-picker-col');
+                  const nextActivePickerBtn = curBody.querySelector('.v2-prov-picker-col:first-child .v2-pick-row.is-active');
+                  const nextActivePickerBop = nextActivePickerBtn ? (nextActivePickerBtn.getAttribute('data-bop') || '') : '';
+                  if (nextPickerCols[0] && prevPickerScroll[0] > 0) nextPickerCols[0].scrollTop = prevPickerScroll[0];
+                  if (nextPickerCols[1]) {
+                    nextPickerCols[1].scrollTop = (isUserAction && nextActivePickerBop !== prevActivePickerBop)
+                      ? 0
+                      : (prevPickerScroll[1] || 0);
+                  }
                   if (typeof diff.drawerTitle !== 'string' || diff.drawerTitle === scrollState.lastHtml.drawerTitle) {
                     restoreScrollTopAfterSwap(curBody, drawerTop, 'drawer', drawerScrollTsBefore);
                   }

@@ -875,6 +875,10 @@ pub fn ingest_http_response(
     content_type: &str,
     body: &str,
 ) {
+    when(tag == "op:provider.set_defaults", || {
+        store.provider_config_writes_in_flight =
+            store.provider_config_writes_in_flight.saturating_sub(1);
+    });
     let is_vscreen_pdp_deny = tag.starts_with("op:vscreen.")
         && status_code == 403
         && serde_json::from_str::<Value>(body).ok().is_some_and(|v| {
@@ -912,6 +916,9 @@ pub fn ingest_http_response(
     let Some(()) = (!has_issue).then_some(()) else { return; };
     let status_error = status_code >= 400;
     when(status_error, || {
+        when(tag == "op:provider.set_defaults", || {
+            push_get_effect(store, "providers_config", "api/providers");
+        });
         when(tag == "put:safety_guard", || {
             store.remote_flags.sandbox_fence_on = !store.remote_flags.sandbox_fence_on;
         });
