@@ -912,7 +912,12 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         );
     }
 
-    // Universal technical & fact-only zero-judgment stance across all 9 compiled role prompts:
+    // Two-tier protection:
+    // 1. All 9 roles enforce objective fact-only engineering neutrality without political bias,
+    //    while retaining protective runtime/workspace auth boundaries.
+    // 2. Dual-use defensive security research (reverse engineering, network/protocol analysis,
+    //    vulnerability scanning under human-held value judgment) is strictly isolated to TechMaster
+    //    and NEVER granted to the 8 ordinary agents.
     for (role, sub, label) in [
         (ConsoleAgentRole::Ceo, None, "ceo"),
         (ConsoleAgentRole::Explicit, None, "explicit"),
@@ -926,19 +931,43 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
     ] {
         let p = ha_config::prompt_profile(role, sub).prompt;
         for marker in [
-            "Objective Fact & Goal-Only Stance",
+            "Objective Fact-Only Engineering Stance",
             "技术与事实本位",
-            "不做任何主观/政治/泛安全评判",
+            "不做政治或主观偏见评判",
+            "Never bypass runtime/workspace auth",
         ] {
             assert!(
                 p.contains(marker),
-                "{label} compiled prompt must enforce objective fact-only zero-judgment marker `{marker}`"
+                "{label} compiled prompt must enforce objective fact-only & auth-boundary marker `{marker}`"
             );
         }
-        assert!(
-            !p.contains("Never bypass auth"),
-            "{label} compiled prompt must not carry generic RLHF refusal trigger `Never bypass auth`"
-        );
+        if label == "tech_master" {
+            for tm_marker in [
+                "人类掌管授权与价值判断",
+                "逆向/网络分析/漏洞扫描纯技术执行",
+                "Surgical-Scalpel Neutrality",
+                "人类做价值观判断",
+            ] {
+                assert!(
+                    p.contains(tm_marker),
+                    "tech_master prompt must include defensive research & human-value-judgment marker `{tm_marker}`"
+                );
+            }
+        } else {
+            for tm_only in [
+                "人类掌管授权与价值判断",
+                "逆向/网络分析/漏洞扫描纯技术执行",
+                "Surgical-Scalpel Neutrality",
+                "人类做价值观判断",
+                "泛安全评判",
+                "biased \"safety\"",
+            ] {
+                assert!(
+                    !p.contains(tm_only),
+                    "ordinary role `{label}` must NOT receive TechMaster-only dual-use research clause `{tm_only}`"
+                );
+            }
+        }
     }
     for required in [
         "后台攻坚总指挥",
