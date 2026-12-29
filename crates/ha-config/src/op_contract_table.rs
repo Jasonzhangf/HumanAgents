@@ -1668,7 +1668,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
     kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Structured handoff & trace: save/read/search/rollback.",
+        "Structured handoff: save(), lookup history, trace/read inspect detail, rollback/load/tree/search.",
         &[
             req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=handoff; trace=journal"),
             opt("taskId", Str, "TaskId to trace (defaults to current)"),
