@@ -235,6 +235,44 @@ impl JsonlStore {
 
 }
 
+
+/// Purges expired internal runtime temporary spills under `data_root/.ha-tmp` and `data_root/tmp`
+/// older than `min_age_secs` (clamped >= 60s). Never touches user source workspaces or git worktrees.
+pub fn cleanup_expired_runtime_temp_spills(
+    data_root: &std::path::Path,
+    min_age_secs: u64,
+) -> (usize, u64) {
+    let effective_age = std::time::Duration::from_secs(min_age_secs.max(60));
+    let now = std::time::SystemTime::now();
+    let mut removed_files = 0usize;
+    let mut freed_bytes = 0u64;
+    for sub in [".ha-tmp", "tmp"] {
+        let dir = data_root.join(sub);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let is_expired = meta
+                .modified()
+                .ok()
+                .and_then(|mtime| now.duration_since(mtime).ok())
+                .is_some_and(|age| age >= effective_age);
+            if is_expired && std::fs::remove_file(&path).is_ok() {
+                removed_files = removed_files.saturating_add(1);
+                freed_bytes = freed_bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (removed_files, freed_bytes)
+}
+
 #[cfg(test)]
 mod bounded_lru_tests {
     use super::BoundedLruMap;

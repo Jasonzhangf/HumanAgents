@@ -348,75 +348,75 @@ fn step_assemble_slots_opts(
         },
         |_| String::new(),
     );
-    let busy_pill_html = if !show_busy_pill {
-        String::new()
-    } else if total_pending_cnt == 0 && !conflict_paused {
-        let (dot_cls, short_lbl, full_lbl) = if active_worker_cnt > 0 {
-            (
-                "dot breathe is-success",
-                format!("{active_worker_cnt}"),
-                format!("{active_worker_cnt} Workers"),
-            )
-        } else {
-            (
-                "dot wait",
-                format!("待{pending_queue_cnt}"),
-                format!("待执行 {pending_queue_cnt}"),
-            )
-        };
-        let full_esc = escape_html(&full_lbl);
-        format!(
-            r#"<button type="button" class="busy-pill tabular" id="ha-busy-pill" data-open-drawer="global_workers" title="{full_esc} · 点击查看各项目分布" aria-label="{full_esc}"><span class="{dot_cls}" aria-hidden="true"></span><span class="busy-pill-text-short">{short_lbl}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#
-        )
-    } else {
-        let workers_sibling = if show_workers_pill {
-            let (w_dot, w_short, w_full) = if active_worker_cnt > 0 {
-                (
-                    "dot breathe is-success",
-                    format!("{active_worker_cnt}"),
-                    format!("{active_worker_cnt} Workers"),
-                )
-            } else {
-                (
-                    "dot wait",
-                    format!("待{pending_queue_cnt}"),
-                    format!("待执行 {pending_queue_cnt}"),
-                )
-            };
-            let w_esc = escape_html(&w_full);
+    let is_simple_busy = total_pending_cnt == 0 && !conflict_paused;
+    let active_worker_present = active_worker_cnt > 0;
+    let w_dot = mux::mux2(active_worker_present, "dot breathe is-success", "dot wait");
+    let w_short = mux::mux2_owned(
+        active_worker_present,
+        format!("{active_worker_cnt}"),
+        format!("待{pending_queue_cnt}"),
+    );
+    let w_full = mux::mux2_owned(
+        active_worker_present,
+        format!("{active_worker_cnt} Workers"),
+        format!("待执行 {pending_queue_cnt}"),
+    );
+    let simple_busy_html = mux::mux2_lazy(
+        show_busy_pill && is_simple_busy,
+        (),
+        |_| {
+            let full_esc = escape_html(&w_full);
             format!(
-                r#"<button type="button" class="busy-pill tabular" id="ha-workers-pill" data-open-drawer="global_workers" title="{w_esc} · 点击查看各项目分布" aria-label="{w_esc}"><span class="{w_dot}" aria-hidden="true"></span><span class="busy-pill-text-short">{w_short}</span><span class="busy-pill-text-full">{w_esc}</span></button>"#
+                r#"<button type="button" class="busy-pill tabular" id="ha-busy-pill" data-open-drawer="global_workers" title="{full_esc} · 点击查看各项目分布" aria-label="{full_esc}"><span class="{w_dot}" aria-hidden="true"></span><span class="busy-pill-text-short">{w_short}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#
             )
-        } else {
-            String::new()
-        };
-        let dot_cls = mux::mux2(conflict_paused, "dot warn", "dot wait");
-        let target_attr = mux::mux2(
-            total_pending_cnt > 0,
-            r#"data-open-drawer="approvals""#,
-            r#"data-open-drawer="mobile_exec""#,
-        );
-        let short_lbl = mux::mux2_owned(
-            conflict_paused,
-            format!("{total_pending_cnt}!"),
-            format!("{total_pending_cnt}"),
-        );
-        let pending_part = mux::mux2_owned(
-            total_pending_cnt > 0,
-            format!("待审批 · {total_pending_cnt}"),
-            String::new(),
-        );
-        let conflict_part = mux::mux2(conflict_paused, "冲突暂停", "");
-        let full_lbl = [pending_part.as_str(), conflict_part]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let full_esc = escape_html(&full_lbl);
-        format!(
-            r#"{workers_sibling}<button type="button" class="busy-pill tabular" id="ha-busy-pill" {target_attr} title="{full_esc}" aria-label="{full_esc}"><span class="{dot_cls}" aria-hidden="true"></span><span class="busy-pill-text-short">{short_lbl}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#
-        )
-    };
+        },
+        |_| String::new(),
+    );
+    let complex_busy_html = mux::mux2_lazy(
+        show_busy_pill && !is_simple_busy,
+        (),
+        |_| {
+            let workers_sibling = mux::mux2_lazy(
+                show_workers_pill,
+                (),
+                |_| {
+                    let w_esc = escape_html(&w_full);
+                    format!(
+                        r#"<button type="button" class="busy-pill tabular" id="ha-workers-pill" data-open-drawer="global_workers" title="{w_esc} · 点击查看各项目分布" aria-label="{w_esc}"><span class="{w_dot}" aria-hidden="true"></span><span class="busy-pill-text-short">{w_short}</span><span class="busy-pill-text-full">{w_esc}</span></button>"#
+                    )
+                },
+                |_| String::new(),
+            );
+            let dot_cls = mux::mux2(conflict_paused, "dot warn", "dot wait");
+            let target_attr = mux::mux2(
+                total_pending_cnt > 0,
+                r#"data-open-drawer="approvals""#,
+                r#"data-open-drawer="mobile_exec""#,
+            );
+            let short_lbl = mux::mux2_owned(
+                conflict_paused,
+                format!("{total_pending_cnt}!"),
+                format!("{total_pending_cnt}"),
+            );
+            let pending_part = mux::mux2_owned(
+                total_pending_cnt > 0,
+                format!("待审批 · {total_pending_cnt}"),
+                String::new(),
+            );
+            let conflict_part = mux::mux2(conflict_paused, "冲突暂停", "");
+            let full_lbl = [pending_part.as_str(), conflict_part]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let full_esc = escape_html(&full_lbl);
+            format!(
+                r#"{workers_sibling}<button type="button" class="busy-pill tabular" id="ha-busy-pill" {target_attr} title="{full_esc}" aria-label="{full_esc}"><span class="{dot_cls}" aria-hidden="true"></span><span class="busy-pill-text-short">{short_lbl}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    let busy_pill_html = format!("{simple_busy_html}{complex_busy_html}");
     let scope_expanded = store.scope_menu_open;
     let scope_menu_html = mux::mux2_lazy(
         scope_expanded,

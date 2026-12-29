@@ -187,6 +187,76 @@ pub fn on_confirm_ingress_transfer(
     });
 }
 
+pub fn on_ui_state_changed(store: &mut UiV2AppStore) {
+    let should_save =
+        store.live_sync_enabled && (store.ui_state_hydrated || store.ui_state_user_navigated);
+    let Some(()) = should_save.then_some(()) else { return; };
+    store
+        .pending_http_effects
+        .retain(|eff| eff.tag != "op:runtime.save_ui_state");
+    let mut parts = Vec::with_capacity(10);
+    when(!store.active_project_id.trim().is_empty(), || {
+        parts.push(format!("\"activeProjectId\":{}", q(store.active_project_id.trim())));
+    });
+    when(!store.active_agent_key.trim().is_empty(), || {
+        parts.push(format!("\"activeAgentKey\":{}", q(store.active_agent_key.trim())));
+    });
+    when(!store.active_session_id.trim().is_empty(), || {
+        parts.push(format!("\"activeSessionId\":{}", q(store.active_session_id.trim())));
+    });
+    let session_entries: Vec<String> = store
+        .active_session_by_agent
+        .iter()
+        .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+        .map(|(k, v)| format!("{}:{}", q(k.trim()), q(v.trim())))
+        .collect();
+    parts.push(format!("\"activeSessionByAgent\":{{{}}}", session_entries.join(",")));
+    when(!store.active_center_tab.trim().is_empty(), || {
+        parts.push(format!("\"activeCenterTab\":{}", q(store.active_center_tab.trim())));
+    });
+    let tm_agents: Vec<String> = store
+        .tech_master_mode_agents
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| q(s.trim()))
+        .collect();
+    parts.push(format!("\"techMasterModeAgents\":[{}]", tm_agents.join(",")));
+    let hist_projs: Vec<String> = store
+        .expanded_history_projects
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| q(s.trim()))
+        .collect();
+    parts.push(format!("\"expandedHistoryProjects\":[{}]", hist_projs.join(",")));
+    let expanded_folds: Vec<String> = store
+        .folds
+        .expanded_keys()
+        .into_iter()
+        .filter(|k| k != "composer_more" && !k.starts_with("proj_menu:"))
+        .map(|k| q(&k))
+        .collect();
+    parts.push(format!("\"expandedFolds\":[{}]", expanded_folds.join(",")));
+    let collapsed_folds: Vec<String> = store
+        .folds
+        .collapsed_keys()
+        .into_iter()
+        .filter(|k| k != "composer_more" && !k.starts_with("proj_menu:"))
+        .map(|k| q(&k))
+        .collect();
+    parts.push(format!("\"collapsedFolds\":[{}]", collapsed_folds.join(",")));
+    let sidebar_flag = mux2_lazy(store.drawer.left_sidebar_collapsed, || "true", || "false");
+    parts.push(format!("\"leftSidebarCollapsed\":{sidebar_flag}"));
+    let extra = parts.join(",");
+    push_op_json(
+        store,
+        "op:runtime.save_ui_state",
+        "runtime",
+        "global",
+        "save_ui_state",
+        &extra,
+    );
+}
+
 pub fn on_turbo_toggled(store: &mut UiV2AppStore) {
     let mode = mux2_lazy(store.provider_model.turbo_enabled, || { "turbo" }, || { "re-auto" });
     store.remote_flags.status_notice = Some(format!("执行沙箱模式已切换为 `{mode}`"));
@@ -1095,7 +1165,9 @@ pub fn ingest_http_response(
     store.conn.last_probe_ok = Some(true);
     store.live_hydrating = false;
     when(
-        tag.starts_with("op:") || tag.starts_with("put:") || tag == "chat_send",
+        (tag.starts_with("op:") && tag != "op:runtime.save_ui_state")
+            || tag.starts_with("put:")
+            || tag == "chat_send",
         || {
             store.remote_flags.status_error_notice = None;
         },
@@ -1119,8 +1191,10 @@ pub fn ingest_http_response(
     when(tag == "startup_gate", || hydrate_startup_gate(store, &val));
     when(tag == "workspaces", || {
         hydrate_workspaces(store, &val);
+        store.sync_active_provider_model_from_scope_preserving_picker();
         queue_self_source_tech_master_sessions(store);
     });
+    when(tag == "ui_state", || hydrate_ui_state(store, &val));
     when(tag == "fs_dirs", || {
         let current = val
             .get("current")

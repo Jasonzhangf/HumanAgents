@@ -112,6 +112,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.remote_flags.status_notice = None;
     store.remote_flags.status_error_notice = None;
     store.live_hydrating = true;
+    store.ui_state_hydrated = false;
+    store.ui_state_user_navigated = false;
 }
 
 pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
@@ -643,6 +645,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "meta", "api/meta");
     push_get_effect(store, "startup_gate", "runtime/startup_gate");
     push_get_effect(store, "workspaces", "api/workspaces");
+    push_get_effect(store, "ui_state", "api/query/runtime/ui_state");
     push_get_effect(store, "agent_sessions", "agent/sessions?limit=30&includeArchived=true");
     push_get_effect(store, "providers_config", "api/providers");
     push_get_effect(store, "nodes", "api/nodes");

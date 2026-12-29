@@ -330,6 +330,18 @@ impl KernelRuntime {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub fn provider_routing_epoch(&self) -> u64 {
+        self.counters
+            .provider_routing_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_provider_routing_epoch(&self) {
+        self.counters
+            .provider_routing_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
     /// Slims heavy historical fields on terminal or archived tasks in RAM so completed tasks
     /// do not pin full checkpoint arrays, base64 images, or giant outputs permanently.
     pub(crate) fn slim_cold_task_snapshot(snap: &mut TaskSnapshot) {

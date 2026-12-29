@@ -1410,6 +1410,40 @@ impl KernelRuntime {
                     }
                 }
             }
+
+            if role == ConsoleAgentRole::Ceo
+                && policy_subagent_role.is_none()
+                && !snap.is_design_member()
+            {
+                let already_has_ceo_digest = assembled.messages.iter().rev().any(|m| {
+                    m.role == MessageRole::User
+                        && m.content.contains("<global-ceo-situation-digest>")
+                });
+                if !already_has_ceo_digest {
+                    let ceo_digest = self.format_global_ceo_situation_digest(task_id, snap);
+                    if let Some(last_user) = assembled
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| m.role == MessageRole::User)
+                    {
+                        if !last_user.content.is_empty() {
+                            last_user.content.push_str("
+
+");
+                        }
+                        last_user.content.push_str(&ceo_digest);
+                    } else {
+                        assembled.messages.push(ha_types::ModelMessage {
+                            role: MessageRole::User,
+                            content: ceo_digest,
+                            tool_call_id: None,
+                            tool_calls: Vec::new(),
+                            images: Vec::new(),
+                        });
+                    }
+                }
+            }
         }
 
         let initial_prompt = if !initial_images.is_empty() {

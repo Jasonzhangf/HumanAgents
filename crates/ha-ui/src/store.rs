@@ -1877,6 +1877,8 @@ pub struct UiV2AppStore {
     pub live_sync_enabled: bool,
     pub live_hydrating: bool,
     pub live_tasks_hydrated: bool,
+    pub ui_state_hydrated: bool,
+    pub ui_state_user_navigated: bool,
     pub live_base_url: String,
     pub sse_stream_url: Option<String>,
     pub bootstrap: ClientBootstrap,
@@ -2092,6 +2094,8 @@ impl UiV2AppStore {
             live_sync_enabled: false,
             live_hydrating: false,
             live_tasks_hydrated: false,
+            ui_state_hydrated: false,
+            ui_state_user_navigated: false,
             live_base_url: String::new(),
             sse_stream_url: None,
             bootstrap: ClientBootstrap::default(),
@@ -2589,6 +2593,8 @@ impl UiV2AppStore {
             live_sync_enabled: false,
             live_hydrating: false,
             live_tasks_hydrated: false,
+            ui_state_hydrated: false,
+            ui_state_user_navigated: false,
             live_base_url: String::new(),
             sse_stream_url: None,
             bootstrap: ClientBootstrap::default(),
@@ -4301,9 +4307,13 @@ impl UiV2AppStore {
                         if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX {
                             self.drawer.close_overlays();
                         }
+                        self.ui_state_user_navigated = true;
+                        live_sync::on_ui_state_changed(self);
                     }
                     RouteTarget::LeftSpaceIndex => {
                         self.drawer.toggle_left_space_sheet();
+                        self.ui_state_user_navigated = true;
+                        live_sync::on_ui_state_changed(self);
                     }
                     RouteTarget::Drawer { kind, panel_tab } => {
                         if kind == DrawerKind::ProjectOrGlobalPanel && !panel_tab.is_empty() {
@@ -4385,6 +4395,8 @@ impl UiV2AppStore {
                 self.close_transient_popovers();
                 self.sync_active_provider_model_from_scope();
                 live_sync::on_project_selected(self, clean_id, &explicit_ak);
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX
                     || self.drawer.drawer_kind == DrawerKind::GlobalWorkers
@@ -4435,6 +4447,8 @@ impl UiV2AppStore {
                 self.sync_active_provider_model_from_scope();
                 self.reveal_active_project_fold();
                 live_sync::on_session_selected(self, clean_ak);
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX
                     || self.drawer.drawer_kind == DrawerKind::GlobalWorkers
@@ -4492,6 +4506,8 @@ impl UiV2AppStore {
                 self.sync_active_provider_model_from_scope();
                 self.reveal_active_project_fold();
                 live_sync::on_chat_session_selected(self, &clean_ak, &sid);
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
                     self.drawer.close_overlays();
@@ -4535,6 +4551,8 @@ impl UiV2AppStore {
                     self.remote_flags.status_notice =
                         Some("已新建主会话；旧主会话已归档为历史".to_string());
                 }
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
             }
             UiV2Action::ArchiveChatSession {
                 agent_key,
@@ -4730,6 +4748,8 @@ impl UiV2AppStore {
                     }
                     live_sync::on_panel_opened(self, &norm);
                 }
+                self.ui_state_user_navigated = true;
+                live_sync::on_ui_state_changed(self);
             }
             UiV2Action::SetStatsRange { range } => {
                 let norm = match range.trim().to_ascii_lowercase().as_str() {
@@ -4878,7 +4898,7 @@ impl UiV2AppStore {
                     let was_open = self.folds.is_open(&fold_key);
                     self.folds.close_with_prefix("ceo_proj_tile:");
                     if !was_open {
-                        self.folds.open(fold_key);
+                        self.folds.open(&fold_key);
                     }
                 } else if fold_key.starts_with("live_plan:") {
                     self.folds.toggle_or(&fold_key, true);
@@ -4889,7 +4909,7 @@ impl UiV2AppStore {
                         self.folds.close(&fold_key);
                         self.folds.close(&format!("live_stream:{tid}"));
                     } else {
-                        self.folds.open(fold_key);
+                        self.folds.open(&fold_key);
                     }
                 } else if fold_key.starts_with("live_stream:") {
                     self.folds.toggle_or(&fold_key, false);
@@ -4897,6 +4917,9 @@ impl UiV2AppStore {
                     self.folds.toggle_or(&fold_key, false);
                 } else {
                     self.folds.toggle(&fold_key);
+                }
+                if fold_key != "composer_more" && !fold_key.starts_with("proj_menu:") {
+                    live_sync::on_ui_state_changed(self);
                 }
             }
             UiV2Action::ToggleTriageItem { domain, item_id } => match domain.as_str() {
@@ -5392,6 +5415,8 @@ impl UiV2AppStore {
                     }
                     self.session_subview = "interactive".to_string();
                     self.sync_active_provider_model_from_scope();
+                    self.ui_state_user_navigated = true;
+                    live_sync::on_ui_state_changed(self);
                 } else if ak.ends_with(":tech_master") && !enabled {
                     let explicit_ak =
                         format!("{}:explicit", ak.trim_end_matches(":tech_master"));
@@ -5986,6 +6011,7 @@ impl UiV2AppStore {
                     if !self.expanded_history_projects.remove(pid) {
                         self.expanded_history_projects.insert(pid.to_string());
                     }
+                    live_sync::on_ui_state_changed(self);
                 }
             }
             UiV2Action::SelectSearchHit {

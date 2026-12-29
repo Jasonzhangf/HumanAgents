@@ -1407,66 +1407,27 @@ impl KernelRuntime {
             }
         }
 
-        // Pass 3: Converge historical half-closed zombie tasks (terminal status with stage != Closed),
-        // sweep live orphans under closed parents, and archive settled `#tkt-*` / stale empty sub-sessions.
-        let (zombie_terminal_tasks, closed_parents_with_live_child, live_session_slots) = {
+        // Pass 3: Reconcile settled `#tkt-*` / stale empty sub-sessions without forcibly closing
+        // `IdleYielded` tasks or cascade-stopping live descendants.
+        let live_session_slots = {
             let st = self.read_scheduler();
-            let mut zombies: Vec<(String, String)> = Vec::new();
             let mut live_slots: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut closed_parents: std::collections::HashSet<String> = std::collections::HashSet::new();
             for snap in st.tasks.values() {
                 if snap.archived {
                     continue;
                 }
                 let eff_status = Self::effective_task_status_in_state(&st, snap);
-                if snap.stage != Some(TaskStage::Closed) && eff_status.is_terminal() {
-                    let outcome = match eff_status {
-                        TaskStatus::Succeeded => "succeeded",
-                        TaskStatus::Failed => "failed",
-                        _ => "stopped",
-                    };
-                    zombies.push((snap.task_id.clone(), outcome.to_string()));
-                } else if snap.stage != Some(TaskStage::Closed) && eff_status.is_live() {
+                if snap.stage != Some(TaskStage::Closed) && eff_status.is_live() {
                     if let Some(ak) = snap.agent_key.as_deref() {
                         live_slots.insert(ha_types::effective_session_slot_key(
                             ak,
                             snap.session_id.as_deref(),
                         ));
                     }
-                    if let Some(pid) = snap.parent_task_id.as_deref() {
-                        if let Some(parent) = st.tasks.get(pid) {
-                            if parent.stage == Some(TaskStage::Closed) || parent.status.is_terminal() {
-                                closed_parents.insert(pid.to_string());
-                            }
-                        }
-                    }
                 }
             }
-            (zombies, closed_parents, live_slots)
+            live_slots
         };
-        let mut converged_zombies = 0usize;
-        for (tid, outcome) in zombie_terminal_tasks {
-            if let Ok(closed) = ha_operators::task_ops::task_close_op(
-                &self.store,
-                &tid,
-                "system:reconcile",
-                &[],
-                &outcome,
-                Some("启动对账自动收敛历史终态未关闭任务"),
-            ) {
-                self.cache_task_snapshot(&tid, closed);
-                self.write_scheduler().active.remove(&tid);
-                converged_zombies += 1;
-            }
-        }
-        for pid in closed_parents_with_live_child {
-            self.cascade_stop_live_descendants_on_parent_death(
-                &pid,
-                TaskStatus::Stopped,
-                true,
-                "启动对账清理已关闭父任务残留孤儿",
-            );
-        }
         let latest_tickets = self.load_ticket_ledger_index();
         let archived_stale_sessions =
             self.reconcile_stale_sub_sessions(&latest_tickets.all, &live_session_slots);
@@ -1475,7 +1436,7 @@ impl KernelRuntime {
             "ok": true,
             "reconciledTickets": reconciled_tickets.len(),
             "reconciledBugs": reconciled_bugs.len(),
-            "convergedZombieTasks": converged_zombies,
+            "convergedZombieTasks": 0,
             "archivedStaleSessions": archived_stale_sessions,
             "ticketIds": reconciled_tickets,
             "bugIds": reconciled_bugs,

@@ -1040,8 +1040,8 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
         )
         .await
         .unwrap();
-    assert!(ended_standby.ok, "top-level turn.end with userSummary should close cleanly with conclusion card: {}", ended_standby.output);
-    assert_eq!(
+    assert!(ended_standby.ok, "top-level turn.end with userSummary should yield cleanly to standby: {}", ended_standby.output);
+    assert_ne!(
         rt.get_task(&top.snapshot.task_id).unwrap().snapshot.stage,
         Some(ha_types::TaskStage::Closed)
     );

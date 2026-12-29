@@ -885,6 +885,12 @@ pub fn task_close_at_snapshot_op(
             caller_id: caller_id.to_string(),
         });
     }
+    crate::fsm::evaluate_task_transition(
+        existing,
+        crate::fsm::TaskOp::Close,
+        &crate::fsm::TaskOpContext::default(),
+    )
+    .map_err(KernelError::Invalid)?;
     let caller_s = caller_id.to_string();
     let outcome_s = outcome.to_string();
     let summary_s = summary.map(ToString::to_string);
