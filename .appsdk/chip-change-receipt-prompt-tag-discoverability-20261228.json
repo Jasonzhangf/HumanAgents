@@ -27,6 +27,7 @@
     "crates/ha-ui/src/chips/space_index_chip.rs",
     "docs/chip-diagrams.md",
     "docs/chip-netlist.md",
+    "tests/e2e/v2-ui-empirical.mjs",
     "tests/fixtures/ui-schema.json"
   ],
   "whitebox_repro": {
@@ -78,7 +79,7 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2026-12-29T05:20:00Z",
+  "updated_at": "2026-12-29T05:33:57Z",
   "bug_bound_at": "2026-12-29T01:05:00Z",
-  "verified_at": "2026-12-29T05:20:00Z"
+  "verified_at": "2026-12-29T05:33:57Z"
 }
