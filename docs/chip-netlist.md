@@ -9,11 +9,7 @@
 
 ## Registry & Reuse Metrics
 
-- Registered chips: 126 (L0: 2, L1: 26, L2: 98)  |  Reused step fns: 0  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 169  |  Zero-branch errors: 1
-
-## Zero-Branch Errors
-
-- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/chips/dual_layer_settings_chip.rs:895' contains handwritten 'if' branch; replace with @table:* + pipeline_runtime::operators
+- Registered chips: 126 (L0: 2, L1: 26, L2: 98)  |  Reused step fns: 0  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 169  |  Zero-branch errors: 0
 
 ## Registry Errors
 
