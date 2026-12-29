@@ -64,6 +64,13 @@ for icon in favicon.png apple-touch-icon.png; do
   fi
 done
 
+APP_ICON="$MAC_DIR/Resources/AppIcon.icns"
+if [[ ! -f "$APP_ICON" ]]; then
+  echo "error: app icon not found at $APP_ICON" >&2
+  exit 1
+fi
+cp "$APP_ICON" "$STAGE_APP/Contents/Resources/AppIcon.icns"
+
 cat > "$STAGE_APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -77,6 +84,10 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
   <string>${BUNDLE_ID}</string>
   <key>CFBundleExecutable</key>
   <string>HumanAgentMac</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIconName</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleVersion</key>

@@ -67,6 +67,22 @@ test('bootstrap protocol v1 payload is JSON-serialized from a single Swift confi
   assert.ok(nativeBridge.includes('JSONSerialization.data'), 'bootstrap script must serialize the config as JSON');
 });
 
+test('macOS bundle ships a real AppIcon.icns wired into Info.plist', () => {
+  const icns = fs.readFileSync(path.join(ROOT, 'clients/macos/Resources/AppIcon.icns'));
+  assert.equal(icns.subarray(0, 4).toString('ascii'), 'icns', 'AppIcon.icns must be a real icns container');
+  assert.ok(icns.length > 100_000, 'AppIcon.icns must include high-resolution icon representations');
+  assert.ok(installScript.includes('Contents/Resources/AppIcon.icns'), 'install-mac.sh must copy AppIcon.icns into the bundle');
+  assert.ok(installScript.includes('<key>CFBundleIconFile</key>'), 'Info.plist must declare CFBundleIconFile');
+  assert.ok(installScript.includes('<string>AppIcon</string>'), 'CFBundleIconFile must point at AppIcon');
+});
+
+test('install-mac.sh refuses ad-hoc signing and always resolves a Keychain identity', () => {
+  assert.ok(installScript.includes('ha_resolve_macos_sign_identity'), 'install-mac.sh must resolve a persistent Keychain identity');
+  assert.equal(/codesign[^\n]*--sign\s+-/.test(installScript), false, 'install-mac.sh must never pass ad-hoc "-" to codesign');
+  assert.ok(installScript.includes('ha_codesign_macos_app'), 'App must be signed through the shared strict signing helper');
+  assert.ok(installScript.includes('codesign --verify --deep --strict'), 'install-mac.sh must verify the installed bundle strictly');
+});
+
 test('macOS client CI runs swift test in addition to swift build', () => {
   assert.ok(workflow.includes('swift build'), 'CI must still build');
   assert.ok(workflow.includes('swift test'), 'CI must run swift test');
