@@ -181,6 +181,7 @@ fn s5_prefix_preserves_memory_and_persona_for_worker_subagent() {
         persona_prompt: Some("<persona-and-user-profile>\nUSER-PREFS\n</persona-and-user-profile>".into()),
         mail_history: &[],
         cached_live: None,
+        recent_session_handoff: None,
     };
     let plan = s5_turn_context_prefix_and_resume_plan()
         .run(&ctx, TurnContextPrefixRequest { has_candidate_tail: false })

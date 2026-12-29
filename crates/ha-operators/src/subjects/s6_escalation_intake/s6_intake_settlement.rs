@@ -928,9 +928,7 @@ pub fn evaluate_intake_repair_need(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct IntakeSettlementMetaRule {
     has_matched_task: bool,
-    is_fake_provider: Option<bool>,
     is_global_agent: Option<bool>,
-    evict_unrelated_checkpoints: bool,
     derive_auto_name: bool,
     rename_unlocked_project: bool,
 }
@@ -939,41 +937,19 @@ struct IntakeSettlementMetaRule {
 const INTAKE_SETTLEMENT_META_TABLE: &[IntakeSettlementMetaRule] = &[
     IntakeSettlementMetaRule {
         has_matched_task: true,
-        is_fake_provider: None,
         is_global_agent: None,
-        evict_unrelated_checkpoints: false,
         derive_auto_name: false,
         rename_unlocked_project: false,
     },
     IntakeSettlementMetaRule {
         has_matched_task: false,
-        is_fake_provider: Some(true),
         is_global_agent: Some(true),
-        evict_unrelated_checkpoints: false,
         derive_auto_name: true,
         rename_unlocked_project: false,
     },
     IntakeSettlementMetaRule {
         has_matched_task: false,
-        is_fake_provider: Some(true),
         is_global_agent: Some(false),
-        evict_unrelated_checkpoints: false,
-        derive_auto_name: true,
-        rename_unlocked_project: true,
-    },
-    IntakeSettlementMetaRule {
-        has_matched_task: false,
-        is_fake_provider: Some(false),
-        is_global_agent: Some(true),
-        evict_unrelated_checkpoints: true,
-        derive_auto_name: true,
-        rename_unlocked_project: false,
-    },
-    IntakeSettlementMetaRule {
-        has_matched_task: false,
-        is_fake_provider: Some(false),
-        is_global_agent: Some(false),
-        evict_unrelated_checkpoints: true,
         derive_auto_name: true,
         rename_unlocked_project: true,
     },
@@ -1052,7 +1028,6 @@ pub struct AdmittedIntakeSettlementBody {
     pub eff_agent_key: String,
     pub own_project_id: String,
     pub user_chat_task_id: Option<String>,
-    pub evict_unrelated_checkpoints: bool,
     pub auto_project_name: Option<String>,
     pub rename_own_project_to: Option<String>,
     pub action: IntakeSettlementAction,
@@ -1304,7 +1279,7 @@ fn dispatch_intake_action(
 }
 
 fn build_intake_settlement_plan(
-    ctx: &IntakeSettlementContext<'_>,
+    _ctx: &IntakeSettlementContext<'_>,
     auth_box: AuthorizedIntakeSettlement,
 ) -> Result<AdmittedIntakeSettlement, String> {
     let auth = *auth_box.0;
@@ -1313,9 +1288,7 @@ fn build_intake_settlement_plan(
     let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
 
     let meta_rule = appsdk_table_engine::find_rule(INTAKE_SETTLEMENT_META_TABLE, |r| {
-        r.has_matched_task == has_matched_task
-            && m_opt(r.is_fake_provider, ctx.is_fake_provider)
-            && m_opt(r.is_global_agent, req.agent.is_global)
+        r.has_matched_task == has_matched_task && m_opt(r.is_global_agent, req.agent.is_global)
     })
     .map_err(str::to_string)?
     .ok_or_else(|| "INTAKE_SETTLEMENT_META_TABLE missing rule".to_string())?;
@@ -1360,7 +1333,6 @@ fn build_intake_settlement_plan(
             eff_agent_key,
             own_project_id,
             user_chat_task_id,
-            evict_unrelated_checkpoints: meta_rule.evict_unrelated_checkpoints,
             auto_project_name,
             rename_own_project_to,
             action,

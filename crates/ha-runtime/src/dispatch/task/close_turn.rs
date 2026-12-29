@@ -365,6 +365,8 @@ fn close_task(
             .task_close_process_note_zh
             .to_string(),
     };
+    let (extra_file_changes, extra_changed_paths, extra_lookups) =
+        ctx.rt.collect_subtree_checkpoint_evidence(tid, target_snap);
     let replay_entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
     let closed = ctx
         .rt
@@ -388,6 +390,9 @@ fn close_task(
                     detail: effective_user_delivery,
                     process_label: &process_label,
                     file_changes: fc,
+                    extra_file_changes: &extra_file_changes,
+                    extra_changed_paths: &extra_changed_paths,
+                    extra_lookups: &extra_lookups,
                     entries: &replay_entries,
                 },
                 closeout,
@@ -606,6 +611,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     }
 
     let rollback_uuid = uuid::Uuid::new_v4().simple().to_string();
+    let (extra_file_changes, extra_changed_paths, extra_lookups) =
+        ctx.rt.collect_subtree_checkpoint_evidence(ctx.task_id, &effective_snap);
     let replay_entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
     let (committed, retain_from_queue, update_in_memory_task) = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
         let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, &effective_snap).map_err(format_close_turn_operation_error_pure)?;
@@ -652,12 +659,15 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 if !turn_tags.is_empty() {
                     prepared.set_tags(turn_tags);
                 }
-                ha_operators::checkpoint_op::enrich_checkpoint_from_spine_and_journal(
+                ha_operators::checkpoint_op::enrich_checkpoint_with_subtree_evidence(
                     &mut prepared,
                     &authorized,
                     &replay_entries,
                     ha_types::CheckpointKind::TurnTerminal,
                     None,
+                    &extra_file_changes,
+                    &extra_changed_paths,
+                    &extra_lookups,
                 );
                 prepared.commit(journal, ctx.task_id, turn_end_task_status).map_err(|e| {
                     err_text(AgentErrorCode::OperationFailed, &format!("checkpoint 落盘失败：{e}"))

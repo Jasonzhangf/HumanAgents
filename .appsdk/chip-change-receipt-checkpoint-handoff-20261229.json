@@ -1,0 +1,78 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-checkpoint-handoff-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0212",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-checkpoint-handoff-20261229.json",
+    "crates/ha-operators/src/checkpoint_op.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/history.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/prefix.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/s6_intake_settlement.rs",
+    "crates/ha-operators/tests/bedrock_context_assembly_whitebox.rs",
+    "crates/ha-operators/tests/checkpoint_handoff_whitebox.rs",
+    "crates/ha-operators/tests/memory_global_load_and_ceo_review_whitebox.rs",
+    "crates/ha-operators/tests/s5_turn_context_concurrency_notice.rs",
+    "crates/ha-runtime/src/dispatch/context_memory.rs",
+    "crates/ha-runtime/src/dispatch/task/close_turn.rs",
+    "crates/ha-runtime/src/intake.rs",
+    "crates/ha-runtime/src/memory/scan.rs",
+    "crates/ha-runtime/src/review_gate.rs",
+    "crates/ha-runtime/src/turn_loop/context.rs",
+    "crates/ha-runtime/tests/checkpoint_handoff_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test checkpoint_handoff_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明。交付说明\n</historical-checkpoints-reference>\n\n\nfailures:\n    reused_closed_main_session_renders_recent_delivery_handoff_without_truncating_files\n    terminal_checkpoint_prioritizes_delivery_summary_over_stale_in_progress_facts_and_orders_sections\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "eringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 49s\n     Running tests/checkpoint_handoff_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/checkpoint_handoff_whitebox-f9d1a6316bfbbced)\nerror: test failed, to rerun pass `-p ha-operators --test checkpoint_handoff_whitebox`\n",
+    "ran_at": "2026-12-29T15:26:04Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test checkpoint_handoff_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest main_session_close_captures_child_files_and_survives_unrelated_followup_with_handoff ... FAILED\n\nfailures:\n\n---- main_session_close_captures_child_files_and_survives_unrelated_followup_with_handoff stdout ----\n\nthread 'main_session_close_captures_child_files_and_survives_unrelated_followup_with_handoff' (243585315) panicked at crates/ha-runtime/tests/checkpoint_handoff_blackbox.rs:275:5:\nterminal checkpoint must include child written file BEFORE cascade_close: []\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    main_session_close_captures_child_files_and_survives_unrelated_followup_with_handoff\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s\n\n",
+    "stderr_tail": "ecovery.rs:37:5\n   |\n33 | pub(crate) enum PoisonPillDecision {\n   |                 ------------------ variant in this enum\n...\n37 |     QuarantineRetryExhausted { retry_count: u64 },\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `PoisonPillDecision` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:76:15\n   |\n76 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-checkpoint-handoff-20261229/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.97s\n     Running tests/checkpoint_handoff_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/checkpoint_handoff_blackbox-bd3488ddba644429)\nerror: test failed, to rerun pass `-p ha-runtime --test checkpoint_handoff_blackbox`\n",
+    "ran_at": "2026-12-29T15:26:36Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test checkpoint_handoff_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest fresh_same_session_task_includes_cross_task_recent_session_handoff ... ok\ntest terminal_checkpoint_prioritizes_delivery_summary_over_stale_in_progress_facts_and_orders_sections ... ok\ntest reused_closed_main_session_renders_recent_delivery_handoff_without_truncating_files ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s\n     Running tests/checkpoint_handoff_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/checkpoint_handoff_whitebox-f9d1a6316bfbbced)\n",
+    "ran_at": "2026-12-29T15:44:06Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test checkpoint_handoff_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest main_session_close_captures_child_files_and_survives_unrelated_followup_with_handoff ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s\n\n",
+    "stderr_tail": "nt `QuarantineRetryExhausted` is never constructed\n  --> crates/ha-runtime/src/boot_recovery.rs:37:5\n   |\n33 | pub(crate) enum PoisonPillDecision {\n   |                 ------------------ variant in this enum\n...\n37 |     QuarantineRetryExhausted { retry_count: u64 },\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `PoisonPillDecision` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:76:15\n   |\n76 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-checkpoint-handoff-20261229/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.58s\n     Running tests/checkpoint_handoff_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/checkpoint_handoff_blackbox-bd3488ddba644429)\n",
+    "ran_at": "2026-12-29T15:44:43Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T15:45:01Z",
+  "bug_bound_at": "2026-12-29T15:43:53Z",
+  "verified_at": "2026-12-29T15:45:01Z"
+}
