@@ -1320,28 +1320,18 @@ impl KernelRuntime {
             let now_local =
                 chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
             let now_utc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            let swarm_slot_tag = (role == ConsoleAgentRole::Implicit
-                && snap.policy_subagent_role().is_none()
+            let swarm_slot_tag = (matches!(
+                role,
+                ConsoleAgentRole::Implicit | ConsoleAgentRole::Explicit | ConsoleAgentRole::TechMaster
+            ) && snap.policy_subagent_role().is_none()
                 && !snap.is_design_member())
             .then(|| {
-                let slots = self.compute_project_swarm_slots_json(
+                let (facts, _) = self.compute_project_online_concurrency(
                     snap.project_id
                         .as_deref()
                         .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
                 );
-                let active = slots
-                    .get("activeWorkers")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let max = slots
-                    .get("maxParallelFanout")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let rem = slots
-                    .get("remainingSlots")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let base = ha_operators::fsm::format_swarm_slot_occupancy_tag(active, max, rem);
+                let base = ha_operators::fsm::format_project_online_concurrency_tag(facts);
                 let mut live_ids = self.live_child_ids(task_id);
                 if live_ids.is_empty() {
                     base

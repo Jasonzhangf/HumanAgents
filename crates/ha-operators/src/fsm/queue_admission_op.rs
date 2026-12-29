@@ -427,6 +427,31 @@ pub struct ProjectSwarmConcurrencyPolicy {
     pub berserk_mode: bool,
 }
 
+/// Live online concurrency breakdown for one project (active/running only: interactive + lead + worker).
+/// Offline, queued, waiting, archived, and background maintenance tasks are excluded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectOnlineConcurrencyFacts {
+    pub max_concurrency: usize,
+    pub interactive_online: usize,
+    pub lead_online: usize,
+    pub worker_online: usize,
+}
+
+impl ProjectOnlineConcurrencyFacts {
+    pub fn total_online(self) -> usize {
+        self.interactive_online + self.lead_online + self.worker_online
+    }
+
+    pub fn available_slots(self) -> usize {
+        self.max_concurrency.saturating_sub(self.total_online())
+    }
+
+    pub fn over_capacity_by(self) -> usize {
+        self.total_online().saturating_sub(self.max_concurrency)
+    }
+}
+
 // @table:decisions object=ProjectSwarmConcurrencyPolicy module=queue_admission_op
 pub const PROJECT_SWARM_CONCURRENCY_POLICY_TABLE: &[ProjectSwarmConcurrencyPolicyRule] = &[
     ProjectSwarmConcurrencyPolicyRule {

@@ -1252,7 +1252,7 @@ impl KernelRuntime {
                 available_operations_json: Value::Null,
             })
             .collect();
-        synthesize_scope_status_json(
+        let mut out = synthesize_scope_status_json(
             (caller_agent_key, admitted),
             &refs,
             (proj_meta, &workspaces_snapshot),
@@ -1264,7 +1264,16 @@ impl KernelRuntime {
                 self.config.context_window_tokens,
             ),
             &DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE,
-        )
+        );
+        if let Some(pid) = scoped_project_id {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "projectConcurrency".into(),
+                    self.compute_project_swarm_slots_json(pid),
+                );
+            }
+        }
+        out
     }
 
     pub fn unified_state_snapshot(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {

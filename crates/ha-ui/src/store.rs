@@ -1271,6 +1271,7 @@ pub enum UiV2Action {
         project_id: String,
         name: String,
         cwd: String,
+        max_concurrency: Option<u32>,
     },
     AddAllowedPath {
         path: String,
@@ -1612,6 +1613,15 @@ impl UiV2Action {
                 project_id: str_field("project_id"),
                 name: str_field("name"),
                 cwd: str_field("cwd"),
+                max_concurrency: v
+                    .get("max_concurrency")
+                    .or_else(|| v.get("maxConcurrency"))
+                    .and_then(|x| {
+                        x.as_u64()
+                            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                    })
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(|n| n.clamp(1, 32)),
             }),
             "add_allowed_path" => Ok(Self::AddAllowedPath {
                 path: str_field("path"),
@@ -3885,13 +3895,8 @@ impl UiV2AppStore {
     }
 
     pub fn sessions_for_agent(&self, agent_key: &str) -> Vec<ChatSessionSummary> {
-        let list: Vec<ChatSessionSummary> = self
-            .sessions_by_agent
-            .get(agent_key)
-            .map(|v| v.iter().filter(|s| !s.archived).cloned().collect())
-            .unwrap_or_default();
-        if !list.is_empty() {
-            return list;
+        if let Some(raw) = self.sessions_by_agent.get(agent_key) {
+            return raw.iter().filter(|s| !s.archived).cloned().collect();
         }
         vec![ChatSessionSummary {
             session_id: ha_types::DEFAULT_MAIN_SESSION_ID.to_string(),
@@ -4085,7 +4090,7 @@ impl UiV2AppStore {
             .filter(|it| {
                 self.sse_store
                     .get_task(&it.id)
-                    .is_none_or(crate::ops::is_human_decision_required)
+                    .is_none_or(|t| !t.archived && crate::ops::is_human_decision_required(t))
             })
             .cloned()
             .collect();
@@ -4106,7 +4111,7 @@ impl UiV2AppStore {
             }
         }
         for snap in self.sse_store.tasks().values() {
-            if !out.iter().any(|it| it.id == snap.task_id) {
+            if !snap.archived && !out.iter().any(|it| it.id == snap.task_id) {
                 if let Some(synth) = self.synthesize_approval_from_task(snap) {
                     out.push(synth);
                 }
@@ -4591,6 +4596,50 @@ impl UiV2AppStore {
                         if h.agent_key == clean_ak && h.session_id == sid {
                             h.archived = true;
                         }
+                    }
+                    // Optimistically archive all tasks belonging to this session and their descendants.
+                    let target_sid = ha_types::normalize_session_id(Some(&sid));
+                    let mut to_archive: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    let mut bfs: std::collections::VecDeque<String> =
+                        std::collections::VecDeque::new();
+                    let mut children_map: std::collections::HashMap<String, Vec<String>> =
+                        std::collections::HashMap::new();
+                    for t in self.sse_store.tasks().values() {
+                        if let Some(pid) = t.parent_task_id.as_deref() {
+                            children_map
+                                .entry(pid.to_string())
+                                .or_default()
+                                .push(t.task_id.clone());
+                        }
+                        if (t.agent_key.as_deref() == Some(clean_ak.as_str())
+                            || t.current_owner.as_deref() == Some(clean_ak.as_str()))
+                            && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
+                            && to_archive.insert(t.task_id.clone())
+                        {
+                            bfs.push_back(t.task_id.clone());
+                        }
+                    }
+                    while let Some(tid) = bfs.pop_front() {
+                        if let Some(kids) = children_map.get(&tid) {
+                            for kid in kids {
+                                if to_archive.insert(kid.clone()) {
+                                    bfs.push_back(kid.clone());
+                                }
+                            }
+                        }
+                    }
+                    for tid in &to_archive {
+                        let _ = self.sse_store.set_task_archived_in_place(tid, true);
+                        if let Some(detail) = self.task_details.get_mut(tid) {
+                            detail.waiting_question = None;
+                        }
+                        self.approval_selection.remove(tid);
+                        self.approval_audit_advice.remove(tid);
+                        self.approval_multi_selected.remove(tid);
+                    }
+                    if !to_archive.is_empty() {
+                        self.approval_items.retain(|it| !to_archive.contains(&it.id));
                     }
                     if self.active_agent_key == clean_ak && self.active_session_id == sid {
                         let next_sid = self
@@ -5743,7 +5792,18 @@ impl UiV2AppStore {
                     _ => return Err(format!("未知任务动作 `{op}`")),
                 };
                 live_sync::on_task_op_dispatched(self, &task_id, &op);
-                if matches!(op.as_str(), "approve" | "reject") {
+                if op == "archive" {
+                    let _ = self.sse_store.set_task_archived_in_place(&task_id, true);
+                    if let Some(detail) = self.task_details.get_mut(&task_id) {
+                        detail.waiting_question = None;
+                    }
+                    self.approval_items.retain(|it| it.id != task_id);
+                    self.approval_selection.remove(&task_id);
+                    self.approval_audit_advice.remove(&task_id);
+                    self.approval_multi_selected.remove(&task_id);
+                } else if op == "unarchive" {
+                    let _ = self.sse_store.set_task_archived_in_place(&task_id, false);
+                } else if matches!(op.as_str(), "approve" | "reject") {
                     self.approval_items.retain(|it| it.id != task_id);
                     self.approval_selection.remove(&task_id);
                     self.approval_audit_advice.remove(&task_id);
@@ -5803,15 +5863,20 @@ impl UiV2AppStore {
                 self.remote_flags.status_notice =
                     Some(format!("已更新工作区 `{id}`"));
             }
-            UiV2Action::UpdateProject { project_id, name, cwd } => {
+            UiV2Action::UpdateProject {
+                project_id,
+                name,
+                cwd,
+                max_concurrency,
+            } => {
                 let id = project_id.trim();
                 if id.is_empty() {
                     return Err("项目 ID 不能为空".to_string());
                 }
                 let clean_name = name.trim();
                 let clean_cwd = cwd.trim();
-                if clean_name.is_empty() && clean_cwd.is_empty() {
-                    return Err("项目名称和目录不能都为空".to_string());
+                if clean_name.is_empty() && clean_cwd.is_empty() && max_concurrency.is_none() {
+                    return Err("项目名称、目录和在线并发上限不能都为空".to_string());
                 }
                 if let Some(project) = self.projects.iter_mut().find(|p| p.id == id) {
                     if !clean_name.is_empty() {
@@ -5821,10 +5886,20 @@ impl UiV2AppStore {
                     if !clean_cwd.is_empty() {
                         project.cwd = clean_cwd.to_string();
                     }
+                    if let Some(max_c) = max_concurrency {
+                        let clamped = max_c.clamp(1, 32);
+                        project.max_concurrency = clamped;
+                        project.high_concurrency = clamped >= 3;
+                    }
                 }
-                live_sync::on_project_updated(self, id, clean_name, clean_cwd);
-                self.remote_flags.status_notice =
-                    Some(format!("已更新项目 `{id}`"));
+                live_sync::on_project_updated(self, id, clean_name, clean_cwd, max_concurrency);
+                self.remote_flags.status_notice = Some(match max_concurrency {
+                    Some(max_c) => format!(
+                        "已更新项目 `{id}`（总在线并发上限 {} · 仅限制新启动，不强杀已有在线任务）",
+                        max_c.clamp(1, 32)
+                    ),
+                    None => format!("已更新项目 `{id}`"),
+                });
             }
             UiV2Action::AddAllowedPath { path } => {
                 let clean = path.trim();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="4e5f695446b2310d" />
+  <meta name="ha-ui-build-id" content="c46923465474147e" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -2806,11 +2806,23 @@
           const menu = btn.closest('.proj-action-menu');
           const nameEl = menu && menu.querySelector('[data-proj-field="name"]');
           const cwdEl = menu && menu.querySelector('[data-proj-field="cwd"]');
+          const maxCEl = menu && menu.querySelector('[data-proj-field="max_concurrency"]');
           const nextName = nameEl ? nameEl.value.trim() : '';
           const nextCwd = cwdEl ? cwdEl.value.trim() : '';
-          if (!pid || (!nextName && !nextCwd)) return;
+          const rawMaxC = maxCEl ? Number(maxCEl.value) : NaN;
+          const nextMaxC = Number.isFinite(rawMaxC) && rawMaxC >= 1 ? Math.max(1, Math.min(32, Math.round(rawMaxC))) : null;
+          if (!pid || (!nextName && !nextCwd && nextMaxC === null)) return;
           blurDrawerInputOnUserCommit();
-          return void dispatchAction({ act: 'update_project', project_id: pid, name: nextName, cwd: nextCwd });
+          return void dispatchAction({ act: 'update_project', project_id: pid, name: nextName, cwd: nextCwd, max_concurrency: nextMaxC });
+        }
+        if (f.startsWith('proj-concurrency:')) {
+          const pid = f.slice('proj-concurrency:'.length);
+          const maxCEl = document.getElementById(`input-proj-concurrency-${pid}`);
+          const rawMaxC = maxCEl ? Number(maxCEl.value) : NaN;
+          if (!pid || !Number.isFinite(rawMaxC)) return;
+          const nextMaxC = Math.max(1, Math.min(32, Math.round(rawMaxC)));
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'update_project', project_id: pid, name: '', cwd: '', max_concurrency: nextMaxC });
         }
         if (f === 'bug-create') {
           const title = valOf('input-bug-title');

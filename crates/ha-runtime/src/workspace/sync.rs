@@ -303,6 +303,9 @@ impl KernelRuntime {
             }
             if let Some(m) = max_concurrency {
                 cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
+                if high_concurrency.is_none() {
+                    cur.high_concurrency = cur.max_concurrency >= 3;
+                }
             }
             if let Some(b) = berserk_mode {
                 cur.berserk_mode = b;
@@ -1777,7 +1780,7 @@ impl KernelRuntime {
         let cfg = self.get_project_concurrency(project_id);
         let policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(&cfg);
         let global_max = self.config.max_concurrent_tasks.max(1);
-        serde_json::json!({
+        let mut out = serde_json::json!({
             "highConcurrency": policy.high_concurrency,
             "maxConcurrency": policy.max_concurrency,
             "globalMaxConcurrency": global_max,
@@ -1786,7 +1789,25 @@ impl KernelRuntime {
             "maxParallelFanout": policy.max_parallel_fanout,
             "allowMultiWorkerFanout": policy.allow_multi_worker_fanout,
             "berserkMode": policy.berserk_mode,
-        })
+        });
+        if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let (facts, online_task_ids) = self.compute_project_online_concurrency(pid);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("activeOnlineCount".into(), serde_json::json!(facts.total_online()));
+                obj.insert("availableSlots".into(), serde_json::json!(facts.available_slots()));
+                obj.insert("overCapacityBy".into(), serde_json::json!(facts.over_capacity_by()));
+                obj.insert(
+                    "breakdown".into(),
+                    serde_json::json!({
+                        "interactive": facts.interactive_online,
+                        "lead": facts.lead_online,
+                        "worker": facts.worker_online,
+                    }),
+                );
+                obj.insert("onlineTaskIds".into(), serde_json::json!(online_task_ids));
+            }
+        }
+        out
     }
 
 }

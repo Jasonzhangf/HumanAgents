@@ -227,6 +227,114 @@ pub fn expand_swarm_spawn_shards_with_policy(
     Ok(Some(expanded))
 }
 
+/// Pure shard expander enforcing live per-project total online concurrency (`interactive + lead + worker`).
+/// Never cancels already-online tasks; atomically rejects new shard batches exceeding remaining free slots.
+pub fn expand_swarm_spawn_shards_with_online_budget(
+    call: &ToolCall,
+    online: crate::fsm::ProjectOnlineConcurrencyFacts,
+) -> Result<Option<Vec<ToolCall>>, String> {
+    let Some(shards) = call.arguments.get("shards").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let Some(()) = logic::not(shards.is_empty()).then_some(()) else {
+        return Ok(None);
+    };
+    let Some(()) = (shards.len() <= 16).then_some(()) else {
+        return Err(format_agent_error(
+            AgentErrorCode::InvalidInput,
+            &format!(
+                "shards 批量派发最多支持 16 个分片（当前 {} 个）。",
+                shards.len()
+            ),
+        ));
+    };
+    let args_helper = JsonOpArgs(&call.arguments);
+    let base_title = args_helper.trimmed_or("title", "子任务");
+    let base_role = args_helper.alias_trimmed(&["role", "subagentRole", "subagent_role"]);
+    let mut expanded = Vec::with_capacity(shards.len());
+    let mut unblocked_worker_shards = 0usize;
+    for (idx, shard) in shards.iter().enumerate() {
+        let shard_obj = shard.as_object().ok_or_else(|| {
+            format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!("shards[{idx}] 必须是 JSON 对象。"),
+            )
+        })?;
+        let mut shard_args = call.arguments.clone();
+        shard_args.remove("shards");
+        for (k, v) in shard_obj {
+            shard_args.insert(k.clone(), v.clone());
+        }
+        (!shard_obj.contains_key("title")).then(|| {
+            shard_args.insert(
+                "title".into(),
+                Value::String(format!("{base_title} #{}", idx + 1)),
+            );
+        });
+        let shard_helper = JsonOpArgs(&shard_args);
+        let shard_role_raw = shard_helper
+            .alias_trimmed(&["role", "subagentRole", "subagent_role"])
+            .or(base_role);
+        let parsed_role =
+            shard_role_raw.and_then(|raw| parse_swarm_spawn_role_strict(Some(raw)).ok().flatten());
+        let is_worker_shard = 'role: {
+            let Some(RequestedSwarmRole::Subagent(role)) = parsed_role else {
+                break 'role logic::and(
+                    parsed_role.is_none(),
+                    shard_helper.trimmed("toAgentKey").is_none(),
+                );
+            };
+            break 'role crate::shared_chips::shared_actor_role_identity("", Some(role), false)
+                .is_worker;
+        };
+        let shard_has_deps = !shard_helper.str_vec("dependsOn").is_empty();
+        logic::and(is_worker_shard, !shard_has_deps).then(|| unblocked_worker_shards += 1);
+        let mut shard_call = call.clone();
+        shard_call.call_id = format!("{}:shard:{idx}", call.call_id);
+        shard_call.arguments = shard_args;
+        expanded.push(shard_call);
+    }
+    let available = online.available_slots();
+    let admission = evaluate_swarm_fanout_admission(
+        unblocked_worker_shards > 0,
+        false,
+        unblocked_worker_shards > available,
+    );
+    let Some(()) = cmp::ne(
+        admission,
+        SwarmFanoutAdmissionDecision::RejectExceedsProjectSwarmCap,
+    )
+    .then_some(()) else {
+        let total = online.total_online();
+        let over = online.over_capacity_by();
+        let action_hint = mux::mux2_owned(
+            available == 0,
+            mux::mux2_owned(
+                over > 0,
+                format!(
+                    "已超配 {over} 路；不会强杀已有在线任务，请等待至少 {} 路在线任务自然完成释放槽位后再派发。",
+                    over + 1
+                ),
+                "不会强杀已有在线任务，请等待已有在线任务自然完成释放槽位后再派发。".to_string(),
+            ),
+            format!(
+                "不会强杀已有在线任务，请将并行分片缩减至 {available} 路以内，或等待释放后再分批派发。"
+            ),
+        );
+        return Err(format_agent_error(
+            AgentErrorCode::InvalidInput,
+            &format!(
+                "项目并发受限：当前在线 {total}/{}（交互 {} + Lead {} + Worker {}），剩余空余槽位 {available}，本次 shards 请求 {unblocked_worker_shards} 路并行 Worker 超出可用额度。{action_hint}你随时可调用 swarm.list 查看最新并发占用。",
+                online.max_concurrency,
+                online.interactive_online,
+                online.lead_online,
+                online.worker_online,
+            ),
+        ));
+    };
+    Ok(Some(expanded))
+}
+
 /// Pure formatter for Reviewer evidence directives referencing only assigned `Worker` checkpoints.
 pub fn format_reviewer_worker_evidence_from_tasks<'a>(
     parent_task_id: &str,

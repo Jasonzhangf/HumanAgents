@@ -1046,6 +1046,15 @@ body.is-col-resizing .ha-ui-v2-shell.v1-replica > .sidebar{transition:none !impo
 .proj-action-menu{margin:4px 8px 8px;padding:8px;border:1px solid var(--edge);border-radius:8px;background:var(--surface-raised);display:grid;gap:6px;font-size:11px}
 .proj-action-menu label{display:grid;gap:3px;color:var(--text-muted)}
 .proj-action-menu input{width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid var(--edge);border-radius:6px;background:var(--bg);color:var(--text);font-size:12px}
+.proj-conc-label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.proj-conc-hint{font-size:10.5px;line-height:1.35;color:var(--text-muted)}
+.proj-conc-card{padding:10px 12px;display:grid;gap:8px}
+.proj-conc-summary{font-size:11.5px;line-height:1.4;color:var(--text-muted)}
+.proj-conc-input-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.proj-conc-row-label{font-size:11.5px;color:var(--text-muted)}
+.proj-conc-num{width:68px;padding:4px 6px;border:1px solid var(--edge);border-radius:6px;background:var(--bg);color:var(--text);font-size:12px}
+.proj-conc-presets{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.proj-conc-toggles{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .proj-action-buttons{display:flex;gap:6px;justify-content:flex-end}
 .proj-delete-btn{padding:3px 8px;border:1px solid color-mix(in srgb, var(--status-danger) 40%, transparent);border-radius:6px;background:transparent;color:var(--status-danger);font-size:11px;cursor:pointer}
 .proj-delete-btn:hover{background:color-mix(in srgb, var(--status-danger) 12%, transparent)}

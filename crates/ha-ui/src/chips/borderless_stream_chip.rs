@@ -319,7 +319,12 @@ fn project_drill_scene<'a>(store: &'a UiV2AppStore) -> StreamSceneProjection<'a>
 
 fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, String> {
     let turns = store.turns_for_active_session();
-    let all_tasks: Vec<&TaskSnapshot> = store.sse_store.tasks().values().collect();
+    let all_tasks: Vec<&TaskSnapshot> = store
+        .sse_store
+        .tasks()
+        .values()
+        .filter(|t| !t.archived)
+        .collect();
     let scene_approvals = store.active_scene_approvals();
 
     let scene_proj = mux::priority_mux_lazy(

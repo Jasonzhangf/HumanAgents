@@ -447,13 +447,25 @@ pub fn on_workspace_updated(store: &mut UiV2AppStore, ws_id: &str, name: &str, c
     );
 }
 
-pub fn on_project_updated(store: &mut UiV2AppStore, project_id: &str, name: &str, cwd: &str) {
+pub fn on_project_updated(
+    store: &mut UiV2AppStore,
+    project_id: &str,
+    name: &str,
+    cwd: &str,
+    max_concurrency: Option<u32>,
+) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let fields: Vec<String> = [("name", name.trim()), ("cwd", cwd.trim())]
+    let mut fields: Vec<String> = [("name", name.trim()), ("cwd", cwd.trim())]
         .into_iter()
         .filter(|(_, v)| !v.is_empty())
         .map(|(k, v)| format!("\"{k}\":{}", q(v)))
         .collect();
+    on_some(max_concurrency, |raw| {
+        let max_c = raw.clamp(1, 32);
+        let high_c = mux2_lazy(max_c >= 3, || "true", || "false");
+        fields.push(format!("\"maxConcurrency\":{max_c}"));
+        fields.push(format!("\"highConcurrency\":{high_c}"));
+    });
     push_op_json(
         store,
         &format!("op:project.update:{project_id}"),
@@ -1650,6 +1662,12 @@ pub fn ingest_http_response(
             &format!("agent_sessions:{ak}"),
             &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
         );
+        push_get_effect(
+            store,
+            "runtime_status",
+            "api/runtime/status?includeTasks=true&limit=150",
+        );
+        push_get_effect(store, "approvals", "api/approvals/inbox");
         queue_session_hydration(store, &ak);
         when(store.global_search_open, || {
             queue_session_search(store);
