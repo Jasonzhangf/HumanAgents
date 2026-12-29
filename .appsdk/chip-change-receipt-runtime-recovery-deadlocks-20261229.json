@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-runtime-recovery-deadlocks-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0208",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/error_fsm_op.rs",
+    "crates/ha-operators/src/system_metrics_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --lib system_metrics_op && cargo test -p ha-runtime --lib runtime_deadlock_recovery",
+    "exit_code": 101,
+    "stdout_tail": "Before patch: evaluate_power_throttle compared 1564.5MB RSS directly against 512MB even on 512GB hosts, permanently throttling effectiveMaxConcurrency to 2; ManagerSupervisionTrigger lacked stale ReadyForReview, internal Blocked, and orphaned Waiting variants; solo DisplayShared stayed Waiting; same-ticket peer closure did not wake waiting explicit siblings.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T08:49:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "Live daemon inspection on PID 52402 (BUG-proj-787818a8-0208)",
+    "exit_code": 1,
+    "stdout_tail": "After disabling low_power, task-f26d579b (same-ticket peer task-d709647d closed 8.5h earlier) and task-53a05d58 (plain-text DisplayShared root reply with 0 delegations) remained stranded in Waiting with zero live children, timers, or managed execs.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T08:15:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --lib system_metrics_op && cargo test -p ha-operators --lib error_fsm_op && cargo test -p ha-operators --lib object_coupling_table && cargo test -p ha-runtime --lib runtime_deadlock_recovery && cargo test -p ha-runtime --lib display_shared_closes && cargo test -p ha-runtime --lib wake_waiting_same_ticket && cargo test -p ha-runtime --test top_down_auto_recovery_blackbox && cargo check -p ha-server",
+    "exit_code": 0,
+    "stdout_tail": "ha-operators: system_metrics_op 4 passed, error_fsm_op 1 passed, object_coupling_table 1 passed; ha-runtime: runtime_deadlock_recovery 2 passed, display_shared_closes 1 passed, wake_waiting_same_ticket 1 passed, top_down_auto_recovery_blackbox 4 passed; cargo check -p ha-server: ok.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T09:02:27Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test top_down_auto_recovery_blackbox && node scripts/check-chip-docs-drift.mjs && node scripts/slow-evolution-gate.mjs --base origin/main",
+    "exit_code": 0,
+    "stdout_tail": "top_down_auto_recovery_blackbox: 4 passed, 0 failed; docs/chip-netlist.md and docs/chip-diagrams.md are in sync; [slow-bedrock] ok — defect ID BUG-proj-787818a8-0208 referenced (1 file(s)).",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T09:02:39Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 615,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "note": "Scales low-power RSS soft limit floor by host RAM (total/64), settles zero-delegation root DisplayShared plain-text replies to Succeeded, wakes waiting same-ticket explicit siblings on peer close, adds soft supervision triggers for stale ReadyForReview, internal Blocked, and zero-dependency orphaned Waiting (strict L3->L5 lock order), and notifies watchdog when leaving low_power throttle.",
+  "updated_at": "2026-12-29T09:03:10Z",
+  "bug_bound_at": "2026-12-29T08:51:43Z",
+  "verified_at": "2026-12-29T09:02:27Z"
+}
