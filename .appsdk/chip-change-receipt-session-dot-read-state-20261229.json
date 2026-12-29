@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-session-dot-read-state-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0209",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --lib completion",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest chips::space_index_chip::tests::viewed_completion_stays_read_across_restart_and_new_completion_marks_unread ... ok\ntest chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark ... FAILED\ntest chips::space_index_chip::tests::unreviewed_completion_turns_green_dot_blue_expands_folder_and_clears_on_open ... ok\n\nfailures:\n\n---- chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark stdout ----\n\nthread 'chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark' (240750320) panicked at crates/ha-ui/src/chips/space_index_chip.rs:2216:9:\nassertion `left == right` failed: boot must not mark historical completions unread\n  left: 2\n right: 0\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 166 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": " |     |\n    |     field in this variant\n    |\n    = note: `AskOptionWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n173 -     Other(Value),\n173 +     Other(()),\n    |\n\nwarning: field `0` is never read\n   --> crates/ha-ui/src/live_sync/wire_dto.rs:366:11\n    |\n366 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `ProviderModelWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n366 -     Other(Value),\n366 +     Other(()),\n    |\n\nwarning: `ha-ui` (lib test) generated 8 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.83s\n     Running unittests src/lib.rs (target/debug/deps/ha_ui-b73888d58e25537b)\nerror: test failed, to rerun pass `-p ha-ui --lib`\n",
+    "ran_at": "2026-12-29T12:59:26Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-ui --lib startup_ignores_historical_completions_without_read_watermark",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark ... FAILED\n\nfailures:\n\n---- chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark stdout ----\n\nthread 'chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark' (240750369) panicked at crates/ha-ui/src/chips/space_index_chip.rs:2216:9:\nassertion `left == right` failed: boot must not mark historical completions unread\n  left: 2\n right: 0\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 168 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": " |     |\n    |     field in this variant\n    |\n    = note: `AskOptionWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n173 -     Other(Value),\n173 +     Other(()),\n    |\n\nwarning: field `0` is never read\n   --> crates/ha-ui/src/live_sync/wire_dto.rs:366:11\n    |\n366 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `ProviderModelWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n366 -     Other(Value),\n366 +     Other(()),\n    |\n\nwarning: `ha-ui` (lib test) generated 8 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running unittests src/lib.rs (target/debug/deps/ha_ui-b73888d58e25537b)\nerror: test failed, to rerun pass `-p ha-ui --lib`\n",
+    "ran_at": "2026-12-29T12:59:26Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib completion",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest chips::space_index_chip::tests::viewed_completion_stays_read_across_restart_and_new_completion_marks_unread ... ok\ntest chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark ... ok\ntest chips::space_index_chip::tests::unreviewed_completion_turns_green_dot_blue_expands_folder_and_clears_on_open ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 166 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "|\n173 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `AskOptionWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n173 -     Other(Value),\n173 +     Other(()),\n    |\n\nwarning: field `0` is never read\n   --> crates/ha-ui/src/live_sync/wire_dto.rs:366:11\n    |\n366 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `ProviderModelWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n366 -     Other(Value),\n366 +     Other(()),\n    |\n\nwarning: `ha-ui` (lib test) generated 8 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.06s\n     Running unittests src/lib.rs (target/debug/deps/ha_ui-b73888d58e25537b)\n",
+    "ran_at": "2026-12-29T12:59:29Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-ui --lib startup_ignores_historical_completions_without_read_watermark",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest chips::space_index_chip::tests::startup_ignores_historical_completions_without_read_watermark ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 168 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "|\n173 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `AskOptionWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n173 -     Other(Value),\n173 +     Other(()),\n    |\n\nwarning: field `0` is never read\n   --> crates/ha-ui/src/live_sync/wire_dto.rs:366:11\n    |\n366 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `ProviderModelWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n366 -     Other(Value),\n366 +     Other(()),\n    |\n\nwarning: `ha-ui` (lib test) generated 8 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running unittests src/lib.rs (target/debug/deps/ha_ui-b73888d58e25537b)\n",
+    "ran_at": "2026-12-29T12:59:29Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T12:59:33Z",
+  "bug_bound_at": "2026-12-29T12:59:26Z",
+  "verified_at": "2026-12-29T12:59:33Z"
+}

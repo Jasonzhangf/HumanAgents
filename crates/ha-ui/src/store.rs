@@ -3591,10 +3591,11 @@ impl UiV2AppStore {
                 current_live.insert(slot.clone());
             }
             if is_root && status == TaskStatus::Succeeded {
-                let ts = Self::parse_timestamp_ms(&updated_at).unwrap_or(self.boot_now_ms.max(1));
-                let entry = self.session_completed_at_ms.entry(slot).or_insert(0);
-                if ts > *entry {
-                    *entry = ts;
+                if let Some(ts) = Self::parse_timestamp_ms(&updated_at) {
+                    let entry = self.session_completed_at_ms.entry(slot).or_insert(0);
+                    if ts > *entry {
+                        *entry = ts;
+                    }
                 }
             }
         }
@@ -3615,7 +3616,13 @@ impl UiV2AppStore {
                 self.mark_session_seen(ak, sid);
             } else {
                 let prev = self.session_completed_at_ms.get(&slot).copied().unwrap_or(0);
-                let next = self.boot_now_ms.max(prev.saturating_add(1)).max(1);
+                let seen = self.session_seen_at_ms.get(&slot).copied().unwrap_or(0);
+                let next = self
+                    .boot_now_ms
+                    .saturating_add(1)
+                    .max(prev.saturating_add(1))
+                    .max(seen.saturating_add(1))
+                    .max(1);
                 self.session_completed_at_ms.insert(slot.clone(), next);
                 if let Some((pid, _)) = ak.split_once(':') {
                     if !pid.is_empty() && pid != "global" {
@@ -3649,15 +3656,10 @@ impl UiV2AppStore {
         };
         match self.session_seen_at_ms.get(&slot).copied() {
             Some(seen) => comp_ms > seen,
-            None => {
-                if self.boot_now_ms > 0 {
-                    comp_ms <= self.boot_now_ms.saturating_add(60_000)
-                        && self.boot_now_ms.saturating_sub(comp_ms)
-                            <= 24 * 60 * 60 * 1000
-                } else {
-                    tracked.is_some()
-                }
-            }
+            // No persisted read watermark yet (first boot after upgrade / never-opened session):
+            // treat everything completed before this boot as already reviewed so startup never
+            // floods the sidebar with unread dots. Only completions tracked after boot surface.
+            None => self.boot_now_ms > 0 && comp_ms > self.boot_now_ms,
         }
     }
 
