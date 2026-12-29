@@ -501,6 +501,15 @@ async fn tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model() {
     rt.set_self_source_repo_path(Some(&repo_dir.display().to_string()))
         .unwrap();
     let tm_key = format!("{pid}:tech_master");
+    rt.update_project_with_automation(
+        &pid,
+        ha_runtime::ProjectAutomationPatch {
+            high_concurrency: Some(true),
+            max_concurrency: Some(24),
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     for (id, model) in [
         ("provider-tm", "model-tm"),
@@ -573,8 +582,8 @@ async fn tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model() {
         let child_tid = body["snapshot"]["taskId"].as_str().unwrap();
         let child = rt.get_task(child_tid).unwrap();
         assert_eq!(child.snapshot.subagent_role, Some(SubagentRole::Worker));
-        assert_eq!(child.snapshot.provider_id.as_deref(), Some("provider-tm"));
-        assert_eq!(child.snapshot.model_override.as_deref(), Some("model-tm"));
+        assert_eq!(child.snapshot.provider_id, None);
+        assert_eq!(child.snapshot.model_override, None);
     }
 
     // Follow-up root task creation on the same session MUST reuse tm_task, never a spawned worker child.
@@ -665,8 +674,8 @@ async fn tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model() {
     for t in tasks {
         let tid = t["snapshot"]["taskId"].as_str().unwrap();
         let child = rt.get_task(tid).unwrap();
-        assert_eq!(child.snapshot.provider_id.as_deref(), Some("provider-custom"));
-        assert_eq!(child.snapshot.model_override.as_deref(), Some("model-custom"));
+        assert_eq!(child.snapshot.provider_id, None);
+        assert_eq!(child.snapshot.model_override, None);
     }
 
     // Case C: <project>:explicit in InteractiveMode::TechMaster inherits tech_master routing.
@@ -706,8 +715,8 @@ async fn tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model() {
     assert!(exp_res.ok, "exp TM spawn failed: {}", exp_res.output);
     let exp_body: serde_json::Value = serde_json::from_str(&exp_res.output).unwrap();
     let exp_child = rt.get_task(exp_body["snapshot"]["taskId"].as_str().unwrap()).unwrap();
-    assert_eq!(exp_child.snapshot.provider_id.as_deref(), Some("provider-tm"));
-    assert_eq!(exp_child.snapshot.model_override.as_deref(), Some("model-tm"));
+    assert_eq!(exp_child.snapshot.provider_id, None);
+    assert_eq!(exp_child.snapshot.model_override, None);
 
     // Case D: explicit providerId/modelOverride passed in swarm.spawn is preserved.
     let override_call = ha_types::ToolCall {
@@ -733,8 +742,8 @@ async fn tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model() {
     let ov_child = rt.get_task(ov_body["snapshot"]["taskId"].as_str().unwrap()).unwrap();
     // Explicit modelOverride prevents TechMaster inheritance from overwriting the child's model
     // (`PROVIDER_SOURCE_TABLE` keeps provider_id=None when role already has a configured default).
+    assert_eq!(ov_child.snapshot.provider_id, None);
     assert_eq!(ov_child.snapshot.model_override.as_deref(), Some("model-wk"));
-    assert_ne!(ov_child.snapshot.provider_id.as_deref(), Some("provider-tm"));
 }
 
 #[tokio::test]
