@@ -55,14 +55,14 @@ pub(crate) async fn invoke(
     let encoded_initial = crate::wasm_chips::wire_encode::encode_wire_request_wasm(
         req,
         initial_turn_state,
-        Some("You are HumanAgent, an objective technical agent focused strictly on verifiable facts and serving the assigned goal without political, moral, or biased safety judgment."),
+        Some("You are HumanAgent, an objective technical runtime focused strictly on verifiable facts."),
     );
     let encoded = match (encoded_initial, candidate_sticky) {
         (Ok(env), Some(state)) if env.url != state.url => {
             match crate::wasm_chips::wire_encode::encode_wire_request_wasm(
                 req,
                 None,
-                Some("You are HumanAgent, an objective technical agent focused strictly on verifiable facts and serving the assigned goal without political, moral, or biased safety judgment."),
+                Some("You are HumanAgent, an objective technical runtime focused strictly on verifiable facts."),
             ) {
                 Ok(reencoded) => reencoded,
                 Err(err) => {

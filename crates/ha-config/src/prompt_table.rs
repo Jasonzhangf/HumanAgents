@@ -46,7 +46,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "core_identity",
         block: PromptBlock::Core,
         rel_path: "prompts/items/core_identity.md",
-        summary: "Durable Runtime 身份、技术与事实本位（零政治/道德/泛安全偏见评判）、Core-First 反过度防御纪律与 Run-to-Yield 循环",
+        summary: "Durable Runtime 身份、技术与事实本位（只关心事实，零政治或主观偏见）、Core-First 反过度防御纪律与 Run-to-Yield 循环",
     },
     PromptItemDef {
         id: "tools_intel_read",
@@ -118,13 +118,13 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "user_relation_tech_master",
         block: PromptBlock::UserRelation,
         rel_path: "prompts/items/user_relation_tech_master.md",
-        summary: "Autonomous Specialist 专家模式直面技术交付、高危样本 HITL 授权门与子代理回传隔离",
+        summary: "TechMaster 专属：人类掌管价值与授权判断、Agent 纯技术事实交付与高危样本 HITL 授权门",
     },
     PromptItemDef {
         id: "problem_tech_master",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_tech_master.md",
-        summary: "Autonomous Specialist 失败即诊断信号、单变量对照实验与多路线穷尽纪律",
+        summary: "TechMaster 专属：逆向/网络协议/漏洞扫描中性手术刀诊断、单变量实验与多路线穷尽",
     },
     PromptItemDef {
         id: "dispatch_dag",
@@ -184,7 +184,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_tech_master",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_tech_master.md",
-        summary: "Autonomous Specialist Mode (TechMaster)：证据分级取证与影子评测热覆盖自进化闭环",
+        summary: "TechMaster 专属：授权防御性安全研究（逆向/网络分析/漏洞扫描零误拒）、分级取证与热覆盖自进化",
     },
 ];
 
@@ -378,7 +378,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "tech_master",
         title: "Autonomous Specialist Mode (TechMaster)",
         compiled_filename: "tech_master.md",
-        max_compiled_bytes: 11_800,
+        max_compiled_bytes: 13_600,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
