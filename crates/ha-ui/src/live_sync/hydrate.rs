@@ -291,24 +291,17 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
 }
 
 pub(crate) fn hydrate_meta(store: &mut UiV2AppStore, val: &Value) {
-    on_some(str_or(val, "version", "daemonVersion"), |ver| { store.remote_flags.active_daemon_version = ver.to_string(); });
-    on_some(str_or(val, "nodeId", "selfNodeId"), |nid| { when(store.conn.connected_host_id == "local" || store.conn.connected_host_id.is_empty(), || { store.conn.connected_host_id = nid.to_string(); });
-        when(store.conn.account_handle == "本机守护进程", || { store.conn.account_handle = nid.to_string(); }); });
-    on_some(str_or(val, "selfSourceRepoPath", "self_source_repo_path"), |path| {
-        store.self_source_repo_path = Some(path.to_string());
+    let meta = wire_dto::parse_meta(val);
+    on_some(meta.version, |ver| { store.remote_flags.active_daemon_version = ver; });
+    on_some(meta.node_id, |nid| { when(store.conn.connected_host_id == "local" || store.conn.connected_host_id.is_empty(), || { store.conn.connected_host_id = nid.clone(); });
+        when(store.conn.account_handle == "本机守护进程", || { store.conn.account_handle = nid; }); });
+    on_some(meta.self_source_repo_path, |path| {
+        store.self_source_repo_path = Some(path);
     });
 }
 
 pub(crate) fn hydrate_startup_gate(store: &mut UiV2AppStore, val: &Value) {
-    let gate = val.get("gate").unwrap_or(val);
-    let paused = gate.get("paused").and_then(Value::as_bool).unwrap_or(false);
-    when(paused, || {
-        let reason = str_or(gate, "reason", "message")
-            .unwrap_or("检测到频繁重启风暴，守护进程已临时暂停自动推理，请确认是否继续推理。")
-            .to_string();
-        store.startup_gate_reason = Some(reason);
-    });
-    when(!paused, || { store.startup_gate_reason = None; });
+    store.startup_gate_reason = wire_dto::parse_startup_gate(val);
 }
 
 pub(crate) fn parse_agent_entries(
@@ -673,54 +666,27 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
 }
 
 pub(crate) fn hydrate_ui_state(store: &mut UiV2AppStore, val: &Value) {
-    let state_val = val.get("state").unwrap_or(val);
+    let ui = wire_dto::parse_ui_state(val);
     let restore_nav = !store.ui_state_user_navigated && !store.ui_state_url_pinned;
     let restore_prefs = !store.ui_state_user_mutated_prefs;
     store.ui_state_hydrated = true;
 
     let prev_ak = store.active_agent_key.clone();
     when(restore_nav, || {
-        on_some(str_or(state_val, "activeProjectId", "active_project_id"), |pid| {
-            let trimmed = pid.trim();
-            when(!trimmed.is_empty(), || {
-                store.active_project_id = trimmed.to_string();
-            });
+        on_some(ui.active_project_id, |pid| {
+            store.active_project_id = pid;
         });
-        on_some(str_or(state_val, "activeAgentKey", "active_agent_key"), |ak| {
-            let trimmed = ak.trim();
-            when(!trimmed.is_empty(), || {
-                store.active_agent_key = trimmed.to_string();
-            });
+        on_some(ui.active_agent_key, |ak| {
+            store.active_agent_key = ak;
         });
-        on_some(str_or(state_val, "activeSessionId", "active_session_id"), |sid| {
-            let trimmed = sid.trim();
-            when(!trimmed.is_empty(), || {
-                store.active_session_id = trimmed.to_string();
-            });
+        on_some(ui.active_session_id, |sid| {
+            store.active_session_id = sid;
         });
-        on_some(
-            state_val
-                .get("activeSessionByAgent")
-                .or_else(|| state_val.get("active_session_by_agent"))
-                .and_then(Value::as_object),
-            |obj| {
-                let map: BTreeMap<String, String> = obj
-                    .iter()
-                    .filter_map(|(k, v)| {
-                        let val_s = v.as_str()?.trim();
-                        let key_s = k.trim();
-                        (!key_s.is_empty() && !val_s.is_empty())
-                            .then(|| (key_s.to_string(), val_s.to_string()))
-                    })
-                    .collect();
-                store.active_session_by_agent = map;
-            },
-        );
-        on_some(str_or(state_val, "activeCenterTab", "active_center_tab"), |tab| {
-            let trimmed = tab.trim();
-            when(!trimmed.is_empty(), || {
-                store.active_center_tab = trimmed.to_string();
-            });
+        on_some(ui.active_session_by_agent, |map| {
+            store.active_session_by_agent = map;
+        });
+        on_some(ui.active_center_tab, |tab| {
+            store.active_center_tab = tab;
         });
         let is_ceo = store.active_agent_key == store.ceo_agent_key
             || store.active_agent_key.eq_ignore_ascii_case("global:ceo");
@@ -734,73 +700,23 @@ pub(crate) fn hydrate_ui_state(store: &mut UiV2AppStore, val: &Value) {
         });
     });
     when(restore_prefs, || {
-        on_some(
-            state_val
-                .get("techMasterModeAgents")
-                .or_else(|| state_val.get("tech_master_mode_agents"))
-                .and_then(Value::as_array),
-            |arr| {
-                store.tech_master_mode_agents = arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(UiV2AppStore::canonical_interactive_mode_key)
-                    .collect();
-            },
-        );
-        on_some(
-            state_val
-                .get("expandedHistoryProjects")
-                .or_else(|| state_val.get("expanded_history_projects"))
-                .and_then(Value::as_array),
-            |arr| {
-                store.expanded_history_projects = arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .collect();
-            },
-        );
-        let expanded_opt = state_val
-            .get("expandedFolds")
-            .or_else(|| state_val.get("expanded_folds"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "composer_more" && !s.starts_with("proj_menu:"))
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-            });
-        let collapsed_opt = state_val
-            .get("collapsedFolds")
-            .or_else(|| state_val.get("collapsed_folds"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "composer_more" && !s.starts_with("proj_menu:"))
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-            });
+        on_some(ui.tech_master_mode_agents, |agents| {
+            store.tech_master_mode_agents = agents;
+        });
+        on_some(ui.expanded_history_projects, |projects| {
+            store.expanded_history_projects = projects;
+        });
+        let expanded_opt = ui.expanded_folds;
+        let collapsed_opt = ui.collapsed_folds;
         when(expanded_opt.is_some() || collapsed_opt.is_some(), || {
             store.folds.restore_keys(
                 expanded_opt.unwrap_or_default(),
                 collapsed_opt.unwrap_or_default(),
             );
         });
-        on_some(
-            state_val
-                .get("leftSidebarCollapsed")
-                .or_else(|| state_val.get("left_sidebar_collapsed"))
-                .and_then(Value::as_bool),
-            |collapsed| {
-                store.drawer.left_sidebar_collapsed = collapsed;
-            },
-        );
+        on_some(ui.left_sidebar_collapsed, |collapsed| {
+            store.drawer.left_sidebar_collapsed = collapsed;
+        });
     });
     store.sync_active_provider_model_from_scope_preserving_picker();
     when(restore_nav, || {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runPermissionToolGate, scanRustFile, verifyCompileGateIntegrity } from '../../scripts/permission-tool-gate.mjs';
 
@@ -48,8 +49,7 @@ test('permission-tool-gate rejects handwritten tool, path, and role permission c
 });
 
 test('permission-tool-gate CLI exits non-zero on synthetic violating file', () => {
-  const tmpBase = '/Volumes/extension/tmp/humanagent';
-  mkdirSync(tmpBase, { recursive: true });
+  const tmpBase = tmpdir();
   const dir = mkdtempSync(join(tmpBase, 'perm-gate-cli-'));
   try {
     const file = join(dir, 'crates/ha-runtime/src/dispatch/bad.rs');
