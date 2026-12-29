@@ -1,15 +1,97 @@
 use crate::KernelRuntime;
 use chrono::Utc;
 use ha_operators::stats_op::{
-    aggregate_usage_stats_with_task_meta, classify_usage_role, fold_task_live_stats_from_ledger,
-    resolve_stats_time_range, KnownCachePattern, StatsFilter, TaskUsageMeta, UsageLedgerRecord,
+    aggregate_usage_stats_with_task_meta, classify_usage_role, resolve_stats_time_range,
+    KnownCachePattern, StatsFilter, TaskUsageMeta, UsageLedgerRecord,
 };
-use ha_types::{ConsoleAgentRole, TaskSnapshot};
-use serde::Deserialize;
+use ha_types::{ConsoleAgentRole, TaskLiveStats, TaskSnapshot};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use pipeline_runtime::operators::parse_gate;
+
+const TASK_LIVE_STATS_SNAPSHOT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedTaskFoldEntry {
+    stats: TaskLiveStats,
+    earliest_ms: i64,
+    latest_exec_ms: i64,
+    latest_ok_ms: i64,
+}
+
+impl PersistedTaskFoldEntry {
+    fn new() -> Self {
+        Self {
+            stats: TaskLiveStats::default(),
+            earliest_ms: i64::MAX,
+            latest_exec_ms: i64::MIN,
+            latest_ok_ms: i64::MIN,
+        }
+    }
+
+    fn fold_record(&mut self, r: &UsageLedgerRecord) {
+        self.stats.model_calls = self.stats.model_calls.saturating_add(1);
+        self.stats.input_tokens = self.stats.input_tokens.saturating_add(r.input_tokens);
+        self.stats.output_tokens = self.stats.output_tokens.saturating_add(r.output_tokens);
+        self.stats.cached_input_tokens = self
+            .stats
+            .cached_input_tokens
+            .saturating_add(r.cached_input_tokens);
+        let eff_total = if r.total_tokens > 0 {
+            r.total_tokens
+        } else {
+            r.input_tokens.saturating_add(r.output_tokens)
+        };
+        self.stats.total_tokens = self.stats.total_tokens.saturating_add(eff_total);
+        self.stats.total_latency_ms = self.stats.total_latency_ms.saturating_add(r.latency_ms);
+
+        if r.ts_ms > 0 && r.ts_ms < self.earliest_ms {
+            self.earliest_ms = r.ts_ms;
+            if !r.ts.trim().is_empty() {
+                self.stats.first_call_at = Some(r.ts.clone());
+            }
+        }
+        if r.ts_ms >= self.latest_exec_ms {
+            self.latest_exec_ms = r.ts_ms;
+            if !r.provider_id.trim().is_empty() {
+                self.stats.provider_id = Some(r.provider_id.trim().to_string());
+            }
+            if !r.model.trim().is_empty() {
+                self.stats.model = Some(r.model.trim().to_string());
+            }
+            if !r.ts.trim().is_empty() {
+                self.stats.last_execution_at = Some(r.ts.clone());
+            }
+            if r.ok {
+                self.stats.last_request_input_tokens = r.input_tokens;
+                self.stats.last_request_output_tokens = r.output_tokens;
+                self.stats.last_request_cached_input_tokens = r.cached_input_tokens;
+            }
+        }
+        if r.ok && r.ts_ms >= self.latest_ok_ms && !r.ts.trim().is_empty() {
+            self.latest_ok_ms = r.ts_ms;
+            self.stats.last_activity_at = Some(r.ts.clone());
+        }
+    }
+
+    fn finalize(&mut self) {
+        self.stats.recompute_cache_hit_rate();
+        self.stats.duration_ms = self.stats.total_latency_ms;
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedTaskLiveStatsSnapshot {
+    version: u32,
+    dev: u64,
+    ino: u64,
+    consumed_len: u64,
+    tasks: HashMap<String, PersistedTaskFoldEntry>,
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -481,19 +563,106 @@ impl KernelRuntime {
         }
     }
 
-    /// Hydrates in-memory `task_live_stats` from persisted `usage.jsonl` during startup so
-    /// completed and interrupted tasks retain model, call count, token, cache hit rate, and latency.
+    pub fn task_live_stats_snapshot_path(&self) -> PathBuf {
+        self.config
+            .data_root
+            .join("stats")
+            .join("task_live_stats.snapshot.json")
+    }
+
+    /// Hydrates in-memory `task_live_stats` during startup using a persisted incremental fold
+    /// snapshot (`stats/task_live_stats.snapshot.json`) plus a streaming byte-offset tail read
+    /// of `usage.jsonl` — zero full-file Vec allocation in `usage_ledger_cache` on boot.
     pub(crate) fn hydrate_task_live_stats_from_usage_ledger(&self) {
-        let (records, _) = self.load_usage_ledger_incremental();
-        if records.is_empty() {
+        use std::io::{BufRead, BufReader, Seek, SeekFrom};
+
+        let ledger_path = self.usage_ledger_path();
+        let Ok(meta) = std::fs::metadata(&ledger_path) else {
+            return;
+        };
+        let (dev, ino, _modified_ns, file_len) = ledger_file_identity(&meta);
+        if file_len == 0 {
             return;
         }
-        let hydrated = fold_task_live_stats_from_ledger(records.as_slice());
-        if hydrated.is_empty() {
+
+        let snap_path = self.task_live_stats_snapshot_path();
+        let loaded_snap = ha_store::read_json_document::<PersistedTaskLiveStatsSnapshot>(&snap_path)
+            .ok()
+            .flatten()
+            .filter(|s| {
+                s.version == TASK_LIVE_STATS_SNAPSHOT_VERSION
+                    && ((dev == 0 && ino == 0) || (s.dev == dev && s.ino == ino))
+                    && s.consumed_len <= file_len
+            });
+
+        let (mut seek_offset, mut folded_tasks) = match loaded_snap {
+            Some(s) => (s.consumed_len, s.tasks),
+            None => (0u64, HashMap::new()),
+        };
+
+        if seek_offset < file_len {
+            let Ok(mut file) = std::fs::File::open(&ledger_path) else {
+                return;
+            };
+            if file.seek(SeekFrom::Start(seek_offset)).is_err() {
+                seek_offset = 0;
+                folded_tasks.clear();
+                if file.seek(SeekFrom::Start(0)).is_err() {
+                    return;
+                }
+            }
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mut line_buf = String::with_capacity(2048);
+            let mut consumed = seek_offset;
+            let mut touched_tids = std::collections::HashSet::<String>::new();
+            loop {
+                line_buf.clear();
+                match reader.read_line(&mut line_buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if !line_buf.ends_with('\n') {
+                            break;
+                        }
+                        consumed = consumed.saturating_add(n as u64);
+                        for rec in serde_json::Deserializer::from_str(&line_buf)
+                            .into_iter::<UsageLedgerRecord>()
+                            .flatten()
+                        {
+                            if let Some(tid) = parse_gate::first_non_empty(&[rec.task_id.as_deref()]) {
+                                let entry = folded_tasks
+                                    .entry(tid.to_string())
+                                    .or_insert_with(PersistedTaskFoldEntry::new);
+                                entry.fold_record(&rec);
+                                touched_tids.insert(tid.to_string());
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            for tid in touched_tids {
+                if let Some(entry) = folded_tasks.get_mut(&tid) {
+                    entry.finalize();
+                }
+            }
+            if consumed > seek_offset {
+                let to_persist = PersistedTaskLiveStatsSnapshot {
+                    version: TASK_LIVE_STATS_SNAPSHOT_VERSION,
+                    dev,
+                    ino,
+                    consumed_len: consumed,
+                    tasks: folded_tasks.clone(),
+                };
+                let _ = ha_store::write_json_document(&snap_path, &to_persist);
+            }
+        }
+
+        if folded_tasks.is_empty() {
             return;
         }
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
-        for (tid, h) in hydrated {
+        for (tid, h_entry) in folded_tasks {
+            let h = h_entry.stats;
             let entry = stats_map.entry(tid).or_default();
             if entry.model_calls == 0 {
                 entry.model_calls = h.model_calls;

@@ -148,13 +148,12 @@ pub(crate) fn format_compact_duration_secs(secs: u64) -> String {
 /// wall-clock time, turn elapsed duration, step/tool counters, active subagent count,
 /// and optional progressive soft nudge without mutating or invalidating the KV-cache prefix.
 pub fn build_turn_telemetry_tail_message(snap: &TurnTelemetrySnapshot<'_>) -> ModelMessage {
-    let ts = if snap.now_iso.len() >= 19 {
-        snap.now_iso[..19].replace('T', " ")
-    } else if snap.now_iso.len() >= 16 {
-        snap.now_iso[..16].replace('T', " ")
-    } else {
-        snap.now_iso.to_string()
-    };
+    let ts = snap
+        .now_iso
+        .get(..19)
+        .or_else(|| snap.now_iso.get(..16))
+        .map(|prefix| prefix.replace('T', " "))
+        .unwrap_or_else(|| snap.now_iso.to_string());
     let elapsed_txt = format_compact_duration_secs(snap.turn_elapsed_secs);
     let nudge = evaluate_turn_telemetry_nudge(snap);
     let mut content = format!(

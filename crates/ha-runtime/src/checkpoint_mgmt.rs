@@ -205,7 +205,10 @@ impl KernelRuntime {
                     c.created_at.as_str()
                 };
                 if let Some(b) = before_str {
-                    let cmp_len = b.len().min(ts.len());
+                    let mut cmp_len = b.len().min(ts.len());
+                    while cmp_len > 0 && !ts.is_char_boundary(cmp_len) {
+                        cmp_len -= 1;
+                    }
                     if &ts[..cmp_len] >= b {
                         continue;
                     }

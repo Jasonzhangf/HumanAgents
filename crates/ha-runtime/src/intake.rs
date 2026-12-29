@@ -1482,7 +1482,7 @@ impl KernelRuntime {
                 self.dispatch_or_classify_intake(
                     DeterministicIntakeFastpathInput {
                         agent: &agent,
-                        has_session_binding: session_id.is_some(),
+                        has_session_binding: !eff_session_id.trim().is_empty(),
                         eff_session_id: &eff_session_id,
                         explicit_task_id: task_id,
                         text,
@@ -1502,7 +1502,7 @@ impl KernelRuntime {
                 self.dispatch_or_classify_intake(
                     DeterministicIntakeFastpathInput {
                         agent: &agent,
-                        has_session_binding: session_id.is_some(),
+                        has_session_binding: !eff_session_id.trim().is_empty(),
                         eff_session_id: &eff_session_id,
                         explicit_task_id: task_id,
                         text,
@@ -2273,12 +2273,21 @@ impl KernelRuntime {
                         retryable: false,
                     });
                 }
+                const MAX_INTAKE_FIRST_RESPONSE_TIMEOUT_MS: u64 = 15_000;
+                let bounded_intake_base_ms = if live_endpoint.first_response_timeout_ms == 0 {
+                    MAX_INTAKE_FIRST_RESPONSE_TIMEOUT_MS
+                } else {
+                    live_endpoint
+                        .first_response_timeout_ms
+                        .min(MAX_INTAKE_FIRST_RESPONSE_TIMEOUT_MS)
+                };
                 let mut attempt_endpoint = live_endpoint.clone();
                 attempt_endpoint.first_response_timeout_ms =
                     effective_intake_first_response_timeout_ms(
-                        live_endpoint.first_response_timeout_ms,
+                        bounded_intake_base_ms,
                         timeout_streak,
-                    );
+                    )
+                    .min(MAX_INTAKE_FIRST_RESPONSE_TIMEOUT_MS);
                 let req = ModelRequest {
                     endpoint: attempt_endpoint,
                     messages: intake_messages.clone(),
@@ -2333,7 +2342,7 @@ impl KernelRuntime {
                     };
                     let aborted_now = *intake_abort_rx.borrow();
                     let error_kind = classify_turn_error_kind(&err.code, &err.message);
-                    let plan = turn.error_plan(error_kind, err.retryable, false, aborted_now);
+                    let plan = turn.error_plan_with_tunables(error_kind, err.retryable, false, aborted_now, 1, 1);
                     let fb_candidate = if plan.needs_backup() {
                         crate::provider_router::resolve_next_healthy_intake_fallback_via_chip(self, 
                             agent_key,
@@ -2450,7 +2459,7 @@ impl KernelRuntime {
                                 attempt,
                                 retry_plan.base_delay_ms,
                                 agent_key,
-                            );
+                            ).min(1_000);
                             let aborted_during_sleep = tokio::select! {
                                 biased;
                                 _ = intake_abort_rx.wait_for(|v| *v) => true,
@@ -2794,6 +2803,85 @@ impl KernelRuntime {
         }
     }
 
+    fn resolve_intake_upstream_degraded_fallback(
+        &self,
+        agent: &ha_types::CanonicalAgentKey,
+        eff_session_id: &str,
+        explicit_task_id: Option<&str>,
+        text: &str,
+        explicit_mode_is_steer: bool,
+        cutoff: Option<(u64, &str)>,
+        dispatch_title_override: Option<String>,
+    ) -> IntakeParseResult {
+        let target_slot = ha_types::effective_session_slot_key(
+            agent.canonical.as_str(),
+            Some(eff_session_id),
+        );
+        let cutoff_dt =
+            cutoff.and_then(|(_, ts)| chrono::DateTime::parse_from_rfc3339(ts).ok());
+        let st = self.read_scheduler();
+        let before_cutoff = |t: &TaskSnapshot| match (cutoff, cutoff_dt) {
+            (None, _) => true,
+            (Some((_, c_ts)), Some(c_dt)) => chrono::DateTime::parse_from_rfc3339(&t.created_at)
+                .ok()
+                .map(|t_dt| t_dt < c_dt)
+                .unwrap_or_else(|| t.created_at.as_str() < c_ts),
+            (Some((_, c_ts)), None) => t.created_at.as_str() < c_ts,
+        };
+        let is_live_steerable_root = |t: &TaskSnapshot| {
+            !t.archived
+                && t.subagent_role.is_none()
+                && t.stage != Some(ha_types::TaskStage::Closed)
+                && t.status.is_live()
+                && intake_op::can_steer(agent, t)
+                && before_cutoff(t)
+        };
+        let explicit_bound_tid = explicit_task_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|tid| {
+                st.tasks
+                    .get(*tid)
+                    .is_some_and(|t| is_live_steerable_root(t.as_ref()))
+            })
+            .map(ToString::to_string);
+        let best_tid = explicit_bound_tid.or_else(|| {
+            st.tasks
+                .values()
+                .filter(|t| {
+                    ha_types::task_projection_core::effective_runtime_session_slot(t) == target_slot
+                        && is_live_steerable_root(t.as_ref())
+                })
+                .max_by(|a, b| {
+                    a.updated_at
+                        .cmp(&b.updated_at)
+                        .then_with(|| a.task_id.cmp(&b.task_id))
+                })
+                .map(|t| t.task_id.clone())
+        });
+        let decision = match best_tid {
+            Some(task_id) => ExplicitIntakeDecision::RouteTask {
+                task_id,
+                action: if explicit_mode_is_steer {
+                    "steer".to_string()
+                } else {
+                    "amend".to_string()
+                },
+                directive: text.to_string(),
+            },
+            None => ExplicitIntakeDecision::Dispatch {
+                title: dispatch_title_override
+                    .unwrap_or_else(|| ha_types::PENDING_REQUIREMENT_TITLE.to_string()),
+                directive: text.to_string(),
+                target_agent_key: None,
+            },
+        };
+        IntakeParseResult {
+            decision,
+            session_title: None,
+        }
+    }
+
     async fn resolve_intake_fastpath_or_fallback(
         &self,
         input: IntakeFastpathFallbackInput<'_>,
@@ -2813,6 +2901,7 @@ impl KernelRuntime {
             chosen_provider,
             chosen_model,
         } = input;
+        let fallback_title = dispatch_title_override.clone();
         let fastpath = self.resolve_deterministic_intake_fastpath(
             DeterministicIntakeFastpathInput {
                 agent,
@@ -2828,18 +2917,40 @@ impl KernelRuntime {
         match fastpath {
             Some(direct) => Ok(direct),
             None => {
-                self.run_real_intake_with_cutoff_in_session(RealIntakeRun {
-                    agent_key: agent.canonical.as_str(),
-                    session_id: eff_session_id,
-                    text,
-                    images,
-                    cutoff,
-                    guard: Some(guard),
-                    interactive_mode,
-                    explicit_provider_id: chosen_provider,
-                    explicit_model_override: chosen_model,
-                })
-                .await
+                let upstream_err_msg = KernelError::from(IntakeFailure::Upstream).to_string();
+                match self
+                    .run_real_intake_with_cutoff_in_session(RealIntakeRun {
+                        agent_key: agent.canonical.as_str(),
+                        session_id: eff_session_id,
+                        text,
+                        images,
+                        cutoff,
+                        guard: Some(guard),
+                        interactive_mode,
+                        explicit_provider_id: chosen_provider,
+                        explicit_model_override: chosen_model,
+                    })
+                    .await
+                {
+                    Ok(parsed) => Ok(parsed),
+                    Err(err) if err.to_string() == upstream_err_msg => {
+                        eprintln!(
+                            "[ha-runtime][intake] LLM intake router degraded for {} (session={}): falling back deterministically",
+                            agent.canonical,
+                            eff_session_id
+                        );
+                        Ok(self.resolve_intake_upstream_degraded_fallback(
+                            agent,
+                            eff_session_id,
+                            explicit_task_id,
+                            text,
+                            explicit_mode_is_steer,
+                            cutoff,
+                            fallback_title,
+                        ))
+                    }
+                    Err(err) => Err(err),
+                }
             }
         }
     }

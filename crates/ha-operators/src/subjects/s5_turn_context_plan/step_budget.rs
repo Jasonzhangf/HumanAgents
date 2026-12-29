@@ -110,6 +110,7 @@ pub struct StepContextBudgetContext<'a> {
     pub preloaded_inputs: &'a [PreloadedSwarmInputEntry],
     pub tail_last_seq: Option<u64>,
     pub atomic_save_prompt: Option<&'a str>,
+    pub server_calibrated_extra_tokens: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -193,6 +194,10 @@ fn evaluate_live_and_folded_inner(
         ctx.budget.tokens_with_prompt(&[], Some(m)) - ctx.budget.tokens(&[])
     });
 
+    let calibrated_base_tools = ctx
+        .budget
+        .tools_tokens()
+        .saturating_add(ctx.server_calibrated_extra_tokens);
     let initial_plan = eval_messages_with_cursor(BudgetMessagesEvalInput {
         policy: &budget_policy,
         stage: Stage::Live,
@@ -200,7 +205,7 @@ fn evaluate_live_and_folded_inner(
         force_rescan: false,
         frozen_len: prepared.frozen_len,
         steps_since_checkpoint: steps_since_ckpt,
-        tools_tokens: ctx.budget.tools_tokens() + deferred + resume_tokens,
+        tools_tokens: calibrated_base_tools + deferred + resume_tokens,
         messages: &messages,
         prompt: ctx.prompt,
     })
@@ -241,7 +246,7 @@ fn evaluate_live_and_folded_inner(
                 force_rescan: true,
                 frozen_len: prep.frozen_len,
                 steps_since_checkpoint: steps_since_ckpt,
-                tools_tokens: ctx.budget.tools_tokens() + next_deferred + resume_tokens,
+                tools_tokens: calibrated_base_tools + next_deferred + resume_tokens,
                 messages: msgs,
                 prompt: ctx.prompt,
             })

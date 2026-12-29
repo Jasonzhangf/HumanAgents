@@ -251,6 +251,7 @@ pub fn decide_memory_scope_and_project(
 pub struct MemoryPersonaRolePolicyRow {
     pub role: ConsoleAgentRole,
     pub force_global_core_memory: bool,
+    pub force_global_static_prefix_and_cache_slot: bool,
     pub inject_soul_and_user_persona: bool,
 }
 
@@ -259,36 +260,43 @@ pub const MEMORY_PERSONA_ROLE_POLICY_TABLE: &[MemoryPersonaRolePolicyRow] = &[
     MemoryPersonaRolePolicyRow {
         role: ConsoleAgentRole::Ceo,
         force_global_core_memory: true,
+        force_global_static_prefix_and_cache_slot: true,
         inject_soul_and_user_persona: true,
     },
     MemoryPersonaRolePolicyRow {
         role: ConsoleAgentRole::Explicit,
         force_global_core_memory: false,
+        force_global_static_prefix_and_cache_slot: false,
         inject_soul_and_user_persona: true,
     },
     MemoryPersonaRolePolicyRow {
         role: ConsoleAgentRole::Implicit,
         force_global_core_memory: false,
+        force_global_static_prefix_and_cache_slot: false,
         inject_soul_and_user_persona: false,
     },
     MemoryPersonaRolePolicyRow {
         role: ConsoleAgentRole::Memory,
         force_global_core_memory: false,
+        force_global_static_prefix_and_cache_slot: true,
         inject_soul_and_user_persona: false,
     },
     MemoryPersonaRolePolicyRow {
         role: ConsoleAgentRole::Patrol,
         force_global_core_memory: false,
+        force_global_static_prefix_and_cache_slot: false,
         inject_soul_and_user_persona: false,
     },
     MemoryPersonaRolePolicyRow {
         role: ConsoleAgentRole::Auditor,
         force_global_core_memory: false,
+        force_global_static_prefix_and_cache_slot: false,
         inject_soul_and_user_persona: false,
     },
     MemoryPersonaRolePolicyRow {
         role: ConsoleAgentRole::TechMaster,
         force_global_core_memory: false,
+        force_global_static_prefix_and_cache_slot: false,
         inject_soul_and_user_persona: false,
     },
 ];

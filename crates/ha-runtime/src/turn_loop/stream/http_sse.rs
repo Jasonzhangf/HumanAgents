@@ -81,6 +81,7 @@ impl KernelRuntime {
         let mut consecutive_tool_failures: u8 = 0;
         let mut repeat_tool_chain = ha_operators::fsm::RepeatToolChain::default();
         let mut readonly_exploration_state = ha_operators::fsm::ReadonlyExplorationState::default();
+        let mut resource_ledger = super::super::tool_exec::IncrementalResourceLedger::default();
         let mut compaction_pressure_state = ha_operators::fsm::CompactionPressureState::default();
         let mut tool_fold_cache_state = super::super::tool_fold::ToolFoldCacheAnchorState::default();
         let mut has_warmed_step = tool_fold_cache_state.anchor_count() > 0;
@@ -109,12 +110,18 @@ impl KernelRuntime {
             crate::stats::classify_task_agent_and_role(holder, snap);
         let stat_project_id =
             resolve_stream_stat_project_id_pure(holder, snap.project_id.as_deref());
-        let slot_project_scope = snap
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let force_global_static_scope =
+            ha_operators::memory_lifecycle_op::lookup_memory_persona_role_policy(role)
+                .force_global_static_prefix_and_cache_slot;
+        let slot_project_scope = if force_global_static_scope {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        } else {
+            snap.project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        };
         let slot_role_tag = ha_config::prompt_profile(role, snap.policy_subagent_role()).id;
 
         let mut codec = self.seed_codec_session_for_endpoint(
@@ -322,13 +329,22 @@ impl KernelRuntime {
                             } else {
                                 None
                             };
+                            let fallback_server_tokens = self
+                                .latest_task_usage_input_tokens(task_id, holder)
+                                .map(|v| v as usize);
+                            let calibrated_extra_tokens = tool_fold_cache_state
+                                .calibrated_extra_tokens(
+                                    cached_tool_tokens,
+                                    &req.messages,
+                                    fallback_server_tokens,
+                                );
                             let pause_auto_summary = ha_operators::fsm::evaluate_compaction_pressure_backoff(
                                 &compaction_pressure_state,
                             ) == ha_operators::fsm::CompactionPressureDisposition::PauseAutoSummary;
                             let pre_budget_messages = (pause_auto_summary && !force_rotate)
                                 .then(|| req.messages.clone());
                             let (budget_plan, saw_human_input) =
-                                self.prepare_step_context_budget_with_force_rotate_and_prompt(
+                                self.prepare_step_context_budget_calibrated(
                                     task_id,
                                     snap,
                                     layout,
@@ -342,6 +358,7 @@ impl KernelRuntime {
                                         force_rotate,
                                     },
                                     atomic_prompt_owned.as_deref(),
+                                    calibrated_extra_tokens,
                                 )?;
                             if role_can_chat && saw_human_input {
                                 unanswered_human_steps = Some(0);
@@ -358,6 +375,7 @@ impl KernelRuntime {
                                 }
                                 super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
                                     if pause_auto_summary && !force_rotate {
+                                        let compaction_messages = req.messages.clone();
                                         restore_messages_for_paused_auto_summary(
                                             &mut req.messages,
                                             pre_budget_messages,
@@ -365,7 +383,26 @@ impl KernelRuntime {
                                             layout.resume_message(),
                                             reminder,
                                         );
-                                        pending_rotation = None;
+                                        let restored_est = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
+                                            cached_tool_tokens,
+                                            &req.messages,
+                                            None,
+                                        )
+                                        .unwrap_or(cached_tool_tokens)
+                                        .saturating_add(calibrated_extra_tokens);
+                                        let hard_input_ceiling = self
+                                            .config
+                                            .context_window_tokens
+                                            .saturating_sub(
+                                                self.bedrock_tunables().context.output_reserve_tokens,
+                                            );
+                                        if hard_input_ceiling > 0 && restored_est >= hard_input_ceiling {
+                                            // Never allow PauseAutoSummary to overflow hard model window limit.
+                                            req.messages = compaction_messages;
+                                            pending_rotation = Some(rot);
+                                        } else {
+                                            pending_rotation = None;
+                                        }
                                     } else {
                                         pending_rotation = Some(rot);
                                     }
@@ -382,7 +419,8 @@ impl KernelRuntime {
                                     &req.messages,
                                     None,
                                 )
-                                .unwrap_or(req_tool_tokens);
+                                .unwrap_or(req_tool_tokens)
+                                .saturating_add(calibrated_extra_tokens);
                                 let turn_loop_tunables = self.bedrock_tunables().turn_loop;
                                 let fit = ha_operators::fsm::output_cap_policy_op::evaluate_fitted_output_cap_with_tunables(
                                     self.config.context_window_tokens,
@@ -486,8 +524,16 @@ impl KernelRuntime {
                                                 );
                                             let sent_sticky_turn_state = codec.turn_state().is_some();
                                             let sent_msg_len = messages.len();
-                                            let req_had_transient_tail =
-                                                req.messages.len() > sent_msg_len;
+                                            let transient_tail_tokens = if req.messages.len() > sent_msg_len {
+                                                ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
+                                                    0,
+                                                    &req.messages[sent_msg_len..],
+                                                    None,
+                                                )
+                                                .unwrap_or(0)
+                                            } else {
+                                                0
+                                            };
                                             let call_started = std::time::Instant::now();
                                             let attempt_res = self.invoke_stream_attempt(task_id, &mut codec, req, abort_rx).await;
                                             drop(permit);
@@ -551,9 +597,7 @@ impl KernelRuntime {
                                                         turn.transition(TurnOp::CompactContext)?;
                                                         ControlFlow::Continue(())
                                                     } else {
-                                                        if pending_rotation.is_none()
-                                                            && !req_had_transient_tail
-                                                        {
+                                                        if pending_rotation.is_none() {
                                                             if let Some(in_tok) = ok_out
                                                                 .3
                                                                 .as_ref()
@@ -562,7 +606,10 @@ impl KernelRuntime {
                                                                 tool_fold_cache_state
                                                                     .record_server_usage(
                                                                         sent_msg_len,
-                                                                        in_tok as usize,
+                                                                        (in_tok as usize)
+                                                                            .saturating_sub(
+                                                                                transient_tail_tokens,
+                                                                            ),
                                                                     );
                                                             }
                                                         }
@@ -572,7 +619,7 @@ impl KernelRuntime {
                                                             (task_id, snap, holder, ws_root, debug_path.as_path(), role),
                                                             (abort_rx, tool_policy, &mut messages, &mut prompt, layout),
                                                             (&mut endpoint, &mut resolved_provider_id, &mut resolved_key_id, turn, &mut tried_providers, is_ceo_emergency_pool, cache_key.as_deref(), session_id.as_deref()),
-                                                            (&mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace, &mut last_failed_tool, &mut consecutive_tool_failures, &mut repeat_tool_chain, &mut readonly_exploration_state, &mut compaction_pressure_state, &mut tool_fold_cache_state, &mut pending_rotation, &mut rotated_this_step),
+                                                            (&mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace, &mut last_failed_tool, &mut consecutive_tool_failures, &mut repeat_tool_chain, &mut readonly_exploration_state, &mut resource_ledger, &mut compaction_pressure_state, &mut tool_fold_cache_state, &mut pending_rotation, &mut rotated_this_step),
                                                             (&mut active_atomic_save, &mut force_rotate_next_step, &mut unanswered_human_steps),
                                                             (stat_project_id.as_str(), stat_agent_cat, stat_work_role, call_latency_ms, sent_sticky_turn_state, cached_tool_tokens),
                                                             ok_out,
@@ -586,6 +633,7 @@ impl KernelRuntime {
                                                         if rotated_this_step && pending_rotation.is_none() {
                                                             repeat_tool_chain.clear();
                                                             readonly_exploration_state.clear();
+                                                            resource_ledger = Default::default();
                                                             tool_fold_cache_state.reset();
                                                             truncation_retries_used = 0;
                                                         }
@@ -827,7 +875,7 @@ impl KernelRuntime {
             Option<&str>,
             Option<&str>,
         ),
-        (turn_file_changes, turn_tool_calls_used, turn_tool_trace, last_failed_tool, consecutive_tool_failures, repeat_tool_chain, readonly_exploration_state, compaction_pressure_state, tool_fold_cache_state, pending_rotation, rotated_this_step): (
+        (turn_file_changes, turn_tool_calls_used, turn_tool_trace, last_failed_tool, consecutive_tool_failures, repeat_tool_chain, readonly_exploration_state, resource_ledger, compaction_pressure_state, tool_fold_cache_state, pending_rotation, rotated_this_step): (
             &mut Vec<FileChangeRecord>,
             &mut usize,
             &mut Vec<String>,
@@ -835,6 +883,7 @@ impl KernelRuntime {
             &mut u8,
             &mut ha_operators::fsm::RepeatToolChain,
             &mut ha_operators::fsm::ReadonlyExplorationState,
+            &mut super::super::tool_exec::IncrementalResourceLedger,
             &mut ha_operators::fsm::CompactionPressureState,
             &mut super::super::tool_fold::ToolFoldCacheAnchorState,
             &mut Option<super::super::context::PendingCheckpointRotation>,
@@ -1144,6 +1193,7 @@ impl KernelRuntime {
                             consecutive_tool_failures: *consecutive_tool_failures,
                             repeat_tool_chain: std::mem::take(repeat_tool_chain),
                             readonly_exploration_state: std::mem::take(readonly_exploration_state),
+                            resource_ledger: std::mem::take(resource_ledger),
                             consumed_journal_len: layout.journal_len,
                             checkpoint_count: layout.checkpoint_count,
                             seen_goal_patch_seq: layout.seen_goal_patch_seq,
@@ -1166,6 +1216,7 @@ impl KernelRuntime {
                 *consecutive_tool_failures = batch_outcome.state.consecutive_tool_failures;
                 *repeat_tool_chain = batch_outcome.state.repeat_tool_chain;
                 *readonly_exploration_state = batch_outcome.state.readonly_exploration_state;
+                *resource_ledger = batch_outcome.state.resource_ledger;
                 if batch_outcome.turn_ended {
                     ControlFlow::Break(())
                 } else {
@@ -1185,6 +1236,7 @@ impl KernelRuntime {
                                 *layout = new_layout;
                                 repeat_tool_chain.clear();
                                 readonly_exploration_state.clear();
+                                *resource_ledger = Default::default();
                                 tool_fold_cache_state.reset();
                                 *prompt = None;
                             }

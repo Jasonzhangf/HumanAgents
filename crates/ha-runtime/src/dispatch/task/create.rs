@@ -130,6 +130,17 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     }
                 }
             }
+            let mut shared_tasks_snap: std::collections::HashMap<
+                String,
+                Arc<ha_types::TaskSnapshot>,
+            > = {
+                let st = ctx.rt.read_scheduler();
+                st.tasks
+                    .iter()
+                    .filter(|(_, t)| !t.archived)
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            };
             let mut results = Vec::with_capacity(shard_calls.len());
             for shard_call in &shard_calls {
                 let shard_ctx = KernelToolCtx {
@@ -143,7 +154,26 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     pre_save_messages: None,
                     in_live_turn_loop: ctx.in_live_turn_loop,
                 };
-                results.push(execute_single_swarm_spawn(shard_ctx).await?);
+                let payload = execute_single_swarm_spawn_with_snap(
+                    shard_ctx,
+                    Some(&mut shared_tasks_snap),
+                )
+                .await?;
+                let touched_tid = match &payload {
+                    SwarmSpawnPayload::Replayed(p) => p.snapshot.task_id.as_str(),
+                    SwarmSpawnPayload::Steered(p) => p.task_id.as_str(),
+                    SwarmSpawnPayload::Coalesced(p) => p.task_id.as_str(),
+                    SwarmSpawnPayload::Created(p) => p.snapshot.task_id.as_str(),
+                };
+                {
+                    let st = ctx.rt.read_scheduler();
+                    for refresh_id in [touched_tid, ctx.task_id] {
+                        if let Some(live) = st.tasks.get(refresh_id) {
+                            shared_tasks_snap.insert(refresh_id.to_string(), live.clone());
+                        }
+                    }
+                }
+                results.push(payload);
             }
             return ok_payload(ShardedSpawnPayload {
                 ok: true,
@@ -159,6 +189,65 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawnPayload, String> {
+    execute_single_swarm_spawn_with_snap(ctx, None).await
+}
+
+fn ensure_explicit_ref_ids_loaded(
+    ctx: &KernelToolCtx<'_>,
+    map: &mut std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>>,
+) {
+    let mut missing = Vec::new();
+    let mut collect_missing = |id: &str| {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !map.contains_key(trimmed) {
+            missing.push(trimmed.to_string());
+        }
+    };
+    collect_missing(ctx.task_id);
+    for key in [
+        "parentTaskId",
+        "parent_task_id",
+        "forkFromTaskId",
+        "fork_from_task_id",
+        "targetTaskId",
+        "target_task_id",
+    ] {
+        if let Some(id) = ctx.args.opt_str(key) {
+            collect_missing(id);
+        }
+    }
+    for key in ["dependsOn", "depends_on"] {
+        for id in ctx.args.opt_str_vec(key) {
+            collect_missing(&id);
+        }
+    }
+    for key in ["dependencyRequirements", "dependency_requirements"] {
+        if let Some(arr) = ctx.args.raw(key).and_then(Value::as_array) {
+            for item in arr {
+                if let Some(obj) = item.as_object() {
+                    for id_key in ["taskId", "task_id"] {
+                        if let Some(id) = obj.get(id_key).and_then(Value::as_str) {
+                            collect_missing(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let st = ctx.rt.read_scheduler();
+        for id in missing {
+            if let Some(t) = st.tasks.get(&id) {
+                map.insert(id, t.clone());
+            }
+        }
+    }
+}
+
+async fn execute_single_swarm_spawn_with_snap(
+    ctx: KernelToolCtx<'_>,
+    preloaded_snap: Option<&mut std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>>>,
+) -> Result<SwarmSpawnPayload, String> {
     let clone_context_requested = ctx
         .args
         .bool_or("cloneContext", ctx.args.bool_or("clone_context", false));
@@ -176,55 +265,26 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
     }
     let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let admitted_plan = {
-        let tasks_snap: std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> = {
-            let st = ctx.rt.read_scheduler();
-            let mut map: std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> = st
-                .tasks
-                .iter()
-                .filter(|(_, t)| !t.archived)
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let mut include_id = |id: &str| {
-                let trimmed = id.trim();
-                if !trimmed.is_empty() && !map.contains_key(trimmed) {
-                    if let Some(t) = st.tasks.get(trimmed) {
-                        map.insert(trimmed.to_string(), t.clone());
-                    }
+        let mut owned_snap;
+        let tasks_snap: &std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> =
+            match preloaded_snap {
+                Some(shared) => {
+                    ensure_explicit_ref_ids_loaded(&ctx, shared);
+                    &*shared
+                }
+                None => {
+                    owned_snap = {
+                        let st = ctx.rt.read_scheduler();
+                        st.tasks
+                            .iter()
+                            .filter(|(_, t)| !t.archived)
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect()
+                    };
+                    ensure_explicit_ref_ids_loaded(&ctx, &mut owned_snap);
+                    &owned_snap
                 }
             };
-            include_id(ctx.task_id);
-            for key in [
-                "parentTaskId",
-                "parent_task_id",
-                "forkFromTaskId",
-                "fork_from_task_id",
-                "targetTaskId",
-                "target_task_id",
-            ] {
-                if let Some(id) = ctx.args.opt_str(key) {
-                    include_id(id);
-                }
-            }
-            for key in ["dependsOn", "depends_on"] {
-                for id in ctx.args.opt_str_vec(key) {
-                    include_id(&id);
-                }
-            }
-            for key in ["dependencyRequirements", "dependency_requirements"] {
-                if let Some(arr) = ctx.args.raw(key).and_then(Value::as_array) {
-                    for item in arr {
-                        if let Some(obj) = item.as_object() {
-                            for id_key in ["taskId", "task_id"] {
-                                if let Some(id) = obj.get(id_key).and_then(Value::as_str) {
-                                    include_id(id);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            map
-        };
         let project_exists = |pid: &str| ctx.rt.project_exists(pid);
         let find_project_cwd = |pid: &str| ctx.rt.find_project_cwd(pid);
         let lookup_ticket = |tid: &str| ctx.rt.get_structured_ticket(tid);

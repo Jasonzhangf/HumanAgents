@@ -98,8 +98,8 @@ fn is_before(raw: &str, cutoff: chrono::DateTime<chrono::Utc>) -> bool {
 }
 
 fn month_from_ts(raw: &str) -> String {
-    if raw.len() >= 7 && raw.as_bytes()[4] == b'-' {
-        return raw[..7].to_string();
+    if let Some(prefix) = raw.get(..7).filter(|p| p.as_bytes().get(4) == Some(&b'-')) {
+        return prefix.to_string();
     }
     parse_rfc3339_utc(raw)
         .map(|ts| ts.format("%Y-%m").to_string())
@@ -382,6 +382,9 @@ fn compact_usage(
     }
     let hot_payload = if hot.is_empty() { String::new() } else { format!("{}\n", hot.join("\n")) };
     atomic_write(&path, hot_payload.as_bytes())?;
+    let _ = ha_types::atomic_fs::remove_file_if_exists(
+        &root.join("stats").join("task_live_stats.snapshot.json"),
+    );
     report.bytes_saved_estimate += 1;
     Ok(())
 }
@@ -867,6 +870,9 @@ impl crate::KernelRuntime {
                 .usage_ledger_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = crate::stats::UsageLedgerIncrementalCache::default();
+            let _ = ha_types::atomic_fs::remove_file_if_exists(
+                &self.task_live_stats_snapshot_path(),
+            );
 
             if !report.packed_task_ids.is_empty() {
                 let mut evicted = Vec::new();

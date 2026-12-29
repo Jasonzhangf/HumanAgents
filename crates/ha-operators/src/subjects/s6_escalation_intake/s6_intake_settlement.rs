@@ -1545,11 +1545,11 @@ pub fn build_intake_context_reference_pure(
         .take(INTAKE_TASKS)
         .enumerate()
         .map(|(idx, snap)| {
-            let ts = mux::mux2_owned(
-                snap.updated_at.len() >= 16,
-                snap.updated_at[..16].replace('T', " "),
-                snap.updated_at.clone(),
-            );
+            let ts = snap
+                .updated_at
+                .get(..16)
+                .map(|prefix| prefix.replace('T', " "))
+                .unwrap_or_else(|| snap.updated_at.clone());
             let weight = mux::mux2(
                 cmp::eq(idx, 0usize),
                 "最近·高权重",
@@ -1702,6 +1702,40 @@ mod deterministic_intake_tests {
             .unwrap(),
             DeterministicIntakeFastPathDecision::FallbackLlmClassify
         );
+    }
+
+    #[test]
+    fn utf8_multibyte_timestamps_in_intake_and_telemetry_never_panic() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-utf8-ts",
+            "title": "验证多字节时间戳切片安全",
+            "directive": "Verify UTF-8 safe timestamp formatting",
+            "projectId": "demo",
+            "agentKey": "demo:explicit",
+            "currentOwner": "demo:explicit",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026年12月29日12:00",
+            "updatedAt": "2026年12月29日12:00"
+        }))
+        .expect("deserialize snapshot");
+        let rendered =
+            build_intake_context_reference_pure("demo:explicit", &[], &[], &[snap], None, None);
+        assert!(rendered.contains("task-utf8-ts"));
+
+        let tail = crate::context_op::telemetry::build_turn_telemetry_tail_message(
+            &crate::context_op::telemetry::TurnTelemetrySnapshot {
+                turn_count: 1,
+                step_index: 2,
+                tool_calls_used: 3,
+                turn_elapsed_secs: 45,
+                active_subagents: 0,
+                role_class: crate::context_op::telemetry::TelemetryRoleClass::UserFacing,
+                role_label: "explicit",
+                now_iso: "2026-12-29 下午1秒23",
+            },
+        );
+        assert!(tail.content.contains("<turn-telemetry>"));
     }
 }
 

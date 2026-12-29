@@ -46,6 +46,42 @@ impl ToolFoldCacheAnchorState {
         self.anchors.len()
     }
 
+    /// Computes positive server-calibrated extra tokens (`server_input_tokens - local_estimate`)
+    /// so step context budget evaluation and output-cap fitting track real provider tokenization
+    /// plus append-only message growth since the latest server usage anchor.
+    pub fn calibrated_extra_tokens(
+        &self,
+        tools_tokens: usize,
+        messages: &[ModelMessage],
+        fallback_server_tokens: Option<usize>,
+    ) -> usize {
+        if let Some(&(anchor_len, server_tokens)) = self
+            .anchors
+            .iter()
+            .rev()
+            .find(|&&(len, _)| len <= messages.len())
+        {
+            let local_at_anchor =
+                ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
+                    tools_tokens,
+                    &messages[..anchor_len],
+                    None,
+                )
+                .unwrap_or(tools_tokens);
+            return server_tokens.saturating_sub(local_at_anchor);
+        }
+        let Some(server_tokens) = fallback_server_tokens.filter(|&t| t > 0) else {
+            return 0;
+        };
+        let local_now = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
+            tools_tokens,
+            messages,
+            None,
+        )
+        .unwrap_or(tools_tokens);
+        server_tokens.saturating_sub(local_now)
+    }
+
     fn first_msg_idx_at_or_after(&self, min_tokens: usize) -> Option<usize> {
         self.anchors
             .iter()
@@ -673,5 +709,47 @@ mod tests {
             !folded_swarm.contains("use fs.read on full_output"),
             "swarm.read fold must not tell model to fs.read a spill file"
         );
+    }
+
+    #[test]
+    fn calibrated_extra_tokens_captures_server_delta_and_preserves_tail_growth() {
+        let mut state = ToolFoldCacheAnchorState::default();
+        let mut msgs = vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "sys".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "紧凑中文指令与多字节内容".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+        ];
+        // Before any server usage is recorded, fallback usage token floor calibrates underestimation.
+        let base_est = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(100, &msgs, None)
+            .unwrap();
+        assert_eq!(state.calibrated_extra_tokens(100, &msgs, None), 0);
+        assert_eq!(
+            state.calibrated_extra_tokens(100, &msgs, Some(5_000)),
+            5_000usize.saturating_sub(base_est)
+        );
+
+        // Record actual server inputTokens=6,200 at sent_msg_len=2.
+        state.record_server_usage(msgs.len(), 6_200);
+        let extra_at_2 = state.calibrated_extra_tokens(100, &msgs, None);
+        assert_eq!(base_est + extra_at_2, 6_200);
+
+        // Append new tool result messages: total calibrated estimate grows by new tail tokens on top of 6,200.
+        msgs.push(tool_msg("c1", "A".repeat(4_000)));
+        let total_est_at_3 = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(100, &msgs, None)
+            .unwrap();
+        let extra_at_3 = state.calibrated_extra_tokens(100, &msgs, None);
+        assert_eq!(extra_at_3, extra_at_2);
+        assert!(total_est_at_3 + extra_at_3 > 7_000);
     }
 }

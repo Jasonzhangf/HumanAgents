@@ -276,60 +276,130 @@ impl KernelRuntime {
         }
     }
 
+    pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, panic_msg: &str) {
+        let message = format!(
+            "任务执行触发内部异常并已被单任务隔离（未影响其他并发任务）：{panic_msg}"
+        );
+        eprintln!("[ha-runtime][panic-guard] task {task_id} panicked during turn: {panic_msg}");
+        let should_append_failed = self
+            .store
+            .rebuild_task_snapshot(task_id)
+            .is_some_and(|s| {
+                s.stage != Some(ha_types::TaskStage::Closed) && !s.status.is_terminal()
+            });
+        if should_append_failed {
+            let failure = BTreeMap::from([
+                ("code".into(), json!("runtime.task_panicked")),
+                ("message".into(), json!(message)),
+                ("reason".into(), json!("runtime.task_panicked")),
+                ("retryable".into(), json!(false)),
+            ]);
+            if let Err(write_err) =
+                self.store
+                    .append(&self.store.journal_path(task_id), "task.failed", failure)
+            {
+                eprintln!(
+                    "[ha-runtime][panic-guard] failed to persist task.failed for panicked task {task_id}: {write_err}"
+                );
+            }
+        }
+        self.broadcast_update(
+            "task.state_anomaly",
+            json!({
+                "taskId": task_id,
+                "reason": "runtime.task_panicked",
+                "message": message,
+            }),
+        );
+    }
+
     pub(crate) async fn run_task_with_abort(
         self: &Arc<Self>,
         task_id: &str,
         epoch: u64,
         mut abort_rx: watch::Receiver<bool>,
     ) {
-        {
-            let mut st = self.write_scheduler();
-            st.pending_context_resets.remove(task_id);
-            st.pending_atomic_checkpoint_saves.remove(task_id);
-            st.checkpoint_loads_by_task.remove(task_id);
-        }
-        let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {
-            Ok(Some(started)) => started,
-            Ok(None) => return,
-            Err((failure, err)) => {
-                self.report_admission_error(task_id, failure, &err);
-                return;
+        use futures_util::FutureExt;
+
+        let turn_outcome = std::panic::AssertUnwindSafe(async {
+            {
+                let mut st = self.write_scheduler();
+                st.pending_context_resets.remove(task_id);
+                st.pending_atomic_checkpoint_saves.remove(task_id);
+                st.checkpoint_loads_by_task.remove(task_id);
             }
-        };
-        if *abort_rx.borrow() {
-            self.finalize_turn(task_id, None);
-            return;
-        }
-
-        let ws_root = snap
-            .workspace_cwd
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                snap.project_id
-                    .as_deref()
-                    .and_then(|pid| self.find_project_cwd(pid))
-                    .map(PathBuf::from)
-            })
-            .unwrap_or_else(|| self.config.agent_cwd.clone());
-
-        let live_turn_out = if self.config.provider_mode == "fake" {
-            if let Err(err) = self.run_fake_turn(task_id, &snap, &holder) {
-                let failure = BTreeMap::from([("message".into(), json!(err.to_string()))]);
-                if let Err(write_err) = self.store.append(&self.store.journal_path(task_id), "task.failed", failure) {
-                    eprintln!("fake turn {task_id} failed: {err}; failure journal: {write_err}");
+            let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {
+                Ok(Some(started)) => started,
+                Ok(None) => return None,
+                Err((failure, err)) => {
+                    self.report_admission_error(task_id, failure, &err);
+                    return None;
                 }
+            };
+            if *abort_rx.borrow() {
+                return Some(None);
             }
-            None
-        } else {
-            self.run_live_turn(task_id, &snap, &holder, &ws_root, &mut abort_rx)
-                .await
-        };
-        // Single unified exit funnel: ALWAYS rebuilds snapshot, persists/clears LiveTurnContext,
-        // removes `active`/`abort_txs`, and broadcasts `task.updated`.
-        self.finalize_turn(task_id, live_turn_out);
+
+            let ws_root = snap
+                .workspace_cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    snap.project_id
+                        .as_deref()
+                        .and_then(|pid| self.find_project_cwd(pid))
+                        .map(PathBuf::from)
+                })
+                .unwrap_or_else(|| self.config.agent_cwd.clone());
+
+            let live_turn_out = if self.config.provider_mode == "fake" {
+                if let Err(err) = self.run_fake_turn(task_id, &snap, &holder) {
+                    let failure = BTreeMap::from([("message".into(), json!(err.to_string()))]);
+                    if let Err(write_err) = self.store.append(
+                        &self.store.journal_path(task_id),
+                        "task.failed",
+                        failure,
+                    ) {
+                        eprintln!(
+                            "fake turn {task_id} failed: {err}; failure journal: {write_err}"
+                        );
+                    }
+                }
+                None
+            } else {
+                self.run_live_turn(task_id, &snap, &holder, &ws_root, &mut abort_rx)
+                    .await
+            };
+            Some(live_turn_out)
+        })
+        .catch_unwind()
+        .await;
+
+        match turn_outcome {
+            Ok(None) => {}
+            Ok(Some(live_turn_out)) => {
+                // Single unified exit funnel: ALWAYS rebuilds snapshot, persists/clears LiveTurnContext,
+                // removes `active`/`abort_txs`, and broadcasts `task.updated`.
+                self.finalize_turn(task_id, live_turn_out);
+            }
+            Err(panic_payload) => {
+                let panic_msg = extract_panic_payload_message(panic_payload.as_ref());
+                self.isolate_task_panic_failure(task_id, &panic_msg);
+                self.finalize_turn(task_id, None);
+            }
+        }
+    }
+}
+
+pub(crate) fn extract_panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
     }
 }
 
@@ -485,6 +555,101 @@ mod storm_tests {
             "drain_queue must schedule one coalesced backoff wake"
         );
         drop(st);
+    }
+
+    #[tokio::test]
+    async fn per_task_panic_isolation_marks_only_panicked_task_failed_and_clears_active() {
+        use futures_util::FutureExt;
+
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from(ha_types::test_tmp_root())
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-panic-isolation-")
+            .tempdir_in(temp_root)
+            .expect("create panic isolation tempdir");
+        let dir = tmp.path().to_path_buf();
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir(&ws_dir).expect("create ws dir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+        let proj = rt.create_project(&ws.id, "Proj").unwrap();
+        let explicit_key = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+
+        let panicked_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Panicking Task".into(),
+                    directive: "Trigger isolated panic".into(),
+                    project_id: Some(proj.id.clone()),
+                    session_id: Some("sess-panic".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let sibling_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Healthy Sibling".into(),
+                    directive: "Remain healthy".into(),
+                    project_id: Some(proj.id.clone()),
+                    session_id: Some("sess-healthy".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        let panic_tid = panicked_task.snapshot.task_id.clone();
+        let sibling_tid = sibling_task.snapshot.task_id.clone();
+
+        rt.store
+            .append(&rt.store.journal_path(&panic_tid), "task.started", BTreeMap::new())
+            .unwrap();
+        rt.write_scheduler().active.insert(panic_tid.clone());
+
+        let caught = std::panic::AssertUnwindSafe(async {
+            panic!("synthetic UTF-8 slice bug");
+        })
+        .catch_unwind()
+        .await;
+        let Err(payload) = caught else {
+            panic!("expected catch_unwind Err");
+        };
+        let msg = extract_panic_payload_message(payload.as_ref());
+        assert_eq!(msg, "synthetic UTF-8 slice bug");
+        rt.isolate_task_panic_failure(&panic_tid, &msg);
+        rt.finalize_turn(&panic_tid, None);
+
+        assert!(
+            !rt.read_scheduler().active.contains(&panic_tid),
+            "panicked task must be removed from scheduler.active"
+        );
+        let failed_snap = rt.get_task(&panic_tid).unwrap().snapshot;
+        assert_eq!(failed_snap.status, ha_types::TaskStatus::Failed);
+        assert_eq!(
+            failed_snap.error.as_ref().map(|e| e.code.as_str()),
+            Some("runtime.task_panicked")
+        );
+
+        // Sibling task stays completely unaffected and can run cleanly.
+        let sibling_snap = rt.get_task(&sibling_tid).unwrap().snapshot;
+        assert_eq!(sibling_snap.status, ha_types::TaskStatus::Created);
     }
 }
 

@@ -777,7 +777,11 @@ impl KernelRuntime {
                 .ok_or_else(|| KernelError::UnknownTask(tid.clone()))?;
             self.cache_task_snapshot(tid, rebuilt);
             if reason == "steered" && !close_tasks {
-                let watermark_tokens = (self.config.context_window_tokens * 45) / 100;
+                let retain_pct = self
+                    .bedrock_tunables()
+                    .context
+                    .live_context_retain_watermark_percent as usize;
+                let watermark_tokens = (self.config.context_window_tokens * retain_pct) / 100;
                 let latest_tokens = snap_b
                     .agent_key
                     .as_deref()
@@ -1033,13 +1037,19 @@ impl KernelRuntime {
             .join("live-turn-context.json")
     }
 
-    /// Persists a task's live turn message history directly to disk (`live-turn-context.json`)
-    /// without cloning `messages` or holding a duplicate copy in `KernelRuntime.live_turn_contexts`.
-    pub(crate) fn save_live_turn_context_disk_only(
+    /// Updates a running task's `LiveTurnContext` in the bounded hot RAM LRU and optionally
+    /// flushes `live-turn-context.json` atomically to disk (preserving `interactive_mode` across
+    /// disk reloads while avoiding O(N^2) full JSON rewrites on every read-only tool step).
+    pub(crate) fn save_live_turn_context_step(
         &self,
         task_id: &str,
         inbox: &crate::inbox::InboxNotices,
-        (holder, role, workspace_cwd): (&str, ConsoleAgentRole, Option<&str>),
+        (holder, role, interactive_mode, workspace_cwd): (
+            &str,
+            ConsoleAgentRole,
+            Option<ha_types::InteractiveMode>,
+            Option<&str>,
+        ),
         (checkpoint_count, seen_journal_len, seen_goal_patch_seq, folded_goal_patch_seq): (
             usize,
             usize,
@@ -1047,6 +1057,7 @@ impl KernelRuntime {
             u64,
         ),
         messages: &[ha_types::ModelMessage],
+        flush_to_disk: bool,
     ) {
         let mut end = messages.len();
         while end > 0
@@ -1058,56 +1069,90 @@ impl KernelRuntime {
         if end == 0 {
             return;
         }
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct LiveTurnContextRef<'a> {
-            inbox: &'a crate::inbox::InboxNotices,
-            holder: &'a str,
-            role: ConsoleAgentRole,
-            workspace_cwd: Option<&'a str>,
-            checkpoint_count: usize,
-            seen_journal_len: usize,
-            seen_goal_patch_seq: u64,
-            folded_goal_patch_seq: u64,
-            messages: &'a [ha_types::ModelMessage],
-        }
-        let path = self.live_turn_context_path(task_id);
-        if let Some(parent) = path.parent() {
-            if let Err(err) = ha_store::ensure_dir_exists(parent) {
-                eprintln!(
-                    "[ha-runtime][task] create_dir_all {} failed: {err}",
-                    parent.display()
-                );
+        if flush_to_disk {
+            #[derive(Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct LiveTurnContextRef<'a> {
+                inbox: &'a crate::inbox::InboxNotices,
+                holder: &'a str,
+                role: ConsoleAgentRole,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                interactive_mode: Option<ha_types::InteractiveMode>,
+                workspace_cwd: Option<&'a str>,
+                checkpoint_count: usize,
+                seen_journal_len: usize,
+                seen_goal_patch_seq: u64,
+                folded_goal_patch_seq: u64,
+                messages: &'a [ha_types::ModelMessage],
+            }
+            let path = self.live_turn_context_path(task_id);
+            if let Some(parent) = path.parent() {
+                if let Err(err) = ha_store::ensure_dir_exists(parent) {
+                    eprintln!(
+                        "[ha-runtime][task] create_dir_all {} failed: {err}",
+                        parent.display()
+                    );
+                }
+            }
+            let payload = LiveTurnContextRef {
+                inbox,
+                holder,
+                role,
+                interactive_mode,
+                workspace_cwd,
+                checkpoint_count,
+                seen_journal_len,
+                seen_goal_patch_seq,
+                folded_goal_patch_seq,
+                messages: &messages[..end],
+            };
+            if let Ok(raw) = serde_json::to_string(&payload) {
+                if let Err(err) = ha_store::write_file_atomic(&path, &raw) {
+                    eprintln!(
+                        "[ha-runtime][task] failed to persist running live-turn-context snapshot {} for {task_id}: {err}",
+                        path.display()
+                    );
+                }
             }
         }
-        let payload = LiveTurnContextRef {
-            inbox,
-            holder,
+        let hot_ctx = LiveTurnContext {
+            inbox: Some(inbox.clone()),
+            holder: holder.to_string(),
             role,
-            workspace_cwd,
+            interactive_mode,
+            workspace_cwd: workspace_cwd.map(ToString::to_string),
             checkpoint_count,
             seen_journal_len,
             seen_goal_patch_seq,
             folded_goal_patch_seq,
-            messages: &messages[..end],
+            messages: messages[..end].to_vec(),
         };
-        if let Ok(raw) = serde_json::to_string(&payload) {
-            if let Err(err) = ha_store::write_file_atomic(&path, &raw) {
-                eprintln!(
-                    "[ha-runtime][task] failed to persist running live-turn-context snapshot {} for {task_id}: {err}",
-                    path.display()
-                );
+        let cap = self.live_turn_cache_cap.max(1);
+        let mut evicted: Option<(String, LiveTurnContext)> = None;
+        {
+            let mut map = self.live_turn_contexts.lock().unwrap_or_else(|e| e.into_inner());
+            let mut lru = live_turn_lru_map().lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= cap && !map.contains_key(task_id) {
+                let victim = map
+                    .keys()
+                    .min_by_key(|k| (lru.get(*k).copied().unwrap_or(0), k.as_str()))
+                    .cloned();
+                if let Some(evict_key) = victim {
+                    if let Some(old_ctx) = map.remove(&evict_key) {
+                        evicted = Some((evict_key.clone(), old_ctx));
+                    }
+                    lru.remove(&evict_key);
+                }
+            }
+            map.insert(task_id.to_string(), hot_ctx);
+            lru.insert(task_id.to_string(), next_live_turn_lru_tick());
+        }
+        if let Some((evict_tid, old_ctx)) = evicted {
+            let evict_path = self.live_turn_context_path(&evict_tid);
+            if let Ok(raw) = serde_json::to_string(&old_ctx) {
+                let _ = ha_store::write_file_atomic(&evict_path, &raw);
             }
         }
-        // Evict any stale in-RAM copy since disk is now authoritative for this running turn.
-        self.live_turn_contexts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(task_id);
-        live_turn_lru_map()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(task_id);
     }
 
     /// Persists a task's live turn message history atomically on disk
@@ -2075,6 +2120,118 @@ mod tests {
         );
 
         rt.write_scheduler().active.remove(&tid);
+        let _ignored = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_live_turn_context_step_persists_interactive_mode_and_throttles_readonly_disk_writes() {
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "live-ctx-step-tm-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "TM Live Step".into(),
+                    directive: "Inspect frame".into(),
+                    project_id: Some("p1".into()),
+                    agent_key: Some("p1:explicit".into()),
+                    initial_owner: Some("p1:explicit".into()),
+                    creator_id: Some("user".into()),
+                    interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create tm task");
+        let tid = created.snapshot.task_id.clone();
+        let msgs = vec![
+            ha_types::ModelMessage {
+                role: ha_types::MessageRole::System,
+                content: "tm sys".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ha_types::ModelMessage {
+                role: ha_types::MessageRole::User,
+                content: "Inspect frame".into(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+
+        // flush_to_disk=false updates hot RAM LRU without rewriting disk.
+        rt.save_live_turn_context_step(
+            &tid,
+            &Default::default(),
+            (
+                "p1:explicit",
+                ConsoleAgentRole::Explicit,
+                Some(ha_types::InteractiveMode::TechMaster),
+                None,
+            ),
+            (0, 1, 0, 0),
+            &msgs,
+            false,
+        );
+        assert!(rt.has_live_turn_context(&tid));
+        assert!(
+            !rt.live_turn_context_path(&tid).exists(),
+            "throttled intermediate readonly step must stay in RAM LRU without disk rewrite"
+        );
+
+        // flush_to_disk=true persists interactiveMode to disk and reloads cleanly on cold runtime.
+        rt.save_live_turn_context_step(
+            &tid,
+            &Default::default(),
+            (
+                "p1:explicit",
+                ConsoleAgentRole::Explicit,
+                Some(ha_types::InteractiveMode::TechMaster),
+                None,
+            ),
+            (0, 1, 0, 0),
+            &msgs,
+            true,
+        );
+        let raw_disk = std::fs::read_to_string(rt.live_turn_context_path(&tid)).unwrap();
+        assert!(
+            raw_disk.contains("\"interactiveMode\": \"tech_master\"")
+                || raw_disk.contains("\"interactiveMode\":\"tech_master\""),
+            "disk JSON must include interactiveMode: {raw_disk}"
+        );
+        drop(rt);
+
+        let cfg2 = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt2 = KernelRuntime::new(cfg2, true);
+        let snap2 = rt2.get_task(&tid).unwrap().snapshot;
+        let holder = "p1:explicit".to_string();
+        let (assembled, _layout, _) = rt2
+            .assemble_turn_context(&tid, &snap2, &holder, ConsoleAgentRole::Explicit)
+            .expect("assemble_turn_context after cold reload");
+        assert_eq!(assembled[0].content, "tm sys");
+        let loaded = rt2
+            .take_live_turn_context(&tid)
+            .expect("cold runtime must load persisted TechMaster LiveTurnContext");
+        assert_eq!(
+            loaded.interactive_mode,
+            Some(ha_types::InteractiveMode::TechMaster)
+        );
+
         let _ignored = std::fs::remove_dir_all(&dir);
     }
 }

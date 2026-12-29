@@ -127,7 +127,12 @@ impl KernelRuntime {
             let committed_new_checkpoint = live_turn_out
                 .as_ref()
                 .is_some_and(|ctx| rebuilt_ckpt_count > ctx.checkpoint_count);
-            let watermark_tokens = (self.config.context_window_tokens * 45) / 100;
+            let retain_pct = self
+                .bedrock_tunables()
+                .context
+                .live_context_retain_watermark_percent
+                .clamp(15, 85) as usize;
+            let watermark_tokens = (self.config.context_window_tokens * retain_pct) / 100;
             let latest_input_tokens = rebuilt
                 .agent_key
                 .as_deref()

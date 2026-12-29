@@ -31,6 +31,8 @@ pub struct ContextTunables {
     pub context_watermark_suggest_offset_percent: u8,
     /// Offset strictly below `compact_threshold_percent` for urgent context pressure warnings.
     pub context_watermark_urgent_offset_percent: u8,
+    /// Context window percentage ceiling below which cooperative `turn.end` / `steer` retains warm `LiveTurnContext`.
+    pub live_context_retain_watermark_percent: u8,
     pub output_reserve_tokens: usize,
     pub recent_inputs_cap: usize,
     pub diagnosis_anomaly_cap: usize,
@@ -71,6 +73,7 @@ impl Default for ContextTunables {
             tool_output_inline_high_noise_chars: 8_000,
             context_watermark_suggest_offset_percent: 30,
             context_watermark_urgent_offset_percent: 13,
+            live_context_retain_watermark_percent: 45,
             output_reserve_tokens: 4_096,
             recent_inputs_cap: 8,
             diagnosis_anomaly_cap: 10,

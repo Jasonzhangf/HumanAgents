@@ -499,12 +499,18 @@ impl KernelRuntime {
         // - `cache_key`: dynamic lease slot (`ha-slot-<proj>-<role>-s<k>`)
         let policy_subagent_role = snap.policy_subagent_role();
         let profile = ha_config::prompt_profile(role, policy_subagent_role);
-        let project_scope = snap
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
+        let force_global_static_scope =
+            ha_operators::memory_lifecycle_op::lookup_memory_persona_role_policy(role)
+                .force_global_static_prefix_and_cache_slot;
+        let project_scope = if force_global_static_scope {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        } else {
+            snap.project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        };
         let root_task_id = self.resolve_swarm_root_task_id(task_id);
         let conversation_id = Some(ha_operators::cache_slot_op::build_conversation_id(
             &root_task_id,

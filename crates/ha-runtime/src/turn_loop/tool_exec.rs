@@ -20,6 +20,38 @@ async fn wait_for_abort(abort_rx: &mut watch::Receiver<bool>) {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IncrementalResourceLedger {
+    pub seeded: bool,
+    pub last_seq: u64,
+    pub entries: Vec<ha_types::JournalEntry>,
+}
+
+impl IncrementalResourceLedger {
+    #[inline]
+    pub fn is_resource_ledger_tool(name: &str) -> bool {
+        matches!(
+            name,
+            "browser.op"
+                | "exec_command"
+                | "exec.run"
+                | "exec.op"
+                | "write_file"
+                | "edit_file"
+        )
+    }
+
+    pub fn observe_journal_entry(&mut self, entry: &ha_types::JournalEntry, tool_name: &str) {
+        if !self.seeded || entry.seq <= self.last_seq {
+            return;
+        }
+        self.last_seq = entry.seq;
+        if Self::is_resource_ledger_tool(tool_name) {
+            self.entries.push(entry.clone());
+        }
+    }
+}
+
 pub(crate) struct TurnToolState {
     pub inbox: crate::inbox::InboxNotices,
     pub messages: Vec<ModelMessage>,
@@ -30,6 +62,7 @@ pub(crate) struct TurnToolState {
     pub consecutive_tool_failures: u8,
     pub repeat_tool_chain: ha_operators::fsm::RepeatToolChain,
     pub readonly_exploration_state: ha_operators::fsm::ReadonlyExplorationState,
+    pub resource_ledger: IncrementalResourceLedger,
     pub consumed_journal_len: usize,
     pub checkpoint_count: usize,
     pub seen_goal_patch_seq: u64,
@@ -373,7 +406,7 @@ impl KernelRuntime {
         &self,
         task_id: &str,
         call: &ToolCall,
-    ) -> Result<(), ha_types::KernelError> {
+    ) -> Result<ha_types::JournalEntry, ha_types::KernelError> {
         let parsed_shell = parse_shell_tool_call(call);
         let mut data = BTreeMap::from([
             ("callId".into(), json!(call.call_id)),
@@ -425,7 +458,7 @@ impl KernelRuntime {
         });
         self.attach_live_activity_fields(task_id, &mut payload);
         self.broadcast_update("tool.started", payload);
-        Ok(())
+        Ok(entry)
     }
 
     fn stop_tool_batch(
@@ -636,14 +669,17 @@ impl KernelRuntime {
 
         if let Some(batch) = parallel_batch {
             for call in &tool_calls {
-                if let Err(err) = self.record_tool_call(task_id, call) {
-                    return self.stop_tool_batch(
-                        snap,
-                        ToolJournalFailure::Call,
-                        err,
-                        &tool_calls,
-                        state,
-                    );
+                match self.record_tool_call(task_id, call) {
+                    Ok(entry) => state.resource_ledger.observe_journal_entry(&entry, &call.name),
+                    Err(err) => {
+                        return self.stop_tool_batch(
+                            snap,
+                            ToolJournalFailure::Call,
+                            err,
+                            &tool_calls,
+                            state,
+                        );
+                    }
                 }
             }
             if *abort_rx.borrow() {
@@ -856,18 +892,23 @@ impl KernelRuntime {
         let mut tool_failure_nudge: Option<String> = None;
         let mut repeat_tool_reminder: Option<String> = None;
         let messages_len_before_batch = state.messages.len();
+        let prev_tool_calls_used = state.turn_tool_calls_used.saturating_sub(tool_calls.len());
+        let mut batch_had_durable_mutation = !parallel;
 
         // Only authorized reads may have run ahead. Commit every other slot before starting the next.
         for (idx, call) in tool_calls.iter().enumerate() {
             if !parallel {
-                if let Err(err) = self.record_tool_call(task_id, call) {
-                    return self.stop_tool_batch(
-                        snap,
-                        ToolJournalFailure::Call,
-                        err,
-                        &tool_calls[idx..],
-                        state,
-                    );
+                match self.record_tool_call(task_id, call) {
+                    Ok(entry) => state.resource_ledger.observe_journal_entry(&entry, &call.name),
+                    Err(err) => {
+                        return self.stop_tool_batch(
+                            snap,
+                            ToolJournalFailure::Call,
+                            err,
+                            &tool_calls[idx..],
+                            state,
+                        );
+                    }
                 }
             }
             let skipped = |output: &str| ha_types::ToolResult {
@@ -1195,6 +1236,9 @@ impl KernelRuntime {
                     );
                 }
             };
+            state
+                .resource_ledger
+                .observe_journal_entry(&result_entry, &tr.name);
             let parsed_for_step = tr
                 .semantic
                 .as_ref()
@@ -1480,29 +1524,27 @@ impl KernelRuntime {
                         "\n[交互提醒] 用户刚发来新消息且尚未收到任何可见回复：下一跳必须先调用 user.reply（或 ask.user / task.close）回应用户，告知已收到并说明当前核查/处置状态，禁止继续静默调用执行工具。",
                     );
                 }
-                let ledger_entries = self.store.replay_fold(&journal_path, Vec::new(), |acc, entry| {
-                    if matches!(entry.kind.as_str(), "tool.call" | "tool.result")
-                        && entry
-                            .data
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .is_some_and(|n| {
-                                matches!(
-                                    n,
-                                    "browser.op"
-                                        | "exec_command"
-                                        | "exec.run"
-                                        | "exec.op"
-                                        | "write_file"
-                                        | "edit_file"
-                                )
-                            })
-                    {
-                        acc.push(entry);
-                    }
-                });
-                let ledger =
-                    ha_operators::closeout_checklist_op::derive_task_resource_ledger(&ledger_entries);
+                if !state.resource_ledger.seeded {
+                    let mut max_seq = 0u64;
+                    let seeded_entries = self.store.replay_fold(&journal_path, Vec::new(), |acc, entry| {
+                        max_seq = max_seq.max(entry.seq);
+                        if matches!(entry.kind.as_str(), "tool.call" | "tool.result")
+                            && entry
+                                .data
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(IncrementalResourceLedger::is_resource_ledger_tool)
+                        {
+                            acc.push(entry);
+                        }
+                    });
+                    state.resource_ledger.entries = seeded_entries;
+                    state.resource_ledger.last_seq = max_seq;
+                    state.resource_ledger.seeded = true;
+                }
+                let ledger = ha_operators::closeout_checklist_op::derive_task_resource_ledger(
+                    &state.resource_ledger.entries,
+                );
                 if let Some(reminder) =
                     ha_operators::closeout_checklist_op::format_in_use_resource_reminder(&ledger)
                 {
@@ -1541,10 +1583,16 @@ impl KernelRuntime {
         }
         let seen_journal_len =
             self.compute_next_seen_journal_len(task_id, state.consumed_journal_len);
-        self.save_live_turn_context_disk_only(
+        batch_had_durable_mutation |= !state.turn_file_changes.is_empty();
+        let flush_to_disk = turn_ended
+            || batch_has_user_reply
+            || batch_had_durable_mutation
+            || prev_tool_calls_used == 0
+            || (state.turn_tool_calls_used / 4) != (prev_tool_calls_used / 4);
+        self.save_live_turn_context_step(
             task_id,
             &state.inbox,
-            (holder, role, snap.workspace_cwd.as_deref()),
+            (holder, role, snap.interactive_mode, snap.workspace_cwd.as_deref()),
             (
                 state.checkpoint_count,
                 seen_journal_len,
@@ -1552,6 +1600,7 @@ impl KernelRuntime {
                 state.folded_goal_patch_seq,
             ),
             &state.messages,
+            flush_to_disk,
         );
         ToolBatchOutcome {
             turn_ended,
@@ -1737,6 +1786,7 @@ mod code_intel_telemetry_tests {
                 consecutive_readonly_steps: 0,
                 has_any_write: false,
             },
+            resource_ledger: IncrementalResourceLedger::default(),
             consumed_journal_len: 0,
             checkpoint_count: 0,
             seen_goal_patch_seq: 0,

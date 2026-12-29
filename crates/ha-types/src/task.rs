@@ -851,8 +851,11 @@ pub fn normalize_goal_short_tag(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let body = if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("goal:") {
-        trimmed[5..].trim()
+    let body = if trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("goal:"))
+    {
+        trimmed.get(5..).unwrap_or("").trim()
     } else if let Some(rest) = trimmed.strip_prefix("任务") {
         let r = rest.trim();
         if r.is_empty() { trimmed } else { r }

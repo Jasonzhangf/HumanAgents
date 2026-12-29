@@ -63,6 +63,7 @@ pub fn clamp_bedrock_tunables(mut raw: BedrockTunables) -> BedrockTunables {
     c.context_watermark_urgent_offset_percent = c
         .context_watermark_urgent_offset_percent
         .clamp(5, c.context_watermark_suggest_offset_percent.saturating_sub(1).max(5));
+    c.live_context_retain_watermark_percent = c.live_context_retain_watermark_percent.clamp(15, 85);
     c.output_reserve_tokens = c.output_reserve_tokens.clamp(1_024, 65_536);
     c.recent_inputs_cap = c.recent_inputs_cap.clamp(2, 64);
     c.diagnosis_anomaly_cap = c.diagnosis_anomaly_cap.clamp(2, 50);
@@ -198,6 +199,13 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
                 c.context_watermark_suggest_offset_percent
             ));
         },
+    );
+    check_range!(
+        errs,
+        "context.liveContextRetainWatermarkPercent",
+        c.live_context_retain_watermark_percent,
+        15,
+        85
     );
     check_range!(errs, "context.outputReserveTokens", c.output_reserve_tokens, 1_024, 65_536);
     check_range!(errs, "context.recentInputsCap", c.recent_inputs_cap, 2, 64);

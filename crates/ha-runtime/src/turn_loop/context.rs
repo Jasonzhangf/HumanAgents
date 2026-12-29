@@ -1038,15 +1038,29 @@ impl KernelRuntime {
         let effective_cwd = latest_task
             .and_then(|t| t.snapshot.workspace_cwd.clone())
             .or_else(|| Some(self.config.agent_cwd.display().to_string()));
-        let instructions_cwd = self.canonical_instructions_cwd(
-            latest_task.and_then(|t| t.snapshot.project_id.as_deref()),
-            effective_cwd.as_deref(),
-        );
+        let force_global_static_scope =
+            ha_operators::memory_lifecycle_op::lookup_memory_persona_role_policy(role)
+                .force_global_static_prefix_and_cache_slot;
+        let instructions_cwd = if force_global_static_scope {
+            None
+        } else {
+            self.canonical_instructions_cwd(
+                latest_task.and_then(|t| t.snapshot.project_id.as_deref()),
+                effective_cwd.as_deref(),
+            )
+        };
+        let static_project_scope = if force_global_static_scope {
+            Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        } else {
+            latest_task.and_then(|t| t.snapshot.project_id.as_deref())
+        };
         let role_prompt = ha_config::prompt_profile(role, subagent_role).prompt.trim().to_owned();
-        let system_prompt = self.assemble_static_prompt_for_role_cached(
+        let system_prompt = self.assemble_static_prompt_for_role_task_and_project_cached(
             role,
             subagent_role,
             instructions_cwd.as_deref(),
+            latest_task.map(|t| t.snapshot.task_id.as_str()),
+            static_project_scope,
         );
         let tools = self.turn_tool_policy(role, latest_task.map(|t| &t.snapshot)).tools;
         AgentDebugContextProjection { role, system_prompt, role_prompt, tools, effective_cwd }
@@ -1092,16 +1106,28 @@ impl KernelRuntime {
             Vec::new()
         };
         let policy_subagent_role = snap.policy_subagent_role();
-        let instructions_cwd = self.canonical_instructions_cwd(
-            snap.project_id.as_deref(),
-            snap.workspace_cwd.as_deref(),
-        );
+        let force_global_static_scope =
+            ha_operators::memory_lifecycle_op::lookup_memory_persona_role_policy(role)
+                .force_global_static_prefix_and_cache_slot;
+        let instructions_cwd = if force_global_static_scope {
+            None
+        } else {
+            self.canonical_instructions_cwd(
+                snap.project_id.as_deref(),
+                snap.workspace_cwd.as_deref(),
+            )
+        };
+        let static_project_scope = if force_global_static_scope {
+            Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        } else {
+            snap.project_id.as_deref()
+        };
         let static_system_prompt = self.assemble_static_prompt_for_role_task_and_project_cached(
             role,
             policy_subagent_role,
             instructions_cwd.as_deref(),
             Some(task_id),
-            snap.project_id.as_deref(),
+            static_project_scope,
         );
         let (mut memory_prompt, persona_prompt) = (
             Some(self.build_scoped_core_memory_prompt_with_nudge(
@@ -1907,6 +1933,29 @@ impl KernelRuntime {
         budget_request: StepContextBudgetRequest,
         atomic_save_prompt: Option<&str>,
     ) -> Result<(StepBudgetPlan, bool), RetryError> {
+        self.prepare_step_context_budget_calibrated(
+            task_id,
+            snap,
+            layout,
+            request,
+            prompt,
+            budget_request,
+            atomic_save_prompt,
+            0,
+        )
+    }
+
+    pub(crate) fn prepare_step_context_budget_calibrated(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        layout: &mut TurnLayout,
+        request: &mut ModelRequest,
+        prompt: Option<&ModelMessage>,
+        budget_request: StepContextBudgetRequest,
+        atomic_save_prompt: Option<&str>,
+        server_calibrated_extra_tokens: usize,
+    ) -> Result<(StepBudgetPlan, bool), RetryError> {
         let ctx_tunables = self.bedrock_tunables().context;
         let context_policy = turn_context_policy_from_tunables(&ctx_tunables);
         let budget = Budget::new_with_tunables(
@@ -1932,6 +1981,7 @@ impl KernelRuntime {
                     preloaded_inputs: &preloaded_inputs,
                     tail_last_seq,
                     atomic_save_prompt,
+                    server_calibrated_extra_tokens,
         };
         let outcome = s5_step_context_budget_plan()
             .run(&step_ctx, budget_request)
