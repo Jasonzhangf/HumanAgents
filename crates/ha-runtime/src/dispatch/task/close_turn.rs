@@ -307,17 +307,6 @@ impl crate::KernelRuntime {
         .map_err(|e| e.to_string())?;
         self.reconcile_plan_steps_on_terminal(tid, outcome);
         self.cascade_close_reviewed_children(tid, outcome);
-        let terminal_status = match outcome {
-            "succeeded" => ha_types::TaskStatus::Succeeded,
-            "failed" => ha_types::TaskStatus::Failed,
-            _ => ha_types::TaskStatus::Stopped,
-        };
-        self.cascade_stop_live_descendants_on_parent_death(
-            tid,
-            terminal_status,
-            true,
-            &format!("父任务已关闭（outcome={outcome}）"),
-        );
         self.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
         if let Err(err) = self.wake_dependency_dependents(tid) {
             eprintln!("[close] wake_dependency_dependents failed for {tid}: {err}");
@@ -418,17 +407,6 @@ fn close_task(
                 },
             );
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
-            let terminal_status = match outcome {
-                "succeeded" => ha_types::TaskStatus::Succeeded,
-                "failed" => ha_types::TaskStatus::Failed,
-                _ => ha_types::TaskStatus::Stopped,
-            };
-            ctx.rt.cascade_stop_live_descendants_on_parent_death(
-                tid,
-                terminal_status,
-                true,
-                &format!("父任务已关闭（outcome={outcome}）"),
-            );
             ctx.rt
                 .schedule_post_close_background_hooks(s.clone(), outcome.to_string());
             if crate::dispatch::parse_needs_user_correction_flag(&ctx.call.arguments) {
@@ -622,7 +600,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     };
     let post_plan = s5_turn_end_post_commit_plan().run(
         &post_ctx,
-        TurnEndPostCommitRequest { effect: admitted.effect, check_board_lost_wakeup: admitted.check_board_lost_wakeup, post_review_ok_board_message: admitted.post_review_ok_board_message, emit_user_chat: admitted.emit_user_chat, has_inflight_delegations: admitted.effect == CloseTurnEffectKind::Wait, },
+        TurnEndPostCommitRequest { effect: admitted.effect, check_board_lost_wakeup: admitted.check_board_lost_wakeup, post_review_ok_board_message: admitted.post_review_ok_board_message, emit_user_chat: admitted.emit_user_chat, has_inflight_delegations: ctx.rt.has_inflight_delegations(ctx.task_id), },
     )?;
 
     if post_plan.ensure_checkpoint_index {
@@ -687,12 +665,6 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             actual_returned_to = Some(returned_to);
             ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &admitted.outcome);
             ctx.rt.cascade_close_reviewed_children(ctx.task_id, &admitted.outcome);
-            ctx.rt.cascade_stop_live_descendants_on_parent_death(
-                ctx.task_id,
-                committed.status,
-                true,
-                "编排任务已交回结果给上游",
-            );
             ctx.rt.wake_dependency_dependents(ctx.task_id).map_err(format_close_turn_operation_error_pure)?;
             peer_handoff_receipt = execute_hybrid_board_peer_handoff(ctx, &committed, &admitted)?;
             if let Some(board_msg) = post_plan.review_ok_board_message {

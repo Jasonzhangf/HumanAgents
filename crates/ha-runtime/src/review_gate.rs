@@ -1465,7 +1465,11 @@ impl KernelRuntime {
 
     pub(crate) fn live_child_ids(&self, parent_task_id: &str) -> Vec<String> {
         let st = self.read_scheduler();
-        Self::collect_live_descendant_ids_in_state(&st, parent_task_id)
+        let mut ids = Self::collect_live_descendant_ids_in_state(&st, parent_task_id);
+        ids.extend(Self::live_delegated_peer_ids_in_state(&st, parent_task_id));
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     pub(crate) fn has_live_children(&self, parent_task_id: &str) -> bool {

@@ -356,7 +356,6 @@ impl KernelRuntime {
                     reject_reason,
                     resolved_event_data,
                 } => {
-                    journal.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
                     commit_checkpoint(
                         journal,
                         task_id,
@@ -376,14 +375,10 @@ impl KernelRuntime {
                             recovery_state: None,
                         },
                     )?;
-                    let closed = task_close_op(
-                        journal,
-                        task_id,
-                        "admin",
-                        &[],
-                        "failed",
-                        Some(&reject_reason),
-                    )?;
+                    journal.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
+                    let closed = journal
+                        .rebuild_task_snapshot(task_id)
+                        .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
                     Ok(JournalCommitEffect::RejectAndCloseTask(Box::new(
                         RejectAndCloseTaskEffect {
                             snap,

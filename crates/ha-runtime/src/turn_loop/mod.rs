@@ -267,12 +267,6 @@ impl KernelRuntime {
                     self.broadcast_update("task.updated", json!({
                         "taskId": id, "status": "failed", "reason": code,
                     }));
-                    self.cascade_stop_live_descendants_on_parent_death(
-                        id,
-                        ha_types::TaskStatus::Failed,
-                        false,
-                        &err.to_string(),
-                    );
                     self.dispatch_table_driven_outcome_notification(&failed_snap);
                 } else if let Some(latest) = self.store.rebuild_task_snapshot(id) {
                     st.tasks.insert(id.into(), Arc::new(latest));

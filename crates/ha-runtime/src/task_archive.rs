@@ -475,17 +475,6 @@ impl KernelRuntime {
         }
         self.prune_external_task_caches(task_id);
         self.cascade_close_reviewed_children(task_id, normalized_outcome);
-        let terminal_status = match normalized_outcome {
-            "succeeded" => ha_types::TaskStatus::Succeeded,
-            "failed" => ha_types::TaskStatus::Failed,
-            _ => ha_types::TaskStatus::Stopped,
-        };
-        self.cascade_stop_live_descendants_on_parent_death(
-            task_id,
-            terminal_status,
-            true,
-            &format!("父任务已关闭（outcome={normalized_outcome}）"),
-        );
         self.complete_inbox_items_by_ref(Some(task_id), None);
         self.broadcast_update(
             "task.updated",

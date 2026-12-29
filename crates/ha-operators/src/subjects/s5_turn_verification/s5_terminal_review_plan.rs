@@ -47,8 +47,8 @@ use crate::subjects::s5_turn_verification::{
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
-    canonical_project_id, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt, SubagentRole,
-    TaskKind, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
+    canonical_project_id, normalize_session_id, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt,
+    SubagentRole, TaskKind, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
 };
 use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
@@ -426,7 +426,7 @@ pub fn is_outgoing_ticket_still_live_pure(
     logic::and(ticket_live, linked_still_live)
 }
 
-/// Pure collector for live top-level peer tasks delegated by a shared main session task.
+/// Pure collector for live top-level peer tasks delegated by a top-level user-facing session.
 pub fn collect_live_delegated_peer_ids_pure(
     tasks: &HashMap<String, Arc<TaskSnapshot>>,
     active: &HashSet<String>,
@@ -434,13 +434,24 @@ pub fn collect_live_delegated_peer_ids_pure(
     session: &TaskSnapshot,
     is_shared_main_session: bool,
 ) -> Vec<String> {
+    let session_owner = effective_runtime_slot(session);
+    let session_role = ConsoleAgentRole::from_agent_key(session_owner);
+    let is_top_level_user_facing = logic::and(
+        cmp::is_none(&session.parent_task_id),
+        logic::or3(
+            cmp::eq(session_role, ConsoleAgentRole::Explicit),
+            cmp::eq(session_role, ConsoleAgentRole::Ceo),
+            cmp::eq(session_role, ConsoleAgentRole::TechMaster),
+        ),
+    );
+    let eligible = logic::or(is_shared_main_session, is_top_level_user_facing);
     mux::mux2_lazy(
-        is_shared_main_session,
-        (tasks, active, queue, session),
-        |(all_tasks, act, q, sess)| {
+        eligible,
+        (tasks, active, queue, session, session_owner),
+        |(all_tasks, act, q, sess, owner)| {
             let session_task_id = sess.task_id.as_str();
-            let session_owner = effective_runtime_slot(sess);
             let session_proj = sess.project_id.as_deref().map(canonical_project_id);
+            let session_sid = normalize_session_id(sess.session_id.as_deref());
             let mut ids: Vec<String> = all_tasks
                 .values()
                 .filter(|t| {
@@ -449,10 +460,18 @@ pub fn collect_live_delegated_peer_ids_pure(
                         cmp::ne(t.task_id.as_str(), session_task_id),
                         cmp::is_none(&t.parent_task_id),
                         t.task_category.is_standard(),
-                        cmp::eq(t.creator_id.as_deref(), Some(session_owner)),
+                        cmp::ne(t.agent_key.as_deref(), Some(owner)),
+                        logic::or(
+                            cmp::eq(t.creator_id.as_deref(), Some(owner)),
+                            cmp::eq(t.manager_id.as_deref(), Some(owner)),
+                        ),
                         cmp::eq(
                             t.project_id.as_deref().map(canonical_project_id),
                             session_proj,
+                        ),
+                        cmp::eq(
+                            normalize_session_id(t.session_id.as_deref()).as_str(),
+                            session_sid.as_str(),
                         ),
                         is_task_running_or_queued_or_live(t, act, q),
                     ])

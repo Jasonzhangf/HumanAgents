@@ -1,0 +1,34 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-task-fsm-remove-forced-close-20261228",
+  "phase": "bug_bound",
+  "bug_id": "BUG-proj-787818a8-0202",
+  "root_cause_layer": "fsm_transition",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
+    "crates/ha-operators/src/subjects/s4_execution/dag_sched_op/settlement.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement/s5_close_turn_execution_plan.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/s5_terminal_review_plan.rs",
+    "crates/ha-operators/src/task_ops.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fsm-fix cargo test -p ha-operators --test closed_lifecycle_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "live_delegated_peer_ids_isolates_by_session_for_any_top_level_user_facing_session stdout ----\n\nthread 'collect_live_delegated_peer_ids_isolates_by_session_for_any_top_level_user_facing_session' (226399401) panicked at crates/ha-operators/tests/closed_lifecycle_whitebox.rs:224:5:\nassertion `left == right` failed\n  left: [\"task-lead-main-c\", \"task-lead-other\"]\n right: [\"task-lead-main-c\"]\n\n---- task_guards_deny_user_facing_close_when_live_subtasks_exist stdout ----\n\nthread 'task_guards_deny_user_facing_close_when_live_subtasks_exist' (226399403) panicked at crates/ha-operators/tests/closed_lifecycle_whitebox.rs:191:10:\nuser-facing role must NOT bypass live-subtasks close guard: TaskTransitionPlan { op: Close, next_status: Succeeded, next_stage: Some(Closed), event_kind: \"task.closed\" }\n\n\nfailures:\n    collect_live_delegated_peer_ids_isolates_by_session_for_any_top_level_user_facing_session\n    task_close_at_snapshot_op_enforces_task_transitions_fsm\n    task_guards_deny_user_facing_close_when_live_subtasks_exist\n    turn_end_idle_never_routes_to_commit_admitted_close_or_conclusion_card\n\ntest result: FAILED. 1 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "eFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running tests/closed_lifecycle_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fsm-fix/debug/deps/closed_lifecycle_whitebox-95c12198369c6ad1)\nerror: test failed, to rerun pass `-p ha-operators --test closed_lifecycle_whitebox`\n",
+    "ran_at": "2026-12-29T03:17:42Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fsm-fix cargo test -p ha-runtime --test closed_lifecycle_and_ticket_sessions_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\", taskId=\\\"task-...\\\", keyword=\\\"<关键词>\\\")`（禁止用 shell/python 手翻 `~/.humanagent/tasks/`）\\n- 下一轮如需核对已查文件、行号、命令或报错原文，先看上方查询历史与已核验事实并按 `seq` / `keyword` 回查流水，避免重复通读或盲目重搜。\",\"createdAt\":\"2026-12-29T03:17:47.192804+00:00\",\"turnCount\":0,\"journalFromSeq\":1,\"journalToSeq\":1,\"compressed\":{\"summary\":\"Done delivering\",\"purpose\":\"Root Explicit\",\"process\":\"完成本轮收口校验并执行 task.close 交付关闭\",\"result\":\"Feature delivered cleanly.\",\"keyFacts\":[],\"artifacts\":[]},\"policyVersion\":\"policy-v2\",\"toolSchemaVersion\":\"tool-schema-v2\"}],\"activeCheckpointId\":\"ckpt-027d558b-0b79-4b46-9e02-e33e5e96b7e7\",\"branchEpoch\":0,\"archived\":false,\"lastInputIsHumanOrigin\":true}\n\n\nfailures:\n    explicit_task_close_with_live_detached_lead_is_rejected_and_preserves_workers\n    explicit_turn_end_stopped_with_live_detached_lead_is_rejected_and_preserves_workers\n    explicit_turn_end_with_executed_pending_review_waits_and_never_kills_live_detached_lead_or_workers\n    explicit_turn_end_without_delegations_stays_idle_yielded_without_forced_admin_close\n    implicit_turn_end_verified_delivered_with_running_worker_waits_and_never_kills_worker\n\ntest result: FAILED. 3 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.30s\n\n",
+    "stderr_tail": "--> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 4 warnings (run `cargo fix --lib -p ha-runtime` to apply 2 suggestions)\nwarning: unused variable: `exp_ak`\n   --> crates/ha-runtime/tests/closed_lifecycle_and_ticket_sessions_blackbox.rs:427:9\n    |\n427 |     let exp_ak = format!(\"{pid}:explicit\");\n    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_exp_ak`\n    |\n    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (test \"closed_lifecycle_and_ticket_sessions_blackbox\") generated 1 warning (run `cargo fix --test \"closed_lifecycle_and_ticket_sessions_blackbox\" -p ha-runtime` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s\n     Running tests/closed_lifecycle_and_ticket_sessions_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fsm-fix/debug/deps/closed_lifecycle_and_ticket_sessions_blackbox-f3187cd16390728c)\nerror: test failed, to rerun pass `-p ha-runtime --test closed_lifecycle_and_ticket_sessions_blackbox`\n",
+    "ran_at": "2026-12-29T03:17:48Z"
+  },
+  "whitebox_green": null,
+  "blackbox_green": null,
+  "netlist_summary": null,
+  "updated_at": "2026-12-29T03:17:48Z",
+  "bug_bound_at": "2026-12-29T03:17:48Z"
+}

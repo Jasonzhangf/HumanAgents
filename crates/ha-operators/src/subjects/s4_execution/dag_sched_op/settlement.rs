@@ -170,54 +170,6 @@ pub fn evaluate_parent_close_child_settlement(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParentDeathCascadeFacts {
-    pub parent_is_terminal_dead: bool,
-    pub has_live_descendants: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParentDeathCascadeAction {
-    CascadeStopLiveDescendants,
-    None,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ParentDeathCascadeRule {
-    parent_is_terminal_dead: Option<bool>,
-    has_live_descendants: Option<bool>,
-    action: ParentDeathCascadeAction,
-}
-
-// @table:decisions object=ParentDeathDescendantCascade module=dag_sched_op
-const PARENT_DEATH_DESCENDANT_CASCADE_TABLE: &[ParentDeathCascadeRule] = &[
-    ParentDeathCascadeRule {
-        parent_is_terminal_dead: Some(true),
-        has_live_descendants: Some(true),
-        action: ParentDeathCascadeAction::CascadeStopLiveDescendants,
-    },
-    ParentDeathCascadeRule {
-        parent_is_terminal_dead: Some(true),
-        has_live_descendants: Some(false),
-        action: ParentDeathCascadeAction::None,
-    },
-    ParentDeathCascadeRule {
-        parent_is_terminal_dead: Some(false),
-        has_live_descendants: None,
-        action: ParentDeathCascadeAction::None,
-    },
-];
-
-ha_types::impl_rule_match! {
-    ParentDeathCascadeRule as ParentDeathCascadeFacts { opt: [parent_is_terminal_dead, has_live_descendants]; }
-}
-
-pub fn evaluate_parent_death_descendant_cascade(
-    facts: ParentDeathCascadeFacts,
-) -> Result<ParentDeathCascadeAction, String> {
-    ha_types::table_match::unique(PARENT_DEATH_DESCENDANT_CASCADE_TABLE, &facts, "PARENT_DEATH_DESCENDANT_CASCADE_TABLE", |r| r.action)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchDependencyAdmissionAction {
     Allow,
     RejectDead,
