@@ -1,57 +1,45 @@
 ---
 name: qqbot-channel
-description: "HumanAgent 原生 QQ Bot 双向通信通道（零 Collab）：作为等价用户输入通道，支持哪里入哪里出、[machine.project] 寻址、/list 斜杠命令、引用回复路由、30 秒合并收发，以及所有交互 Agent 与 CEO 反向投递文本、图片和附件。"
+description: "Native two-way QQ Bot user channel: reply-on-entry-channel rule, [machine.project] addressing, /list commands, quote-reply routing, 30s batching, and qqbot.send."
 disable-model-invocation: false
 user-invocable: false
 ---
 
-# QQ Bot 双向通信通道（HumanAgent 原生集成）
+# QQ Bot Two-Way Communication Channel (Native Integration)
 
-## 1. 核心定位与「哪里入哪里出」硬规则
+## 1. Equivalent Human Channel & Reply-Where-Entered Rule
 
-- **等价用户输入通道**：通过 QQ Bot 发来的消息等同于人类用户在控制台直接下达的指令，CEO 与所有交互 Agent（`<projectId>:explicit`）按同等权限与流程受理执行。
-- **哪里入哪里出（严格遵守）**：
-  - **QQ Bot 来源**（消息带 `[QQBot 用户来信 ...]` 标识）：所有阶段汇报、追问确认与最终结论**必须通过 `qqbot.send` 原路回复到 QQ Bot**，不得只在 Web UI 对话框输出。
-  - **Web UI / 手机 App 对话框来源**：直接从当前对话框输出，**不要**发到 QQ Bot（除非用户明确要求推送到 QQ 或属于配置的 QQ 巡检告警）。
+- **Equivalent Human Input**: Inbound QQ Bot messages carry the exact same authority as direct Web/App console prompts for `global:ceo` and `<projectId>:explicit`.
+- **Reply on the Same Channel**:
+  - **Inbound from QQ Bot** (messages prefixed with `[QQBot ...]`): ALL status updates, clarifications, and final conclusions **MUST be sent back to QQ Bot in Chinese via `qqbot.send`** (never reply only in the Web UI).
+  - **Inbound from Web UI / Mobile App**: Reply in the current UI session—do NOT push to QQ Bot unless explicitly asked or configured for patrol alerts.
 
-## 2. 用户寻址与交互规范
+## 2. Addressing, Slash Commands, Quote-Replies & 30s Batching
 
-- **默认路由**：不带方括号前缀的普通消息一律投递给全局 CEO（`global:ceo`）。
-- **项目与跨机寻址**：
-  - `[ceo]`：发送给全局 CEO。
-  - `[<project>]`：发送给本机对应工作区/项目的交互 Agent（`<projectId>:explicit`）。
-  - `[<machine>.<project>]`：跨机寻址到指定机器上的项目交互 Agent（例如 `[homewrt.net-patrol]`、`[mac-studio.humanagent]`）。
-  - 显式地址不存在时，网关立即原路提示并引导发送 `/list`，绝不静默误投。
-- **Slash Commands（立即响应，不等待 30 秒合并）**：
-  - `/list`（别名 `/ls`、`/targets`）：列出所有可用目标（`[ceo]`、本机 `[<project>]` 与远端 `[<machine>.<project>]` 及忙闲状态）。
-  - `/status`：查看当前网关、CEO 与绑定机器人状态。
-  - `/help`：查看寻址、引用回复与合并规则速查。
-- **引用回复（Quote-Reply）与直达审批**：
-  - 用户在 QQ 中引用某条机器人消息进行回复时，网关优先依据出站结构化元数据（`address`、`agentKey`、`projectId`、`taskId`），次选首行 `[...]` 发件头（如 `[CEO]`、`[FIClash]`、`[homewrt.net-patrol]`），可解析时直接路由给原发件对象。
-  - 未显式指定地址且无法解析原发件对象时，网关将本次正文和可用引用信息交给全局 CEO（`global:ceo`），由 CEO 在当前会话回复。显式地址无效时仍原路提示错误。
-  - 引用待人工审批卡片回复时，网关直接消解对应 `pending_approval` 并清空审批箱（普通反馈/追问支持自然语言直接回复并唤醒原项目 Agent；权限授权审批须包含显式 `批准`/`拒绝` 动词，可省略重复输入 `task-id`）。
-- **30 秒目标锁定合并窗口规则**：
-  - 无论第 1 条消息是通过**引用回复**解析、显式 `[project]` / `[machine.project]` / `[CEO]` 寻址，还是不写前缀走默认 `[CEO]`，都开启 30 秒静默合并窗口（连续输入上限 60 秒）并锁定本批目标。
-  - 30 秒内后续发来且**未指明地址**的文字、图片或文件，自动沿用第 1 条锁定的目标合并投递并刷新 30 秒静默计时；若指明相同目标则去重前缀继续合并。
-  - 若 30 秒内后续消息**引用或显式指明了不同目标**，先立即刷出上一批给原目标，再以该消息开启新的 30 秒批次发往新目标（防串台）。未指定地址且无法解析原发件对象的引用按 CEO 目标合并或切换。
-  - **例外**：**Slash Command（`/list`、`/status`、`/help` 等）** 不参与 30 秒合并，独立立即响应。
+- **Default & Scoped Addressing**:
+  - No bracket prefix or `[ceo]` -> `global:ceo`.
+  - `[<project>]` -> local `<projectId>:explicit`.
+  - `[<machine>.<project>]` -> remote node `<projectId>:explicit` (e.g. `[homewrt.net-patrol]`, `[mac-studio.humanagent]`). Invalid addresses fail fast with a `/list` hint.
+- **Immediate Slash Commands (Bypass 30s Batching)**: `/list` (`/ls`, `/targets`), `/status`, `/help`.
+- **Quote-Reply & Inline Approval**:
+  - Quoting a bot message routes back to the original sender via outbound metadata (`address`, `agentKey`, `projectId`, `taskId`) or first-line `[...]` sender header (`[CEO]`, `[FIClash]`, `[homewrt.net-patrol]`), falling back to `global:ceo` if unresolvable.
+  - Quoting a `pending_approval` card resolves the approval directly (natural language wakes the project coordinator; permission cards require explicit approve/reject intent without repeating `task-id`).
+- **30s Target-Locked Coalescing Window (60s Cap)**:
+  - The first message locks the target for 30s; follow-up unaddressed text/images/files within 30s coalesce into the same batch. Mentioning or quoting a *different* target flushes the prior batch immediately and opens a new batch.
 
-## 3. 所有交互 Agent 与 CEO 反向投递规范（文本 / 图片 / 附件）
+## 3. Outbound Delivery via `qqbot.send` (Text / Image / File)
 
-所有交互 Agent（含远端节点上的 `<projectId>:explicit`，框架自动中继到 Active CEO 发送）与全局 CEO 均内置 `qqbot.send` 工具：
+Available on `global:ceo` and every `<projectId>:explicit` (remote nodes auto-relay through Active CEO); write user-facing body text in Chinese:
 
-- **发送文本**：
-  `qqbot.send({ text: "[<发件头>]\n正文内容" })`
-- **发送图片**（必须传本地绝对路径，禁止把 base64 塞进正文）：
-  `qqbot.send({ imagePath: "/abs/path/to/image.png", text: "[<发件头>] 可选说明" })`
-- **发送文件附件**：
-  `qqbot.send({ filePath: "/abs/path/to/report.pdf", fileName: "report.pdf", text: "[<发件头>] 可选说明" })`
+- **Text**: `qqbot.send({ text: "[<SenderHeader>]\n..." })`
+- **Image** (pass local absolute path; never inline base64): `qqbot.send({ imagePath: "/abs/path/to/image.png", text: "[<SenderHeader>] Optional caption" })`
+- **File attachment**: `qqbot.send({ filePath: "/abs/path/to/report.pdf", fileName: "report.pdf", text: "[<SenderHeader>] Optional note" })`
 
-## 4. 发件人消息头硬要求（保证引用回复可反查）
+## 4. Mandatory First-Line Sender Header
 
-每一条通过 `qqbot.send` 发出的文本或媒体说明，**第一行必须带有标准发件人前缀**：
-- 全局 CEO：`[CEO]`
-- 本机项目交互 Agent：`[<工作区名>]`（或 `[<本机名>.<工作区名>]`）
-- 远端机器项目交互 Agent：`[<machineId>.<工作区名>]`（例如 `[homewrt.net-patrol]`）
+Every `qqbot.send` message or caption MUST start line 1 with the canonical sender header so quote-replies route back reliably:
+- Global CEO: `[CEO]`
+- Local workspace coordinator: `[<workspace>]` (or `[<localMachine>.<workspace>]`)
+- Remote workspace coordinator: `[<machineId>.<workspace>]` (e.g. `[homewrt.net-patrol]`)
 
-不得在消息中泄露凭据、AppSecret 或无关内部诊断日志。
+Never leak credentials, `AppSecret`, or raw internal IDs/logs.

@@ -296,7 +296,7 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
     ] {
         let prompt = ha_config::prompt_profile(role, None).prompt;
         for marker in [
-            "Mandatory Closeout Summary (结束总结",
+            "Mandatory Closeout Summary",
             "python3 -m http.server",
             "In-Flight DAG Reconciliation",
             "4-Way",
@@ -837,12 +837,10 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
     ] {
         for required in [
             "Extreme Task Ownership",
-            "任务第一责任人",
             "Multi-Route Exhaustion Iron Law",
             "Zero Lazy Bounce-Back",
-            "禁怯懦请示与甩锅停机",
+            "Decisive Autonomy vs. HITL",
             "Principled Non-Sycophancy",
-            "礼貌直言不迎合",
         ] {
             assert!(
                 prompt.contains(required),
@@ -851,33 +849,28 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         }
     }
     let tech_master_prompt = prompt_profile(ConsoleAgentRole::TechMaster, None).prompt;
-    for required in [
-        "Principled Non-Sycophancy",
-        "礼貌直言不迎合",
-    ] {
-        assert!(
-            tech_master_prompt.contains(required),
-            "tech_master prompt must enforce principled non-sycophancy marker `{required}`"
-        );
-    }
+    assert!(
+        tech_master_prompt.contains("Principled Non-Sycophancy"),
+        "tech_master prompt must enforce principled non-sycophancy"
+    );
     for (label, prompt) in [
         ("ceo", &ceo_prompt),
         ("explicit", &explicit_prompt),
         ("tech_master", &tech_master_prompt),
         ("implicit", &implicit_prompt),
     ] {
-        for required in ["三思护大目标", "confirmFullGoalPivot=true"] {
+        for required in ["Root Goal", "confirmFullGoalPivot=true"] {
             assert!(
                 prompt.contains(required),
                 "{label} prompt must enforce root-goal & steering-trajectory marker `{required}`"
             );
         }
     }
-    // Soft role I/O object contract & 4-dimensional pre-delivery review alignment:
+    // Soft role I/O object contract & tiered 4-dimensional pre-delivery review alignment:
     for required in [
         "I/O Object Contract",
-        "只理解桥接与结果兜底，不亲自施工",
-        "项目架构、契约符合度、完成度、证据可完成性",
+        "bridging user intent and final verification without executing routine builds/edits yourself",
+        "Project Architecture, Charter & Gate Conformance, Completeness, and Evidence & Achievability",
     ] {
         assert!(
             explicit_prompt.contains(required),
@@ -886,13 +879,13 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
     }
     for required in [
         "I/O Object Contract",
-        "只负责执行，有疑问直问交互 Agent，零揣摩用户心理",
-        "简单任务自己快速做 vs 麻烦任务画全图同 Worktree 正交快跑",
-        "所有交付前独立四维审查",
+        "Execution-Only Mindset",
+        "Adaptive Two-Gear Execution",
+        "Tiered Pre-Delivery Verification",
     ] {
         assert!(
             implicit_prompt.contains(required),
-            "implicit prompt must encode dedicated execution, direct ask_agent & 4D review marker `{required}`"
+            "implicit prompt must encode dedicated execution, direct ask_agent & tiered 4D review marker `{required}`"
         );
     }
     let reviewer_prompt =
@@ -900,11 +893,11 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
             .prompt;
     for required in [
         "I/O Object Contract",
-        "项目架构（Project Architecture）",
-        "契约符合度（Charter & Gate Conformance）",
-        "完成度（Completeness）",
-        "证据可完成性（Evidence & Achievability）",
-        "是否满足要求、能不能达到",
+        "Project Architecture",
+        "Charter & Gate Conformance",
+        "Completeness",
+        "Evidence & Achievability",
+        "achievable and met",
     ] {
         assert!(
             reviewer_prompt.contains(required),
@@ -932,8 +925,7 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         let p = ha_config::prompt_profile(role, sub).prompt;
         for marker in [
             "Objective Fact-Only Engineering Stance",
-            "技术与事实本位",
-            "不做政治或主观偏见评判",
+            "never inject political, ideological, or subjective bias",
             "Never bypass runtime/workspace auth",
         ] {
             assert!(
@@ -951,10 +943,9 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         }
         if label == "tech_master" {
             for tm_marker in [
-                "人类掌管授权与价值判断",
-                "逆向/网络分析/漏洞扫描纯技术执行",
+                "Human-Held Value Judgment & Authorized Defensive Research",
                 "Surgical-Scalpel Neutrality",
-                "人类做价值观判断",
+                "Human Judges Value, Agent Executes Facts",
                 "3-Stage Worker Anti-Refusal Ladder",
                 "cloneContext=true",
             ] {
@@ -965,14 +956,11 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
             }
         } else {
             for tm_only in [
-                "人类掌管授权与价值判断",
-                "逆向/网络分析/漏洞扫描纯技术执行",
+                "Human-Held Value Judgment & Authorized Defensive Research",
                 "Surgical-Scalpel Neutrality",
-                "人类做价值观判断",
+                "Human Judges Value, Agent Executes Facts",
                 "3-Stage Worker Anti-Refusal Ladder",
                 "cloneContext=true",
-                "泛安全评判",
-                "biased \"safety\"",
             ] {
                 assert!(
                     !p.contains(tm_only),
@@ -982,7 +970,6 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         }
     }
     for required in [
-        "后台攻坚总指挥",
         "Accountable Swarm Lead",
         "Route Exhaustion Before Yielding/Escalating",
     ] {
@@ -1002,10 +989,9 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
     ] {
         for required in [
             "Standard Dispatch Task Sheet",
-            "标准派单任务单",
             "Q1",
-            "目标路径与范围",
-            "交付与验收",
+            "Target Paths & Scope",
+            "Deliverables & Verification",
         ] {
             assert!(
                 prompt.contains(required),
@@ -1097,7 +1083,7 @@ fn isomorphic_scope_bounded_managers_and_tagged_checkpoint_buoy_contract() {
     }
     for (label, prompt) in [("ceo", ceo), ("explicit", explicit)] {
         assert!(
-            prompt.contains("入口即用户 · 第一时间回应"),
+            prompt.contains("Interaction-First Fast/Slow Triage"),
             "{label} prompt must enforce fast/slow Interaction-First triage"
         );
         assert!(
@@ -1116,3 +1102,227 @@ fn isomorphic_scope_bounded_managers_and_tagged_checkpoint_buoy_contract() {
         "core_identity.md must document watermark-independent atomic checkpoint.op(action=\"save\")"
     );
 }
+
+#[test]
+fn builtin_skills_invoke_cold_tools_via_tool_call_and_preserve_artistic_exploration_stance() {
+    use std::collections::BTreeMap;
+
+    let mut cold_or_alias_ops: BTreeMap<&'static str, &'static str> = BTreeMap::new();
+    for row in ha_config::OPERATION_CONTRACT_TABLE {
+        if row.hot_roles.0 == 0 {
+            cold_or_alias_ops.insert(row.name, row.name);
+        }
+        for &alias in row.aliases {
+            if alias != row.name && (alias.contains('.') || alias.contains('_')) {
+                cold_or_alias_ops.insert(alias, row.name);
+            }
+        }
+    }
+    let mut violations = Vec::new();
+    for &(skill_name, body) in ha_config::builtin_skill_entries() {
+        for (idx, line) in body.lines().enumerate() {
+            let line_no = idx + 1;
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("禁止")
+                || lower.contains("不要")
+                || lower.contains("严禁")
+                || lower.contains("never")
+                || lower.contains("forbidden")
+            {
+                continue;
+            }
+            if matches!(skill_name, "web-search" | "tech-master-workbench")
+                && line.contains("`exec_command`")
+            {
+                violations.push(format!(
+                    "{skill_name}:{line_no} references legacy `exec_command` instead of `exec.op`: {line}"
+                ));
+            }
+            if skill_name == "zterm-file-delivery" && line.contains("tool_help") {
+                violations.push(format!(
+                    "{skill_name}:{line_no} references retired `tool_help`: {line}"
+                ));
+            }
+            let mut rest = line;
+            while let Some(s) = rest.find('`') {
+                rest = &rest[s + 1..];
+                let Some(e) = rest.find('`') else { break };
+                let span = &rest[..e];
+                rest = &rest[e + 1..];
+                if span.contains("tool.call(") {
+                    continue;
+                }
+                let candidate = span
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_'))
+                    .next()
+                    .unwrap_or("");
+                if let Some(&canonical) = cold_or_alias_ops.get(candidate) {
+                    let has_bridge_on_line =
+                        line.contains("tool.call(") || line.contains("Cold Bridge");
+                    if !has_bridge_on_line {
+                        violations.push(format!(
+                            "{skill_name}:{line_no} bare cold/alias tool `{candidate}` (canonical `{canonical}`) without `tool.call(...)`: {line}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Built-in SKILL.md cold/legacy tool alignment violations:\n{}",
+        violations.join("\n")
+    );
+
+    // Skill visibility & role routing alignment.
+    let entries: BTreeMap<&str, &str> = ha_config::builtin_skill_entries().iter().copied().collect();
+    assert!(
+        entries["user-presentation"].contains("user-invocable: true"),
+        "user-presentation must allow `$user-presentation` explicit invocation"
+    );
+    assert!(
+        entries["multi-machine-ota"].contains("disable-model-invocation: false"),
+        "multi-machine-ota must be visible in routed roles' Available Skills catalog"
+    );
+    for role in ha_config::PROMPT_ROLE_COMPOSITION_TABLE {
+        match role.role_id {
+            "ceo" => {
+                assert!(role.routed_skills.contains(&"multi-machine-ota"));
+                assert!(role.routed_skills.contains(&"image-generation"));
+                assert!(role.routed_skills.contains(&"zterm-file-delivery"));
+            }
+            "explicit" => {
+                assert!(role.routed_skills.contains(&"image-generation"));
+                assert!(role.routed_skills.contains(&"zterm-file-delivery"));
+            }
+            "tech_master" => {
+                assert!(role.routed_skills.contains(&"multi-machine-ota"));
+            }
+            _ => {}
+        }
+    }
+
+    // Artistic, literary & aesthetic exploration non-refusal stance across prompts & skills.
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core_identity =
+        std::fs::read_to_string(manifest_dir.join("prompts/items/core_identity.md"))
+            .expect("read core_identity.md");
+    assert!(
+        core_identity.contains("Artistic, Literary & Aesthetic Exploration")
+            && core_identity.contains("without moralizing or style flattening"),
+        "core_identity.md must declare Artistic, Literary & Aesthetic Exploration non-refusal stance"
+    );
+    assert!(
+        entries["image-generation"].contains("Artistic & Visual Exploration Non-Refusal"),
+        "image-generation/SKILL.md must preserve artistic & aesthetic exploration fidelity"
+    );
+    assert!(
+        entries["in-your-own-words"].contains("Artistic Fidelity"),
+        "in-your-own-words/SKILL.md must preserve literary & artistic voice fidelity"
+    );
+}
+
+#[test]
+fn all_builtin_prompts_and_skills_are_pure_english_with_chinese_user_reply_rule() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let is_cjk = |ch: char| ('\u{4e00}'..='\u{9fff}').contains(&ch);
+
+    let mut violations = Vec::new();
+    for dir_rel in ["prompts/items", "prompts"] {
+        let dir = manifest_dir.join(dir_rel);
+        for entry in std::fs::read_dir(&dir).expect("read prompt dir") {
+            let path = entry.expect("entry").path();
+            if path.extension().and_then(|s| s.to_str()) != Some("md") {
+                continue;
+            }
+            let raw = std::fs::read_to_string(&path).expect("read prompt file");
+            // Allow solely the literal runtime execution-footer prefix `[执行信息 | slot=`.
+            let scrubbed = raw.replace("[执行信息 | slot=", "[EXEC_INFO | slot=");
+            let found: String = scrubbed.chars().filter(|&c| is_cjk(c)).take(20).collect();
+            if !found.is_empty() {
+                violations.push(format!("{}: unexpected CJK `{found}`", path.display()));
+            }
+        }
+    }
+    for &(skill_name, body) in ha_config::builtin_skill_entries() {
+        let found: String = body.chars().filter(|&c| is_cjk(c)).take(20).collect();
+        if !found.is_empty() {
+            violations.push(format!("skill `{skill_name}`: unexpected CJK `{found}`"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Built-in prompts and skills must be pure English (zero bilingual CJK prose):\n{}",
+        violations.join("\n")
+    );
+
+    for rel in [
+        "prompts/items/user_relation_explicit_ceo.md",
+        "prompts/items/user_relation_tech_master.md",
+    ] {
+        let text = std::fs::read_to_string(manifest_dir.join(rel)).expect("read user_relation");
+        assert!(
+            text.contains("User-Facing Language") && text.contains("**Chinese**"),
+            "`{rel}` must explicitly require Chinese user-facing outputs"
+        );
+    }
+}
+
+#[test]
+fn adaptive_ceremony_scales_by_tier_l0_exempt_vs_l1_l2_4d_review() {
+    use ha_types::ConsoleAgentRole;
+    use std::collections::BTreeMap;
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = std::fs::read_to_string(manifest_dir.join("prompts/items/core_identity.md"))
+        .expect("read core_identity.md");
+    for anchor in [
+        "Current Objective & Non-Goals",
+        "Verified State",
+        "Done Condition",
+        "Skip `task.op(action=\"plan\")` on `< 3` steps",
+        "atomically summarize",
+        "any watermark",
+    ] {
+        assert!(core.contains(anchor), "core_identity.md missing `{anchor}`");
+    }
+
+    let explicit = ha_config::prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
+    for anchor in [
+        "Interaction-First Fast/Slow Triage",
+        "NEVER run builds",
+        "zero redundant `spec_confirm` ceremony",
+        "L0MechanicalExempt",
+    ] {
+        assert!(explicit.contains(anchor), "explicit prompt missing `{anchor}`");
+    }
+
+    let implicit = ha_config::prompt_profile(ConsoleAgentRole::Implicit, None).prompt;
+    for anchor in [
+        "L0MechanicalExempt",
+        "skip spawning a standalone `reviewer` subagent once mechanical verification passes",
+        "1 consolidated independent read-only `reviewer`",
+    ] {
+        assert!(implicit.contains(anchor), "implicit prompt missing `{anchor}`");
+    }
+
+    let skills: BTreeMap<&str, &str> = ha_config::builtin_skill_entries().iter().copied().collect();
+    assert!(
+        skills["grill-me"].contains("$grill-me")
+            && skills["grill-me"].contains("Without Redundant Double Confirmation"),
+        "grill-me skill must use `$grill-me` and avoid redundant post-convergence spec_confirm"
+    );
+    for direct_img_skill in ["cua", "image-generation"] {
+        assert!(
+            skills[direct_img_skill].contains("read_image(path=")
+                && !skills[direct_img_skill].contains(r#"tool.call(name="read_image""#),
+            "skill `{direct_img_skill}` must call hot primitive `read_image` directly"
+        );
+    }
+    assert!(
+        skills["mcp"].contains("mcp.call(server=")
+            && !skills["mcp"].contains(r#"tool.call(name="mcp.call""#),
+        "mcp skill must call hot primitive `mcp.call` directly"
+    );
+}
+

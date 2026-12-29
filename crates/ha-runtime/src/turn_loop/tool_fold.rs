@@ -331,7 +331,7 @@ fn apply_tool_output_folds(
                 }
             };
             format!(
-                "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars} full_output={spill_path}]\n{preview}\n... (folded older tool output to save context; use fs.read on full_output if exact details are needed)"
+                "{FOLDED_TOOL_PREFIX}tool={tool_name} call_id={call_id} original_chars={orig_chars} full_output={spill_path}]\n{preview}\n... (folded older tool output to save context; use read_file on full_output if exact details are needed)"
             )
         };
         let folded_chars = folded.chars().count();

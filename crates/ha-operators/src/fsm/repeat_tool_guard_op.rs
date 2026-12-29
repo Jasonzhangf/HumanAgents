@@ -438,7 +438,11 @@ pub fn format_live_children_digest(children: &[(String, String, String)]) -> Opt
         let overflow = total
             .checked_sub(LIVE_CHILDREN_DIGEST_MAX_ITEMS)
             .filter(|&n| n > 0)
-            .map(|n| format!("\n- ... 另有 {n} 个在途子任务（可调用 swarm.list 查看完整清单）"))
+            .map(|n| {
+                format!(
+                    "\n- ... 另有 {n} 个在途子任务（可调用 tool.call(name=\"swarm.list\", arguments={{\"onlySubagents\":true}}) 查看完整清单）"
+                )
+            })
             .unwrap_or_default();
         format!(
             "<live-children count=\"{total}\">\n{}\n{}{overflow}\n</live-children>",
@@ -1086,6 +1090,24 @@ mod tests {
             3,
         )
         .is_none());
+    }
+
+    #[test]
+    fn live_children_digest_overflow_uses_cold_bridge_tool_call() {
+        let children: Vec<(String, String, String)> = (0..10)
+            .map(|i| {
+                (
+                    format!("task-child-{i}"),
+                    "running".to_string(),
+                    format!("Worker shard {i}"),
+                )
+            })
+            .collect();
+        let digest = format_live_children_digest(&children).expect("non-empty digest");
+        assert!(
+            digest.contains(r#"tool.call(name="swarm.list", arguments={"onlySubagents":true})"#),
+            "live-children overflow hint must guide authorized cold-bridge tool.call instead of bare unexposed swarm.list: {digest}"
+        );
     }
 }
 

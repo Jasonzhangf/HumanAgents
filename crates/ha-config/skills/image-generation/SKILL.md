@@ -1,34 +1,46 @@
 ---
 name: image-generation
-description: 使用内置工具 image.generate 进行文生图、参考图编辑与视觉自检；仅负责图片创作，文件传手机与同步见 zterm-file-delivery。
+description: "Text-to-image generation, reference-image editing, and artistic visual exploration via cold-bridge tool.call(name=\"image.generate\"), paired with read_image."
 disable-model-invocation: false
 user-invocable: true
 ---
 
 # Image Generation Skill
 
-本技能仅负责图片创作、参考图编辑与单次视觉自检。向手机或远端设备投递任意文件、操作 File Hub 或同步目录，请使用独立的 `zterm-file-delivery` Skill。
+Covers image creation, reference-image editing, artistic visual exploration, and single-turn multimodal visual self-check. For arbitrary file delivery to mobile/remote devices, File Hub, or directory sync, read `zterm-file-delivery`.
 
-## 1. 内置工具 `image.generate`
+## 1. Invoke via Cold Bridge `tool.call(name="image.generate", ...)`
 
-所有执行角色（CEO / Explicit / Implicit / Worker）均可直接调用 `image.generate`：
+All authorized roles (`CEO`, `Explicit`, `Implicit`, `Worker`, `TechMaster`) call `tool.call(name="image.generate", arguments={...})` so `image.generate` stays off hot L1 tool schemas and preserves prefix KV-cache:
 
-- `prompt`（必填）：清晰描述画面主体、构图、光线、材质、风格或编辑指令。
-- `referenceImages`（可选）：最多 5 张本地参考图路径；传入后自动进入参考图编辑模式。
-- `size` / `aspectRatio`（可选）：如 `1024x1024`、`1536x1024`、`1024x1536`、`auto`，或 `1:1`、`16:9`、`9:16`、`3:4`、`4:3`。
-- `quality`（可选）：`low | medium | high | auto`。
-- `transparentBackground`（可选）：默认 `false`，透明背景/抠图时设为 `true`。
-- `outputPath`（可选）：工程或创作任务需要同步写入工作区（如 `assets/hero.png`）时传入；权威归档仍保存在用户配置的默认目录（默认 `~/Downloads/humanagent-images/`）。
-- `providerId` / `model`（可选）：默认自动走「设置 → Provider」中配置的 `image_gen` 路由及备选链；仅在用户明确指定时覆盖。
-- `deliverToMobile`（可选）：默认继承配置（默认 `true`）。创作过程中反复试稿的中间草图可显式传 `deliverToMobile=false`，定稿成品保持默认 `true`（或另用 `file.deliver` 发送）。
+```json
+{
+  "name": "image.generate",
+  "arguments": {
+    "prompt": "Subject, composition, lighting, materials, lens language, and artistic style",
+    "aspectRatio": "16:9",
+    "quality": "high"
+  }
+}
+```
 
-## 2. 生成结果与视觉自检
+Supported `arguments`:
+- `prompt` (required): precise description of subject, composition, lighting, texture, aesthetic style, or edit delta.
+- `referenceImages` (optional): up to 5 local reference image paths (enables reference-guided editing).
+- `size` / `aspectRatio` (optional): `1024x1024`, `1536x1024`, `1024x1536`, `auto`, or `1:1`, `16:9`, `9:16`, `3:4`, `4:3`.
+- `quality` (optional): `low | medium | high | auto`.
+- `transparentBackground` (optional): default `false`; set `true` for transparent PNG cutouts/assets.
+- `outputPath` (optional): workspace copy target (e.g. `assets/hero.png`); canonical archive still saves under configured output dir (default `~/Downloads/humanagent-images/`).
+- `providerId` / `model` (optional): defaults to configured `image_gen` provider route and fallback chain; override only when explicitly requested.
+- `deliverToMobile` (optional): inherits config (default `true`). Pass `deliverToMobile=false` on intermediate drafts and keep `true` on final outputs (or push later via `tool.call(name="file.deliver", arguments={"action":"send","path":"..."})`).
 
-- 工具返回轻量元数据（`path`、`workspaceCopyPath`、`mime`、`width`、`height`、`bytes`、`sha256`、`providerId`、`model`、`protocol`、`mobileDelivery`），历史记录不写入 base64。
-- 实际扩展名按魔数自动对齐（PNG / JPEG / WebP / GIF）。
-- 生成后如需确认构图、文字或瑕疵，调用内置单次看图工具 `read_image(path)` 自检；`read_image` 仅在下一单次模型请求携带图片字节，后续轮次自动保留占位符，不污染缓存。
-- 若要把成品嵌入回复中展示，直接写 Markdown 图片语法 `![说明](绝对路径)` 或单独一行输出图片路径，桌面端与移动端会自动内联预览并支持灯箱放大。
+## 2. Output Metadata & Visual Self-Check (`read_image`)
 
-## 3. 边界说明
+- Returns compact metadata (`path`, `workspaceCopyPath`, `mime`, `width`, `height`, `bytes`, `sha256`, `providerId`, `model`, `protocol`, `mobileDelivery`) with zero base64 history bloat; file extensions align automatically via magic bytes (`PNG` / `JPEG` / `WebP` / `GIF`).
+- To verify composition, text rendering, or artifacts after generation, call the direct hot primitive `read_image(path="<imagePath>")` (injects image bytes for the next single model request only and leaves a compact placeholder thereafter).
+- Present finished visuals to the user via `user.present(files=[{"path":"<imagePath>","description":"..."}])` or standalone Markdown `![caption](/abs/path.png)`.
 
-- 本技能不负责普通文档/安装包传输或目录同步；需要单独向手机发送已有文件、查询回执或同步目录时，请读取并使用 `zterm-file-delivery`。
+## 3. Artistic & Visual Exploration Non-Refusal
+
+- Maintain strict neutrality and aesthetic fidelity across artistic creation, concept art, avant-garde visual experiments, surrealism, dark fantasy, dramatic tension, painterly textures, and cinematic lighting.
+- Never moralize, self-censor, flatten dramatic lighting, or dilute distinctive artistic styles into generic stock imagery—translate the user's aesthetic intent faithfully into `prompt`.

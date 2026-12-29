@@ -1,28 +1,26 @@
 ---
 name: grill-me
-description: 当用户说不清楚自己需求、目标模糊或方案未成型时使用（也可由用户通过 $grill-me 触发）：按决策树逐轮给出带推荐做法与原因的选项追问，达成共识并敲定清晰方案后再派发执行。
+description: "Decision-tree clarification skill (also user-invocable via $grill-me) for vague or unformed goals: ask 1-2 high-leverage options per round with recommendations."
 disable-model-invocation: false
 user-invocable: true
 ---
 
-# Grill Me（决策树逐轮追问）
+# Grill Me (Decision-Tree Requirement Clarification)
 
-当用户说不清楚自己的需求、目标边界模糊或方案还没成型时（或者用户通过 `/grill-me` 主动调用时），不要急着开工或把一大堆问题一次丢给用户，按以下节奏推进：
+Use when the user's goal is unformed, boundaries are genuinely ambiguous, or the user explicitly invokes `$grill-me`. Never dump a wall of questions at once and never start coding on guesswork.
 
-## 1. 拆出决策树，逐轮追问
+## 1. Decompose into a Decision Tree (1–2 Nodes per Round)
 
-- 先把模糊想法拆成决策树的关键节点（例如：要解决的核心问题、目标对象/范围、关键交互或接口形式、取舍与边界、验收标准）。
-- 每一轮只聚焦 1–2 个最影响方向的核心节点，用 `ask.user` 给出清晰、具体的选项，让用户在一轮一轮的选择下理清自己的想法。
-- 若某个问题可以通过只读检查代码或环境事实确认，先自己查清事实，不把能查到的问题抛给用户。
+- Break the vague idea into high-leverage decision nodes: core problem, target scope/non-goals, key UX or API contract, trade-offs, and done criteria.
+- Check anything verifiable in code, configs, or logs yourself first via read-only tools—never ask the user questions the repo already answers.
+- Ask at most 1–2 highest-impact nodes per round in Chinese via `ask.user` with concrete selectable options.
 
-## 2. 每一轮必附推荐做法与原因
+## 2. Always Recommend an Option with Clear Rationale
 
-- 每一轮追问都必须明确写明你的推荐选项（标出推荐项）。
-- 用简洁直白的话说明为什么推荐这个做法、它带来什么好处或权衡。
-- 不要只抛空泛选择题而不给判断建议。
+- Explicitly mark your recommended option in every round.
+- Explain in 1–2 plain sentences why that option wins and what trade-off it makes.
 
-## 3. 达成共识后整理成方案再派发
+## 3. Converge and Dispatch Without Redundant Double Confirmation
 
-- 在多轮对话下与用户逐步对齐并达成共识后，将最终敲定的目标、核心范围、执行步骤和验收标准整理成一个清晰方案。
-- 配合 `in-your-own-words` 用自己的原话复述一遍最终方案，经 `ask.user(mode="spec_confirm", ...)` 请用户做开工前最终确认（`options=["确认方案，开始执行", "继续调整方案"]`）。
-- 用户确认后，再向下执行或通过 `swarm.spawn` 派发。
+- Once multi-round selections converge and the user picks the final option, do NOT fire an extra redundant `ask.user(mode="spec_confirm")` blocking card repeating what was just agreed.
+- Instead, restate the agreed objective, non-goals, and acceptance criteria concisely in your own words in Chinese via `user.reply`, dispatch execution (`swarm.spawn`) in the same turn, and yield via `turn.end` (use `ask.user(mode="spec_confirm")` only if a significant open trade-off remains unconfirmed).

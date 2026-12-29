@@ -287,6 +287,11 @@ const VOLATILE_PREFIX_MARKER_LIST: &[&str] = &[
     "<checkpoint-pointer",
     "<goal-patch-pointer",
     "<current-checkpoint-handoff",
+    "<inflight-project-tasks",
+    "<live-children",
+    "<goal-update-check>",
+    "<global-ceo-situation-digest>",
+    "<charter-exploration-nudge projectId=",
 ];
 
 const EPHEMERAL_TAIL_MARKER_LIST: &[&str] = &[
@@ -296,6 +301,11 @@ const EPHEMERAL_TAIL_MARKER_LIST: &[&str] = &[
     "<checkpoint-resume",
     "<step-clock-anchor>",
     "<turn-telemetry>",
+    "<inflight-project-tasks",
+    "<live-children",
+    "<goal-update-check>",
+    "<global-ceo-situation-digest>",
+    "<charter-exploration-nudge projectId=",
     "已连续失败 ",
     "[Turn ",
 ];

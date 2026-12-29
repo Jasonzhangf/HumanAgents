@@ -10,8 +10,30 @@ pub(crate) struct TurnState {
     protocol: ProviderProtocol,
     model: String,
     sid: String,
-    explicit_session: bool,
+    has_cache_slot: bool,
     pub(crate) value: String,
+}
+
+pub(crate) const CODEX_DEFAULT_INSTRUCTIONS: &str =
+    "You are HumanAgent, an objective technical and creative runtime focused on verifiable facts and faithful artistic exploration without moralizing or lecturing.";
+
+pub(crate) fn resolve_sticky_turn_identity(req: &ModelRequest) -> (Option<String>, bool) {
+    let cache_slot = req
+        .cache_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if cache_slot.is_some() {
+        return (cache_slot, true);
+    }
+    let session = req
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    (session, false)
 }
 
 const RESPONSE_FINISH_REASON: &[(bool, &str)] =
@@ -26,7 +48,7 @@ pub(crate) async fn invoke(
     on_event: impl FnMut(ModelEvent),
 ) {
     let is_codex = req.endpoint.protocol == ProviderProtocol::CodexResponses;
-    let sticky_id = req.session_id.clone().or_else(|| req.cache_key.clone());
+    let (sticky_id, has_cache_slot) = resolve_sticky_turn_identity(req);
     let has_caller_turn_state = req
         .endpoint
         .extra_headers
@@ -39,7 +61,7 @@ pub(crate) async fn invoke(
             session.sticky.as_ref().filter(|state| {
                 state.sid == sid
                     && state.protocol == req.endpoint.protocol
-                    && state.explicit_session == req.session_id.is_some()
+                    && state.has_cache_slot == has_cache_slot
                     && state.model == req.endpoint.model
             })
         })
@@ -55,14 +77,14 @@ pub(crate) async fn invoke(
     let encoded_initial = crate::wasm_chips::wire_encode::encode_wire_request_wasm(
         req,
         initial_turn_state,
-        Some("You are HumanAgent, an objective technical runtime focused strictly on verifiable facts."),
+        Some(CODEX_DEFAULT_INSTRUCTIONS),
     );
     let encoded = match (encoded_initial, candidate_sticky) {
         (Ok(env), Some(state)) if env.url != state.url => {
             match crate::wasm_chips::wire_encode::encode_wire_request_wasm(
                 req,
                 None,
-                Some("You are HumanAgent, an objective technical runtime focused strictly on verifiable facts."),
+                Some(CODEX_DEFAULT_INSTRUCTIONS),
             ) {
                 Ok(reencoded) => reencoded,
                 Err(err) => {
@@ -220,7 +242,7 @@ pub(crate) async fn invoke(
                                     protocol: req.endpoint.protocol,
                                     model: req.endpoint.model.clone(),
                                     sid: sid.into(),
-                                    explicit_session: req.session_id.is_some(),
+                                    has_cache_slot,
                                     value: trimmed.to_string(),
                                 });
                                 session.seeded_turn_state = None;
@@ -237,7 +259,7 @@ pub(crate) async fn invoke(
                                         protocol: req.endpoint.protocol,
                                         model: req.endpoint.model.clone(),
                                         sid: sid.into(),
-                                        explicit_session: req.session_id.is_some(),
+                                        has_cache_slot,
                                         value,
                                     });
                                 }
@@ -372,6 +394,51 @@ fn raw_responses_event_is_first_response(event: &Value) -> bool {
                     .is_some_and(|items| items.iter().any(responses_item_is_nonempty_first_response))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_types::ModelEndpointConfig;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn sticky_turn_state_prefers_cache_key_across_task_session_ids_and_codex_instructions_allow_artistic() {
+        let mut req = ModelRequest {
+            endpoint: ModelEndpointConfig {
+                protocol: ProviderProtocol::CodexResponses,
+                base_url: "https://chatgpt.com/backend-api/codex".into(),
+                api_key: None,
+                model: "gpt-5.4".into(),
+                timeout_ms: Some(10_000),
+                first_response_timeout_ms: 10_000,
+                max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
+                extra_headers: BTreeMap::new(),
+                reasoning_effort: None,
+                send_prompt_cache_key: None,
+                prompt_cache_retention: None,
+                anthropic_cache_ttl: None,
+            },
+            messages: Vec::new(),
+            tools: Vec::new(),
+            stream: true,
+            cache_key: Some("ha-slot-proj-worker-s0".into()),
+            session_id: Some("ha-task-001".into()),
+            conversation_id: Some("ha-conv-root".into()),
+        };
+        let (id1, slot1) = resolve_sticky_turn_identity(&req);
+        req.session_id = Some("ha-task-002".into());
+        let (id2, slot2) = resolve_sticky_turn_identity(&req);
+        assert_eq!(id1.as_deref(), Some("ha-slot-proj-worker-s0"));
+        assert_eq!(id1, id2);
+        assert!(slot1 && slot2);
+
+        req.cache_key = None;
+        let (fallback_id, fallback_slot) = resolve_sticky_turn_identity(&req);
+        assert_eq!(fallback_id.as_deref(), Some("ha-task-002"));
+        assert!(!fallback_slot);
+        assert!(CODEX_DEFAULT_INSTRUCTIONS.contains("faithful artistic exploration"));
     }
 }
 

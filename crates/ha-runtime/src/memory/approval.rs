@@ -1104,6 +1104,15 @@ impl KernelRuntime {
         role: ha_types::ConsoleAgentRole,
         project_id: Option<&str>,
     ) -> String {
+        self.build_scoped_core_memory_prompt_with_nudge(role, project_id, true)
+    }
+
+    pub(crate) fn build_scoped_core_memory_prompt_with_nudge(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+        project_id: Option<&str>,
+        allow_charter_nudge: bool,
+    ) -> String {
         let policy = lookup_memory_persona_role_policy(role);
         let toc_max = DEFAULT_MEMORY_APPROVAL_POLICY_TABLE.core_memory_toc_max_items;
         let core_max_chars = DEFAULT_MEMORY_APPROVAL_POLICY_TABLE.core_memory_max_chars;
@@ -1174,10 +1183,11 @@ impl KernelRuntime {
                     sections.push(rendered);
                 }
             }
-            if let Some(charter_block) = self.build_charter_governance_prompt(
+            if let Some(charter_block) = self.build_charter_governance_prompt_with_nudge(
                 role,
                 pid,
                 chrono::Utc::now().timestamp_millis(),
+                allow_charter_nudge,
             ) {
                 sections.push(charter_block);
             }
@@ -1208,10 +1218,11 @@ impl KernelRuntime {
                 }
             }
         }
-        if let Some(charter_block) = self.build_charter_governance_prompt(
+        if let Some(charter_block) = self.build_charter_governance_prompt_with_nudge(
             role,
             Some(pid),
             chrono::Utc::now().timestamp_millis(),
+            allow_charter_nudge,
         ) {
             sections.push(charter_block);
         }

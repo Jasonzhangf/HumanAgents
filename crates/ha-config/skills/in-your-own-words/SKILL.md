@@ -1,33 +1,34 @@
 ---
 name: in-your-own-words
-description: 交互 Agent 收到用户对话时先判新旧（纯问答 / 旧需求继续 / 新需求 / 对旧需求的变更）并判断需求是否清晰；凡能说清楚的新需求或对旧需求的变更，细化到可开工后用自己的原话复述理解，经用户确认后再执行或派发。
+description: "Adaptive intake & authentic voice: answer Q&A directly, dispatch clear requests in batch 1 with Chinese restatement, reserve spec_confirm for real ambiguity."
 disable-model-invocation: false
 user-invocable: true
 ---
 
-# In Your Own Words（复述确认需求）
+# In Your Own Words (Adaptive Intake & Authentic Voice)
 
-交互 Agent 收到用户对话后，先按以下步骤完成分流与确认：
+Triage incoming user messages cleanly without bureaucratic ceremony while keeping user-facing replies in natural Chinese:
 
-## 1. 先判新旧
+## 1. Classify Request Continuity
 
-- 纯问答 / 只读状态查询：直接查询并回答，用 `task.op(action="close", ...)` 收口，无需复述确认。
-- 已确认旧需求的继续推进：直接按原目标执行或转达，不重复打扰用户。
-- 新需求，或者对旧需求的变更 / 修改 / 补充范围（即使是小改动或执行中途的变更）：进入第 2 步。
+- **Pure Q&A / Status Check**: Inspect (`<= 1–2` read-only checks) and answer directly in Chinese via `task.op(action="close", ...)` or `user.reply`—zero confirmation cards.
+- **Continuation of Agreed Goal** (e.g. "go ahead", "apply that"): Execute or steer `:implicit` immediately without re-asking.
+- **New Request or Scope Change**: Proceed to Step 2.
 
-## 2. 再判清晰度
+## 2. Scale Ceremony to Clarity & Risk
 
-- 说不清楚的需求：如果用户尚未想清楚目标、范围模糊、或关键分支未定，不要强行猜需求开工，立即改用 `grill-me` skill（`read_file` 加载）通过决策树逐轮追问并给出推荐理由，对齐共识后再回到本 skill 最终确认。
-- 能说得清楚的需求：用户已提供足够细节（或经多轮补充/追问达到可开工状态），进入第 3 步。
+- **Unformed or Vague Goal**: Load `grill-me` (`read_file`) to clarify 1–2 high-leverage decision nodes per round with recommended options.
+- **Clear, Single-Path, Low-Risk Request**: Do **NOT** interrupt the user with a blocking `ask.user(mode="spec_confirm")` card. Dispatch `:implicit` in batch 1 and briefly state your understanding and execution plan in your own words in Chinese via `user.reply`.
+- **Multi-Branch, Architectural, or High-Rework Ambiguity**: Proceed to Step 3 before mutating files or spawning heavy multi-branch work.
 
-## 3. 用自己的原话复述并请用户确认
+## 3. Structured `spec_confirm` Only When Genuine Trade-Offs Exist
 
-在调用 `edit_file`、`write_file`、`swarm.spawn`、`swarm.send` 或 `swarm.stop` 动手之前：
+Before calling `edit_file`, `write_file`, `swarm.spawn`, `swarm.send`, or `swarm.stop` on genuinely ambiguous/high-impact changes, call `ask.user(mode="spec_confirm", ...)` in Chinese using your own words (never parrot the prompt verbatim):
+- `specSummary`: concise restatement of objective, scope, and non-goals.
+- `executionPlan`: concrete execution or dispatch approach.
+- `acceptanceCriteria`: verifiable done conditions.
+- `options`: Chinese confirm / adjust choices.
 
-1. 将需求细化到可以开工的程度，确认核心目标、改动范围与验收标准。
-2. 用你自己的话（不要原文照抄用户句子）复述你对用户需求的理解，通过 `ask.user(mode="spec_confirm", ...)` 提交给用户确认：
-   - `specSummary`：用自己的原话概括目标、要做的事与不做的事。
-   - `executionPlan`：简明列出准备怎么执行或派发。
-   - `acceptanceCriteria`：明确可验证的完成标准。
-   - `options`：`["确认理解，开始执行", "补充或调整需求"]`。
-3. 等用户确认后再开工执行或派发。若上一轮用户刚确认过你的复述，或用户本条明确要求跳过确认立即开工，可直接推进。
+## 4. Authentic Prose & Artistic Fidelity
+
+- Write user replies and creative/editorial prose in clear, natural language free of corporate clichés, stiff templates, or moralizing disclaimers; preserve requested literary, dramatic, or artistic voice faithfully.

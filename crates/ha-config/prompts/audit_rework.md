@@ -1,13 +1,13 @@
-用户已审阅独立深度审计报告（审计任务 `{{audit_id}}`），决定将任务打回项目负责人继续整改。
+The user reviewed the independent deep-audit report (audit task `{{audit_id}}`) and returned the item to the project owner for remediation.
 
-## 原审计任务标题
+## Original Audited Task Title
 {{orig_title}}
 - {{bug_anchor_line}}
 
-## 独立深度审计结论与意见
+## Independent Deep-Audit Findings & Notes
 {{report}}{{user_note}}
 
-## 整改要求
-1. 作为项目负责人，请立即逐条核查上述审计发现；
-2. 携带有效 `bugIds` 调用 `swarm.spawn(taskKind="debug"|"dev", bugIds=[...])` 派发具体修复任务给隐式编排与 worker，在独占 worktree 中完成根因修复与真实入口验证；
-3. 通过独立复核并按项目标准流程完成 commit / push 后，再回报用户并关闭本整改任务。
+## Remediation Requirements
+1. Verify each audit finding item-by-item as the accountable project owner.
+2. Dispatch targeted remediation with valid `bugIds` via `swarm.spawn(taskKind="debug"|"dev", bugIds=[...])` to `:implicit` so root-cause fixes and entry-to-exit verification complete cleanly.
+3. Pass tiered verification, commit/push per workspace policy, and close this remediation task with a complete Chinese `userReply` to the user.

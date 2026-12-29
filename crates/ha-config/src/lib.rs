@@ -993,10 +993,10 @@ model = "claude-sonnet-4-6"
         for anchor in [
             "Milestone",
             "Iteration Loop & Evaluable Milestone Gate",
-            "不是终点，而是下一轮迭代的诊断输入",
-            "2–3 个不同技术假设/轮次",
-            "2–3 个具体技术方向与权衡",
-            "严禁再递归调用 `dry_run`",
+            "diagnostic input for the next iteration",
+            "2–3 distinct hypotheses per cycle",
+            "2–3 concrete trade-off directions",
+            "NEVER invoke nested `dry_run`",
         ] {
             assert!(
                 hot_override_skill.contains(anchor),
@@ -1010,11 +1010,11 @@ model = "claude-sonnet-4-6"
             .map(|(_, body)| *body)
             .expect("missing builtin tech-master-workbench skill");
         for anchor in [
-            "有界里程碑热加载进化闭环",
+            "Bounded Milestone Hot-Override Evolution Loop",
             "Milestone",
-            "2–3 个不同技术假设/轮次",
-            "2–3 个具体技术方向与用户讨论",
-            "严禁递归 `dry_run`",
+            "2–3 distinct hypotheses per cycle",
+            "2–3 concrete trade-off directions",
+            "zero nested `dry_run`",
         ] {
             assert!(
                 workbench_skill.contains(anchor),
@@ -1030,7 +1030,7 @@ model = "claude-sonnet-4-6"
         let exp = prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
         for (label, prompt) in [("tech_master", &tm), ("explicit", &exp)] {
             for anchor in [
-                "Mandatory Closeout Summary (结束总结",
+                "Mandatory Closeout Summary",
                 "userReply",
                 "userSummary",
                 "user.present",

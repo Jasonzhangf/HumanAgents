@@ -611,3 +611,136 @@ fn wire_encode_adapts_reasoning_effort_for_deepseek_and_responses_models() {
     assert!(o3_off.get("reasoning").is_none(), "{o3_off}");
     assert_eq!(encode_effort(ProviderProtocol::Responses, "o3", Some("xhigh"))["reasoning"]["effort"], "high");
 }
+
+#[test]
+fn anthropic_cache_places_breakpoint_on_tools_tail_and_skips_ephemeral_digests() {
+    let tools = vec![
+        ToolDefinition {
+            name: "read_file".into(),
+            description: "Read file".into(),
+            parameters: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+        },
+        ToolDefinition {
+            name: "code.op".into(),
+            description: "Code intelligence".into(),
+            parameters: json!({"type":"object","properties":{"action":{"type":"string"}}}),
+        },
+    ];
+    let req = ModelRequest {
+        endpoint: ModelEndpointConfig {
+            protocol: ProviderProtocol::Anthropic,
+            base_url: "https://api.anthropic.com".into(),
+            api_key: Some("ant-key".into()),
+            model: "claude-sonnet-4".into(),
+            timeout_ms: Some(10_000),
+            first_response_timeout_ms: 10_000,
+            max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
+            extra_headers: BTreeMap::new(),
+            reasoning_effort: None,
+            send_prompt_cache_key: None,
+            prompt_cache_retention: None,
+            anthropic_cache_ttl: None,
+        },
+        messages: vec![
+            ModelMessage {
+                role: MessageRole::System,
+                content: "Global identity\n\n## Role Instructions\nExplicit coordinator".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "# 全局核心常驻记忆 (memory.md)\nStable memory".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "Primary task directive: audit context cache".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Assistant,
+                content: String::new(),
+                images: Vec::new(),
+                tool_calls: vec![ToolCall {
+                    call_id: "c-1".into(),
+                    name: "read_file".into(),
+                    arguments: BTreeMap::from([("path".into(), json!("Cargo.toml"))]),
+                }],
+                tool_call_id: None,
+            },
+            ModelMessage {
+                role: MessageRole::Tool,
+                content: "[workspace]\nmembers = [\"crates/*\"]".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some("c-1".into()),
+            },
+            ModelMessage {
+                role: MessageRole::User,
+                content: "<inflight-project-tasks count=\"1\">\n- t-1 [running] Worker\n</inflight-project-tasks>\n\n<charter-exploration-nudge projectId=\"proj-1\" path=\"/tmp/CHARTER.md\" frequency=\"max_once_per_24h\">\nnudge\n</charter-exploration-nudge>".into(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+        ],
+        tools,
+        stream: true,
+        cache_key: Some("ha-slot-proj-explicit".into()),
+        session_id: Some("ha-task-exp-1".into()),
+        conversation_id: Some("ha-conv-exp-1".into()),
+    };
+
+    let env = encode_wire_request_wasm(&req, None, None).expect("anthropic encode");
+    assert_eq!(env.breakpoint_count, 4, "expected 4 Anthropic cache breakpoints");
+    let body: Value = serde_json::from_str(env.body.get()).expect("valid anthropic body");
+
+    // BP1: tools tail MUST carry cache_control even when system splits into 2 blocks.
+    assert!(body["tools"][0].get("cache_control").is_none());
+    assert_eq!(
+        body["tools"][1]["cache_control"],
+        json!({"type": "ephemeral"}),
+        "tools.last() must hold Anthropic BP1 so large tool schemas stay cached"
+    );
+
+    // BP2: only the last system block carries cache_control when tools are non-empty.
+    assert_eq!(body["system"].as_array().map(Vec::len), Some(2));
+    assert!(
+        body["system"][0].get("cache_control").is_none(),
+        "system[0] must omit redundant breakpoint when tools.last() holds BP1"
+    );
+    assert_eq!(
+        body["system"][1]["cache_control"],
+        json!({"type": "ephemeral"}),
+        "system.last() must hold Anthropic BP2"
+    );
+
+    // BP3: stable User prefix tail (messages[1] in Anthropic wire messages after System strip).
+    let wire_msgs = body["messages"].as_array().expect("messages array");
+    assert_eq!(
+        wire_msgs[1]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"}),
+        "stable User directive tail must hold BP3: {:?}",
+        wire_msgs[1]
+    );
+
+    // BP4: skips ephemeral dynamic tail digests (<inflight-project-tasks / <charter-exploration-nudge)
+    // and lands on the preceding tool_result message.
+    let last_wire = wire_msgs.last().expect("last wire message");
+    assert!(
+        last_wire["content"].is_string(),
+        "ephemeral dynamic tail digest must not consume BP4: {last_wire:?}"
+    );
+    assert_eq!(
+        wire_msgs[3]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"}),
+        "tool_result preceding ephemeral tail digest must hold BP4: {:?}",
+        wire_msgs[3]
+    );
+}
+

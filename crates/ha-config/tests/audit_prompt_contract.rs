@@ -18,32 +18,32 @@ fn s2_bug_automation_templates_render_without_inline_directives() {
     for (template, marker, keys) in [
         (
             PROJECT_AUTO_AUDIT_PROMPT_TEMPLATE,
-            "请对本项目执行框架架构合规性审计",
+            "Run an architecture conformance and core defect audit",
             "project_name project_id active_bug_count threshold",
         ),
         (
             BUG_REVIEW_PROMPT_TEMPLATE,
-            "请作为独立只读深度审计 Agent",
+            "[Bug Deep Audit · Read-Only Auditor]",
             "bug_id title status tickets_line resolution description evidence_block focus_line",
         ),
         (
             PROJECT_CODE_REVIEW_PROMPT_TEMPLATE,
-            "请作为独立只读架构审查者",
+            "[Recent Commits Architecture & Redundancy Review · Read-Only Reviewer]",
             "pid cwd focus_line",
         ),
         (
             STANDALONE_TASK_AUDIT_PROMPT_TEMPLATE,
-            "请使用独立视角对已完成任务",
+            "Run Zero-Trust Evidence Verification on the completed standalone task",
             "task_id title proj cwd orig_directive summary files_block extra_focus",
         ),
         (
             TICKET_AUDIT_PROMPT_TEMPLATE,
-            "请使用独立视角对已结案协作单",
+            "Run Zero-Trust Evidence Verification on the resolved collaboration Ticket",
             "ticket_id title status proj cwd desc resolution extra_focus",
         ),
         (
             AUDIT_REWORK_PROMPT_TEMPLATE,
-            "用户已审阅独立深度审计报告",
+            "The user reviewed the independent deep-audit report",
             "audit_id orig_title bug_anchor_line report user_note",
         ),
     ] {

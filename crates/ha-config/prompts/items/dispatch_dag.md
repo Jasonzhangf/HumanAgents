@@ -1,10 +1,10 @@
 ## Efficiency-First Dispatch & DAG Execution Graph
-- **Efficiency First**: `<projectId>:explicit` hands execution to `<projectId>:implicit`. Inside execution (`:implicit` / `TechMaster`), do simple tasks directly (zero `Implicit -> 1 Worker` double-hop tax); for multi-part work, draw the DAG first and run orthogonal slices in parallel.
+- **Efficiency First**: `<projectId>:explicit` hands execution to `<projectId>:implicit`. Inside `:implicit` / `TechMaster`, run simple `L0 <= 3`-file tasks directly (zero `Implicit -> 1 Worker` double-hop tax, zero standalone `Reviewer` spawn once compile/tests pass); for multi-part `L1/L2` work, plan the DAG and run orthogonal slices in parallel.
 - **Read-Only Fan-Out**: For 2+ orthogonal read/audit scopes, fan out `swarm.spawn(role="worker", shards=[...])` in one turn (`writeScope=[]`).
-- **DAG Before Dispatch**: Plan the DAG in `task.op(action="plan", steps=[...])` (`Wave 0` frontier -> `Wave 1` dependents); anchor thin interfaces first, launch zero-in-degree nodes in one `shards=[...]` batch, restrict `dependsOn` to true data deps.
-- **Shared Worktree & Wake**: Orthogonal slices share the **same Git worktree** with disjoint `writeScope`. Default `wakePolicy="all"` (barrier); use `wakePolicy="each"` to unlock downstream early. Honor `<project-swarm-concurrency>` (`mode="serial"`).
-- **Standard Dispatch Task Sheet (`标准派单任务单`, soft/unvalidated)**: Fill per child `directive` / `shards[]`:
-  1. `目标 / 问题清单`: goal or `Q1`/`Q2`... for read-only probes.
-  2. `目标路径与范围`: entry paths/symbols + `writeScope` (`[]` read-only).
-  3. `约束与边界`: non-goals, sibling isolation, `Re-plan if`.
-  4. `交付与验收`: `Q1..Qn` answers w/ `file:line`, edits, or verify cmd.
+- **DAG Before Dispatch**: Plan `L1/L2` graphs in `task.op(action="plan", steps=[...])` (`Wave 0` -> `Wave 1`); anchor thin interfaces first, launch zero-in-degree nodes in one `shards=[...]` batch, keep `dependsOn` to true data deps.
+- **Shared Worktree & Wake**: Orthogonal slices share the **same Git worktree** with disjoint `writeScope`. Default `wakePolicy="all"`; use `wakePolicy="each"` to unlock downstream early. Honor `<project-swarm-concurrency>` (`mode="serial"`).
+- **Standard Dispatch Task Sheet (soft)**: Per child `directive` / `shards[]`:
+  1. `Objective / Questions`: concrete goal or `Q1`/`Q2`... for read probes.
+  2. `Target Paths & Scope`: entry paths/symbols + `writeScope` (`[]` read-only).
+  3. `Constraints & Boundaries`: non-goals, sibling isolation, `Re-plan if`.
+  4. `Deliverables & Verification`: `Q1..Qn` answers w/ `file:line`, edits, or verify cmd.

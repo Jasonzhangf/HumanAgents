@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/kv-cache-skill-alignment-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0210",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/repeat_tool_guard_op.rs",
+    "crates/ha-operators/src/wasm_chips/native_wire_encode.rs",
+    "crates/ha-operators/src/wasm_chips/wire_encode.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "TMPDIR=/tmp cargo test --offline -p ha-operators --lib live_children_digest_overflow_uses_cold_bridge_tool_call && TMPDIR=/tmp cargo test --offline -p ha-config --test lean_role_contract builtin_skills_invoke_cold_tools_via_tool_call_and_preserve_artistic_exploration_stance",
+    "exit_code": 101,
+    "stdout_tail": "dren_digest_overflow_uses_cold_bridge_tool_call ... FAILED\n\nfailures:\n\n---- fsm::repeat_tool_guard_op::tests::live_children_digest_overflow_uses_cold_bridge_tool_call stdout ----\n\nthread 'fsm::repeat_tool_guard_op::tests::live_children_digest_overflow_uses_cold_bridge_tool_call' (238750377) panicked at crates/ha-operators/src/fsm/repeat_tool_guard_op.rs:1103:9:\nlive-children overflow hint must guide authorized cold-bridge tool.call instead of bare unexposed swarm.list: <live-children count=\"10\">\n当前在途子任务快照（唤醒时自动注入，避免重复盘点或盲派重复任务）：\n- task-child-0 [running] Worker shard 0\n- task-child-1 [running] Worker shard 1\n- task-child-2 [running] Worker shard 2\n- task-child-3 [running] Worker shard 3\n- task-child-4 [running] Worker shard 4\n- task-child-5 [running] Worker shard 5\n- task-child-6 [running] Worker shard 6\n- task-child-7 [running] Worker shard 7\n- ... 另有 2 个在途子任务（可调用 swarm.list 查看完整清单）\n</live-children>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    fsm::repeat_tool_guard_op::tests::live_children_digest_overflow_uses_cold_bridge_tool_call\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "ny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib test) generated 42 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.97s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/ha_operators-8635152842f5dc17)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-29T11:17:09Z"
+  },
+  "blackbox_repro": {
+    "cmd": "TMPDIR=/tmp cargo test --offline -p ha-operators --test wasm_chips_blackbox anthropic_cache_places_breakpoint_on_tools_tail_and_skips_ephemeral_digests && TMPDIR=/tmp cargo test --offline -p ha-runtime --lib charter_explore_nudge_and_tail_digests_preserve_frozen_prefix_across_turns",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest anthropic_cache_places_breakpoint_on_tools_tail_and_skips_ephemeral_digests ... FAILED\n\nfailures:\n\n---- anthropic_cache_places_breakpoint_on_tools_tail_and_skips_ephemeral_digests stdout ----\n\nthread 'anthropic_cache_places_breakpoint_on_tools_tail_and_skips_ephemeral_digests' (238757547) panicked at crates/ha-operators/tests/wasm_chips_blackbox.rs:705:5:\nassertion `left == right` failed: tools.last() must hold Anthropic BP1 so large tool schemas stay cached\n  left: Null\n right: Object {\"type\": String(\"ephemeral\")}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    anthropic_cache_places_breakpoint_on_tools_tail_and_skips_ephemeral_digests\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "eFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 26.93s\n     Running tests/wasm_chips_blackbox.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/wasm_chips_blackbox-acc1ce9b862e66f6)\nerror: test failed, to rerun pass `-p ha-operators --test wasm_chips_blackbox`\n",
+    "ran_at": "2026-12-29T11:17:37Z"
+  },
+  "whitebox_green": {
+    "cmd": "TMPDIR=/tmp cargo test --offline -p ha-operators --lib live_children_digest_overflow_uses_cold_bridge_tool_call && TMPDIR=/tmp cargo test --offline -p ha-operators --lib sticky_turn_state_prefers_cache_key_across_task_session_ids_and_codex_instructions_allow_artistic && TMPDIR=/tmp cargo test --offline -p ha-config",
+    "exit_code": 0,
+    "stdout_tail": "iled; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest prompts_encourage_live_plan_updates_without_broad_suppression ... ok\ntest plan_update_is_hot_exposed_to_all_roles_with_focus_and_steps_schema ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest prompt_kernel_tokens_match_kernel_limits ... ok\ntest role_turn_budget_table_imposes_zero_artificial_request_caps ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 3 tests\ntest explicit_deny_effect_and_ambiguous_rules_are_not_silently_allowed ... ok\ntest permission_matrix_allows_known_channels_and_prefix_targets ... ok\ntest permission_matrix_denies_unknown_and_cross_channel_targets ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest task_reject_documents_first_decision_and_replay_reason_rules ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "g tests/env_tuning_table.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/env_tuning_table-1d28aa7500bbabb8)\n     Running tests/lean_role_contract.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/lean_role_contract-4e57afc1b7075941)\n     Running tests/ontology_subject_owner_contract.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/ontology_subject_owner_contract-034dbff717a141e3)\n     Running tests/plan_update_surface_whitebox.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/plan_update_surface_whitebox-7e8ab498bf1ff625)\n     Running tests/prompt_kernel_and_role_budget_tables.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/prompt_kernel_and_role_budget_tables-3c682f1c9754c381)\n     Running tests/route_permission_contract.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/route_permission_contract-083ab832bcf6e790)\n     Running tests/task_reject_contract.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/task_reject_contract-4f5061a8fcbc5b6a)\n   Doc-tests ha_config\n",
+    "ran_at": "2026-12-29T11:49:15Z"
+  },
+  "blackbox_green": {
+    "cmd": "TMPDIR=/tmp cargo test --offline -p ha-operators --test wasm_chips_blackbox && TMPDIR=/tmp cargo test --offline -p ha-runtime --lib turn_loop && TMPDIR=/tmp cargo test --offline -p ha-runtime --test two_tier_charter_governance_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "l_system_prompt_with_directive_memory_index ... ok\ntest turn_loop::stream::backend_dispatch::tests::display_shared_closes_zero_delegation_root_and_waits_with_live_child ... ok\ntest turn_loop::context::checkpoint_version_transition_tests::shared_main_session_pure_inquiry_stays_in_tail_and_clears_after_close_on_ticket_wakeup ... ok\ntest turn_loop::context::checkpoint_version_transition_tests::shared_main_bp3_stays_constant_and_closed_patches_do_not_leak_on_warm_resume ... ok\ntest turn_loop::context::checkpoint_version_transition_tests::explicit_user_followup_injects_inflight_project_tasks_and_soft_goal_update_hint ... ok\ntest turn_loop::context::checkpoint_version_transition_tests::implicit_wakeup_injects_live_children_digest_in_dynamic_tail ... ok\ntest turn_loop::context::checkpoint_version_transition_tests::charter_explore_nudge_and_tail_digests_preserve_frozen_prefix_across_turns ... ok\n\ntest result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.64s\n\n\nrunning 1 test\ntest two_tier_charter_silent_bootstrap_24h_nudge_dual_authority_and_ceo_ssot_sync ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s\n\n",
+    "stderr_tail": "                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: variant `QuarantineRetryExhausted` is never constructed\n  --> crates/ha-runtime/src/boot_recovery.rs:39:5\n   |\n35 | pub(crate) enum PoisonPillDecision {\n   |                 ------------------ variant in this enum\n...\n39 |     QuarantineRetryExhausted { retry_count: u64 },\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `PoisonPillDecision` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:78:15\n   |\n78 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 4 warnings (run `cargo fix --lib -p ha-runtime` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 28.88s\n     Running tests/two_tier_charter_governance_blackbox.rs (/Volumes/extension/tmp/humanagent/target-kv-cache-skill-alignment/debug/deps/two_tier_charter_governance_blackbox-db1064fb513d8008)\n",
+    "ran_at": "2026-12-29T11:51:07Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 616,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 282,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T11:51:11Z",
+  "bug_bound_at": "2026-12-29T11:17:37Z",
+  "verified_at": "2026-12-29T11:51:11Z"
+}

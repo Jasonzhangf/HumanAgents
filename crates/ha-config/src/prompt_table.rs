@@ -225,7 +225,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "dispatch_dag",
             "role_ceo",
         ],
-        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery"],
+        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery", "multi-machine-ota"],
     },
     PromptRoleSpec {
         role_id: "explicit",
@@ -406,6 +406,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "binary-reverse-engineering",
             "internal-tools",
             "web-search",
+            "multi-machine-ota",
             "mcp",
             "cua",
             "nn-code",

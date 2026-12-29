@@ -517,6 +517,7 @@ fn msg_has_cacheable_content<M: MessageView>(msg: &M) -> bool {
 
 struct AnthropicCachePlan {
     system_block_count: u8,
+    cache_all_system_blocks: bool,
     cache_tools_tail: bool,
     bp3_idx: Option<usize>,
     bp4_last_idx: Option<usize>,
@@ -531,9 +532,15 @@ fn plan_anthropic_cache<T: ToolDefView, M: MessageView>(
 ) -> AnthropicCachePlan {
     let (s0, s1) = resolve_anthropic_system_slices(policy, static_prefix, messages);
     let system_block_count = usize::from(s0.is_some()) + usize::from(s1.is_some());
-    let cache_tools_tail = !tools.is_empty() && system_block_count <= 1;
+    let cache_tools_tail = !tools.is_empty();
+    let cache_all_system_blocks = !cache_tools_tail;
+    let system_cached_blocks = if cache_tools_tail {
+        usize::from(system_block_count > 0)
+    } else {
+        system_block_count
+    };
     let mut remaining = MAX_ANTHROPIC_BREAKPOINTS
-        .saturating_sub(system_block_count + usize::from(cache_tools_tail));
+        .saturating_sub(system_cached_blocks + usize::from(cache_tools_tail));
 
     let mut bp3_idx = None;
     if remaining > 0 {
@@ -574,13 +581,14 @@ fn plan_anthropic_cache<T: ToolDefView, M: MessageView>(
         }
     }
 
-    let breakpoint_count = (system_block_count
+    let breakpoint_count = (system_cached_blocks
         + usize::from(cache_tools_tail)
         + usize::from(bp3_idx.is_some())
         + usize::from(bp4_last_idx.is_some())) as u8;
 
     AnthropicCachePlan {
         system_block_count: system_block_count as u8,
+        cache_all_system_blocks,
         cache_tools_tail,
         bp3_idx,
         bp4_last_idx,
@@ -742,12 +750,14 @@ struct AnthropicSystemBlock<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     text: &'a str,
-    cache_control: &'static EphemeralCacheControl,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<&'static EphemeralCacheControl>,
 }
 
 struct AnthropicSystemBlocks<'a> {
     first: Option<&'a str>,
     second: Option<&'a str>,
+    cache_all: bool,
     cache_control: &'static EphemeralCacheControl,
 }
 
@@ -755,11 +765,12 @@ impl Serialize for AnthropicSystemBlocks<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let len = usize::from(self.first.is_some()) + usize::from(self.second.is_some());
         let mut seq = serializer.serialize_seq(Some(len))?;
-        for text in [self.first, self.second].into_iter().flatten() {
+        for (idx, text) in [self.first, self.second].into_iter().flatten().enumerate() {
+            let attach_cc = self.cache_all || idx + 1 == len;
             seq.serialize_element(&AnthropicSystemBlock {
                 kind: "text",
                 text,
-                cache_control: self.cache_control,
+                cache_control: attach_cc.then_some(self.cache_control),
             })?;
         }
         seq.end()
@@ -1871,6 +1882,7 @@ pub(crate) fn encode_wire_request_native(
             let system = (sys0.is_some() || sys1.is_some()).then_some(AnthropicSystemBlocks {
                 first: sys0,
                 second: sys1,
+                cache_all: cache.cache_all_system_blocks,
                 cache_control,
             });
             let tools = (!req.tools.is_empty()).then_some(AnthropicToolsSeq {
@@ -2121,6 +2133,7 @@ pub(crate) fn eval_bytes(table: &[u8], input: &[u8], out: &mut [u8]) -> i64 {
             let system = (sys0.is_some() || sys1.is_some()).then_some(AnthropicSystemBlocks {
                 first: sys0,
                 second: sys1,
+                cache_all: cache.cache_all_system_blocks,
                 cache_control,
             });
             let tools = (!req.tools.is_empty()).then_some(AnthropicToolsSeq {

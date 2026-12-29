@@ -1,43 +1,41 @@
 ---
 name: zterm-file-delivery
-description: 通过 ZTerm 内置工具向手机/桌面终端投递文件、管理共享 File Hub（T2S）与执行目录增量同步；生图创作见 image-generation。
+description: "Deliver files to mobile/desktop devices, manage shared File Hub (T2S NAS), and run incremental directory sync via cold-bridge tool.call(name=\"file.*\")."
 disable-model-invocation: false
 user-invocable: true
 ---
 
 # ZTerm File Delivery & Sync Skill
 
-本技能仅负责文件投递、回执查询、共享中转站（File Hub）与目录增量同步。需要生成或编辑图片时，请使用独立的 `image-generation` Skill。
+Covers device file delivery, delivery receipts, shared File Hub, and incremental directory sync via Layer-2 cold-bridge `tool.call(name, arguments)` (keeping `file.*` schemas out of hot L1 tools). For image creation or editing, load `image-generation`.
 
-## 1. 终端文件投递 `file.deliver`
+## 1. Device File Delivery (`tool.call(name="file.deliver", ...)`)
 
-对接本机 ZTerm Daemon `/api/v1/deliveries`（单文件上限 64 MiB）：
+Backed by local ZTerm Daemon `/api/v1/deliveries` (64 MiB per-file ceiling):
 
-- 发送文件：`file.deliver({ action: "send", path, target?, message? })`
-  - `target`：默认 `"mobile"`（优先投递在线手机；均离线时仅投递最近活跃的一台真实手机并进入 48h 离线队列，上线后自动断点拉取至手机 `Download/zterm` 并弹出系统通知）；也可传 `"all"` 或具体 `deviceId` / 设备名。
-  - `message`：可选附带说明文字。
-- 查询投递列表：`file.deliver({ action: "list" })`
-- 查询单笔回执：`file.deliver({ action: "status", attachmentId })`
+- Send file: `tool.call(name="file.deliver", arguments={"action":"send","path":"<localPath>","target":"mobile","message":"Optional note"})`
+  - `target`: defaults to `"mobile"` (delivers to online phones immediately, or queues 48h for the most recently active phone to resume into `Download/zterm` with a system notification); also accepts `"all"` or a specific `deviceId`/name.
+- List deliveries: `tool.call(name="file.deliver", arguments={"action":"list"})`
+- Check single receipt: `tool.call(name="file.deliver", arguments={"action":"status","attachmentId":"<id>"})`
 
-## 2. 共享文件中转站 `file.hub`
+## 2. Shared File Hub (`tool.call(name="file.hub", ...)`)
 
-对接本机 ZTerm Daemon `/v1/file-hub/*`（适合超过 64 MiB 或跨机器持久共享，当前对接 T2S NAS）：
+Backed by local ZTerm Daemon `/v1/file-hub/*` (for `> 64 MiB` artifacts or persistent cross-machine sharing on T2S NAS):
 
-- `file.hub({ action: "config" })`：查看当前 File Hub 配置与存储节点。
-- `file.hub({ action: "list" })`：列出共享站文件。
-- `file.hub({ action: "put", path, fileName?, note? })`：上传本地文件（大文件自动流式上传）。
-- `file.hub({ action: "pull", itemId, destDir? })`：按 SHA-256 校验拉取到本地。
-- `file.hub({ action: "delete", itemId })`：删除共享文件。
+- `tool.call(name="file.hub", arguments={"action":"config"})`: inspect File Hub config and storage node.
+- `tool.call(name="file.hub", arguments={"action":"list"})`: list shared files.
+- `tool.call(name="file.hub", arguments={"action":"put","path":"<localPath>","fileName":"...","note":"..."})`: stream-upload local file.
+- `tool.call(name="file.hub", arguments={"action":"pull","itemId":"<id>","destDir":"..."})`: download with SHA-256 verification.
+- `tool.call(name="file.hub", arguments={"action":"delete","itemId":"<id>"})`: delete shared item.
 
-## 3. 目录增量同步 `file.sync`
+## 3. Incremental Directory Sync (`tool.call(name="file.sync", ...)`)
 
-封装 `zterm sync ... --json`（免压缩、逐文件 SHA-256 增量比对、Range 断点续传）：
+Wraps `zterm sync ... --json` (uncompressed, per-file SHA-256 delta diffing with HTTP Range resume):
 
-- `file.sync({ action: "publish", source, target, channel?, exclude? })`
-- `file.sync({ action: "pull", source, target, channel?, preserve? })`
-- `file.sync({ action: "status", target? })`
+- `tool.call(name="file.sync", arguments={"action":"publish","source":"...","target":"...","channel":"...","exclude":[...]})`
+- `tool.call(name="file.sync", arguments={"action":"pull","source":"...","target":"...","channel":"...","preserve":[...]})`
+- `tool.call(name="file.sync", arguments={"action":"status","target":"..."})`
 
-## 4. 边界说明
+## 4. Authorization Scope
 
-- `file.deliver` 仅推送本地已有文件，不会创建或修改图片内容。
-- `file.deliver` / `file.hub` / `file.sync` 为按需直调接口，无需经 `tool_help` 展开；未直接挂载时可通过 `exec.op` 调用对应 `zterm` 子命令或交由具备权限的执行角色处理。
+- Authorized across `CEO`, `Explicit`, `Implicit`, `Worker`, `Patrol`, and `TechMaster` via `tool.call(name="file.deliver"|"file.hub"|"file.sync", arguments={...})`.

@@ -1129,6 +1129,16 @@ impl KernelRuntime {
         project_id: Option<&str>,
         now_ms: i64,
     ) -> Option<String> {
+        self.build_charter_governance_prompt_with_nudge(role, project_id, now_ms, true)
+    }
+
+    pub(crate) fn build_charter_governance_prompt_with_nudge(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+        project_id: Option<&str>,
+        now_ms: i64,
+        allow_nudge: bool,
+    ) -> Option<String> {
         let vis = ha_operators::charter_op::lookup_charter_context_visibility(role);
         if !vis.include_l1_base && !vis.include_l1_cards_directory && !vis.include_own_l2_body {
             return None;
@@ -1153,15 +1163,16 @@ impl KernelRuntime {
         } else {
             (String::new(), String::new())
         };
-        let emit_nudge = own_loaded.as_ref().is_some_and(|(_, doc)| {
-            ha_operators::charter_op::should_emit_charter_explore_nudge(
-                role,
-                true,
-                doc.card.charter_status,
-                doc.card.last_explore_prompt_at_ms,
-                now_ms,
-            )
-        });
+        let emit_nudge = allow_nudge
+            && own_loaded.as_ref().is_some_and(|(_, doc)| {
+                ha_operators::charter_op::should_emit_charter_explore_nudge(
+                    role,
+                    true,
+                    doc.card.charter_status,
+                    doc.card.last_explore_prompt_at_ms,
+                    now_ms,
+                )
+            });
         let own_path_owned = own_loaded.as_ref().map(|(p, _)| p.display().to_string());
         let own_ref_clean = own_loaded
             .as_ref()
@@ -1175,5 +1186,35 @@ impl KernelRuntime {
             own_ref_clean,
             emit_nudge,
         )
+    }
+
+    pub(crate) fn build_charter_explore_nudge_tail(
+        &self,
+        role: ha_types::ConsoleAgentRole,
+        project_id: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        let vis = ha_operators::charter_op::lookup_charter_context_visibility(role);
+        if !vis.allow_explore_nudge {
+            return None;
+        }
+        let concrete_pid = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !ha_types::is_global_project(s))?;
+        let (charter_path, doc) = self.ensure_or_load_project_charter(concrete_pid)?;
+        if !ha_operators::charter_op::should_emit_charter_explore_nudge(
+            role,
+            true,
+            doc.card.charter_status,
+            doc.card.last_explore_prompt_at_ms,
+            now_ms,
+        ) {
+            return None;
+        }
+        let charter_path_str = charter_path.display();
+        Some(format!(
+            "<charter-exploration-nudge projectId=\"{}\" path=\"{charter_path_str}\" frequency=\"max_once_per_24h\">\n本项目当前使用默认协作宪章模板（`charter_status=template_default`），且今日尚未提醒。请先正常完成并收口用户当前核心诉求（勿因宪章提醒把已完成任务挂起为 `ask.user` 阻塞态）；仅在收尾回复（`task.op(action=\"close\", userReply=...)` / `turn.end(userSummary=...)` / `user.reply`）末尾附一句轻量询问：是否需要一起定制本项目的专属协作宪章（开发边界与 Non-Goals、演进契约、解 Bug 归因与自治开关）。待用户下一轮确认同意后，再按 `grill-me` 通过 `ask.user` 逐项定规并调 `tool.call(name=\"charter.update\", arguments={{\"charterStatus\":\"customized\", ...}})` 落盘；若用户明确永久不再提醒，调 `charter.update` 设 `charterStatus=\"muted\"`。\n</charter-exploration-nudge>",
+            doc.card.project_id
+        ))
     }
 }

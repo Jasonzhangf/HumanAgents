@@ -1481,7 +1481,23 @@ impl KernelRuntime {
                     );
                 }
                 let ledger_entries = self.store.replay_fold(&journal_path, Vec::new(), |acc, entry| {
-                    if matches!(entry.kind.as_str(), "tool.call" | "tool.result") {
+                    if matches!(entry.kind.as_str(), "tool.call" | "tool.result")
+                        && entry
+                            .data
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|n| {
+                                matches!(
+                                    n,
+                                    "browser.op"
+                                        | "exec_command"
+                                        | "exec.run"
+                                        | "exec.op"
+                                        | "write_file"
+                                        | "edit_file"
+                                )
+                            })
+                    {
                         acc.push(entry);
                     }
                 });

@@ -918,15 +918,22 @@ impl KernelRuntime {
         subagent_role: Option<ha_types::SubagentRole>,
         workspace_cwd: Option<&str>,
     ) -> String {
-        self.assemble_static_prompt_for_role_and_task_cached(role, subagent_role, workspace_cwd, None)
+        self.assemble_static_prompt_for_role_task_and_project_cached(
+            role,
+            subagent_role,
+            workspace_cwd,
+            None,
+            None,
+        )
     }
 
-    pub(crate) fn assemble_static_prompt_for_role_and_task_cached(
+    pub(crate) fn assemble_static_prompt_for_role_task_and_project_cached(
         &self,
         role: ConsoleAgentRole,
         subagent_role: Option<ha_types::SubagentRole>,
         workspace_cwd: Option<&str>,
         task_id: Option<&str>,
+        project_id: Option<&str>,
     ) -> String {
         let profile = ha_config::prompt_profile(role, subagent_role);
         let role_prompt = profile.prompt.trim();
@@ -962,9 +969,15 @@ impl KernelRuntime {
         // Layer 3 -> Layer 4: check unified PluginHost declarative prompt override first
         // (routed strictly via PLUGIN_ROUTING_DECISION_TABLE for project/rehearsal isolation),
         // falling back to legacy hot-loaded prompt override for non-plugin projects.
-        let project_scope = task_id
-            .and_then(|tid| self.store.rebuild_task_snapshot(tid))
-            .and_then(|s| s.project_id)
+        let project_scope = project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                task_id
+                    .and_then(|tid| self.store.rebuild_task_snapshot(tid))
+                    .and_then(|s| s.project_id)
+            })
             .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
         match self
             .plugin_host
@@ -1083,14 +1096,19 @@ impl KernelRuntime {
             snap.project_id.as_deref(),
             snap.workspace_cwd.as_deref(),
         );
-        let static_system_prompt = self.assemble_static_prompt_for_role_and_task_cached(
+        let static_system_prompt = self.assemble_static_prompt_for_role_task_and_project_cached(
             role,
             policy_subagent_role,
             instructions_cwd.as_deref(),
             Some(task_id),
+            snap.project_id.as_deref(),
         );
         let (mut memory_prompt, persona_prompt) = (
-            Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),
+            Some(self.build_scoped_core_memory_prompt_with_nudge(
+                role,
+                snap.project_id.as_deref(),
+                false,
+            )),
             self.build_explicit_persona_and_user_prompt(role),
         );
         let mut subagent_boot_briefing: Option<String> = None;
@@ -1570,6 +1588,26 @@ impl KernelRuntime {
                         assembled.layout.frozen_len,
                         ceo_digest,
                     );
+                }
+            }
+
+            if policy_subagent_role.is_none() && !snap.is_design_member() {
+                let already_has_charter_nudge = assembled.messages.iter().rev().any(|m| {
+                    m.role == MessageRole::User
+                        && m.content.contains("<charter-exploration-nudge projectId=")
+                });
+                if !already_has_charter_nudge {
+                    if let Some(nudge) = self.build_charter_explore_nudge_tail(
+                        role,
+                        snap.project_id.as_deref(),
+                        chrono::Utc::now().timestamp_millis(),
+                    ) {
+                        append_dynamic_tail_digest(
+                            &mut assembled.messages,
+                            assembled.layout.frozen_len,
+                            nudge,
+                        );
+                    }
                 }
             }
         }
@@ -3249,6 +3287,130 @@ mod checkpoint_version_transition_tests {
         assert_eq!(synthetic.len(), 6);
         assert_eq!(synthetic[5].role, MessageRole::User);
         assert!(synthetic[5].content.contains("<global-ceo-situation-digest>x</global-ceo-situation-digest>"));
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn charter_explore_nudge_and_tail_digests_preserve_frozen_prefix_across_turns() {
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "ctx-frozen-charter-tail-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_dir = dir.join("ws-repo");
+        std::fs::create_dir_all(&ws_dir).expect("mkdir ws");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("FrozenCacheWS", ws_dir.to_str().unwrap(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        let exp_key = ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+        let imp_key = ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+
+        let exp = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Explicit session".into(),
+                    directive: "Audit context prefix cache".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(exp_key.clone()),
+                    agent_key: Some(exp_key.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create explicit task");
+        let exp_tid = exp.snapshot.task_id.clone();
+
+        // Turn 1: project charter is template_default with no prior cooldown -> nudge is emitted,
+        // MUST reside strictly AFTER `layout1.frozen_len` (never polluting Layer::Memory / frozen prefix!).
+        let snap1 = rt.store.rebuild_task_snapshot(&exp_tid).unwrap();
+        let (msgs1, layout1, _) = rt
+            .assemble_context(&exp_tid, &snap1, &exp_key, ConsoleAgentRole::Explicit, None)
+            .expect("assemble turn 1");
+        assert!(layout1.frozen_len >= 2, "expected frozen prefix layers");
+        for (idx, m) in msgs1[..layout1.frozen_len].iter().enumerate() {
+            assert!(
+                !m.content.contains("<charter-exploration-nudge projectId="),
+                "frozen prefix msg[{idx}] must NOT contain transient <charter-exploration-nudge projectId=...>: {}",
+                m.content
+            );
+            assert!(
+                !m.content.contains("<inflight-project-tasks"),
+                "frozen prefix msg[{idx}] must NOT contain dynamic <inflight-project-tasks>: {}",
+                m.content
+            );
+        }
+        let post_frozen1 = msgs1[layout1.frozen_len..]
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            post_frozen1.contains("<charter-exploration-nudge projectId="),
+            "post-frozen dynamic tail must carry <charter-exploration-nudge projectId=...> when active: {post_frozen1}"
+        );
+
+        // Stamp 24h explore cooldown AND launch an in-flight Implicit task -> nudge disappears and
+        // <inflight-project-tasks> appears, while `0..frozen_len` stays 100% byte-identical!
+        rt.apply_project_charter_update(
+            &proj_id,
+            ha_operators::charter_op::CharterPatchInput {
+                stamp_explore_prompt_at_ms: Some(chrono::Utc::now().timestamp_millis()),
+                ..Default::default()
+            },
+        )
+        .expect("stamp charter cooldown");
+        let imp = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Background execution".into(),
+                    directive: "Run tests".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(exp_key.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create implicit task");
+        rt.store
+            .append(
+                &rt.store.journal_path(&imp.snapshot.task_id),
+                "task.started",
+                BTreeMap::from([("holder".into(), json!(imp_key))]),
+            )
+            .expect("start implicit");
+        let imp_snap = rt.store.rebuild_task_snapshot(&imp.snapshot.task_id).unwrap();
+        rt.cache_task_snapshot(&imp.snapshot.task_id, imp_snap);
+        rt.write_scheduler().active.insert(imp.snapshot.task_id.clone());
+
+        let snap2 = rt.store.rebuild_task_snapshot(&exp_tid).unwrap();
+        let (msgs2, layout2, _) = rt
+            .assemble_context(&exp_tid, &snap2, &exp_key, ConsoleAgentRole::Explicit, None)
+            .expect("assemble turn 2");
+        assert_eq!(layout1.frozen_len, layout2.frozen_len);
+        assert_eq!(
+            msgs1[..layout1.frozen_len],
+            msgs2[..layout2.frozen_len],
+            "frozen prefix [0..frozen_len] must stay 100% byte-identical after charter cooldown stamp and inflight digest injection"
+        );
+        let post_frozen2 = msgs2[layout2.frozen_len..]
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!post_frozen2.contains("<charter-exploration-nudge projectId="));
+        assert!(post_frozen2.contains("<inflight-project-tasks count=\"1\">"), "{post_frozen2}");
+
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
 }
