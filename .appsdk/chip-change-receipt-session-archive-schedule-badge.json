@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-session-archive-and-schedule-badge-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0201",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-types/src/identity.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/icons.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-runtime --lib -- project_main_session_can_be_archived live_session_slots_exclude_waiting && cargo test -p ha-ui --lib -- archive_project_main_optimistically archived_or_waiting_sessions_never_show_running",
+    "exit_code": 101,
+    "stdout_tail": "test chat_sessions::tests::project_main_session_can_be_archived_restored_and_not_resurrected ... FAILED: Invalid(\"CEO 主会话不可删除或归档，请使用 /new 重置或 /clear 清空。\")\ntest chat_sessions::tests::live_session_slots_exclude_waiting_and_idle_tasks ... FAILED: waiting/idle task must NOT mark session as hasLiveTask: {\"tkt-ceo-0041\", \"sess-active\"}\ntest chips::space_index_chip::tests::archive_project_main_optimistically_hides_while_ceo_main_stays_protected ... FAILED: project main session must be archived optimistically\ntest chips::space_index_chip::tests::archived_or_waiting_sessions_never_show_running_and_scheduled_shows_clock_icon ... FAILED: archived has_live_task or waiting/idle task must NOT mark project live",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T03:11:39Z"
+  },
+  "blackbox_repro": {
+    "cmd": "curl -sS 'http://127.0.0.1:10086/api/query/agent/sessions?agentKey=proj-787818a8%3Aexplicit&limit=30&includeArchived=true' && curl -sS 'http://127.0.0.1:10086/api/state/snapshot?activeLimit=350'",
+    "exit_code": 0,
+    "stdout_tail": "proj-787818a8:explicit sessionPolicy.allowArchiveMain=false (archiving main returns HTTP 400). proj-5541e495 task-f26d579b status=waiting rt=idle stage=executing sid=tkt-ceo-0041 caused archived ticket session and project row to render '运行中' with 0 running workers.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T02:58:50Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-types && cargo test -p ha-runtime --lib chat_sessions && cargo test -p ha-ui",
+    "exit_code": 0,
+    "stdout_tail": "ha-types: 11 unit + 7 whitebox ok; ha-runtime chat_sessions: 7 passed, 0 failed; ha-ui: 148 unit tests + all integration whitebox suites passed, 0 failed.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T03:32:24Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-server --test multi_session_blackbox && node --test tests/release/multi-client-wasm-sync.test.mjs tests/ui/harmony-client-contract.mjs tests/ui/client-bootstrap-contract.test.mjs tests/ui/v2-wasm-behavior-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "ha-server multi_session_blackbox: 4 passed, 0 failed; UI WASM & contract blackbox tests: 26 passed, 0 failed.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T03:32:24Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 612,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 5,
+    "spec_warnings": 0
+  },
+  "note": "space_index_chip.rs zero_branch_errors reduced from 4 to 0 (repo baseline dropped from 9 to 5); remaining 5 pre-existing zero_branch_errors are in untouched app_shell_chip.rs. Pre-existing qqbot.rs panic in quality-gates.mjs is untouched.",
+  "updated_at": "2026-12-29T03:34:00Z",
+  "bug_bound_at": "2026-12-29T03:02:48Z",
+  "verified_at": "2026-12-29T03:32:24Z"
+}

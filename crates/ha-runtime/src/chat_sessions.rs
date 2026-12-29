@@ -333,7 +333,7 @@ impl KernelRuntime {
             .filter(|t| {
                 !t.archived
                     && t.stage != Some(ha_types::TaskStage::Closed)
-                    && t.status.is_live()
+                    && (st.active.contains(&t.task_id) || t.status == ha_types::TaskStatus::Running)
                     && (t.agent_key.as_deref() == Some(agent_key)
                         || t.current_owner.as_deref() == Some(agent_key))
             })
@@ -379,13 +379,14 @@ impl KernelRuntime {
             }
         }
         let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+        let has_any_ledger_record = ledger.sessions.values().any(|rec| rec.agent_key == agent_key);
         let mut items: Vec<ChatSessionRecord> = ledger
             .sessions
             .values()
             .filter(|rec| rec.agent_key == agent_key && (include_archived || !rec.archived))
             .cloned()
             .collect();
-        if items.is_empty() {
+        if items.is_empty() && !has_any_ledger_record {
             items.push(self.build_main_record_from_disk(agent_key));
         }
         if policy.mode == ha_types::ChatSessionRolePolicyMode::SingleMainWithSubs {
@@ -1761,5 +1762,123 @@ mod tests {
             "settled legacy ticket sub-session must remain readable as archived history"
         );
         assert_eq!(rt.resolve_external_ingress_session_id(ak), "main");
+    }
+
+    #[tokio::test]
+    async fn project_main_session_can_be_archived_restored_and_not_resurrected() {
+        let (rt, _tmp) = make_test_runtime("archive-main");
+        for ak in ["proj-arch:explicit", "proj-arch:tech_master"] {
+            append_chat_msg(&rt, ak, "main", "user", "主会话消息");
+            let active_before = rt.list_sessions_for_agent(ak, false, Some(20));
+            assert!(active_before.iter().any(|s| s.session_id == "main"));
+
+            let arch = rt
+                .archive_chat_session(ak, "main")
+                .await
+                .expect("archiving project main session must succeed");
+            assert_eq!(arch["archivedSessionId"], "main");
+
+            // Must NOT synthesize/resurrect main when sole session is archived.
+            let active_after = rt.list_sessions_for_agent(ak, false, Some(20));
+            assert!(
+                active_after.is_empty(),
+                "archived sole main session must stay hidden for {ak}: {active_after:?}"
+            );
+
+            // Must remain in include_archived=true and search.
+            let all_after = rt.list_sessions_for_agent(ak, true, Some(20));
+            assert!(all_after.iter().any(|s| s.session_id == "main" && s.archived));
+            let search = rt.search_chat_sessions("主会话消息", Some("proj-arch"), "all", true, 20);
+            assert!(
+                search["hits"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|h| h["agentKey"] == ak && h["sessionId"] == "main" && h["archived"] == true),
+                "archived main must remain searchable: {search}"
+            );
+
+            // Restore brings main back.
+            let restored = rt.restore_chat_session(ak, "main").expect("restore main");
+            assert_eq!(restored["restoredSessionId"], "main");
+            let after_restore = rt.list_sessions_for_agent(ak, false, Some(20));
+            assert!(after_restore.iter().any(|s| s.session_id == "main" && !s.archived));
+
+            // Archive again, then a new message wakes it back up.
+            rt.archive_chat_session(ak, "main").await.unwrap();
+            rt.touch_session_on_message(ak, "main", "user", "重新唤醒");
+            let after_msg = rt.list_sessions_for_agent(ak, false, Some(20));
+            assert!(after_msg.iter().any(|s| s.session_id == "main" && !s.archived));
+        }
+
+        // CEO main session remains protected.
+        let ceo_arch = rt.archive_chat_session("global:ceo", "main").await;
+        assert!(ceo_arch.is_err(), "CEO main must remain protected from archiving");
+    }
+
+    #[test]
+    fn live_session_slots_exclude_waiting_and_idle_tasks() {
+        let (rt, _tmp) = make_test_runtime("live-slots-running-only");
+        let now = chrono::Utc::now().to_rfc3339();
+        let waiting_task = ha_types::TaskSnapshot {
+            task_id: "task-wait-1".into(),
+            title: "等待中工单".into(),
+            directive: "d".into(),
+            project_id: Some("proj-wait".into()),
+            agent_key: Some("proj-wait:explicit".into()),
+            current_owner: Some("proj-wait:explicit".into()),
+            session_id: Some("tkt-ceo-0041".into()),
+            status: ha_types::TaskStatus::Waiting,
+            stage: Some(ha_types::TaskStage::Executing),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            ..serde_json::from_value(serde_json::json!({
+                "taskId": "task-wait-1",
+                "title": "等待中工单",
+                "directive": "d",
+                "ownerEpoch": 1,
+                "status": "waiting",
+                "createdAt": now,
+                "updatedAt": now
+            }))
+            .unwrap()
+        };
+        let running_task = ha_types::TaskSnapshot {
+            task_id: "task-run-1".into(),
+            title: "执行中任务".into(),
+            directive: "d".into(),
+            project_id: Some("proj-wait".into()),
+            agent_key: Some("proj-wait:explicit".into()),
+            current_owner: Some("proj-wait:explicit".into()),
+            session_id: Some("sess-active".into()),
+            status: ha_types::TaskStatus::Running,
+            stage: Some(ha_types::TaskStage::Executing),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            ..serde_json::from_value(serde_json::json!({
+                "taskId": "task-run-1",
+                "title": "执行中任务",
+                "directive": "d",
+                "ownerEpoch": 1,
+                "status": "running",
+                "createdAt": now,
+                "updatedAt": now
+            }))
+            .unwrap()
+        };
+        {
+            let mut st = rt.write_scheduler();
+            st.tasks.insert(waiting_task.task_id.clone(), waiting_task.into());
+            st.tasks.insert(running_task.task_id.clone(), running_task.into());
+        }
+        let slots = rt.live_session_slots_for_agent("proj-wait:explicit");
+        assert!(
+            !slots.contains("tkt-ceo-0041"),
+            "waiting/idle task must NOT mark session as hasLiveTask: {slots:?}"
+        );
+        assert!(
+            slots.contains("sess-active"),
+            "running task must mark session as hasLiveTask: {slots:?}"
+        );
     }
 }

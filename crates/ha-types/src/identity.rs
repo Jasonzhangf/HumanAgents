@@ -307,7 +307,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
         allow_create_sub: true,
         allow_create_new: false,
-        allow_archive_main: false,
+        allow_archive_main: true,
         transferable_single_ingress: false,
     },
     ChatSessionRolePolicyRow {
@@ -318,7 +318,7 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
         slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
         allow_create_sub: true,
         allow_create_new: false,
-        allow_archive_main: false,
+        allow_archive_main: true,
         transferable_single_ingress: false,
     },
     ChatSessionRolePolicyRow {

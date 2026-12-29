@@ -3759,6 +3759,13 @@ mark{
   width:7px;height:7px;min-width:7px;min-height:7px;box-shadow:none;
 }
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-busy-badge .dot.live{animation:ha-dot-breathe 2.8s ease-in-out infinite}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-schedule-badge{
+  display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;
+  width:16px;height:16px;color:var(--text-muted);opacity:0.82;
+}
+.ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-schedule-badge svg{
+  width:13px;height:13px;
+}
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-search-btn,
 .ha-ui-v2-shell .ha-space-index.ha-sessions-sidebar .proj-menu-btn{
   width:24px;height:24px;min-width:24px;min-height:24px;border:none;border-radius:6px;

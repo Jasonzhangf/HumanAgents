@@ -1596,6 +1596,56 @@
     }
 
     #[test]
+    fn hydrates_scheduled_patrol_and_timer_counts_separately_and_marks_archived_notice() {
+        let mut store = UiV2AppStore::new(1280);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_sched"), None);
+        store.live_hydrating = false;
+
+        hydrate_patrol_array(
+            &mut store,
+            &[
+                json!({"jobId": "p1", "name": "enabled-global", "projectId": "global", "enabled": true}),
+                json!({"jobId": "p2", "name": "disabled-global", "projectId": "global", "enabled": false}),
+                json!({"jobId": "p3", "name": "enabled-news", "projectId": "proj-news", "enabled": true}),
+            ],
+        );
+        hydrate_pending_timers(
+            &mut store,
+            &[
+                json!({"timerId": "t1", "projectId": "global", "holderAgent": "global:ceo"}),
+                json!({"timerId": "t2", "holderAgent": "proj-news:explicit"}),
+            ],
+        );
+        assert_eq!(store.project_scheduled_count("global"), 2);
+        assert_eq!(store.project_scheduled_count("proj-news"), 2);
+        assert_eq!(store.project_scheduled_count("proj-empty"), 0);
+
+        store.sessions_by_agent.insert(
+            "proj-news:explicit".into(),
+            vec![crate::store::ChatSessionSummary {
+                session_id: "main".into(),
+                title: "新闻主会话".into(),
+                is_main: true,
+                is_sub_session: false,
+                has_live_task: false,
+                accepts_external_ingress: true,
+                last_message_preview: String::new(),
+                updated_at: "2026-12-28T10:00:00Z".into(),
+                archived: false,
+            }],
+        );
+        ingest_http_response(
+            &mut store,
+            "op:agent.session_archive:proj-news:explicit",
+            200,
+            "application/json",
+            &json!({"ok": true, "archivedSessionId": "main", "nextSessionId": "main"}).to_string(),
+        );
+        assert!(store.sessions_by_agent["proj-news:explicit"][0].archived);
+        assert_eq!(store.remote_flags.status_notice.as_deref(), Some("会话已归档"));
+    }
+
+    #[test]
     fn ui_state_hydration_restores_before_and_after_workspaces_and_syncs_model() {
         use crate::store::{
             ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2ProviderScope,
