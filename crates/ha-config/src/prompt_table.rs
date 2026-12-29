@@ -46,7 +46,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "core_identity",
         block: PromptBlock::Core,
         rel_path: "prompts/items/core_identity.md",
-        summary: "Durable Runtime 身份、Core-First 反过度防御纪律、Run-to-Yield 零空转循环、单轮微 DAG 与渐进式披露",
+        summary: "Durable Runtime 身份、技术与事实本位（零政治/道德/泛安全偏见评判）、Core-First 反过度防御纪律与 Run-to-Yield 循环",
     },
     PromptItemDef {
         id: "tools_intel_read",
@@ -207,7 +207,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "ceo",
         title: "Top-Level Governance Supervisor (CEO)",
         compiled_filename: "ceo.md",
-        max_compiled_bytes: 17_600,
+        max_compiled_bytes: 18_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::HumanChannel,
@@ -257,7 +257,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "implicit",
         title: "Back-Stage DAG Orchestrator",
         compiled_filename: "implicit.md",
-        max_compiled_bytes: 13_300,
+        max_compiled_bytes: 14_100,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -281,7 +281,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "memory",
         title: "Offline Episodic-to-Semantic Memory Consolidator",
         compiled_filename: "memory.md",
-        max_compiled_bytes: 4_700,
+        max_compiled_bytes: 5_200,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -300,7 +300,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "patrol",
         title: "Dual-Track Reconciliation Sentinel",
         compiled_filename: "patrol.md",
-        max_compiled_bytes: 6_000,
+        max_compiled_bytes: 6_600,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -321,7 +321,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "auditor",
         title: "Independent Read-Only Deep Audit Agent",
         compiled_filename: "auditor.md",
-        max_compiled_bytes: 4_200,
+        max_compiled_bytes: 4_900,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
@@ -339,7 +339,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "worker",
         title: "Scoped Leaf Execution Worker",
         compiled_filename: "worker.md",
-        max_compiled_bytes: 6_500,
+        max_compiled_bytes: 7_300,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::WorkspaceWrite,
@@ -359,7 +359,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         role_id: "reviewer",
         title: "Independent Read-Only Verification Reviewer",
         compiled_filename: "reviewer.md",
-        max_compiled_bytes: 6_200,
+        max_compiled_bytes: 6_900,
         tool_categories: &[
             PromptToolCategory::CodeIntelRead,
             PromptToolCategory::AgentEscalation,
