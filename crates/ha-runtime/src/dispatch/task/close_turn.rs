@@ -308,6 +308,8 @@ impl crate::KernelRuntime {
         self.reconcile_plan_steps_on_terminal(tid, outcome);
         self.cascade_close_reviewed_children(tid, outcome);
         self.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
+        // Internal / auto-close paths must run the same post-close hooks as `close_task`.
+        self.schedule_post_close_background_hooks(snap.clone(), outcome.to_string());
         if let Err(err) = self.wake_dependency_dependents(tid) {
             eprintln!("[close] wake_dependency_dependents failed for {tid}: {err}");
         }
