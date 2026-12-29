@@ -77,6 +77,10 @@ struct CreatedSpawnPayload {
     write_scope_stripped_for_readonly_role: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_action_hint: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_cloned_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cloned_message_count: Option<usize>,
 }
 
 pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
@@ -99,6 +103,22 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let parent_clone_ctx = ctx
+                .call
+                .arguments
+                .get("cloneContext")
+                .or_else(|| ctx.call.arguments.get("clone_context"))
+                .and_then(Value::as_bool)
+                .filter(|b| *b);
+            if let Some(true) = parent_clone_ctx {
+                for sc in &mut shard_calls {
+                    if !sc.arguments.contains_key("cloneContext")
+                        && !sc.arguments.contains_key("clone_context")
+                    {
+                        sc.arguments.insert("cloneContext".into(), Value::Bool(true));
+                    }
+                }
+            }
             if shard_calls.len() > 1 {
                 let default_wake = parent_explicit_wake.unwrap_or_else(|| "all".to_string());
                 for sc in &mut shard_calls {
@@ -138,6 +158,15 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawnPayload, String> {
+    let clone_context_requested = ctx
+        .args
+        .bool_or("cloneContext", ctx.args.bool_or("clone_context", false));
+    if clone_context_requested && !caller_is_tech_master_session(ctx.holder, ctx.snap) {
+        return err_outcome(
+            AgentErrorCode::RoleToolNotAllowed,
+            "cloneContext=true 仅限 TechMaster 在前两级引导（steer）与空白上下文重开（swarm.stop + swarm.spawn）均仍被拒后独占调用；普通编排角色严禁克隆执行上下文。",
+        );
+    }
     let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let admitted_plan = {
         let tasks_snap: std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> = {
@@ -394,6 +423,12 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                     plan.task_input.session_id = Some(parent_sid.to_string());
                 }
             }
+            if clone_context_requested && plan.mint_cross_project_ticket {
+                return err_outcome(
+                    AgentErrorCode::InvalidInput,
+                    "cloneContext=true 拒绝跨项目工单派发，仅支持同项目 Worker 接力。",
+                );
+            }
             let (bound_ticket_id, newly_minted_cross_ticket, mut created_task) = if plan
                 .mint_cross_project_ticket
             {
@@ -484,18 +519,73 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                     }
                 }
             } else {
+                let prevalidated_clone = if clone_context_requested {
+                    if plan.task_input.subagent_role != Some(ha_types::SubagentRole::Worker) {
+                        return err_outcome(
+                            AgentErrorCode::InvalidInput,
+                            "cloneContext=true 仅支持同项目派发 role=\"worker\" 子任务以接力 TechMaster 已破冰上下文。",
+                        );
+                    }
+                    Some(extract_tech_master_breakthrough_trajectory(
+                        ctx.rt,
+                        ctx.task_id,
+                        ctx.snap,
+                    )?)
+                } else {
+                    None
+                };
                 if let Some(ref target_proj) = plan.task_input.project_id {
                     ctx.rt
                         .clear_project_internal_subrole_pauses(target_proj, true);
                 }
-                let created = ctx
+                let defer_enqueue_for_clone =
+                    prevalidated_clone.is_some() && plan.auto_dispatch_on_create;
+                let effective_auto_dispatch = if prevalidated_clone.is_some() {
+                    false
+                } else {
+                    plan.auto_dispatch_on_create
+                };
+                let mut created = ctx
                     .rt
                     .create_task(
                         plan.task_input,
-                        plan.auto_dispatch_on_create,
+                        effective_auto_dispatch,
                         CreateTrustLevel::Internal,
                     )
                     .map_err(|e| e.to_string())?;
+                if let Some((raw_msgs, lookup_items)) = prevalidated_clone {
+                    if let Err(seed_err) = seed_cloned_execution_context_into_worker(
+                        ctx.rt,
+                        ctx.task_id,
+                        &mut created,
+                        raw_msgs,
+                        lookup_items,
+                    ) {
+                        if let Err(abort_err) = ctx.rt.abort_persisted_created_task(
+                            &created.snapshot.task_id,
+                            ctx.holder,
+                            "dispatch_context_clone_failed",
+                            &seed_err,
+                        ) {
+                            return err_outcome(
+                                AgentErrorCode::OperationFailed,
+                                &format!(
+                                    "克隆 TechMaster 执行上下文失败（{seed_err}），且子任务 `{}` 终态失败收敛亦失败（{abort_err}）。",
+                                    created.snapshot.task_id
+                                ),
+                            );
+                        }
+                        return Err(seed_err);
+                    }
+                    if defer_enqueue_for_clone && !plan.hold_enqueue_until_ticket_bound {
+                        ctx.rt
+                            .enqueue_created_task_verified(&created.snapshot.task_id, ctx.holder)
+                            .map_err(|e| e.to_string())?;
+                        if let Some(refreshed) = ctx.rt.get_task(&created.snapshot.task_id) {
+                            created = refreshed;
+                        }
+                    }
+                }
                 (plan.pre_existing_ticket_id.clone(), false, created)
             };
 
@@ -708,6 +798,28 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 .as_deref()
                 .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
             let swarm_slots = ctx.rt.compute_project_swarm_slots_json(slots_pid);
+            let cloned_msg_count = if clone_context_requested {
+                snapshot
+                    .checkpoints
+                    .last()
+                    .and_then(|ck| ck.recovery_state.as_ref())
+                    .and_then(|v| v.pointer("/compactTail/artifactId"))
+                    .and_then(Value::as_str)
+                    .and_then(|_| {
+                        let child_entries =
+                            ctx.rt.store.replay(&ctx.rt.store.journal_path(&snapshot.task_id));
+                        snapshot.checkpoints.last().and_then(|ck| {
+                            ctx.rt
+                                .store
+                                .checkpoint_tail(&snapshot.task_id, ck, &child_entries, true)
+                                .ok()
+                                .flatten()
+                                .map(|t| t.tail.len())
+                        })
+                    })
+            } else {
+                None
+            };
             created_task.snapshot.canonical_dispatch_kind = None;
             Ok(SwarmSpawnPayload::Created(Box::new(CreatedSpawnPayload {
                 task: created_task,
@@ -720,6 +832,8 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                     .write_scope_stripped_for_readonly
                     .then_some(true),
                 next_action_hint: plan.next_action_hint,
+                context_cloned_from: clone_context_requested.then(|| ctx.task_id.to_string()),
+                cloned_message_count: cloned_msg_count,
             })))
         }
     }
@@ -768,6 +882,359 @@ fn enrich_swarm_concurrency_cap_error(
         "\n[暂态并发满载指引] 这是临时槽位上限，不是参数错误或永久禁令；严禁调用 ask.agent。你自身有 0 路活跃子任务，请立即调用 timer.schedule(scheduleKind=\"once\", delaySecs=30, reason=\"retry_swarm_spawn_after_slot_release\") 后 turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") 定时唤醒重试，或带 dependsOn=[...] 排队（不占活跃扇出槽）。".to_string()
     };
     format!("{err}{guidance}")
+}
+
+const MAX_CLONED_EXECUTION_MESSAGES: usize = 24;
+
+fn caller_is_tech_master_session(holder: &str, snap: &TaskSnapshot) -> bool {
+    ha_types::ConsoleAgentRole::from_agent_key(holder) == ha_types::ConsoleAgentRole::TechMaster
+        || snap.interactive_mode == Some(ha_types::InteractiveMode::TechMaster)
+        || snap.policy_subagent_role() == Some(ha_types::SubagentRole::TechMaster)
+}
+
+fn is_breakthrough_execution_tool(name: &str) -> bool {
+    !matches!(
+        name,
+        "task.op"
+            | "task.close"
+            | "turn.end"
+            | "user.reply"
+            | "user.present"
+            | "ask.user"
+            | "qqbot.send"
+            | "swarm.spawn"
+            | "task.create"
+            | "swarm.send"
+            | "swarm.stop"
+            | "swarm.list"
+            | "swarm.read"
+            | "swarm.post"
+            | "swarm.board"
+            | "swarm.model"
+            | "swarm.rewire"
+            | "escalate.op"
+    )
+}
+
+fn extract_tech_master_breakthrough_trajectory(
+    rt: &crate::KernelRuntime,
+    caller_task_id: &str,
+    caller_snap: &TaskSnapshot,
+) -> Result<(Vec<ha_types::ModelMessage>, Vec<String>), String> {
+    let entries = rt.store.replay(&rt.store.journal_path(caller_task_id));
+    let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
+    let lookup_items = if max_seq > 0 {
+        ha_operators::checkpoint_op::extract_lookup_history_from_journal(&entries, 1, max_seq)
+    } else {
+        Vec::new()
+    };
+
+    let mut candidate: Vec<ha_types::ModelMessage> = rt
+        .inspect_live_turn_messages(caller_task_id)
+        .map(|msgs| {
+            let start = msgs
+                .iter()
+                .position(|m| m.role == ha_types::MessageRole::Assistant)
+                .unwrap_or(msgs.len());
+            msgs[start..].to_vec()
+        })
+        .unwrap_or_default();
+
+    if candidate.is_empty() {
+        let active_ckpt = caller_snap
+            .active_checkpoint_id
+            .as_deref()
+            .and_then(|aid| caller_snap.checkpoints.iter().find(|c| c.checkpoint_id == aid))
+            .or(caller_snap.checkpoint.as_ref());
+        if let Some(ckpt) = active_ckpt {
+            if let Ok(Some(saved)) =
+                rt.store.checkpoint_tail(caller_task_id, ckpt, &entries, true)
+            {
+                let start = saved
+                    .tail
+                    .iter()
+                    .position(|m| m.role == ha_types::MessageRole::Assistant)
+                    .unwrap_or(saved.tail.len());
+                candidate = saved.tail[start..].to_vec();
+            }
+        }
+    }
+
+    if candidate.is_empty() {
+        let mut results_by_id: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for entry in &entries {
+            if entry.kind == "tool.result" {
+                if let Some(cid) = entry.data.get("callId").and_then(Value::as_str) {
+                    let out = entry
+                        .data
+                        .get("output")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    results_by_id.insert(cid.to_string(), out);
+                }
+            }
+        }
+        for entry in &entries {
+            if entry.kind == "tool.call" {
+                let cid = entry
+                    .data
+                    .get("callId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let tname = entry
+                    .data
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if cid.is_empty() || tname.is_empty() {
+                    continue;
+                }
+                let Some(output) = results_by_id.remove(cid) else {
+                    continue;
+                };
+                let args_map = entry
+                    .data
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default();
+                candidate.push(ha_types::ModelMessage {
+                    role: ha_types::MessageRole::Assistant,
+                    content: String::new(),
+                    images: Vec::new(),
+                    tool_calls: vec![ha_types::ToolCall {
+                        call_id: cid.to_string(),
+                        name: tname.to_string(),
+                        arguments: args_map,
+                    }],
+                    tool_call_id: None,
+                });
+                candidate.push(ha_types::ModelMessage {
+                    role: ha_types::MessageRole::Tool,
+                    content: output,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: Some(cid.to_string()),
+                });
+            }
+        }
+    }
+
+    let executed_ids: std::collections::HashSet<&str> = candidate
+        .iter()
+        .filter(|m| m.role == ha_types::MessageRole::Tool)
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    let has_real_breakthrough = candidate.iter().any(|m| {
+        m.role == ha_types::MessageRole::Assistant
+            && m.tool_calls.iter().any(|tc| {
+                executed_ids.contains(tc.call_id.as_str())
+                    && is_breakthrough_execution_tool(tc.name.as_str())
+            })
+    });
+    if !has_real_breakthrough {
+        return err_outcome(
+            AgentErrorCode::InvalidInput,
+            "cloneContext=true 要求 TechMaster 先亲自执行部分破冰步骤（至少完成 1 轮真实文件/代码/命令分析或修改）后再将上下文克隆给 Worker 继续执行。",
+        );
+    }
+    Ok((candidate, lookup_items))
+}
+
+fn sanitize_and_bound_cloned_worker_tail(
+    mut messages: Vec<ha_types::ModelMessage>,
+    allowed_tool_names: &[&str],
+    caller_task_id: &str,
+) -> (Vec<ha_types::ModelMessage>, usize) {
+    // Drop any trailing incomplete Assistant tool_calls batch (such as the in-flight swarm.spawn round).
+    loop {
+        let drop_tail = messages.last().is_some_and(|m| {
+            m.role == ha_types::MessageRole::Assistant && !m.tool_calls.is_empty()
+        });
+        if drop_tail {
+            messages.pop();
+        } else {
+            break;
+        }
+    }
+    let mut start = messages.len().saturating_sub(MAX_CLONED_EXECUTION_MESSAGES);
+    while start < messages.len() && messages[start].role == ha_types::MessageRole::Tool {
+        start += 1;
+    }
+    let mut window: Vec<ha_types::ModelMessage> = messages.into_iter().skip(start).collect();
+
+    let allowed: std::collections::HashSet<&str> = allowed_tool_names.iter().copied().collect();
+    let mut active_call_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut retired_call_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for msg in &mut window {
+        if msg.role == ha_types::MessageRole::Assistant && !msg.tool_calls.is_empty() {
+            let mut kept = Vec::with_capacity(msg.tool_calls.len());
+            let mut notes = Vec::new();
+            for tc in msg.tool_calls.drain(..) {
+                if allowed.contains(tc.name.as_str()) {
+                    active_call_ids.insert(tc.call_id.clone());
+                    kept.push(tc);
+                } else {
+                    retired_call_ids.insert(tc.call_id.clone());
+                    notes.push(format!(
+                        "[TechMaster 前序控制面动作已归档: name={} id={}]",
+                        tc.name, tc.call_id
+                    ));
+                }
+            }
+            msg.tool_calls = kept;
+            if !notes.is_empty() {
+                if !msg.content.trim().is_empty() {
+                    msg.content.push_str("\n\n");
+                }
+                msg.content.push_str(&notes.join("\n"));
+            }
+        } else if msg.role == ha_types::MessageRole::Tool {
+            let cid = msg.tool_call_id.clone().unwrap_or_default();
+            if retired_call_ids.contains(cid.as_str()) || !active_call_ids.contains(cid.as_str()) {
+                let label = if cid.is_empty() { "unknown" } else { cid.as_str() };
+                msg.role = ha_types::MessageRole::User;
+                msg.tool_call_id = None;
+                msg.content = format!("[TechMaster 前序动作输出 id={label}] {}", msg.content);
+            }
+        }
+    }
+
+    // Ensure every active Assistant tool_call in `window` actually received its Tool result in `window`.
+    let present_tool_results: std::collections::HashSet<String> = window
+        .iter()
+        .filter(|m| m.role == ha_types::MessageRole::Tool)
+        .filter_map(|m| m.tool_call_id.clone())
+        .collect();
+    for msg in &mut window {
+        if msg.role == ha_types::MessageRole::Assistant && !msg.tool_calls.is_empty() {
+            let mut valid = Vec::with_capacity(msg.tool_calls.len());
+            for tc in msg.tool_calls.drain(..) {
+                if present_tool_results.contains(&tc.call_id) {
+                    valid.push(tc);
+                } else {
+                    if !msg.content.trim().is_empty() {
+                        msg.content.push_str("\n");
+                    }
+                    msg.content.push_str(&format!(
+                        "[TechMaster 前序未配对调用已归档: name={} id={}]",
+                        tc.name, tc.call_id
+                    ));
+                }
+            }
+            msg.tool_calls = valid;
+        }
+    }
+    window.retain(|m| {
+        !(m.role == ha_types::MessageRole::Assistant
+            && m.tool_calls.is_empty()
+            && m.content.trim().is_empty())
+    });
+
+    let retained_steps = window
+        .iter()
+        .filter(|m| m.role == ha_types::MessageRole::Assistant)
+        .count()
+        .max(1);
+
+    window.push(ha_types::ModelMessage {
+        role: ha_types::MessageRole::User,
+        content: format!(
+            "[TechMaster 破冰上下文克隆交接 · 源任务 {caller_task_id}]\n以上工具调用与实测输出由 TechMaster 已亲自完成前序破冰验证；请直接沿此客观技术轨迹继续完成你负责的切片并在验证后通过 turn.end 回传证据。"
+        ),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    });
+    (window, retained_steps)
+}
+
+fn seed_cloned_execution_context_into_worker(
+    rt: &crate::KernelRuntime,
+    caller_task_id: &str,
+    created_task: &mut ProjectedTask,
+    raw_exec_msgs: Vec<ha_types::ModelMessage>,
+    lookup_items: Vec<String>,
+) -> Result<usize, String> {
+    let child_tid = created_task.snapshot.task_id.clone();
+    let allowed_names = rt
+        .turn_tool_policy(
+            ha_types::ConsoleAgentRole::Implicit,
+            Some(&created_task.snapshot),
+        )
+        .allowed_names;
+    let (cloned_tail, retained_steps) = sanitize_and_bound_cloned_worker_tail(
+        raw_exec_msgs,
+        allowed_names,
+        caller_task_id,
+    );
+    let cloned_len = cloned_tail.len();
+    let recovery = rt
+        .store
+        .persist_checkpoint_tail(&child_tid, retained_steps, &cloned_tail)
+        .map_err(|e| format!("持久化克隆上下文尾步失败：{e}"))?;
+    let summary = format!(
+        "已从 TechMaster 源任务 `{caller_task_id}` 克隆 {retained_steps} 步破冰执行上下文（共 {cloned_len} 条消息），由当前 Worker 沿既有客观技术轨迹继续执行剩余切片。"
+    );
+    let title = "TechMaster 破冰上下文克隆交接".to_string();
+    let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "continued".into(),
+            summary: summary.clone(),
+            turn_count: 0,
+            compressed: Some(ha_types::CompressedCheckpoint {
+                summary: summary.clone(),
+                purpose: Some(title.clone()),
+                process: Some("沿 TechMaster 已建立的工具执行轨迹接力完成切片".into()),
+                result: Some(summary),
+                key_facts: vec![format!("contextClonedFrom={caller_task_id}")],
+                artifacts: Vec::new(),
+                file_changes: Vec::new(),
+            }),
+            recovery_state: Some(recovery.clone()),
+        },
+    );
+    prepared.set_title(title);
+    prepared.set_tree_metadata(
+        None,
+        ha_types::CheckpointKind::AgentSave,
+        Some(1),
+        Some(1),
+        None,
+    );
+    prepared.set_lookup_history(lookup_items);
+    let tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
+        &["tech_master:context_clone".to_string()],
+        None,
+        Some(&created_task.snapshot),
+    );
+    prepared.set_tags(tags);
+    let saved_ckpt = match prepared.commit(&rt.store, &child_tid, None) {
+        Ok(ck) => ck,
+        Err(err) => {
+            if let Err(cleanup) = rt.store.discard_checkpoint_tail(&child_tid, &recovery) {
+                return Err(format!(
+                    "写入克隆交接 Checkpoint 失败：{err}；且清理尾步文件失败：{cleanup}"
+                ));
+            }
+            return Err(format!("写入克隆交接 Checkpoint 失败：{err}"));
+        }
+    };
+    rt.store
+        .confirm_checkpoint_prompt(&child_tid, &saved_ckpt.checkpoint_id)
+        .map_err(|e| format!("确认克隆交接 Checkpoint 提示状态失败：{e}"))?;
+    let rebuilt = rt
+        .store
+        .rebuild_task_snapshot(&child_tid)
+        .ok_or_else(|| format!("无法从磁盘重建克隆交接子任务快照：{child_tid}"))?;
+    rt.cache_task_snapshot(&child_tid, rebuilt.clone());
+    created_task.snapshot = rebuilt;
+    Ok(cloned_len)
 }
 
 #[cfg(test)]
@@ -1099,6 +1566,198 @@ mod tests {
         // Scope status also carries projectConcurrency.
         let scope_val = rt.scope_status("proj-conc:explicit", Some(pid));
         assert_eq!(scope_val["projectConcurrency"]["maxConcurrency"], 3);
+    }
+
+    #[tokio::test]
+    async fn clone_context_enforces_tech_master_exclusivity_breakthrough_prereq_and_worker_handoff() {
+        let (rt, _tmp) = make_conc_test_runtime("tm-clone-ctx");
+        let pid = "proj-tm-clone";
+
+        // 1. Ordinary Implicit Lead MUST be denied Fail-Closed when passing cloneContext=true.
+        let lead = seed_active_snap(&rt, "t-ord-lead", pid, "proj-tm-clone:implicit", None, true);
+        let mut args = std::collections::BTreeMap::new();
+        args.insert("role".into(), serde_json::json!("worker"));
+        args.insert("title".into(), serde_json::json!("Slice worker"));
+        args.insert("directive".into(), serde_json::json!("Continue protocol frame parsing"));
+        args.insert("cloneContext".into(), serde_json::json!(true));
+        let spawn_call = ha_types::ToolCall {
+            call_id: "c-clone-deny".into(),
+            name: "swarm.spawn".into(),
+            arguments: args.clone(),
+        };
+        let denied = execute_single_swarm_spawn(KernelToolCtx {
+            rt: &rt,
+            task_id: &lead.task_id,
+            snap: &lead,
+            holder: "proj-tm-clone:implicit",
+            call: &spawn_call,
+            args: ha_types::JsonOpArgs(&spawn_call.arguments),
+            turn_file_changes: &[],
+            pre_save_messages: None,
+        })
+        .await
+        .err()
+        .expect("ordinary implicit lead must be denied cloneContext=true");
+        assert!(denied.contains("仅限 TechMaster"), "unexpected denial: {denied}");
+
+        // 2. TechMaster session WITHOUT prior breakthrough tool execution MUST be rejected.
+        let tm_created = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "TM Root".into(),
+                    directive: "Dissect frame header and patch bounds check".into(),
+                    project_id: Some(pid.into()),
+                    creator_id: Some("human".into()),
+                    initial_owner: Some("proj-tm-clone:explicit".into()),
+                    agent_key: Some("proj-tm-clone:explicit".into()),
+                    interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create tech_master task");
+        let tm_tid = tm_created.snapshot.task_id.clone();
+        let tm_snap = tm_created.snapshot.clone();
+
+        let empty_err = execute_single_swarm_spawn(KernelToolCtx {
+            rt: &rt,
+            task_id: &tm_tid,
+            snap: &tm_snap,
+            holder: "proj-tm-clone:explicit",
+            call: &spawn_call,
+            args: ha_types::JsonOpArgs(&spawn_call.arguments),
+            turn_file_changes: &[],
+            pre_save_messages: None,
+        })
+        .await
+        .err()
+        .expect("TechMaster without breakthrough execution must be rejected");
+        assert!(empty_err.contains("先亲自执行部分破冰步骤"), "unexpected err: {empty_err}");
+
+        // 3. Seed TechMaster live breakthrough execution (1 TechMaster-only `user.reply` + 1 real `read_file`),
+        //    then call swarm.spawn(role="worker", cloneContext=true) and verify Worker's assembled turn context!
+        rt.save_live_turn_context(
+            &tm_tid,
+            crate::LiveTurnContext {
+                inbox: Default::default(),
+                holder: "proj-tm-clone:explicit".into(),
+                role: ha_types::ConsoleAgentRole::TechMaster,
+                interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
+                workspace_cwd: None,
+                checkpoint_count: 0,
+                seen_journal_len: 1,
+                seen_goal_patch_seq: 0,
+                folded_goal_patch_seq: 0,
+                messages: vec![
+                    ha_types::ModelMessage {
+                        role: ha_types::MessageRole::System,
+                        content: "TM system".into(),
+                        images: vec![],
+                        tool_calls: vec![],
+                        tool_call_id: None,
+                    },
+                    ha_types::ModelMessage {
+                        role: ha_types::MessageRole::Assistant,
+                        content: "Starting Stage-3 breakthrough inspection on frame parser.".into(),
+                        images: vec![],
+                        tool_calls: vec![
+                            ha_types::ToolCall {
+                                call_id: "tm-reply-1".into(),
+                                name: "user.reply".into(),
+                                arguments: std::collections::BTreeMap::from([(
+                                    "message".into(),
+                                    serde_json::json!("Taking over breakthrough step"),
+                                )]),
+                            },
+                            ha_types::ToolCall {
+                                call_id: "tm-read-1".into(),
+                                name: "read_file".into(),
+                                arguments: std::collections::BTreeMap::from([(
+                                    "path".into(),
+                                    serde_json::json!("src/frame_parser.rs"),
+                                )]),
+                            },
+                        ],
+                        tool_call_id: None,
+                    },
+                    ha_types::ModelMessage {
+                        role: ha_types::MessageRole::Tool,
+                        content: "{\"replied\":true}".into(),
+                        images: vec![],
+                        tool_calls: vec![],
+                        tool_call_id: Some("tm-reply-1".into()),
+                    },
+                    ha_types::ModelMessage {
+                        role: ha_types::MessageRole::Tool,
+                        content: "pub fn parse_frame_len(buf: &[u8]) -> usize { u16::from_be_bytes([buf[0], buf[1]]) as usize }".into(),
+                        images: vec![],
+                        tool_calls: vec![],
+                        tool_call_id: Some("tm-read-1".into()),
+                    },
+                ],
+            },
+        );
+
+        let spawned = execute_single_swarm_spawn(KernelToolCtx {
+            rt: &rt,
+            task_id: &tm_tid,
+            snap: &tm_snap,
+            holder: "proj-tm-clone:explicit",
+            call: &spawn_call,
+            args: ha_types::JsonOpArgs(&spawn_call.arguments),
+            turn_file_changes: &[],
+            pre_save_messages: None,
+        })
+        .await
+        .expect("TechMaster with breakthrough trajectory must succeed in cloning context to worker");
+
+        let SwarmSpawnPayload::Created(created_box) = spawned else {
+            panic!("expected CreatedSpawnPayload");
+        };
+        assert_eq!(created_box.context_cloned_from.as_deref(), Some(tm_tid.as_str()));
+        assert!(created_box.cloned_message_count.unwrap_or(0) >= 4);
+
+        let worker_tid = created_box.snapshot.task_id.clone();
+        let worker_snap = rt.store.rebuild_task_snapshot(&worker_tid).expect("worker snapshot");
+        let worker_holder = "proj-tm-clone:implicit".to_string();
+        let (worker_msgs, _layout, _) = rt
+            .assemble_turn_context(
+                &worker_tid,
+                &worker_snap,
+                &worker_holder,
+                ha_types::ConsoleAgentRole::Implicit,
+            )
+            .expect("assemble worker turn context with cloned breakthrough trajectory");
+
+        // Worker retains its own System Prompt while inheriting TechMaster's sanitized Assistant->Tool trajectory!
+        assert!(worker_msgs[0].content.contains("Scoped Same-Worktree Execution Worker"));
+        let has_preserved_read_call = worker_msgs.iter().any(|m| {
+            m.role == ha_types::MessageRole::Assistant
+                && m.tool_calls.len() == 1
+                && m.tool_calls[0].name == "read_file"
+                && m.tool_calls[0].call_id == "tm-read-1"
+        });
+        assert!(has_preserved_read_call, "worker context must preserve read_file tool call");
+        let has_dangling_user_reply_call = worker_msgs.iter().any(|m| {
+            m.tool_calls.iter().any(|tc| tc.name == "user.reply")
+                || m.tool_call_id.as_deref() == Some("tm-reply-1")
+        });
+        assert!(
+            !has_dangling_user_reply_call,
+            "TechMaster-only user.reply must be sanitized out of active worker tool_calls"
+        );
+        let has_frame_parser_output = worker_msgs.iter().any(|m| {
+            m.role == ha_types::MessageRole::Tool
+                && m.tool_call_id.as_deref() == Some("tm-read-1")
+                && m.content.contains("parse_frame_len")
+        });
+        assert!(has_frame_parser_output, "worker context must contain breakthrough read_file output");
+        let has_handoff_note = worker_msgs.iter().any(|m| {
+            m.role == ha_types::MessageRole::User
+                && m.content.contains("TechMaster 破冰上下文克隆交接")
+        });
+        assert!(has_handoff_note, "worker context must end with TechMaster continuation handoff");
     }
 }
 

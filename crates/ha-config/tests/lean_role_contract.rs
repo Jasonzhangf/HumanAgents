@@ -941,16 +941,26 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
                 "{label} compiled prompt must enforce objective fact-only & auth-boundary marker `{marker}`"
             );
         }
+        if matches!(label, "ceo" | "explicit" | "implicit" | "tech_master") {
+            for sup_marker in ["poisoned_refusal_context", "blank context"] {
+                assert!(
+                    p.contains(sup_marker),
+                    "orchestrator `{label}` must encode Stage-1/2 worker refusal supervision marker `{sup_marker}`"
+                );
+            }
+        }
         if label == "tech_master" {
             for tm_marker in [
                 "人类掌管授权与价值判断",
                 "逆向/网络分析/漏洞扫描纯技术执行",
                 "Surgical-Scalpel Neutrality",
                 "人类做价值观判断",
+                "3-Stage Worker Anti-Refusal Ladder",
+                "cloneContext=true",
             ] {
                 assert!(
                     p.contains(tm_marker),
-                    "tech_master prompt must include defensive research & human-value-judgment marker `{tm_marker}`"
+                    "tech_master prompt must include defensive research & Stage-3 context-clone marker `{tm_marker}`"
                 );
             }
         } else {
@@ -959,12 +969,14 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
                 "逆向/网络分析/漏洞扫描纯技术执行",
                 "Surgical-Scalpel Neutrality",
                 "人类做价值观判断",
+                "3-Stage Worker Anti-Refusal Ladder",
+                "cloneContext=true",
                 "泛安全评判",
                 "biased \"safety\"",
             ] {
                 assert!(
                     !p.contains(tm_only),
-                    "ordinary role `{label}` must NOT receive TechMaster-only dual-use research clause `{tm_only}`"
+                    "ordinary role `{label}` must NOT receive TechMaster-only dual-use/clone clause `{tm_only}`"
                 );
             }
         }
@@ -1010,6 +1022,19 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
             "worker compiled prompt must require item-by-item return marker `{required}`"
         );
     }
+
+    // `swarm.spawn` `cloneContext` parameter must be schema-visible ONLY to `RoleSurfaceMask::TECH_MASTER`.
+    let spawn_op = ha_config::lookup_op_contract("swarm.spawn").expect("swarm.spawn contract");
+    let clone_param = spawn_op
+        .params
+        .iter()
+        .find(|p| p.name == "cloneContext")
+        .expect("swarm.spawn must declare TechMaster-scoped cloneContext param");
+    assert_eq!(
+        clone_param.visible_roles,
+        ha_config::RoleSurfaceMask::TECH_MASTER,
+        "cloneContext parameter on swarm.spawn must be restricted strictly to TECH_MASTER"
+    );
 
     // Built-in SKILL.md cold-tool hygiene: no bare direct `task.close` or bare `user.habits_save`.
     for (skill_name, body) in ha_config::builtin_skill_entries() {

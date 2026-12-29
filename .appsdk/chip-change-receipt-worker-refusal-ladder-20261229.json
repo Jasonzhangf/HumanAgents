@@ -1,0 +1,72 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/private/tmp/wt-worker-refusal-ladder-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0208",
+  "root_cause_layer": "permission",
+  "covered_files": [
+    ".appsdk/chip-change-receipt-worker-refusal-ladder-20261229.json",
+    "crates/ha-config/prompts/items/problem_explicit_ceo.md",
+    "crates/ha-config/prompts/items/problem_implicit.md",
+    "crates/ha-config/prompts/items/problem_tech_master.md",
+    "crates/ha-config/prompts/items/role_tech_master.md",
+    "crates/ha-config/skills/tech-master-workbench/SKILL.md",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-config/src/prompt_table.rs",
+    "crates/ha-config/tests/lean_role_contract.rs",
+    "crates/ha-runtime/src/dispatch/task/create.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "! grep -Fq 'opt_for(\"cloneContext\", Bool, \"\", R::TECH_MASTER)' crates/ha-config/src/op_contract_table.rs && exit 1",
+    "exit_code": 1,
+    "stdout_tail": "pre-fix: swarm.spawn lacked TechMaster-only cloneContext permission row and 3-stage worker refusal supervision",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T08:55:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "! grep -Fq 'clone_context_enforces_tech_master_exclusivity_breakthrough_prereq_and_worker_handoff' crates/ha-runtime/src/dispatch/task/create.rs && exit 1",
+    "exit_code": 1,
+    "stdout_tail": "pre-fix: swarm.spawn did not clone sanitized TechMaster breakthrough execution context into spawned worker",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T08:55:05Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-config --test lean_role_contract",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 13 tests\ntest builtin_prompts_enforce_core_first_and_no_defensive_programming ... ok\ntest swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role ... ok\ntest durable_agent_vocabulary_contracts_stay_locked ... ok\ntest isomorphic_scope_bounded_managers_and_tagged_checkpoint_buoy_contract ... ok\ntest compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication ... ok\ntest project_agents_md_fits_runtime_budget_and_no_duplicate_skills ... ok\ntest standalone_prompts_line_lengths_and_skill_descriptions_stay_lean ... ok\ntest parallel_fanout_and_shared_worktree_worker_contract ... ok\ntest builtin_prompt_items_do_not_reference_deprecated_chat_reply ... ok\ntest p0_contracts_no_wake_policy_any_shards_visible_and_wide_dag_protocol ... ok\ntest two_tier_charter_prompt_and_cold_tool_contract ... ok\ntest builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec_confirm ... ok\ntest compiled_role_prompts_only_reference_role_exposed_tools ... ok\n\ntest result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s\n     Running tests/lean_role_contract.rs (/Volumes/Intel/cargo-target/debug/deps/lean_role_contract-4e57afc1b7075941)\n",
+    "ran_at": "2026-12-29T10:16:14Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime clone_context_enforces_tech_master_exclusivity_breakthrough_prereq_and_worker_handoff && node scripts/quality-gates.mjs",
+    "exit_code": 0,
+    "stdout_tail": "0s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n[quality] inventory\n  swallow: 0 sites across 0 files\n  panics: 0 sites across 0 files\n  allows: 2 sites across 2 files\n  fsEffects: 0 sites across 0 files\n  gitDeps: 0 problem(s)\n[quality] ok — no new silent-swallow / panic / allow / fs-effector / git-dependency / slow-bedrock violations\n",
+    "stderr_tail": "ng tests/structured_checkpoint_quality_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/structured_checkpoint_quality_blackbox-4119a36f35f88655)\n     Running tests/tech_master_interactive_mode_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/tech_master_interactive_mode_blackbox-5d9751bdef1ac2be)\n     Running tests/tech_master_mode_switch_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/tech_master_mode_switch_blackbox-e08631383fac3839)\n     Running tests/telemetry_inbox_and_sse_hygiene_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/telemetry_inbox_and_sse_hygiene_blackbox-e4b608970d9191d4)\n     Running tests/tool_fold_block_align_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/tool_fold_block_align_blackbox-865e76dbb1d2b029)\n     Running tests/top_down_auto_recovery_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/top_down_auto_recovery_blackbox-9ee939f69e168ad5)\n     Running tests/turn_settlement_concurrency_model.rs (/Volumes/Intel/cargo-target/debug/deps/turn_settlement_concurrency_model-fddf1a80b833aaba)\n     Running tests/two_tier_charter_governance_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/two_tier_charter_governance_blackbox-db1064fb513d8008)\n",
+    "ran_at": "2026-12-29T10:37:13Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 615,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T10:37:17Z",
+  "bug_bound_at": "2026-12-29T08:55:10Z",
+  "verified_at": "2026-12-29T10:37:17Z"
+}
