@@ -206,7 +206,7 @@ impl KernelRuntime {
         let clean_id = ha_config::sanitize_provider_id(provider_id).map_err(KernelError::Invalid)?;
         let path = self.codex_oauth_token_path(&clean_id);
         if path.exists() {
-            if let Err(err) = std::fs::remove_file(&path) {
+            if let Err(err) = ha_types::atomic_fs::remove_file_if_exists(&path) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     eprintln!("[ha-runtime][codex_oauth] remove_file failed: {err}");
                 }

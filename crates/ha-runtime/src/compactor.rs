@@ -14,7 +14,7 @@ use ha_types::{BugRecord, JournalEntry, TicketRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -55,16 +55,16 @@ impl Default for CompactionReport {
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        ha_types::atomic_fs::ensure_dir(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
     let tmp = PathBuf::from(format!("{}.compact.tmp", path.display()));
-    let mut file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    let mut file = ha_types::atomic_fs::create_file(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
     file.write_all(bytes)
         .map_err(|e| format!("write {}: {e}", tmp.display()))?;
     file.sync_all()
         .map_err(|e| format!("fsync {}: {e}", tmp.display()))?;
     drop(file);
-    fs::rename(&tmp, path).map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))
+    ha_types::atomic_fs::rename_path(&tmp, path).map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))
 }
 
 fn read_jsonl_lines(path: &Path) -> Result<Vec<String>, String> {
@@ -119,12 +119,9 @@ fn append_raw_file(path: &Path, lines: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        ha_types::atomic_fs::ensure_dir(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut file = ha_types::atomic_fs::open_append_file(path)
         .map_err(|e| format!("open {}: {e}", path.display()))?;
     for line in lines {
         writeln!(file, "{line}").map_err(|e| format!("write {}: {e}", path.display()))?;
@@ -421,16 +418,13 @@ fn pack_tree(
     let pack_path = month_dir.join(format!("{pack_name}.pack.jsonl"));
     let idx_path = month_dir.join(format!("{pack_name}.pack.jsonl.idx"));
     if !dry_run {
-        fs::create_dir_all(&month_dir).map_err(|e| format!("create {}: {e}", month_dir.display()))?;
+        ha_types::atomic_fs::ensure_dir(&month_dir).map_err(|e| format!("create {}: {e}", month_dir.display()))?;
     }
     let mut pack = if dry_run {
         None
     } else {
         Some(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&pack_path)
+            ha_types::atomic_fs::open_append_file(&pack_path)
                 .map_err(|e| format!("open {}: {e}", pack_path.display()))?,
         )
     };
@@ -438,10 +432,7 @@ fn pack_tree(
         None
     } else {
         Some(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&idx_path)
+            ha_types::atomic_fs::open_append_file(&idx_path)
                 .map_err(|e| format!("open {}: {e}", idx_path.display()))?,
         )
     };
@@ -571,7 +562,7 @@ fn compact_tasks(
         report.task_files_packed += files;
         report.task_bytes_packed += bytes;
         if !dry_run {
-            fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
+            ha_types::atomic_fs::remove_dir_all_if_exists(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
             report.packed_task_ids.push(task_id);
         }
     }
@@ -632,16 +623,13 @@ fn compact_main_evidence(
         let pack_path = pack_dir.join("main-evidence.pack.jsonl");
         let idx_path = pack_dir.join("main-evidence.pack.jsonl.idx");
         if !dry_run {
-            fs::create_dir_all(&pack_dir).map_err(|e| format!("create {}: {e}", pack_dir.display()))?;
+            ha_types::atomic_fs::ensure_dir(&pack_dir).map_err(|e| format!("create {}: {e}", pack_dir.display()))?;
         }
         let mut pack = if dry_run {
             None
         } else {
             Some(
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&pack_path)
+                ha_types::atomic_fs::open_append_file(&pack_path)
                     .map_err(|e| format!("open {}: {e}", pack_path.display()))?,
             )
         };
@@ -649,10 +637,7 @@ fn compact_main_evidence(
             None
         } else {
             Some(
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&idx_path)
+                ha_types::atomic_fs::open_append_file(&idx_path)
                     .map_err(|e| format!("open {}: {e}", idx_path.display()))?,
             )
         };
@@ -698,7 +683,7 @@ fn compact_main_evidence(
             report.evidence_files_packed += 1;
             report.evidence_bytes_packed += bytes.len() as u64;
             if !dry_run {
-                fs::remove_file(&file).map_err(|e| format!("remove {}: {e}", file.display()))?;
+                ha_types::atomic_fs::remove_file_if_exists(&file).map_err(|e| format!("remove {}: {e}", file.display()))?;
             }
         }
         if !dry_run {
@@ -740,14 +725,14 @@ fn rotate_backups(
             continue;
         }
         if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+            ha_types::atomic_fs::ensure_dir(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
         }
         if dest.exists() {
             return Err(format!("backup destination already exists: {}", dest.display()));
         }
-        if fs::rename(&dir, &dest).is_err() {
+        if ha_types::atomic_fs::rename_path(&dir, &dest).is_err() {
             copy_dir_recursive(&dir, &dest)?;
-            fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
+            ha_types::atomic_fs::remove_dir_all_if_exists(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
         }
         report.backups_moved += 1;
     }
@@ -755,7 +740,7 @@ fn rotate_backups(
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
+    ha_types::atomic_fs::ensure_dir(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
     for entry in fs::read_dir(src).map_err(|e| format!("read_dir {}: {e}", src.display()))? {
         let entry = entry.map_err(|e| format!("entry: {e}"))?;
         let path = entry.path();
@@ -763,7 +748,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
             copy_dir_recursive(&path, &target)?;
         } else {
-            fs::copy(&path, &target).map_err(|e| format!("copy {}: {e}", path.display()))?;
+            ha_types::atomic_fs::copy_file(&path, &target).map_err(|e| format!("copy {}: {e}", path.display()))?;
         }
     }
     Ok(())
@@ -798,7 +783,7 @@ fn trim_debug(
         report.debug_bytes_reclaimed += len;
         need = need.saturating_sub(len);
         if !dry_run {
-            fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
+            ha_types::atomic_fs::remove_file_if_exists(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
         }
     }
     Ok(())
@@ -842,7 +827,7 @@ fn compact_data_root_with_debug_limit(
     rotate_backups(root, &archive_root, offload_dir, dry_run, &mut report)?;
     trim_debug(root, debug_log_limit_mb, dry_run, &mut report)?;
     if !dry_run {
-        fs::create_dir_all(&archive_root)
+        ha_types::atomic_fs::ensure_dir(&archive_root)
             .map_err(|e| format!("create {}: {e}", archive_root.display()))?;
         let marker = archive_root.join(".last-compact.json");
         let marker_bytes = serde_json::to_vec_pretty(&json!({

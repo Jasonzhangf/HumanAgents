@@ -548,7 +548,7 @@ impl KernelRuntime {
             .ok_or_else(|| "AGY CLI 插件未加载".to_string())?
             .resolve_binary_path()?;
         let stage_dir = temp_staging_root().join(format!("imagegen-{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&stage_dir)
+        ha_types::atomic_fs::ensure_dir(&stage_dir)
             .map_err(|e| format!("创建 AGY 生图临时目录失败 {}: {e}", stage_dir.display()))?;
         let target_hint = stage_dir.join("output.png");
         let refs_note = if ref_paths.is_empty() {
@@ -591,7 +591,7 @@ impl KernelRuntime {
             }
         }
         if candidate_paths.is_empty() {
-            if let Err(err) = std::fs::remove_dir_all(&stage_dir) {
+            if let Err(err) = ha_types::atomic_fs::remove_dir_all_if_exists(&stage_dir) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     eprintln!(
                         "[ha-runtime][image_gen] remove_dir_all {} failed: {err}",
@@ -615,7 +615,7 @@ impl KernelRuntime {
                 .map_err(|e| format!("读取 AGY 生成图片失败 {}: {e}", p.display()))?;
             decoded.push(decode_image_bytes(bytes, None, None)?);
         }
-        if let Err(err) = std::fs::remove_dir_all(&stage_dir) {
+        if let Err(err) = ha_types::atomic_fs::remove_dir_all_if_exists(&stage_dir) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!(
                     "[ha-runtime][image_gen] remove_dir_all {} failed: {err}",

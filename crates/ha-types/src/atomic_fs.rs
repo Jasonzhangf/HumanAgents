@@ -261,7 +261,43 @@ pub fn copy_dir_recursive(
 }
 
 /// Ensures `dir` and all missing parent directories exist.
-pub fn ensure_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)
+pub fn ensure_dir(dir: impl AsRef<Path>) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir.as_ref())
 }
 
+
+/// Removes a regular file, treating an already-missing path as clean.
+pub fn remove_file_if_exists(path: impl AsRef<Path>) -> std::io::Result<()> {
+    match std::fs::remove_file(path.as_ref()) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Removes a directory tree, treating an already-missing directory as clean.
+pub fn remove_dir_all_if_exists(path: impl AsRef<Path>) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path.as_ref()) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Renames a file or directory through the single canonical storage facade.
+pub fn rename_path(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
+    std::fs::rename(from.as_ref(), to.as_ref())
+}
+
+/// Copies a regular file through the single canonical storage facade.
+pub fn copy_file(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<u64> {
+    std::fs::copy(from.as_ref(), to.as_ref())
+}
+
+/// Creates or truncates a file through the single canonical storage facade.
+pub fn create_file(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
+    std::fs::File::create(path.as_ref())
+}
+
+/// Opens a file for append (creating it when missing) through the canonical storage facade.
+pub fn open_append_file(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).append(true).open(path.as_ref())
+}

@@ -103,14 +103,14 @@ impl KernelRuntime {
                 .join(task_id),
         ] {
             if dir.exists() {
-                if let Err(err) = std::fs::remove_dir_all(&dir) {
+                if let Err(err) = ha_types::atomic_fs::remove_dir_all_if_exists(&dir) {
                     eprintln!("[retention] remove_dir_all {} failed: {err}", dir.display());
                 }
             }
         }
         let ckpt_idx = self.store.checkpoint_index_path(task_id);
         if ckpt_idx.exists() {
-            if let Err(err) = std::fs::remove_file(&ckpt_idx) {
+            if let Err(err) = ha_types::atomic_fs::remove_file_if_exists(&ckpt_idx) {
                 eprintln!("[retention] remove_file {} failed: {err}", ckpt_idx.display());
             }
         }
@@ -170,7 +170,7 @@ impl KernelRuntime {
             let Ok(modified) = meta.modified() else {
                 continue;
             };
-            if modified <= cutoff && std::fs::remove_file(&path).is_ok() {
+            if modified <= cutoff && ha_types::atomic_fs::remove_file_if_exists(&path).is_ok() {
                 pruned += 1;
             }
         }
@@ -613,7 +613,7 @@ impl KernelRuntime {
         if sweep_plan.can_reclaim_heavy_blobs {
             let summaries_path = self.evicted_summaries_path();
             if let Some(parent) = summaries_path.parent() {
-                if let Err(err) = std::fs::create_dir_all(parent) {
+                if let Err(err) = ha_types::atomic_fs::ensure_dir(parent) {
                     eprintln!("[ha-runtime][task_archive] create_dir_all evicted summaries parent failed: {err}");
                 }
             }
@@ -689,9 +689,9 @@ impl KernelRuntime {
                     for p in &heavy_blobs {
                         let sz = dir_size_bytes(p);
                         let removed = if p.is_dir() {
-                            std::fs::remove_dir_all(p).is_ok()
+                            ha_types::atomic_fs::remove_dir_all_if_exists(p).is_ok()
                         } else {
-                            std::fs::remove_file(p).is_ok()
+                            ha_types::atomic_fs::remove_file_if_exists(p).is_ok()
                         };
                         if removed {
                             freed_here = freed_here.saturating_add(sz);
@@ -886,13 +886,13 @@ fn ensure_backup_mount_ready(backup_root: &std::path::Path) -> Result<(), String
 fn copy_file_bytes(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<u64> {
     use std::io::Write;
     let mut reader = std::fs::File::open(src)?;
-    let mut writer = std::fs::File::create(dst)?;
+    let mut writer = ha_types::atomic_fs::create_file(dst)?;
     let res = std::io::copy(&mut reader, &mut writer).and_then(|bytes| {
         writer.flush()?;
         Ok(bytes)
     });
     if res.is_err() {
-        if let Err(err) = std::fs::remove_file(dst) {
+        if let Err(err) = ha_types::atomic_fs::remove_file_if_exists(dst) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[ha-runtime][task_archive] cleanup partial copy dst failed: {err}");
             }
@@ -906,7 +906,7 @@ fn copy_heavy_blobs_to_backup(
     blobs: &[std::path::PathBuf],
     dest_dir: &std::path::Path,
 ) -> std::io::Result<()> {
-    std::fs::create_dir_all(dest_dir)?;
+    ha_types::atomic_fs::ensure_dir(dest_dir)?;
     let journal_src = task_dir.join("journal.jsonl");
     if journal_src.is_file() {
         copy_file_bytes(&journal_src, &dest_dir.join("journal.jsonl"))?;
