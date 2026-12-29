@@ -121,6 +121,18 @@ impl KernelRuntime {
         } else {
             None
         };
+        // The chat conclusion card (`isTaskConclusion=true`, written on every canonical close)
+        // is the user-facing deliverable; Project Center must read the same record the chat
+        // window shows instead of guessing from raw model text.
+        let resolved_sid = self.resolve_task_session_id(Some(&snap.task_id));
+        let chat_sid = ha_types::normalize_session_id(
+            snap.session_id.as_deref().or(resolved_sid.as_deref()),
+        );
+        let chat_path = self.chat_path_for_session(
+            snap.agent_key.as_deref().or(snap.current_owner.as_deref()),
+            Some(&chat_sid),
+        );
+        let chat_stamp = ha_store::file_stamp(&chat_path);
 
         {
             let guard = self
@@ -133,6 +145,7 @@ impl KernelRuntime {
                     && hit.owner_epoch == snap.owner_epoch
                     && hit.report_stamp == report_stamp
                     && hit.journal_stamp == journal_stamp
+                    && hit.chat_stamp == chat_stamp
                 {
                     return (hit.deliverable_content.clone(), hit.full_content_available);
                 }
@@ -144,6 +157,26 @@ impl KernelRuntime {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+
+        let from_conclusion = self
+            .store
+            .replay_fold(&chat_path, None::<String>, |latest, e| {
+                if e.kind == "chat.message"
+                    && e.data.get("isTaskConclusion").and_then(Value::as_bool) == Some(true)
+                    && e.data.get("taskId").and_then(Value::as_str) == Some(snap.task_id.as_str())
+                {
+                    if let Some(txt) = e
+                        .data
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        *latest = Some(txt.to_string());
+                    }
+                }
+            })
+            .filter(|s| !s.trim().is_empty());
 
         let from_compressed = snap
             .checkpoint
@@ -160,6 +193,7 @@ impl KernelRuntime {
         };
 
         let from_model_text = if from_report.is_none()
+            && from_conclusion.is_none()
             && from_compressed.is_none()
             && from_output.is_none()
             && eligible_for_journal_fallback
@@ -185,10 +219,11 @@ impl KernelRuntime {
         let deliverable_content =
             ha_operators::project_center_op::select_project_center_deliverable_content(
                 from_report,
+                from_conclusion,
                 from_compressed,
                 from_output,
-                from_model_text,
-            );
+            )
+            .or(from_model_text);
         let full_content_available = real_report_exists || deliverable_content.is_some();
         {
             let mut guard = self
@@ -211,6 +246,7 @@ impl KernelRuntime {
                     owner_epoch: snap.owner_epoch,
                     journal_stamp,
                     report_stamp,
+                    chat_stamp,
                     deliverable_content: deliverable_content.clone(),
                     full_content_available,
                 },

@@ -482,6 +482,8 @@ impl KernelRuntime {
         );
         self.notify_dag_reevaluation(task_id, "task_closed");
         self.dispatch_table_driven_outcome_notification(&closed_for_notify);
+        // Manual user close must run the same post-close hooks as `close_task`.
+        self.schedule_post_close_background_hooks(closed_for_notify.clone(), normalized_outcome.to_string());
         self.ensure_ready_for_review_continuation(&closed_for_notify);
         if let Err(err) = self.wake_dependency_dependents(task_id) {
             eprintln!("[task_archive] wake_dependency_dependents failed for {task_id}: {err}");

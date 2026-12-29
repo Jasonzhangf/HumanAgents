@@ -218,6 +218,7 @@ pub(crate) struct DeliverableMemoEntry {
     pub(crate) owner_epoch: u64,
     pub(crate) journal_stamp: Option<(u64, u128)>,
     pub(crate) report_stamp: Option<(u64, u128)>,
+    pub(crate) chat_stamp: Option<(u64, u128)>,
     pub(crate) deliverable_content: Option<String>,
     pub(crate) full_content_available: bool,
 }
@@ -511,6 +512,11 @@ impl KernelRuntime {
             "unregistered runtime event `{kind}` missing from ha_config::RUNTIME_EVENTS_TABLE"
         );
         let static_kind = row.map(|r| r.event).unwrap_or("unknown");
+        let payload = if static_kind == "task.updated" {
+            self.enrich_task_updated_payload(payload)
+        } else {
+            payload
+        };
         let project_id = payload
             .get("projectId")
             .or_else(|| payload.get("project_id"))
@@ -521,6 +527,47 @@ impl KernelRuntime {
             .and_then(Value::as_str);
         let scope = ha_types::EventScope::from_project_agent(project_id, agent_key);
         self.broadcast_update_typed(static_kind, scope, &payload);
+    }
+
+    /// Single canonical `task.updated` envelope: every broadcast (regardless of which call site
+    /// produced the legacy fragment fields) is enriched in one choke point with the authoritative
+    /// projected `task` snapshot and the monotonic `tasksVersion` that this broadcast will assign.
+    /// UI can therefore apply the delta inline instead of refetching full HTTP snapshots.
+    fn enrich_task_updated_payload(&self, mut payload: Value) -> Value {
+        // Projection takes scheduler/workspace/exec read locks; if the caller still holds a
+        // scheduler write guard, degrade to the legacy fragment instead of dead-locking.
+        match self.scheduler_state.try_read() {
+            Ok(guard) => drop(guard),
+            Err(_) => return payload,
+        }
+        let Some(obj) = payload.as_object_mut() else {
+            return payload;
+        };
+        let Some(tid) = obj
+            .get("taskId")
+            .or_else(|| obj.get("task_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            return payload;
+        };
+        if !obj.contains_key("task") {
+            if let Some(projected) = self.get_task(&tid) {
+                if let Ok(task_val) = serde_json::to_value(&projected) {
+                    obj.insert("task".into(), task_val);
+                }
+            }
+        }
+        if !obj.contains_key("tasksVersion") {
+            // `broadcast_update_typed` bumps `tasks_version` exactly once for `task.updated`
+            // (registered with `bumps_tasks_version = true`), so the envelope carries the exact
+            // watermark the subsequent HTTP snapshot will report.
+            obj.insert(
+                "tasksVersion".into(),
+                Value::from(self.tasks_version().saturating_add(1)),
+            );
+        }
+        payload
     }
 
     /// Subscribe to live frames and resolve ordered catch-up for a reconnect cursor.

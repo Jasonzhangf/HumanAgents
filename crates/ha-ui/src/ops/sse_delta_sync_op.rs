@@ -8,6 +8,18 @@ pub enum SseMergeOutcome {
     Applied,
     DuplicateOrStaleSeq,
     StaleTaskEpoch,
+    StaleTasksVersion,
+}
+
+/// Client-side optimistic overlay for a task. It never mutates the authoritative
+/// `owner_epoch` / `turn_count` watermarks of the cached `TaskSnapshot`; the overlay is
+/// dissolved automatically once an authoritative snapshot with `tasksVersion >= base_version`
+/// (or an SSE frame carrying the task) arrives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptimisticTaskOverlay {
+    pub status: Option<ha_types::TaskStatus>,
+    pub cleared_pending_decision: bool,
+    pub base_tasks_version: u64,
 }
 
 /// Monotonic sequence & task snapshot store preventing out-of-order SSE replays from regressing UI state.
@@ -19,6 +31,7 @@ pub struct SseDeltaStore {
     last_applied_seq: u64,
     last_tasks_version: u64,
     tasks: BTreeMap<String, TaskSnapshot>,
+    optimistic_overlays: BTreeMap<String, OptimisticTaskOverlay>,
 }
 
 impl SseDeltaStore {
@@ -32,6 +45,10 @@ impl SseDeltaStore {
 
     pub fn get_task(&self, task_id: &str) -> Option<&TaskSnapshot> {
         self.tasks.get(task_id)
+    }
+
+    pub fn last_tasks_version(&self) -> u64 {
+        self.last_tasks_version
     }
 
     /// Resets the SSE stream sequence watermark (e.g. after a server restart or resync snapshot).
@@ -50,7 +67,8 @@ impl SseDeltaStore {
         true
     }
 
-    /// Applies an authoritative `TaskSnapshot` update guarded by both stream `seq` and `(owner_epoch, turn_count)`.
+    /// Applies an authoritative `TaskSnapshot` update guarded by stream `seq`, `tasksVersion`
+    /// and `(owner_epoch, turn_count)`.
     pub fn upsert_task_snapshot(
         &mut self,
         seq: Option<u64>,
@@ -59,6 +77,33 @@ impl SseDeltaStore {
         if !self.admit_seq(seq) {
             return SseMergeOutcome::DuplicateOrStaleSeq;
         }
+        self.upsert_authoritative_task(None, &mut incoming)
+    }
+
+    /// Applies an authoritative snapshot carried inline by an SSE frame, guarded by both the
+    /// stream `seq` and the frame's `tasksVersion` watermark.
+    pub fn upsert_task_snapshot_versioned(
+        &mut self,
+        seq: Option<u64>,
+        tasks_version: Option<u64>,
+        mut incoming: TaskSnapshot,
+    ) -> SseMergeOutcome {
+        if !self.admit_seq(seq) {
+            return SseMergeOutcome::DuplicateOrStaleSeq;
+        }
+        self.upsert_authoritative_task(tasks_version, &mut incoming)
+    }
+
+    fn upsert_authoritative_task(
+        &mut self,
+        tasks_version: Option<u64>,
+        incoming: &mut TaskSnapshot,
+    ) -> SseMergeOutcome {
+        if let Some(v) = tasks_version {
+            if v < self.last_tasks_version {
+                return SseMergeOutcome::StaleTasksVersion;
+            }
+        }
         if let Some(existing) = self.tasks.get(&incoming.task_id) {
             if incoming.owner_epoch < existing.owner_epoch
                 || (incoming.owner_epoch == existing.owner_epoch
@@ -66,13 +111,65 @@ impl SseDeltaStore {
             {
                 return SseMergeOutcome::StaleTaskEpoch;
             }
-            preserve_non_empty_plan_steps(existing, &mut incoming);
+            preserve_non_empty_plan_steps(existing, incoming);
         }
-        self.tasks.insert(incoming.task_id.clone(), incoming);
+        if let Some(v) = tasks_version {
+            if v > self.last_tasks_version {
+                self.last_tasks_version = v;
+            }
+        }
+        let id = incoming.task_id.clone();
+        self.tasks.insert(id.clone(), incoming.clone());
+        self.reconcile_optimistic_overlay(&id, tasks_version);
         SseMergeOutcome::Applied
     }
 
-    /// Mutates a task's status and epoch/turn watermarks in-place without cloning `TaskSnapshot`.
+    /// Records a local optimistic overlay without touching the authoritative `owner_epoch` / `turn_count`.
+    fn record_optimistic_overlay(&mut self, task_id: &str, update: impl FnOnce(&mut OptimisticTaskOverlay)) {
+        let base_tasks_version = self.last_tasks_version;
+        let overlay = self
+            .optimistic_overlays
+            .entry(task_id.to_string())
+            .or_insert(OptimisticTaskOverlay {
+                status: None,
+                cleared_pending_decision: false,
+                base_tasks_version,
+            });
+        overlay.base_tasks_version = overlay.base_tasks_version.max(base_tasks_version);
+        update(overlay);
+    }
+
+    fn overlay_is_dissolved(&self, task_id: &str, incoming_version: Option<u64>) -> bool {
+        let Some(overlay) = self.optimistic_overlays.get(task_id) else {
+            return false;
+        };
+        match incoming_version {
+            Some(v) => v >= overlay.base_tasks_version,
+            // An authoritative SSE frame carrying the task (no version field) always wins.
+            None => true,
+        }
+    }
+
+    fn reconcile_optimistic_overlay(&mut self, task_id: &str, incoming_version: Option<u64>) {
+        if self.overlay_is_dissolved(task_id, incoming_version) {
+            self.optimistic_overlays.remove(task_id);
+            return;
+        }
+        let Some(overlay) = self.optimistic_overlays.get(task_id).cloned() else {
+            return;
+        };
+        if let Some(task) = self.tasks.get_mut(task_id) {
+            apply_optimistic_overlay(task, &overlay);
+        }
+    }
+
+    pub fn optimistic_overlay(&self, task_id: &str) -> Option<&OptimisticTaskOverlay> {
+        self.optimistic_overlays.get(task_id)
+    }
+
+    /// Mutates a task's optimistic status in-place without mutating authoritative
+    /// `owner_epoch` / `turn_count` (those only advance on real ownership/turn transitions).
+    /// The optimistic status lives in a separate overlay dissolved by the next authoritative snapshot.
     pub fn set_task_status_in_place(
         &mut self,
         task_id: &str,
@@ -81,9 +178,8 @@ impl SseDeltaStore {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return false;
         };
-        task.owner_epoch = task.owner_epoch.saturating_add(1);
-        task.turn_count = task.turn_count.saturating_add(1);
         task.status = next_status;
+        self.record_optimistic_overlay(task_id, |o| o.status = Some(next_status));
         true
     }
 
@@ -120,6 +216,7 @@ impl SseDeltaStore {
     }
 
     /// Clears pending human approval / ask / waiting question fields in-place once resolved by user action.
+    /// Like the status path, this only records an optimistic overlay and never bumps `owner_epoch`.
     pub fn clear_task_pending_decision_in_place(
         &mut self,
         task_id: &str,
@@ -128,64 +225,88 @@ impl SseDeltaStore {
         let Some(task) = self.tasks.get_mut(task_id) else {
             return false;
         };
-        task.owner_epoch = task.owner_epoch.saturating_add(1);
-        task.turn_count = task.turn_count.saturating_add(1);
         task.pending_approval = None;
         task.pending_ask = None;
         task.waiting_question = None;
         if let Some(st) = next_status {
             task.status = st;
         }
+        self.record_optimistic_overlay(task_id, |o| {
+            o.cleared_pending_decision = true;
+            if next_status.is_some() {
+                o.status = next_status;
+            }
+        });
         true
     }
 
+    fn admit_tasks_version(&mut self, tasks_version: Option<u64>) -> bool {
+        match tasks_version {
+            Some(v) if v < self.last_tasks_version => false,
+            Some(v) => {
+                if v > self.last_tasks_version {
+                    self.last_tasks_version = v;
+                }
+                true
+            }
+            None => true,
+        }
+    }
+
     /// Replaces the entire task table from an authoritative backend snapshot.
-    pub fn replace_all_tasks<I>(&mut self, tasks_version: Option<u64>, snapshots: I)
+    /// A snapshot carrying an older `tasksVersion` than the watermark is rejected as stale.
+    pub fn replace_all_tasks<I>(&mut self, tasks_version: Option<u64>, snapshots: I) -> SseMergeOutcome
     where
         I: IntoIterator<Item = TaskSnapshot>,
     {
-        if let Some(v) = tasks_version {
-            if v > self.last_tasks_version {
-                self.last_tasks_version = v;
-            }
+        if !self.admit_tasks_version(tasks_version) {
+            return SseMergeOutcome::StaleTasksVersion;
         }
         self.tasks.clear();
-        for snap in snapshots {
-            self.tasks.insert(snap.task_id.clone(), snap);
+        for mut snap in snapshots {
+            let id = snap.task_id.clone();
+            self.reconcile_optimistic_overlay(&id, tasks_version);
+            if let Some(overlay) = self.optimistic_overlays.get(&id) {
+                apply_optimistic_overlay(&mut snap, overlay);
+            }
+            self.tasks.insert(id, snap);
         }
+        SseMergeOutcome::Applied
     }
 
     /// Merges a possibly truncated task page (e.g. `/api/runtime/status?limit=150` when
     /// `tasksHasMore=true`) without wiping tasks absent from the page. Older waiting/approval
     /// tasks may fall outside the latest-N window and must stay visible until authoritative
     /// state or a terminal event updates them.
-    pub fn merge_tasks<I>(&mut self, tasks_version: Option<u64>, snapshots: I)
+    pub fn merge_tasks<I>(&mut self, tasks_version: Option<u64>, snapshots: I) -> SseMergeOutcome
     where
         I: IntoIterator<Item = TaskSnapshot>,
     {
-        if let Some(v) = tasks_version {
-            if v > self.last_tasks_version {
-                self.last_tasks_version = v;
-            }
+        if !self.admit_tasks_version(tasks_version) {
+            return SseMergeOutcome::StaleTasksVersion;
         }
         for mut snap in snapshots {
             if let Some(existing) = self.tasks.get(&snap.task_id) {
                 preserve_non_empty_plan_steps(existing, &mut snap);
             }
-            self.tasks.insert(snap.task_id.clone(), snap);
+            let id = snap.task_id.clone();
+            self.reconcile_optimistic_overlay(&id, tasks_version);
+            if let Some(overlay) = self.optimistic_overlays.get(&id) {
+                apply_optimistic_overlay(&mut snap, overlay);
+            }
+            self.tasks.insert(id, snap);
         }
+        SseMergeOutcome::Applied
     }
 
     /// Reconciles the active task slice from `/api/state/snapshot` without wiping terminal history.
     /// Upserts all incoming active snapshots and evicts only stale non-terminal entries absent from the slice.
-    pub fn reconcile_active_tasks<I>(&mut self, tasks_version: Option<u64>, active_snapshots: I)
+    pub fn reconcile_active_tasks<I>(&mut self, tasks_version: Option<u64>, active_snapshots: I) -> SseMergeOutcome
     where
         I: IntoIterator<Item = TaskSnapshot>,
     {
-        if let Some(v) = tasks_version {
-            if v > self.last_tasks_version {
-                self.last_tasks_version = v;
-            }
+        if !self.admit_tasks_version(tasks_version) {
+            return SseMergeOutcome::StaleTasksVersion;
         }
         let incoming: Vec<TaskSnapshot> = active_snapshots.into_iter().collect();
         let fresh_ids: std::collections::BTreeSet<String> =
@@ -194,10 +315,27 @@ impl SseDeltaStore {
             if let Some(existing) = self.tasks.get(&snap.task_id) {
                 preserve_non_empty_plan_steps(existing, &mut snap);
             }
-            self.tasks.insert(snap.task_id.clone(), snap);
+            let id = snap.task_id.clone();
+            self.reconcile_optimistic_overlay(&id, tasks_version);
+            if let Some(overlay) = self.optimistic_overlays.get(&id) {
+                apply_optimistic_overlay(&mut snap, overlay);
+            }
+            self.tasks.insert(id, snap);
         }
         self.tasks
             .retain(|id, t| fresh_ids.contains(id) || t.archived || t.status.is_terminal());
+        SseMergeOutcome::Applied
+    }
+}
+
+fn apply_optimistic_overlay(task: &mut TaskSnapshot, overlay: &OptimisticTaskOverlay) {
+    if overlay.cleared_pending_decision {
+        task.pending_approval = None;
+        task.pending_ask = None;
+        task.waiting_question = None;
+    }
+    if let Some(st) = overlay.status {
+        task.status = st;
     }
 }
 
@@ -375,5 +513,69 @@ mod tests {
         store.reset_stream_cursor();
         assert!(store.admit_seq(Some(1)), "low seq admitted after reset_stream_cursor");
         assert!(store.admit_seq(Some(2)));
+    }
+
+    #[test]
+    fn optimistic_status_update_never_bumps_owner_epoch_or_self_locks_authoritative_snapshot() {
+        let mut store = SseDeltaStore::new();
+        let mk = |status: &str| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": "t-opt",
+                "title": "t",
+                "directive": "test",
+                "ownerEpoch": 1,
+                "turnCount": 2,
+                "status": status,
+                "createdAt": "2026-12-25T00:00:00Z",
+                "updatedAt": "2026-12-25T00:01:00Z"
+            }))
+            .unwrap()
+        };
+        store.replace_all_tasks(Some(10), [mk("waiting")]);
+        assert!(store.set_task_status_in_place("t-opt", ha_types::TaskStatus::Running));
+        assert_eq!(store.get_task("t-opt").unwrap().owner_epoch, 1, "optimistic write must not forge owner_epoch");
+        assert_eq!(store.get_task("t-opt").unwrap().turn_count, 2, "optimistic write must not forge turn_count");
+        assert_eq!(store.get_task("t-opt").unwrap().status, ha_types::TaskStatus::Running, "optimistic status stays visible via overlay");
+
+        // Authoritative background snapshot with the real epoch must still be admitted.
+        let real_running = mk("running");
+        assert_eq!(
+            store.upsert_task_snapshot_versioned(Some(1), Some(11), real_running),
+            SseMergeOutcome::Applied
+        );
+        assert_eq!(store.get_task("t-opt").unwrap().status, ha_types::TaskStatus::Running);
+        assert!(store.optimistic_overlay("t-opt").is_none(), "overlay dissolves on newer authoritative snapshot");
+    }
+
+    #[test]
+    fn stale_http_snapshot_version_is_rejected_instead_of_rolling_back_newer_state() {
+        let mut store = SseDeltaStore::new();
+        let mk = |status: &str| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": "t-ver",
+                "title": "t",
+                "directive": "test",
+                "ownerEpoch": 1,
+                "status": status,
+                "createdAt": "2026-12-25T00:00:00Z",
+                "updatedAt": "2026-12-25T00:01:00Z"
+            }))
+            .unwrap()
+        };
+        store.merge_tasks(Some(100), [mk("running")]);
+        assert_eq!(
+            store.replace_all_tasks(Some(99), [mk("queued")]),
+            SseMergeOutcome::StaleTasksVersion
+        );
+        assert_eq!(store.get_task("t-ver").unwrap().status, ha_types::TaskStatus::Running);
+        assert_eq!(
+            store.merge_tasks(Some(99), [mk("queued")]),
+            SseMergeOutcome::StaleTasksVersion
+        );
+        assert_eq!(
+            store.reconcile_active_tasks(Some(98), [mk("queued")]),
+            SseMergeOutcome::StaleTasksVersion
+        );
+        assert_eq!(store.get_task("t-ver").unwrap().status, ha_types::TaskStatus::Running);
     }
 }

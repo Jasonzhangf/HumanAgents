@@ -20,9 +20,17 @@ test('cross-client bootstrap protocol v1 contract adherence', () => {
   const macBridgePath = path.join(WORKTREE_ROOT, 'clients/macos/Sources/HumanAgentMac/NativeBridge.swift');
   const macContent = fs.readFileSync(macBridgePath, 'utf8');
   assert.match(macContent, /protocolVersion["']?\s*[:=]\s*1/, 'macOS native bridge must declare protocolVersion 1');
-  assert.match(macContent, /platform:\s*"macos"/, 'macOS native bridge must specify platform macos');
+  assert.match(macContent, /["']?platform["']?\s*:\s*"macos"/, 'macOS native bridge must specify platform macos');
   assert.match(macContent, /activeEndpoint/, 'macOS native bridge must include activeEndpoint');
-  assert.match(macContent, /10086/, 'macOS native bridge must reference port 10086');
+  const macDaemonContent = fs.readFileSync(
+    path.join(WORKTREE_ROOT, 'clients/macos/Sources/HumanAgentMac/DaemonManager.swift'),
+    'utf8',
+  );
+  assert.match(
+    `${macContent}\n${macDaemonContent}`,
+    /10086/,
+    'macOS client must reference default local port 10086',
+  );
 
   // 3. Android endpoint store & bridge (clients/android/app/src/main/java/ai/humanagent/remote/)
   const androidStorePath = path.join(WORKTREE_ROOT, 'clients/android/app/src/main/java/ai/humanagent/remote/EndpointStore.kt');

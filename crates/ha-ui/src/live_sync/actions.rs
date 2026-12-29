@@ -1747,10 +1747,15 @@ pub fn ingest_sse_event(
         let mut inline_task_id: Option<String> = None;
         let mut inline_task_status: Option<TaskStatus> = None;
         let mut inline_needs_human_decision = false;
+        let inline_tasks_version = val.get("tasksVersion").and_then(Value::as_u64);
+        // A stale-version frame must never roll back an already newer authoritative task state.
+        let inline_stale_version =
+            inline_tasks_version.is_some_and(|v| v < store.sse_store.last_tasks_version());
         on_some(
             val.get("task")
                 .or_else(|| val.get("data").and_then(|d| d.get("task"))),
             |task_val| {
+                when(!inline_stale_version, || {
                 on_some(extract_task_live_telemetry(task_val), |(tid, tele)| {
                     merge_task_live_telemetry(store, tid, tele);
                 });
@@ -1762,9 +1767,14 @@ pub fn ingest_sse_event(
                     inline_task_status = Some(snap.status);
                     inline_needs_human_decision = crate::ops::is_human_decision_required(&snap);
                     store.live_tasks_hydrated = true;
-                    let _merged = store.sse_store.upsert_task_snapshot(None, snap);
+                    let _merged = store.sse_store.upsert_task_snapshot_versioned(
+                        None,
+                        inline_tasks_version,
+                        snap,
+                    );
                     recompute_project_task_counts(store);
                     store.reconcile_interactive_mode_from_live_tasks();
+                });
                 });
             },
         );

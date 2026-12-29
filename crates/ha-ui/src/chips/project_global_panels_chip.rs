@@ -308,6 +308,9 @@ fn render_ceo_active_projects(
 
 fn render_ceo_overview_pulse_tiles_inner(store: &UiV2AppStore) -> String {
     let all_tasks: Vec<&TaskSnapshot> = store.sse_store.tasks().values().collect();
+    // Single owner of “running” counts across sidebar / workers drawer / project overview:
+    // only tasks whose runtime status is genuinely executing are counted as running.
+    let workers = crate::ops::build_global_workers_distribution(store);
     let total_projected_approvals_count = store.total_projected_approval_count();
     let mut alert_list: Vec<(usize, CeoPulseProjectView<'_>)> = Vec::new();
     let mut live_list: Vec<(usize, CeoPulseProjectView<'_>)> = Vec::new();
@@ -323,13 +326,9 @@ fn render_ceo_overview_pulse_tiles_inner(store: &UiV2AppStore) -> String {
             .iter()
             .filter(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention)
             .count();
-        let live_count = p_active
-            .iter()
-            .filter(|t| store.is_task_actually_working(t))
-            .count();
         let proj_inbox_ap_count = store.approvals_for_project(&p.id).len();
         let approval_count = attn_count.max(p.alert_count as usize).max(proj_inbox_ap_count);
-        let running_count = live_count.max(p.running_count as usize);
+        let running_count = workers.project_running_count(&p.id);
 
         let lead_task = p_active
             .iter()
