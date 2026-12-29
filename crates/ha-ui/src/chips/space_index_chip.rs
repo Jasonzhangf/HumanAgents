@@ -51,6 +51,7 @@ pub struct ProjectSessionsVm {
     pub is_selected: bool,
     pub is_expanded: bool,
     pub menu_open: bool,
+    pub max_concurrency: u32,
     pub worker_count: usize,
     pub unlisted_worker_count: usize,
     pub scheduled_count: usize,
@@ -117,7 +118,6 @@ fn session_rows_for_agent(
         .sessions_by_agent
         .get(agent_key)
         .cloned()
-        .filter(|sessions| !sessions.is_empty())
         .unwrap_or_else(|| store.sessions_for_agent(agent_key));
     sessions.sort_by(|a, b| {
         let a_live = !a.archived && (a.has_live_task || a.is_main);
@@ -251,6 +251,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         is_selected: store.scene == PrimaryScene::CeoOriginHome,
         is_expanded: false,
         menu_open: false,
+        max_concurrency: 0,
         worker_count: ceo_worker_count,
         unlisted_worker_count: ceo_worker_count,
         scheduled_count: store.project_scheduled_count("global"),
@@ -317,6 +318,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             is_selected,
             is_expanded: store.folds.is_open_or(&fold_key, default_expanded),
             menu_open: store.folds.is_open(&format!("proj_menu:{}", proj.id)),
+            max_concurrency: proj.max_concurrency.max(1),
             worker_count,
             unlisted_worker_count,
             scheduled_count,
@@ -356,18 +358,17 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     })
 }
 
+fn render_proj_count_badge(enabled: bool, count: usize, render: impl FnOnce(usize) -> String) -> String {
+    mux::mux2_lazy(enabled, count, render, |_| String::new())
+}
+
 fn proj_schedule_badge_html(proj: &ProjectSessionsVm) -> String {
-    mux::mux2_lazy(
-        proj.scheduled_count > 0,
-        proj.scheduled_count,
-        |n| {
-            let ic = render_icon_svg(IconId::ActSchedule, 13, DotSemantic::None);
-            format!(
-                r#"<span class="proj-schedule-badge" title="有 {n} 个定时任务" aria-label="有 {n} 个定时任务">{ic}</span>"#
-            )
-        },
-        |_| String::new(),
-    )
+    render_proj_count_badge(proj.scheduled_count > 0, proj.scheduled_count, |n| {
+        let ic = render_icon_svg(IconId::ActSchedule, 13, DotSemantic::None);
+        format!(
+            r#"<span class="proj-schedule-badge" title="有 {n} 个定时任务" aria-label="有 {n} 个定时任务">{ic}</span>"#
+        )
+    })
 }
 
 fn project_state_html(proj: &ProjectSessionsVm) -> String {
@@ -416,18 +417,13 @@ fn project_state_html(proj: &ProjectSessionsVm) -> String {
 }
 
 fn project_pending_badge_html(proj: &ProjectSessionsVm) -> String {
-    mux::mux2_lazy(
-        proj.pending_count > 0,
-        proj.pending_count,
-        |n| {
-            let esc_id = escape_html(&proj.id);
-            let ic = render_icon_svg(IconId::PanelInbox, 12, DotSemantic::None);
-            format!(
-                r#"<button type="button" class="ws-pending-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="待审批 {n}" aria-label="待审批 {n}">{ic}<span>{n}</span></button>"#
-            )
-        },
-        |_| String::new(),
-    )
+    render_proj_count_badge(proj.pending_count > 0, proj.pending_count, |n| {
+        let esc_id = escape_html(&proj.id);
+        let ic = render_icon_svg(IconId::PanelInbox, 12, DotSemantic::None);
+        format!(
+            r#"<button type="button" class="ws-pending-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="待审批 {n}" aria-label="待审批 {n}">{ic}<span>{n}</span></button>"#
+        )
+    })
 }
 
 fn emit_project_menu_html(proj: &ProjectSessionsVm) -> String {
@@ -439,12 +435,14 @@ fn emit_project_menu_html(proj: &ProjectSessionsVm) -> String {
             let esc_id = escape_html(&proj.id);
             let esc_name = escape_html(&proj.name);
             let esc_cwd = escape_html(&proj.cwd);
+            let max_c = proj.max_concurrency.max(1);
+            let online_c = proj.worker_count;
             let confirm = escape_html(&format!(
                 "确定删除项目「{}」？关联运行中的任务会被停止，此操作不可撤销。",
                 proj.name
             ));
             format!(
-                r#"<div class="proj-action-menu" data-project-menu="{esc_id}"><label><span>项目名称</span><input type="text" data-proj-field="name" value="{esc_name}" placeholder="项目名称"></label><label><span>工作目录</span><input type="text" data-proj-field="cwd" value="{esc_cwd}" placeholder="/path/to/project"></label><div class="proj-action-buttons"><button type="button" class="subtle-btn" data-bop-form="sidebar-proj-update:{esc_id}">保存</button><button type="button" class="proj-delete-btn" data-bop="project:{esc_id}:delete" data-bop-arg1="force" data-bop-confirm="{confirm}">删除</button></div></div>"#
+                r#"<div class="proj-action-menu" data-project-menu="{esc_id}"><label><span>项目名称</span><input type="text" data-proj-field="name" value="{esc_name}" placeholder="项目名称"></label><label><span>工作目录</span><input type="text" data-proj-field="cwd" value="{esc_cwd}" placeholder="/path/to/project"></label><label><span class="proj-conc-label"><span>总在线并发上限</span><span class="tabular">在线 {online_c} / {max_c}</span></span><input type="number" min="1" max="32" step="1" data-proj-field="max_concurrency" value="{max_c}"><span class="proj-conc-hint">交互 Agent + Lead + Worker 总在线并发路数（仅计在线，下调不强杀已有任务）</span></label><div class="proj-action-buttons"><button type="button" class="subtle-btn" data-bop-form="sidebar-proj-update:{esc_id}">保存</button><button type="button" class="proj-delete-btn" data-bop="project:{esc_id}:delete" data-bop-arg1="force" data-bop-confirm="{confirm}">删除</button></div></div>"#
             )
         },
     )
@@ -2516,6 +2514,118 @@ mod tests {
         assert!(
             !html_sched.contains("运行中"),
             "scheduled project must NEVER show 运行中: {html_sched}"
+        );
+    }
+
+    #[test]
+    fn archiving_sole_project_main_hides_from_strip_and_archives_tasks_and_approvals() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = false;
+        store.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        store.projects = vec![crate::store::WorkspaceProjectEntry {
+            id: "proj-hide".into(),
+            name: "HideMe".into(),
+            raw_name: "HideMe".into(),
+            workspace_id: "ws".into(),
+            workspace_group: "ws".into(),
+            host_id: "local".into(),
+            cwd: "/tmp/proj-hide".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: true,
+            max_concurrency: 5,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 0,
+            auto_dispatch_cooldown_secs: 0,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: "proj-hide:explicit".into(),
+            is_self_source: false,
+            agents: vec![],
+        }];
+        store.active_project_id = "proj-hide".into();
+        store.active_agent_key = "proj-hide:explicit".into();
+        store.active_session_id = "main".into();
+        store.sessions_by_agent.insert(
+            "proj-hide:explicit".into(),
+            vec![ChatSessionSummary {
+                session_id: "main".into(),
+                title: "待归档主会话".into(),
+                is_main: true,
+                is_sub_session: false,
+                has_live_task: false,
+                accepts_external_ingress: true,
+                last_message_preview: String::new(),
+                updated_at: "2026-12-28T10:00:00Z".into(),
+                archived: false,
+            }],
+        );
+        let task: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-hide-1",
+            "title": "关联待办任务",
+            "directive": "d",
+            "projectId": "proj-hide",
+            "agentKey": "proj-hide:explicit",
+            "currentOwner": "proj-hide:explicit",
+            "sessionId": "main",
+            "ownerEpoch": 1,
+            "status": "waiting",
+            "waitingQuestion": "需要审批?",
+            "createdAt": "2026-12-28T10:00:00Z",
+            "updatedAt": "2026-12-28T10:01:00Z"
+        }))
+        .unwrap();
+        store.sse_store.upsert_task_snapshot(None, task);
+        store.approval_items.push(crate::store::ApprovalInboxItem {
+            id: "task-hide-1".into(),
+            ticket_id: "TKT-1".into(),
+            project_id: "proj-hide".into(),
+            project_name: "HideMe".into(),
+            issued_by: "proj-hide:explicit".into(),
+            origin_initiator: "proj-hide:explicit".into(),
+            is_ceo_initiated: false,
+            kind_tag: "[待审批]".into(),
+            title: "关联待办任务".into(),
+            reason: "需要审批?".into(),
+            options: vec![],
+            reviewer_hint: String::new(),
+        });
+
+        // Sidebar project menu exposes max_concurrency with clear hint.
+        store
+            .apply_action(crate::store::UiV2Action::ToggleFold {
+                fold_key: "proj_menu:proj-hide".into(),
+            })
+            .unwrap();
+        let menu_html = render_space_index_chip(&store).unwrap();
+        assert!(
+            menu_html.contains(r#"data-proj-field="max_concurrency""#),
+            "project menu must expose max_concurrency input: {menu_html}"
+        );
+        assert!(
+            menu_html.contains("交互 Agent + Lead + Worker 总在线并发路数"),
+            "project menu must explain online total cap: {menu_html}"
+        );
+
+        // Archive sole main session: must vanish from sessions_for_agent, sidebar, approvals, and mark task archived.
+        store
+            .apply_action(crate::store::UiV2Action::ArchiveChatSession {
+                agent_key: "proj-hide:explicit".into(),
+                session_id: "main".into(),
+            })
+            .unwrap();
+        assert!(
+            store.sessions_for_agent("proj-hide:explicit").is_empty(),
+            "hydrated all-archived agent must NOT synthesize fake 主会话"
+        );
+        assert!(
+            store.sse_store.get_task("task-hide-1").unwrap().archived,
+            "archiving session must optimistically archive its tasks"
+        );
+        assert!(
+            store.approvals_for_project("proj-hide").is_empty(),
+            "archiving session must remove its approvals from inbox"
         );
     }
 }

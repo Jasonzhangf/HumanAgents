@@ -279,6 +279,8 @@ impl KernelRuntime {
             "reason": reason,
             "cliAuthReady": cli_auth_ready,
             "ztermBin": zterm_bin,
+            "relayHostId": self.zterm_relay_host_id(),
+            "relayConnected": self.is_zterm_relay_host_connected(),
         })
     }
 

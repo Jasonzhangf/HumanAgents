@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildCheckArgs, discoverCommittedReceipt } from '../../scripts/chip-freeze-gate.mjs';
+import { buildCheckArgs, discoverCommittedReceipt, gateBin } from '../../scripts/chip-freeze-gate.mjs';
 
 function makeTempRepoDir() {
   const base =
@@ -31,6 +31,23 @@ test('chip freeze gate delegates to chip-change-gate check', () => {
   const explicit = buildCheckArgs({ root: '/repo', files: ['crates/ha-operators/src/subjects/mod.rs'] });
   assert.ok(explicit.includes('--files'));
   assert.ok(explicit.includes('--enforce-zero-branch'));
+});
+
+test('gateBin pins the repo chip-change-gate tool over a stale global install', () => {
+  const previous = process.env.CHIP_CHANGE_GATE_BIN;
+  delete process.env.CHIP_CHANGE_GATE_BIN;
+  try {
+    const expected = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../scripts/tools/chip-change-gate.py',
+    );
+    assert.equal(gateBin(), expected);
+    process.env.CHIP_CHANGE_GATE_BIN = '/custom/chip-change-gate';
+    assert.equal(gateBin(), '/custom/chip-change-gate');
+  } finally {
+    if (previous === undefined) delete process.env.CHIP_CHANGE_GATE_BIN;
+    else process.env.CHIP_CHANGE_GATE_BIN = previous;
+  }
 });
 
 test('discoverCommittedReceipt only accepts receipts present in the candidate change', () => {

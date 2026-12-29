@@ -449,13 +449,25 @@ pub fn on_workspace_updated(store: &mut UiV2AppStore, ws_id: &str, name: &str, c
     );
 }
 
-pub fn on_project_updated(store: &mut UiV2AppStore, project_id: &str, name: &str, cwd: &str) {
+pub fn on_project_updated(
+    store: &mut UiV2AppStore,
+    project_id: &str,
+    name: &str,
+    cwd: &str,
+    max_concurrency: Option<u32>,
+) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let fields: Vec<String> = [("name", name.trim()), ("cwd", cwd.trim())]
+    let mut fields: Vec<String> = [("name", name.trim()), ("cwd", cwd.trim())]
         .into_iter()
         .filter(|(_, v)| !v.is_empty())
         .map(|(k, v)| format!("\"{k}\":{}", q(v)))
         .collect();
+    on_some(max_concurrency, |raw| {
+        let max_c = raw.clamp(1, 32);
+        let high_c = mux2_lazy(max_c >= 3, || "true", || "false");
+        fields.push(format!("\"maxConcurrency\":{max_c}"));
+        fields.push(format!("\"highConcurrency\":{high_c}"));
+    });
     push_op_json(
         store,
         &format!("op:project.update:{project_id}"),
@@ -479,118 +491,144 @@ pub fn on_allowed_path_added(store: &mut UiV2AppStore, path: &str) {
     );
 }
 
+fn encode_provider_persist_project_override(
+    store: &UiV2AppStore,
+    plan: &crate::provider_routing::ProviderPersistPlan,
+) -> Option<String> {
+    let crate::provider_routing::ProviderPersistPlan::ProjectOverride {
+        project_id,
+        clear,
+        sync_agent_key,
+    } = plan
+    else {
+        return None;
+    };
+    let pid = project_id.trim();
+    let Some(()) = (!pid.is_empty()).then_some(()) else { return None; };
+    let mut parts = vec![format!("\"projectId\":{}", q(pid))];
+    when(*clear, || {
+        parts.push("\"clearProjectOverride\":true".to_string());
+    });
+    when(!*clear, || {
+        on_some(store.project_provider_overrides.get(pid), |ov| {
+            when(!ov.default_provider.trim().is_empty(), || {
+                parts.push(format!("\"defaultProvider\":{}", q(ov.default_provider.trim())));
+            });
+            when(!ov.default_model.trim().is_empty(), || {
+                parts.push(format!("\"defaultModel\":{}", q(ov.default_model.trim())));
+            });
+            when(!ov.default_fallback_provider.trim().is_empty(), || {
+                parts.push(format!(
+                    "\"defaultFallbackProvider\":{}",
+                    q(ov.default_fallback_provider.trim())
+                ));
+            });
+            when(!ov.default_fallback_model.trim().is_empty(), || {
+                parts.push(format!(
+                    "\"defaultFallbackModel\":{}",
+                    q(ov.default_fallback_model.trim())
+                ));
+            });
+            when(!ov.default_failover_strategy.trim().is_empty(), || {
+                parts.push(format!(
+                    "\"defaultFailoverStrategy\":{}",
+                    q(ov.default_failover_strategy.trim())
+                ));
+            });
+            let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(
+                &ov.subagent_defaults,
+            );
+            parts.push(format!("\"subagentDefaults\":{sub_json}"));
+        });
+    });
+    on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
+        parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
+    });
+    Some(parts.join(","))
+}
+
+fn encode_provider_persist_ceo_override(
+    store: &UiV2AppStore,
+    plan: &crate::provider_routing::ProviderPersistPlan,
+) -> Option<String> {
+    let crate::provider_routing::ProviderPersistPlan::CeoOverride { sync_agent_key } = plan else {
+        return None;
+    };
+    let mut parts = vec!["\"routingScope\":\"ceo\"".to_string()];
+    let ceo_slot = store.role_routing.get("ceo").cloned().unwrap_or_default();
+    parts.push(format!("\"defaultProvider\":{}", q(ceo_slot.provider.trim())));
+    parts.push(format!("\"defaultModel\":{}", q(ceo_slot.model.trim())));
+    let mut ceo_only = std::collections::BTreeMap::new();
+    ceo_only.insert("ceo".to_string(), ceo_slot);
+    let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(&ceo_only);
+    parts.push(format!("\"subagentDefaults\":{sub_json}"));
+    on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
+        parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
+    });
+    Some(parts.join(","))
+}
+
+fn encode_provider_persist_global_defaults(
+    store: &UiV2AppStore,
+    plan: &crate::provider_routing::ProviderPersistPlan,
+) -> Option<String> {
+    let crate::provider_routing::ProviderPersistPlan::GlobalDefaults {
+        include_global_defaults,
+        role_only,
+        sync_agent_key,
+    } = plan
+    else {
+        return None;
+    };
+    let mut parts = Vec::new();
+    when(*include_global_defaults, || {
+        parts.push(format!(
+            "\"defaultProvider\":{}",
+            q(store.default_provider_id.trim())
+        ));
+        parts.push(format!(
+            "\"defaultModel\":{}",
+            q(store.default_model_id.trim())
+        ));
+        parts.push(format!(
+            "\"defaultFallbackProvider\":{}",
+            q(store.default_fallback_provider.trim())
+        ));
+        parts.push(format!(
+            "\"defaultFallbackModel\":{}",
+            q(store.default_fallback_model.trim())
+        ));
+    });
+    let sub_json = mux_opt_lazy(
+        role_only.as_deref().filter(|s| !s.trim().is_empty()),
+        |rk| {
+            let mut single = std::collections::BTreeMap::new();
+            single.insert(
+                rk.trim().to_string(),
+                store.role_routing.get(rk.trim()).cloned().unwrap_or_default(),
+            );
+            super::generic_ops::serialize_role_routing_map_with_effort(&single)
+        },
+        || super::generic_ops::serialize_role_routing_map_with_effort(&store.role_routing),
+    );
+    parts.push(format!("\"subagentDefaults\":{sub_json}"));
+    on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
+        parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
+    });
+    Some(parts.join(","))
+}
+
 /// Single authoritative HTTP persistence emitter for all provider / model / effort / fallback mutations.
 pub fn sync_provider_persist_plan(
     store: &mut UiV2AppStore,
     plan: crate::provider_routing::ProviderPersistPlan,
 ) {
     let Some(()) = store.live_sync_enabled.then_some(()) else { return; };
-    let extra = match plan {
-        crate::provider_routing::ProviderPersistPlan::None => return,
-        crate::provider_routing::ProviderPersistPlan::ProjectOverride {
-            project_id,
-            clear,
-            sync_agent_key,
-        } => {
-            let pid = project_id.trim();
-            let Some(()) = (!pid.is_empty()).then_some(()) else { return; };
-            let mut parts = vec![format!("\"projectId\":{}", q(pid))];
-            when(clear, || {
-                parts.push("\"clearProjectOverride\":true".to_string());
-            });
-            when(!clear, || {
-                on_some(store.project_provider_overrides.get(pid), |ov| {
-                    when(!ov.default_provider.trim().is_empty(), || {
-                        parts.push(format!("\"defaultProvider\":{}", q(ov.default_provider.trim())));
-                    });
-                    when(!ov.default_model.trim().is_empty(), || {
-                        parts.push(format!("\"defaultModel\":{}", q(ov.default_model.trim())));
-                    });
-                    when(!ov.default_fallback_provider.trim().is_empty(), || {
-                        parts.push(format!(
-                            "\"defaultFallbackProvider\":{}",
-                            q(ov.default_fallback_provider.trim())
-                        ));
-                    });
-                    when(!ov.default_fallback_model.trim().is_empty(), || {
-                        parts.push(format!(
-                            "\"defaultFallbackModel\":{}",
-                            q(ov.default_fallback_model.trim())
-                        ));
-                    });
-                    when(!ov.default_failover_strategy.trim().is_empty(), || {
-                        parts.push(format!(
-                            "\"defaultFailoverStrategy\":{}",
-                            q(ov.default_failover_strategy.trim())
-                        ));
-                    });
-                    let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(
-                        &ov.subagent_defaults,
-                    );
-                    parts.push(format!("\"subagentDefaults\":{sub_json}"));
-                });
-            });
-            on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
-                parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
-            });
-            parts.join(",")
-        }
-        crate::provider_routing::ProviderPersistPlan::CeoOverride { sync_agent_key } => {
-            let mut parts = vec!["\"routingScope\":\"ceo\"".to_string()];
-            let ceo_slot = store.role_routing.get("ceo").cloned().unwrap_or_default();
-            parts.push(format!("\"defaultProvider\":{}", q(ceo_slot.provider.trim())));
-            parts.push(format!("\"defaultModel\":{}", q(ceo_slot.model.trim())));
-            let mut ceo_only = std::collections::BTreeMap::new();
-            ceo_only.insert("ceo".to_string(), ceo_slot);
-            let sub_json = super::generic_ops::serialize_role_routing_map_with_effort(&ceo_only);
-            parts.push(format!("\"subagentDefaults\":{sub_json}"));
-            on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
-                parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
-            });
-            parts.join(",")
-        }
-        crate::provider_routing::ProviderPersistPlan::GlobalDefaults {
-            include_global_defaults,
-            role_only,
-            sync_agent_key,
-        } => {
-            let mut parts = Vec::new();
-            when(include_global_defaults, || {
-                parts.push(format!(
-                    "\"defaultProvider\":{}",
-                    q(store.default_provider_id.trim())
-                ));
-                parts.push(format!(
-                    "\"defaultModel\":{}",
-                    q(store.default_model_id.trim())
-                ));
-                parts.push(format!(
-                    "\"defaultFallbackProvider\":{}",
-                    q(store.default_fallback_provider.trim())
-                ));
-                parts.push(format!(
-                    "\"defaultFallbackModel\":{}",
-                    q(store.default_fallback_model.trim())
-                ));
-            });
-            let sub_json = mux_opt_lazy(
-                role_only.as_deref().filter(|s| !s.trim().is_empty()),
-                |rk| {
-                    let mut single = std::collections::BTreeMap::new();
-                    single.insert(
-                        rk.trim().to_string(),
-                        store.role_routing.get(rk.trim()).cloned().unwrap_or_default(),
-                    );
-                    super::generic_ops::serialize_role_routing_map_with_effort(&single)
-                },
-                || super::generic_ops::serialize_role_routing_map_with_effort(&store.role_routing),
-            );
-            parts.push(format!("\"subagentDefaults\":{sub_json}"));
-            on_some(sync_agent_key.as_deref().filter(|s| !s.trim().is_empty()), |ak| {
-                parts.push(format!("\"syncOpenSessionAgentKey\":{}", q(ak.trim())));
-            });
-            parts.join(",")
-        }
+    let Some(extra) = encode_provider_persist_project_override(store, &plan)
+        .or_else(|| encode_provider_persist_ceo_override(store, &plan))
+        .or_else(|| encode_provider_persist_global_defaults(store, &plan))
+    else {
+        return;
     };
     push_op_json(
         store,
@@ -1501,6 +1539,12 @@ pub fn ingest_http_response(
             &format!("agent_sessions:{ak}"),
             &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
         );
+        push_get_effect(
+            store,
+            "runtime_status",
+            "api/runtime/status?includeTasks=true&limit=150",
+        );
+        push_get_effect(store, "approvals", "api/approvals/inbox");
         queue_session_hydration(store, &ak);
         when(store.global_search_open, || {
             queue_session_search(store);
@@ -1720,6 +1764,7 @@ pub fn ingest_sse_event(
                     store.live_tasks_hydrated = true;
                     let _merged = store.sse_store.upsert_task_snapshot(None, snap);
                     recompute_project_task_counts(store);
+                    store.reconcile_interactive_mode_from_live_tasks();
                 });
             },
         );
@@ -1752,6 +1797,26 @@ pub fn ingest_sse_event(
             },
         );
         let kind = val.get("kind").and_then(Value::as_str).unwrap_or(event_name);
+        when(kind == "task.updated" || kind == "task.model_switched", || {
+            let d = val.get("data").unwrap_or(&val);
+            let ev_tid = inline_task_id
+                .as_deref()
+                .or_else(|| str_or(d, "taskId", "task_id"))
+                .or_else(|| str_or(&val, "taskId", "task_id"));
+            let ev_model = str_or(d, "model", "modelOverride")
+                .or_else(|| str_or(&val, "model", "modelOverride"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            on_some(ev_tid, |tid| {
+                on_some(ev_model, |model| {
+                    store
+                        .task_live_telemetry
+                        .entry(tid.to_string())
+                        .or_default()
+                        .model = model.to_string();
+                });
+            });
+        });
         let reasoning_delta = val.get("data").and_then(|d| {
             d.get("reasoningDelta")
                 .or_else(|| d.get("reasoning_delta"))

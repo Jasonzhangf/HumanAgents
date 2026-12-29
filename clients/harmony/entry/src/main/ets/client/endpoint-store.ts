@@ -1,9 +1,20 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 
+export interface RelayConfig {
+  relayUrl: string;
+  accessToken: string;
+  refreshToken?: string;
+  username?: string;
+  hostId?: string;
+  hostName?: string;
+  deviceId?: string;
+}
+
 export class EndpointStore {
   private static readonly ENDPOINTS = 'endpoints';
   private static readonly AUTO_FLOAT_ON_EXIT = 'auto_float_on_exit';
+  private static readonly RELAY_CONFIG = 'zterm_relay_config';
   private readonly prefs: preferences.Preferences;
 
   constructor(context: common.UIAbilityContext) {
@@ -26,6 +37,32 @@ export class EndpointStore {
 
   async saveAutoFloatOnExit(enabled: boolean): Promise<void> {
     this.prefs.putSync(EndpointStore.AUTO_FLOAT_ON_EXIT, Boolean(enabled));
+    await this.prefs.flush();
+  }
+
+  loadRelayConfig(): RelayConfig | null {
+    const raw = this.prefs.getSync(EndpointStore.RELAY_CONFIG, '') as string;
+    if (!raw || !raw.trim()) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw) as RelayConfig | null;
+      if (parsed && typeof parsed.accessToken === 'string' && parsed.accessToken.trim()) {
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async saveRelayConfig(config: RelayConfig): Promise<void> {
+    this.prefs.putSync(EndpointStore.RELAY_CONFIG, JSON.stringify(config));
+    await this.prefs.flush();
+  }
+
+  async clearRelayConfig(): Promise<void> {
+    this.prefs.deleteSync(EndpointStore.RELAY_CONFIG);
     await this.prefs.flush();
   }
 }

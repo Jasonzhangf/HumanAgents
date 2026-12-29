@@ -696,6 +696,30 @@ impl KernelRuntime {
                         &prov,
                         effective.project_id.as_deref(),
                     );
+                let tmw_override_map = (effective.parent_task_id.is_some()
+                    && matches!(
+                        ha_operators::provider_routing_op::role_routing_key_for_task(&effective),
+                        "worker" | "implicit"
+                    )
+                    && crate::provider_router::is_task_under_tech_master_lineage_in_map(
+                        &st.tasks,
+                        &effective,
+                    ))
+                .then(|| {
+                    eff_routing
+                        .subagent_defaults
+                        .get("tech_master_worker")
+                        .map(|tmw| {
+                            let mut cloned = eff_routing.subagent_defaults.clone();
+                            cloned.insert("worker".to_string(), tmw.clone());
+                            cloned.insert("implicit".to_string(), tmw.clone());
+                            cloned
+                        })
+                })
+                .flatten();
+                let ctx_subagent_defaults = tmw_override_map
+                    .as_ref()
+                    .unwrap_or(&eff_routing.subagent_defaults);
                 let ctx = CallChainStallPlanContext {
                     tasks: &st.tasks,
                     active: &st.active,
@@ -704,7 +728,7 @@ impl KernelRuntime {
                     timer_task_ids: &timer_task_ids,
                     children_by_parent: &children_by_parent,
                     snap: &effective,
-                    subagent_defaults: &eff_routing.subagent_defaults,
+                    subagent_defaults: ctx_subagent_defaults,
                     provider_pool: &prov.provider_pool,
                     default_provider_id: eff_routing.default_provider.as_deref(),
                     default_model_id: eff_routing.default_model.as_deref(),
@@ -997,7 +1021,13 @@ impl KernelRuntime {
         );
     }
 
-    pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
+    fn update_task_live_endpoint(
+        &self,
+        task_id: &str,
+        provider_id: &str,
+        model: &str,
+        on_model_update: impl FnOnce(&mut TaskLiveStats),
+    ) {
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
         let entry = stats_map.entry(task_id.to_string()).or_default();
         if !provider_id.trim().is_empty() {
@@ -1005,8 +1035,23 @@ impl KernelRuntime {
         }
         if !model.trim().is_empty() {
             entry.model = Some(model.trim().to_string());
-            entry.last_step_label = Some(format!("等待模型推理（{}）", model.trim()));
+            on_model_update(entry);
         }
+    }
+
+    pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
+        self.update_task_live_endpoint(task_id, provider_id, model, |entry| {
+            entry.last_step_label = Some(format!("等待模型推理（{}）", model.trim()));
+        });
+    }
+
+    pub(crate) fn refresh_task_live_endpoint_for_routing(
+        &self,
+        task_id: &str,
+        provider_id: &str,
+        model: &str,
+    ) {
+        self.update_task_live_endpoint(task_id, provider_id, model, |_| {});
     }
 
     pub(crate) fn note_task_live_tool_calls(&self, task_id: &str, count: u64) {
@@ -1054,6 +1099,30 @@ impl KernelRuntime {
         }
         let eff_routing = self
             .effective_provider_routing_for_project_in_state(&ws_st, &prov, snap.project_id.as_deref());
+        let tmw_override_map = (snap.parent_task_id.is_some()
+            && matches!(
+                ha_operators::provider_routing_op::role_routing_key_for_task(snap),
+                "worker" | "implicit"
+            )
+            && crate::provider_router::is_task_under_tech_master_lineage_in_map(
+                &st.tasks,
+                snap,
+            ))
+        .then(|| {
+            eff_routing
+                .subagent_defaults
+                .get("tech_master_worker")
+                .map(|tmw| {
+                    let mut cloned = eff_routing.subagent_defaults.clone();
+                    cloned.insert("worker".to_string(), tmw.clone());
+                    cloned.insert("implicit".to_string(), tmw.clone());
+                    cloned
+                })
+        })
+        .flatten();
+        let ctx_subagent_defaults = tmw_override_map
+            .as_ref()
+            .unwrap_or(&eff_routing.subagent_defaults);
         let ctx = CallChainStallPlanContext {
             tasks: &st.tasks,
             active: &st.active,
@@ -1062,7 +1131,7 @@ impl KernelRuntime {
             timer_task_ids: &timer_task_ids,
             children_by_parent: &children_by_parent,
             snap,
-            subagent_defaults: &eff_routing.subagent_defaults,
+            subagent_defaults: ctx_subagent_defaults,
             provider_pool: &prov.provider_pool,
             default_provider_id: eff_routing.default_provider.as_deref(),
             default_model_id: eff_routing.default_model.as_deref(),
@@ -1252,7 +1321,7 @@ impl KernelRuntime {
                 available_operations_json: Value::Null,
             })
             .collect();
-        synthesize_scope_status_json(
+        let mut out = synthesize_scope_status_json(
             (caller_agent_key, admitted),
             &refs,
             (proj_meta, &workspaces_snapshot),
@@ -1264,7 +1333,16 @@ impl KernelRuntime {
                 self.config.context_window_tokens,
             ),
             &DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE,
-        )
+        );
+        if let Some(pid) = scoped_project_id {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "projectConcurrency".into(),
+                    self.compute_project_swarm_slots_json(pid),
+                );
+            }
+        }
+        out
     }
 
     pub fn unified_state_snapshot(&self, caller_agent_key: &str, project_id: Option<&str>) -> Value {

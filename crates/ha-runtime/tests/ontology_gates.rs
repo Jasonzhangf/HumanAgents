@@ -1707,6 +1707,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Explicit);
     let memory_key = ha_types::agent_key_for_project(ha_types::DEFAULT_GLOBAL_PROJECT_ID, ha_types::ConsoleAgentRole::Memory);
+    rt.pause_agent(&memory_key).await;
 
     let top = rt
         .create_task(
@@ -1787,7 +1788,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
         )
         .await
         .unwrap();
-    assert!(mem_end.ok);
+    assert!(mem_end.ok, "{}", mem_end.output);
     let closed_mem = rt.get_task(&mem_task.task_id).unwrap().snapshot;
     assert_eq!(closed_mem.stage, Some(ha_types::TaskStage::Closed));
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;

@@ -102,7 +102,11 @@ async fn swarm_spawn_inherits_parent_session_id_and_isolates_live_slot() {
         .find(|s| s["sessionId"] == new_sid)
         .expect("new session present");
     assert_eq!(main_entry["hasLiveTask"], json!(false));
-    assert_eq!(new_entry["hasLiveTask"], json!(true));
+    assert_eq!(
+        new_entry["hasLiveTask"],
+        json!(false),
+        "inactive Created task must not be projected as a live/running session slot"
+    );
 
     let rm_res = std::fs::remove_dir_all(&dir);
     assert!(rm_res.is_ok(), "cleanup temp dir failed: {rm_res:?}");

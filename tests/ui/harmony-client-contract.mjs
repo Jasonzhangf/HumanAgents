@@ -293,3 +293,22 @@ test('Harmony Index.ets enforces CacheMode.Online so ArkWeb never serves stale U
     'ArkWeb must use CacheMode.Online so daemon OTA upgrades reload fresh UI bundles',
   );
 });
+
+test('Harmony shell bundles OfflineUI under virtual local origin with NetworkBridge, lifecycle hooks, and Relay persistence', () => {
+  const indexSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  assert.match(indexSrc, /http:\/\/humanagent\.localhost\//);
+  assert.match(indexSrc, /\.onInterceptRequest\(/);
+  assert.match(indexSrc, /connection\.createNetConnection\(\)/);
+  assert.match(indexSrc, /notifyForegroundResume/);
+  assert.match(indexSrc, /notifyNetworkChange/);
+  assert.match(indexSrc, /controller\.onActive\(\)/);
+
+  const moduleSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/module.json5', import.meta.url), 'utf8');
+  assert.match(moduleSrc, /ohos\.permission\.GET_NETWORK_INFO/);
+  assert.match(moduleSrc, /ohos\.permission\.KEEP_BACKGROUND_RUNNING/);
+  assert.match(moduleSrc, /multiDeviceConnection/);
+
+  const bridgeSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/client/bridge.ts', import.meta.url), 'utf8');
+  assert.match(bridgeSrc, /case 'saveRelayConfig'/);
+  assert.match(bridgeSrc, /case 'clearRelayConfig'/);
+});

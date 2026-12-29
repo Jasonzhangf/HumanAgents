@@ -1,0 +1,78 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-archive-visibility-and-project-concurrency-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0202",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/src/fsm/queue_admission_op.rs",
+    "crates/ha-operators/src/fsm/repeat_tool_guard_op.rs",
+    "crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/admitted_plan.rs",
+    "crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/mod.rs",
+    "crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/policy.rs",
+    "crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/route_replay.rs",
+    "crates/ha-runtime/src/dispatch/mod.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/generic_ops.rs",
+    "crates/ha-ui/src/ops/sse_delta_sync_op.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-runtime --lib archiving_chat_session_also_archives_its_tasks_and_descendants && cargo test -p ha-ui --lib -- archiving_sole_project_main_hides archiving_task_hides_from_board",
+    "exit_code": 101,
+    "stdout_tail": "chat_sessions::tests::archiving_chat_session_also_archives_its_tasks_and_descendants FAILED (archiving session must archive its root task); chips::project_global_panels_chip::tests::archiving_task_hides_from_board_history_graph_approvals_and_stream FAILED (store.sse_store.get_task(\"task-arch-ui\").unwrap().archived was false); chips::space_index_chip::tests::archiving_sole_project_main_hides_from_strip_and_archives_tasks_and_approvals FAILED (project menu must expose max_concurrency input).",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T04:03:52Z"
+  },
+  "blackbox_repro": {
+    "cmd": "User report on live UI v2 (BUG-proj-787818a8-0202)",
+    "exit_code": 1,
+    "stdout_tail": "Archived sessions and tasks stayed visible in pending/board/history/stream lists; sidebar project menu lacked per-project online concurrency cap; swarm.spawn did not enforce total online cap (interactive + lead + worker) with remaining-slot feedback or live self-inspection.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T03:55:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --lib -- s4_swarm_spawn repeat_tool_guard && cargo test -p ha-operators --test tool_mismatch_recognition_whitebox && cargo test -p ha-config --test lean_role_contract && cargo test -p ha-types --test batch2_test_wrappers_whitebox && cargo test -p ha-runtime --lib -- archiving_chat_session_also_archives_its_tasks_and_descendants project_online_concurrency_counts_interactive_lead_worker_and_rejects_spawn_without_killing_existing scheduler_enforces_total_online_project_cap_including_control_plane_without_killing_existing enrich_swarm_concurrency_cap_error && cargo test -p ha-ui --lib",
+    "exit_code": 0,
+    "stdout_tail": "ha-operators tool_mismatch_recognition_whitebox: 10 passed; ha-config lean_role_contract: 13 passed; ha-types batch2_test_wrappers_whitebox: 1 passed; ha-runtime archive + online concurrency + scheduler cap + cap error tests: 4 passed; ha-ui --lib: 152 passed, 0 failed.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T04:21:37Z"
+  },
+  "blackbox_green": {
+    "cmd": "node scripts/generate-ui-semantic-css.mjs --check && node scripts/sync-client-wasm-ui.mjs --check && pnpm run test:ui:behavior && pnpm run test:ui:design",
+    "exit_code": 0,
+    "stdout_tail": "ui semantic css ok; ha_ui.wasm buildId=d4d8b4a11738a00f (2517800B) synced; UI WASM behavior & design tests: 2 + 11 = 13 passed, 0 failed. Note: pre-existing origin/main test client-bootstrap-contract.test.mjs fails on NativeBridge.swift '\"platform\": \"macos\"' vs regex /platform:\\s*\"macos\"/ (unrelated to this PR).",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T04:29:00Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 613,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "note": "Enforces true archive hiding across normal UI surfaces (global search remains available), adds per-project total online concurrency cap (interactive + lead + worker; non-preemptive for already-running tasks), rejects new swarm.spawn/shards exceeding remaining free slots with live breakdown and wait guidance, exposes live concurrency in swarm.list / scope.status / round footer, and adds sidebar + overview UI controls. Pre-existing qqbot.rs panic in quality-gates.mjs is untouched.",
+  "updated_at": "2026-12-29T04:23:00Z",
+  "bug_bound_at": "2026-12-29T03:55:00Z",
+  "verified_at": "2026-12-29T04:22:39Z"
+}

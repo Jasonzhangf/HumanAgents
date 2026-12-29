@@ -1352,8 +1352,8 @@ pub fn on_generic_backend_op(
         );
     });
     when(resource == "project" && op == "update", || {
-        let high_c = arg1 == "true" || arg1 == "1";
         let max_c = arg2.trim().parse::<u32>().unwrap_or(4).clamp(1, 32);
+        let high_c = arg1 == "true" || arg1 == "1" || (arg1.trim().is_empty() && max_c >= 3);
         let berserk = arg3 == "true" || arg3 == "1";
         on_some(
             store.projects.iter_mut().find(|p| p.id == target_id),
@@ -1364,9 +1364,7 @@ pub fn on_generic_backend_op(
             },
         );
         let notice = format!(
-            "已更新项目 `{target_id}` 并发配置：Swarm {} · 上限 {max_c} · 狂暴模式 {}",
-            mux2_lazy(high_c, || "开启", || "关闭"),
-            mux2_lazy(berserk, || "开启", || "关闭")
+            "已更新项目 `{target_id}` 总在线并发上限 {max_c}（含交互 Agent + Lead + Worker，下调不强杀已有任务）"
         );
         let extra = format!(
             "\"highConcurrency\":{},\"maxConcurrency\":{max_c},\"berserkMode\":{}",
@@ -1722,6 +1720,15 @@ pub fn on_generic_backend_op(
             store.provider_ui_picker_provider = target_id.trim().to_string();
         },
     );
+    when(
+        resource == "provider_ui" && op == "select_picker_target",
+        || {
+            let is_worker = target_id.trim().eq_ignore_ascii_case("worker")
+                || arg1.trim().eq_ignore_ascii_case("worker");
+            store.provider_ui_picker_target_worker = is_worker;
+            store.sync_active_provider_model_from_scope();
+        },
+    );
     when(resource == "provider" && op == "set_session_model", || {
         let pid = target_id.trim();
         let model = arg1.trim();
@@ -1742,6 +1749,34 @@ pub fn on_generic_backend_op(
         });
         sync_provider_persist_plan(store, outcome.persist);
     });
+    when(resource == "provider" && op == "set_worker_model", || {
+        let pid = target_id.trim();
+        let model = arg1.trim();
+        let outcome = crate::provider_routing::apply_provider_route_mutation(
+            store,
+            crate::provider_routing::ProviderRouteMutation::SetWorkerModel {
+                provider_id: pid.to_string(),
+                model: model.to_string(),
+            },
+        );
+        on_some(outcome.notice, |notice| {
+            store.remote_flags.status_notice = Some(notice);
+        });
+        sync_provider_persist_plan(store, outcome.persist);
+    });
+    when(
+        resource == "provider" && op == "follow_manager_worker_model",
+        || {
+            let outcome = crate::provider_routing::apply_provider_route_mutation(
+                store,
+                crate::provider_routing::ProviderRouteMutation::FollowManagerWorkerModel,
+            );
+            on_some(outcome.notice, |notice| {
+                store.remote_flags.status_notice = Some(notice);
+            });
+            sync_provider_persist_plan(store, outcome.persist);
+        },
+    );
     when(resource == "provider" && op == "set_session_effort", || {
         let outcome = crate::provider_routing::apply_provider_route_mutation(
             store,

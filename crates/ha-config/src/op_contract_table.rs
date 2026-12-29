@@ -837,7 +837,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "List tasks.",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, ""), opt("compact", Bool, "")])
         .with_group(G::Swarm).with_hot(R::NONE)
-        .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
+        .with_l2("Aliases: scope.status, board.read. Also returns live project online concurrency under swarmSlots (activeOnlineCount, maxConcurrency, availableSlots, overCapacityBy, breakdown: {interactive, lead, worker}, onlineTaskIds). Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
         &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, ""), opt("transcriptLimit", Int, ""), opt("compact", Bool, ""), opt("keyword", Str, "Search journal"), opt("kinds", StrArray, "Filter kinds"), opt("seq", Int, "Exact seq full"), opt("fromSeq", Int, ""), opt("toSeq", Int, ""), opt("full", Bool, "Untruncated"), opt("charOffset", Int, ""), opt("charLimit", Int, "")])
@@ -1252,7 +1252,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Marks abandoned branch nodes with lessonLearned, stops/fences branch children when reclaimChildren=true, cancels own inflight jobs/timers, and injects workspace diff against saved fingerprint."),
     kr_ro("checkpoint.search", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "readonly_query", SRC),
         "Search active/completed checkpoints by tags, keyword, or date.",
-        &[opt("tags", StrArray, "Tag filter (e.g. ['goal:A','status:completed'])."), opt("goalId", Str, "Single portfolio goal tag shortcut (e.g. 'A' or 'goal:A')."), opt("tagMatch", StrEnum(&["any", "all"]), "Default 'any'; 'all' intersects."), opt("onlyCompleted", Bool, "Only completed tasks."), opt("includeAllMilestones", Bool, "Include cold/completed milestones."), opt("keyword", Str, ""), opt("before", Str, "ISO date prefix e.g. 2026-12-02"), opt("onDate", Str, "ISO date prefix e.g. 2026-12-01"), opt("sort", StrEnum(&["desc", "asc"]), "Timeline order: 'asc' (oldest->newest) or 'desc' (latest first).")])
+        &[opt("tags", StrArray, "Tag filter (e.g. ['goal:A','status:completed']); default OR union."), opt("goalId", Str, "Single portfolio goal shortcut ('A' or 'goal:A')."), opt("tagMatch", StrEnum(&["any", "all"]), "any=OR default; all=AND."), opt("onlyCompleted", Bool, "Only completed tasks (includes cold/slimmed summaries)."), opt("includeAllMilestones", Bool, "Include cold/completed milestones."), opt("keyword", Str, ""), opt("before", Str, "ISO date prefix e.g. 2026-12-02"), opt("onDate", Str, "ISO date prefix e.g. 2026-12-01"), opt("sort", StrEnum(&["desc", "asc"]), "Timeline order: asc=oldest first; desc=latest first.")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_mut("checkpoint.edit", R::MGR, perm("explicit", "active_task_only", SRC),
         "Edit checkpoint title (<=50 chars), summary, detail, or tags.",
@@ -1541,7 +1541,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md for pre-delivery 4D verification. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "End turn.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("goalId", Str, "Optional portfolio goal tag (e.g. 'goal:A') linked to this turn checkpoint."), opt("tags", StrArray, "Optional task/semantic tags."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("goalId", Str, "Optional goal tag (e.g. 'goal:A') on turn checkpoint."), opt("tags", StrArray, "Tags saved on turn checkpoint; kernel adds proj/task/goal/status tags."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
         .with_group(G::Core).expose(R::ALL)
         .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Optional learned/note persist in checkpoint; pass closeoutChecklist: {goalsDone, verified, resourcesCleaned} (booleans) on succeeded closeout after write/exec tools. Root Explicit/CEO/TechMaster sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply to close."),
 
@@ -1629,10 +1629,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("title", Str, ""),
             opt("mode", StrEnum(&["append", "replace"]), "For update_goal: append=add/supplement goal or portfolio item; replace=replace specific goalId item (when goalId set) or full overarching goal pivot (when goalId omitted, requires confirmFullGoalPivot=true)."),
             opt("goal", Str, "For update_goal: distilled goal/sub-constraint text. Minor steering fixes need NO update_goal."),
-            opt("goalId", Str, "Optional portfolio goal tag (e.g. 'goal:A', 'goal:B'); keeps sibling goals intact."),
+            opt("goalId", Str, "Goal tag (e.g. 'goal:A', 'goal:B'); keeps sibling goals intact."),
             opt("goalStatus", StrEnum(&["active", "waiting", "blocked", "done", "cancelled"]), "For update_goal: optional status of this goalId."),
             opt("linkedTaskIds", StrArray, "For update_goal: optional child taskIds or ticketIds linked to this goalId."),
-            opt("tags", StrArray, "For close: terminal topic tags."),
+            opt("tags", StrArray, "For close: terminal tags; kernel adds proj/task/status tags."),
             opt("confirmFullGoalPivot", Bool, "Set true for unscoped mode=\"replace\" after reviewing Goal->Steerings path."),
             opt("summary", Str, ""),
             opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
@@ -1669,7 +1669,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
     kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Structured handoff: save(), lookup history, trace/read inspect detail, rollback/load/tree/search.",
+        "Structured handoff with lookup history: save(goalId,tags); search(tags,goalId,tagMatch,onlyCompleted,sort); trace/read inspect detail; rollback/load/tree.",
         &[
             req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=handoff; trace=journal"),
             opt("taskId", Str, ""),
@@ -1679,11 +1679,11 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("verifiedFacts", StrArray, "Verified facts"),
             opt("artifacts", StrArray, ""),
             opt("nextGoal", Str, "Next step"),
-            opt("goalId", Str, "Goal tag"),
-            opt("tags", StrArray, "Task/topic tags"),
-            opt("tagMatch", StrEnum(&["any", "all"]), ""),
-            opt("onlyCompleted", Bool, "Completed only"),
-            opt("sort", StrEnum(&["desc", "asc"]), ""),
+            opt("goalId", Str, "Goal tag (A or goal:A) for save/search"),
+            opt("tags", StrArray, "Save/search tags; search default OR union"),
+            opt("tagMatch", StrEnum(&["any", "all"]), "any=OR default; all=AND"),
+            opt("onlyCompleted", Bool, "Completed tasks only (incl. cold)"),
+            opt("sort", StrEnum(&["desc", "asc"]), "Timeline asc|desc"),
             opt("reason", Str, "Rollback why"),
             opt("lessonLearned", Str, "Lesson"),
             opt("reclaimChildren", Bool, "Stop children"),
@@ -1697,7 +1697,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
-        .with_l2("Proactively save a structured handoff with action='save' (title, conclusion, verifiedFacts, optional artifacts/nextGoal) when a work phase settles or footer context >=45%: automatically captures seq-indexed file/code/command lookup history, embeds query-back commands, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads; pass taskId='task-...' for sibling/prior tasks instead of scraping ~/.humanagent/tasks/). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),
+        .with_l2("Proactively save a structured handoff with action='save' (title, conclusion, verifiedFacts, optional artifacts/nextGoal) when a work phase settles or footer context >=45%: automatically captures seq-indexed file/code/command lookup history, embeds query-back commands, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads; pass taskId='task-...' for sibling/prior tasks instead of scraping ~/.humanagent/tasks/). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files). Tags/goalId persist on save/close; search supports tags, goalId ('A'->'goal:A'), tagMatch any|all, onlyCompleted (incl. cold), sort asc|desc; kernel auto-adds proj/task/ticket/goal/status tags."),
     kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Ledger ops.",
         &[

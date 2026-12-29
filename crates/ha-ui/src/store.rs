@@ -1278,6 +1278,7 @@ pub enum UiV2Action {
         project_id: String,
         name: String,
         cwd: String,
+        max_concurrency: Option<u32>,
     },
     AddAllowedPath {
         path: String,
@@ -1626,6 +1627,15 @@ impl UiV2Action {
                 project_id: str_field("project_id"),
                 name: str_field("name"),
                 cwd: str_field("cwd"),
+                max_concurrency: v
+                    .get("max_concurrency")
+                    .or_else(|| v.get("maxConcurrency"))
+                    .and_then(|x| {
+                        x.as_u64()
+                            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                    })
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(|n| n.clamp(1, 32)),
             }),
             "add_allowed_path" => Ok(Self::AddAllowedPath {
                 path: str_field("path"),
@@ -1805,6 +1815,7 @@ pub struct UiV2AppStore {
     pub provider_ui_show_more_roles: bool,
     pub provider_ui_open_cell: Option<(String, String)>,
     pub provider_ui_picker_provider: String,
+    pub provider_ui_picker_target_worker: bool,
     pub provider_ui_show_advanced: bool,
     pub provider_config_writes_in_flight: u32,
     pub mcp_servers: Vec<McpServerRow>,
@@ -1881,6 +1892,7 @@ pub struct UiV2AppStore {
     pub bedrock_health: Option<BedrockHealthVm>,
     pub bedrock_tunables_json: String,
     pub tech_master_mode_agents: std::collections::BTreeSet<String>,
+    pub user_explicit_mode_agents: std::collections::BTreeSet<String>,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
@@ -2024,6 +2036,7 @@ impl UiV2AppStore {
             provider_ui_show_more_roles: false,
             provider_ui_open_cell: None,
             provider_ui_picker_provider: String::new(),
+            provider_ui_picker_target_worker: false,
             provider_ui_show_advanced: false,
             provider_config_writes_in_flight: 0,
             mcp_servers: Vec::new(),
@@ -2100,6 +2113,7 @@ impl UiV2AppStore {
             bedrock_health: None,
             bedrock_tunables_json: String::new(),
             tech_master_mode_agents: std::collections::BTreeSet::new(),
+            user_explicit_mode_agents: std::collections::BTreeSet::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2522,6 +2536,7 @@ impl UiV2AppStore {
             provider_ui_show_more_roles: false,
             provider_ui_open_cell: None,
             provider_ui_picker_provider: String::new(),
+            provider_ui_picker_target_worker: false,
             provider_ui_show_advanced: false,
             provider_config_writes_in_flight: 0,
             mcp_servers: Vec::new(),
@@ -2601,6 +2616,7 @@ impl UiV2AppStore {
             bedrock_health: None,
             bedrock_tunables_json: String::new(),
             tech_master_mode_agents: std::collections::BTreeSet::new(),
+            user_explicit_mode_agents: std::collections::BTreeSet::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2678,8 +2694,62 @@ impl UiV2AppStore {
         } else {
             self.tech_master_mode_agents.remove(&canon)
         };
+        self.provider_ui_picker_target_worker = false;
+        self.provider_model.picker_target_worker = false;
         self.sync_active_provider_model_from_scope();
         changed
+    }
+
+    /// Reconciles TechMaster interactive mode from live running root tasks so the composer
+    /// mode & model always match the running task even if `ui-state.json` had not saved it yet.
+    /// Never overrides an explicit manual toggle performed by the user in this page session.
+    pub fn reconcile_interactive_mode_from_live_tasks(&mut self) {
+        let mut live_by_agent: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+        for t in self.sse_store.tasks().values() {
+            if t.archived
+                || t.status.is_terminal()
+                || t.parent_task_id.is_some()
+                || t.subagent_role.is_some()
+                || t.interactive_mode != Some(ha_types::InteractiveMode::TechMaster)
+            {
+                continue;
+            }
+            let Some(ak) = t.agent_key.as_deref() else {
+                continue;
+            };
+            let Some(canon) = Self::canonical_interactive_mode_key(ak) else {
+                continue;
+            };
+            let active_sid = self
+                .active_session_by_agent
+                .get(&canon)
+                .map(String::as_str)
+                .unwrap_or(self.active_session_id.as_str());
+            let matches_sid = t
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(|sid| sid.is_empty() || sid == active_sid);
+            live_by_agent
+                .entry(canon)
+                .or_default()
+                .push(matches_sid);
+        }
+        let mut changed = false;
+        for (canon, entries) in live_by_agent {
+            if self.user_explicit_mode_agents.contains(&canon)
+                || self.tech_master_mode_agents.contains(&canon)
+            {
+                continue;
+            }
+            if entries.len() == 1 || entries.iter().any(|m| *m) {
+                self.tech_master_mode_agents.insert(canon);
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_active_provider_model_from_scope_preserving_picker();
+        }
     }
 
     pub fn resolved_active_provider_id_and_model(&self) -> Option<(String, String)> {
@@ -2735,8 +2805,13 @@ impl UiV2AppStore {
     fn sync_active_provider_model_from_scope_inner(&mut self, reset_picker_cursor: bool) {
         let route = crate::provider_routing::resolve_active_provider_route(self);
         self.provider_model.project_override_enabled = route.is_project_override;
+        self.provider_model.worker_follows_manager = route.worker_follows_manager;
+        self.provider_model.worker_provider = route.worker_provider_id.clone();
+        self.provider_model.worker_model = route.worker_model.clone();
         self.provider_model.worker_effort = route.worker_effort;
         self.provider_model.effective_worker_effort = route.effective_worker_effort;
+        self.provider_model.active_scope_label = route.active_scope_label.to_string();
+        self.provider_model.picker_target_worker = self.provider_ui_picker_target_worker;
         self.provider_model.active_effort = route.explicit_effort;
         self.provider_model.effective_effort = route.effective_effort;
         if route.unconfigured {
@@ -2761,7 +2836,14 @@ impl UiV2AppStore {
                     .iter()
                     .any(|p| p.enabled && p.id == self.provider_ui_picker_provider);
             if reset_picker_cursor || !self.is_provider_picker_browsing() || !picker_valid {
-                self.provider_ui_picker_provider = route.provider_id;
+                self.provider_ui_picker_provider = if self.provider_ui_picker_target_worker
+                    && !route.worker_follows_manager
+                    && !route.worker_provider_id.is_empty()
+                {
+                    route.worker_provider_id
+                } else {
+                    route.provider_id
+                };
             }
         } else if !route.provider_id.is_empty() {
             self.provider_model.active_provider = route.provider_label;
@@ -3694,13 +3776,8 @@ impl UiV2AppStore {
     }
 
     pub fn sessions_for_agent(&self, agent_key: &str) -> Vec<ChatSessionSummary> {
-        let list: Vec<ChatSessionSummary> = self
-            .sessions_by_agent
-            .get(agent_key)
-            .map(|v| v.iter().filter(|s| !s.archived).cloned().collect())
-            .unwrap_or_default();
-        if !list.is_empty() {
-            return list;
+        if let Some(raw) = self.sessions_by_agent.get(agent_key) {
+            return raw.iter().filter(|s| !s.archived).cloned().collect();
         }
         vec![ChatSessionSummary {
             session_id: ha_types::DEFAULT_MAIN_SESSION_ID.to_string(),
@@ -3894,7 +3971,7 @@ impl UiV2AppStore {
             .filter(|it| {
                 self.sse_store
                     .get_task(&it.id)
-                    .is_none_or(crate::ops::is_human_decision_required)
+                    .is_none_or(|t| !t.archived && crate::ops::is_human_decision_required(t))
             })
             .cloned()
             .collect();
@@ -3915,7 +3992,7 @@ impl UiV2AppStore {
             }
         }
         for snap in self.sse_store.tasks().values() {
-            if !out.iter().any(|it| it.id == snap.task_id) {
+            if !snap.archived && !out.iter().any(|it| it.id == snap.task_id) {
                 if let Some(synth) = self.synthesize_approval_from_task(snap) {
                     out.push(synth);
                 }
@@ -4142,6 +4219,7 @@ impl UiV2AppStore {
                                 | DrawerKind::AllowedPaths
                         ) {
                             if matches!(kind, DrawerKind::ModelPicker | DrawerKind::ComposerInject) {
+                                self.provider_ui_picker_target_worker = false;
                                 self.sync_active_provider_model_from_scope();
                             }
                             live_sync::on_composer_inject_opened(self);
@@ -4406,6 +4484,50 @@ impl UiV2AppStore {
                         if h.agent_key == clean_ak && h.session_id == sid {
                             h.archived = true;
                         }
+                    }
+                    // Optimistically archive all tasks belonging to this session and their descendants.
+                    let target_sid = ha_types::normalize_session_id(Some(&sid));
+                    let mut to_archive: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    let mut bfs: std::collections::VecDeque<String> =
+                        std::collections::VecDeque::new();
+                    let mut children_map: std::collections::HashMap<String, Vec<String>> =
+                        std::collections::HashMap::new();
+                    for t in self.sse_store.tasks().values() {
+                        if let Some(pid) = t.parent_task_id.as_deref() {
+                            children_map
+                                .entry(pid.to_string())
+                                .or_default()
+                                .push(t.task_id.clone());
+                        }
+                        if (t.agent_key.as_deref() == Some(clean_ak.as_str())
+                            || t.current_owner.as_deref() == Some(clean_ak.as_str()))
+                            && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
+                            && to_archive.insert(t.task_id.clone())
+                        {
+                            bfs.push_back(t.task_id.clone());
+                        }
+                    }
+                    while let Some(tid) = bfs.pop_front() {
+                        if let Some(kids) = children_map.get(&tid) {
+                            for kid in kids {
+                                if to_archive.insert(kid.clone()) {
+                                    bfs.push_back(kid.clone());
+                                }
+                            }
+                        }
+                    }
+                    for tid in &to_archive {
+                        let _ = self.sse_store.set_task_archived_in_place(tid, true);
+                        if let Some(detail) = self.task_details.get_mut(tid) {
+                            detail.waiting_question = None;
+                        }
+                        self.approval_selection.remove(tid);
+                        self.approval_audit_advice.remove(tid);
+                        self.approval_multi_selected.remove(tid);
+                    }
+                    if !to_archive.is_empty() {
+                        self.approval_items.retain(|it| !to_archive.contains(&it.id));
                     }
                     if self.active_agent_key == clean_ak && self.active_session_id == sid {
                         let next_sid = self
@@ -5154,13 +5276,17 @@ impl UiV2AppStore {
                 if ak.ends_with(":tech_master") && !enabled {
                     let explicit_ak =
                         format!("{}:explicit", ak.trim_end_matches(":tech_master"));
+                    if let Some(canon) = Self::canonical_interactive_mode_key(&explicit_ak) {
+                        self.user_explicit_mode_agents.insert(canon);
+                    }
                     let _ = self.set_interactive_mode_for_agent(&explicit_ak, false);
                     self.ui_state_user_mutated_prefs = true;
                     return self.apply_action(UiV2Action::SelectSession {
                         agent_key: explicit_ak,
                     });
                 }
-                if Self::canonical_interactive_mode_key(&ak).is_some() {
+                if let Some(canon) = Self::canonical_interactive_mode_key(&ak) {
+                    self.user_explicit_mode_agents.insert(canon);
                     let _ = self.set_interactive_mode_for_agent(&ak, enabled);
                     self.session_subview = "interactive".to_string();
                     self.ui_state_user_mutated_prefs = true;
@@ -5560,7 +5686,18 @@ impl UiV2AppStore {
                     _ => return Err(format!("未知任务动作 `{op}`")),
                 };
                 live_sync::on_task_op_dispatched(self, &task_id, &op);
-                if matches!(op.as_str(), "approve" | "reject") {
+                if op == "archive" {
+                    let _ = self.sse_store.set_task_archived_in_place(&task_id, true);
+                    if let Some(detail) = self.task_details.get_mut(&task_id) {
+                        detail.waiting_question = None;
+                    }
+                    self.approval_items.retain(|it| it.id != task_id);
+                    self.approval_selection.remove(&task_id);
+                    self.approval_audit_advice.remove(&task_id);
+                    self.approval_multi_selected.remove(&task_id);
+                } else if op == "unarchive" {
+                    let _ = self.sse_store.set_task_archived_in_place(&task_id, false);
+                } else if matches!(op.as_str(), "approve" | "reject") {
                     self.approval_items.retain(|it| it.id != task_id);
                     self.approval_selection.remove(&task_id);
                     self.approval_audit_advice.remove(&task_id);
@@ -5620,15 +5757,20 @@ impl UiV2AppStore {
                 self.remote_flags.status_notice =
                     Some(format!("已更新工作区 `{id}`"));
             }
-            UiV2Action::UpdateProject { project_id, name, cwd } => {
+            UiV2Action::UpdateProject {
+                project_id,
+                name,
+                cwd,
+                max_concurrency,
+            } => {
                 let id = project_id.trim();
                 if id.is_empty() {
                     return Err("项目 ID 不能为空".to_string());
                 }
                 let clean_name = name.trim();
                 let clean_cwd = cwd.trim();
-                if clean_name.is_empty() && clean_cwd.is_empty() {
-                    return Err("项目名称和目录不能都为空".to_string());
+                if clean_name.is_empty() && clean_cwd.is_empty() && max_concurrency.is_none() {
+                    return Err("项目名称、目录和在线并发上限不能都为空".to_string());
                 }
                 if let Some(project) = self.projects.iter_mut().find(|p| p.id == id) {
                     if !clean_name.is_empty() {
@@ -5638,10 +5780,20 @@ impl UiV2AppStore {
                     if !clean_cwd.is_empty() {
                         project.cwd = clean_cwd.to_string();
                     }
+                    if let Some(max_c) = max_concurrency {
+                        let clamped = max_c.clamp(1, 32);
+                        project.max_concurrency = clamped;
+                        project.high_concurrency = clamped >= 3;
+                    }
                 }
-                live_sync::on_project_updated(self, id, clean_name, clean_cwd);
-                self.remote_flags.status_notice =
-                    Some(format!("已更新项目 `{id}`"));
+                live_sync::on_project_updated(self, id, clean_name, clean_cwd, max_concurrency);
+                self.remote_flags.status_notice = Some(match max_concurrency {
+                    Some(max_c) => format!(
+                        "已更新项目 `{id}`（总在线并发上限 {} · 仅限制新启动，不强杀已有在线任务）",
+                        max_c.clamp(1, 32)
+                    ),
+                    None => format!("已更新项目 `{id}`"),
+                });
             }
             UiV2Action::AddAllowedPath { path } => {
                 let clean = path.trim();

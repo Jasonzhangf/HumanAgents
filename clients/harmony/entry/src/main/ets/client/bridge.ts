@@ -11,6 +11,7 @@ interface PickerCommand {
   headline?: string;
   endpoint?: string;
   authToken?: string;
+  relayConfig?: Object;
 }
 
 export class EndpointPickerBridge {
@@ -21,6 +22,8 @@ export class EndpointPickerBridge {
   private readonly toggleGlobalFloatingWindow?: (enabled: boolean) => void;
   private readonly takeInboundItem?: () => Object | null;
   private readonly setAutoFloatOnExit?: (enabled: boolean) => void;
+  private readonly saveRelayConfig?: (cfg: Object) => void;
+  private readonly clearRelayConfig?: () => void;
 
   constructor(
     openPicker: () => void,
@@ -30,6 +33,8 @@ export class EndpointPickerBridge {
     toggleGlobalFloatingWindow?: (enabled: boolean) => void,
     takeInboundItem?: () => Object | null,
     setAutoFloatOnExit?: (enabled: boolean) => void,
+    saveRelayConfig?: (cfg: Object) => void,
+    clearRelayConfig?: () => void,
   ) {
     this.openPicker = openPicker;
     this.openExternal = openExternal;
@@ -38,6 +43,8 @@ export class EndpointPickerBridge {
     this.toggleGlobalFloatingWindow = toggleGlobalFloatingWindow;
     this.takeInboundItem = takeInboundItem;
     this.setAutoFloatOnExit = setAutoFloatOnExit;
+    this.saveRelayConfig = saveRelayConfig;
+    this.clearRelayConfig = clearRelayConfig;
   }
 
   postCommand(json: string): string {
@@ -98,6 +105,18 @@ export class EndpointPickerBridge {
           throw new Error('不支持此原生命令');
         }
         this.setAutoFloatOnExit(Boolean(command.enabled));
+        return '{"ok":true}';
+      }
+      case 'saveRelayConfig': {
+        if (this.saveRelayConfig && command.relayConfig) {
+          this.saveRelayConfig(command.relayConfig);
+        }
+        return '{"ok":true}';
+      }
+      case 'clearRelayConfig': {
+        if (this.clearRelayConfig) {
+          this.clearRelayConfig();
+        }
         return '{"ok":true}';
       }
       default:

@@ -132,11 +132,10 @@ pub fn evaluate_swarm_fanout_admission(
     )
 }
 
-/// Pure shard expander enforcing per-project `ProjectSwarmConcurrencyPolicy` for Worker batches.
-pub fn expand_swarm_spawn_shards_with_policy(
+/// Shared shard expansion used by both legacy policy and live online-budget callers.
+fn expand_swarm_spawn_shards_common(
     call: &ToolCall,
-    policy: &ProjectSwarmConcurrencyPolicy,
-) -> Result<Option<Vec<ToolCall>>, String> {
+) -> Result<Option<(Vec<ToolCall>, usize)>, String> {
     let Some(shards) = call.arguments.get("shards").and_then(Value::as_array) else {
         return Ok(None);
     };
@@ -198,6 +197,17 @@ pub fn expand_swarm_spawn_shards_with_policy(
         shard_call.arguments = shard_args;
         expanded.push(shard_call);
     }
+    Ok(Some((expanded, unblocked_worker_shards)))
+}
+
+/// Pure shard expander enforcing per-project `ProjectSwarmConcurrencyPolicy` for Worker batches.
+pub fn expand_swarm_spawn_shards_with_policy(
+    call: &ToolCall,
+    policy: &ProjectSwarmConcurrencyPolicy,
+) -> Result<Option<Vec<ToolCall>>, String> {
+    let Some((expanded, unblocked_worker_shards)) = expand_swarm_spawn_shards_common(call)? else {
+        return Ok(None);
+    };
     let admission = evaluate_swarm_fanout_admission(
         unblocked_worker_shards > 0,
         false,
@@ -221,6 +231,56 @@ pub fn expand_swarm_spawn_shards_with_policy(
                 policy.max_parallel_fanout,
                 unblocked_worker_shards,
                 policy.max_parallel_fanout,
+            ),
+        ));
+    };
+    Ok(Some(expanded))
+}
+
+/// Pure shard expander enforcing live per-project total online concurrency (`interactive + lead + worker`).
+/// Never cancels already-online tasks; atomically rejects new shard batches exceeding remaining free slots.
+pub fn expand_swarm_spawn_shards_with_online_budget(
+    call: &ToolCall,
+    online: crate::fsm::ProjectOnlineConcurrencyFacts,
+) -> Result<Option<Vec<ToolCall>>, String> {
+    let Some((expanded, unblocked_worker_shards)) = expand_swarm_spawn_shards_common(call)? else {
+        return Ok(None);
+    };
+    let available = online.available_slots();
+    let admission = evaluate_swarm_fanout_admission(
+        unblocked_worker_shards > 0,
+        false,
+        unblocked_worker_shards > available,
+    );
+    let Some(()) = cmp::ne(
+        admission,
+        SwarmFanoutAdmissionDecision::RejectExceedsProjectSwarmCap,
+    )
+    .then_some(()) else {
+        let total = online.total_online();
+        let over = online.over_capacity_by();
+        let action_hint = mux::mux2_owned(
+            available == 0,
+            mux::mux2_owned(
+                over > 0,
+                format!(
+                    "已超配 {over} 路；不会强杀已有在线任务，请等待至少 {} 路在线任务自然完成释放槽位后再派发。",
+                    over + 1
+                ),
+                "不会强杀已有在线任务，请等待已有在线任务自然完成释放槽位后再派发。".to_string(),
+            ),
+            format!(
+                "不会强杀已有在线任务，请将并行分片缩减至 {available} 路以内，或等待释放后再分批派发。"
+            ),
+        );
+        return Err(format_agent_error(
+            AgentErrorCode::InvalidInput,
+            &format!(
+                "项目并发受限：当前在线 {total}/{}（交互 {} + Lead {} + Worker {}），剩余空余槽位 {available}，本次 shards 请求 {unblocked_worker_shards} 路并行 Worker 超出可用额度。{action_hint}你随时可调用 swarm.list 查看最新并发占用。",
+                online.max_concurrency,
+                online.interactive_online,
+                online.lead_online,
+                online.worker_online,
             ),
         ));
     };
