@@ -186,8 +186,7 @@ fn session_rows_for_agent(
                 preview_short,
             );
             let is_search_highlight = highlight_sid == Some(s.session_id.as_str());
-            let is_tech_master =
-                ha_types::ConsoleAgentRole::from_agent_key(agent_key) == ha_types::ConsoleAgentRole::TechMaster;
+            let is_tech_master = store.is_tech_master_mode_for_agent(agent_key);
             let archived = s.archived;
             let can_swipe_manage = !(store.is_ceo_agent_key(agent_key) && is_main);
             let relative_age = format_session_relative_age(&s.updated_at, store.boot_now_ms);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="c46923465474147e" />
+  <meta name="ha-ui-build-id" content="9c4bb1ba3b34d30d" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -111,7 +111,6 @@
       lastUserScrollInputAt = lastUserUpwardScrollAt;
     }
     let currentActiveAgentKey = '';
-    const techMasterModeByAgent = new Map();
     const SCROLL_SETTLE_MS = 700;
     const scrollState = {
       touching: { drawer: false, stream: false, left: false },
@@ -2125,7 +2124,7 @@
       }
     }
 
-    function applyRouteFromLocation(searchOverride) {
+    function applyRouteFromLocation(searchOverride, isBoot = false) {
       const rawSearch = searchOverride === undefined ? (window.location.search || '') : String(searchOverride || '');
       const params = new URLSearchParams(rawSearch);
       const agent = String(params.get('agent') || '').trim();
@@ -2140,14 +2139,25 @@
       const prevReplay = historyReplaying;
       historyReplaying = true;
       try {
-        if (agent) dispatchAction({ act: 'select_session', agent_key: agent });
-        else if (project) dispatchAction({ act: 'select_project', project_id: project });
-        if (session) {
-          const effAgent = agent || currentActiveAgentKey || '';
-          dispatchAction({ act: 'select_chat_session', agent_key: effAgent, session_id: session });
+        if (isBoot) {
+          dispatchAction({
+            act: 'apply_boot_url_route',
+            project_id: project,
+            agent_key: agent,
+            session_id: session,
+            panel_tab: panel,
+            drill_task_id: task,
+          });
+        } else {
+          if (agent) dispatchAction({ act: 'select_session', agent_key: agent });
+          else if (project) dispatchAction({ act: 'select_project', project_id: project });
+          if (session) {
+            const effAgent = agent || currentActiveAgentKey || '';
+            dispatchAction({ act: 'select_chat_session', agent_key: effAgent, session_id: session });
+          }
+          if (panel) dispatchAction({ act: 'open_panel', panel_tab: panel });
+          if (task) dispatchAction({ act: 'drill_task', task_id: task });
         }
-        if (panel) dispatchAction({ act: 'open_panel', panel_tab: panel });
-        if (task) dispatchAction({ act: 'drill_task', task_id: task });
       } finally {
         historyReplaying = prevReplay;
       }
@@ -2201,12 +2211,6 @@
           agentChanged = true;
         }
       }
-      if (
-        typeof res.payload?.activeTechMasterMode === 'boolean'
-        && isInteractiveAgentKeyForMode(currentActiveAgentKey)
-      ) {
-        techMasterModeByAgent.set(currentActiveAgentKey, res.payload.activeTechMasterMode);
-      }
       const allowHistoryPush = pendingHistoryPush && isUserAction;
       pendingHistoryPush = false;
       syncHistoryFromWasmResponse(res, allowHistoryPush);
@@ -2218,21 +2222,6 @@
       }
       if (uiUpdated) resizeComposerInput();
       return res;
-    }
-
-    function isInteractiveAgentKeyForMode(ak) {
-      return ak === 'global:ceo' || String(ak || '').endsWith(':explicit');
-    }
-
-    function techMasterModeCheckedForActiveAgent() {
-      return Boolean(
-        isInteractiveAgentKeyForMode(currentActiveAgentKey)
-        && techMasterModeByAgent.get(currentActiveAgentKey),
-      );
-    }
-
-    function techMasterModeSubmitFields() {
-      return techMasterModeCheckedForActiveAgent() ? { agent_mode: 'tech_master' } : {};
     }
 
     function dispatchAction(action, includeShell = true) {
@@ -3096,9 +3085,6 @@
       if (ds.setAgentMode) {
         blurDrawerInputOnUserCommit();
         const enabled = ds.setAgentMode === 'tech_master';
-        if (currentActiveAgentKey && isInteractiveAgentKeyForMode(currentActiveAgentKey)) {
-          techMasterModeByAgent.set(currentActiveAgentKey, enabled);
-        }
         return void dispatchAction({ act: 'set_tech_master_mode', enabled }, true);
       }
       if (ds.sessionSubview) {
@@ -3570,7 +3556,6 @@
             act: 'submit_prompt',
             text,
             ...(explicitMode ? { mode: explicitMode } : {}),
-            ...techMasterModeSubmitFields(),
           });
         }
         if (ds.uiAct === 'browse-workspace-cwd') {
@@ -3883,7 +3868,7 @@
         const text = ev.target.value;
         ev.target.value = '';
         resizeComposerInput(ev.target);
-        dispatchAction({ act: 'submit_prompt', text, ...techMasterModeSubmitFields() }, true);
+        dispatchAction({ act: 'submit_prompt', text }, true);
       }
     });
 
@@ -4363,7 +4348,7 @@
         if (!wasmExports) return;
         applyRouteFromLocation();
       });
-      applyRouteFromLocation(bootSearch);
+      applyRouteFromLocation(bootSearch, true);
       routeBootstrapped = true;
       processWasmResponse(callWasm({ cmd: 'render_shell_diff' }), false, true);
       setInterval(tickLiveTimers, 1000);

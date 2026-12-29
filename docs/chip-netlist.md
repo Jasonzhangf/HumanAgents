@@ -9,7 +9,11 @@
 
 ## Registry & Reuse Metrics
 
-- Registered chips: 126 (L0: 2, L1: 26, L2: 98)  |  Reused step fns: 0  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 169  |  Zero-branch errors: 0
+- Registered chips: 126 (L0: 2, L1: 26, L2: 98)  |  Reused step fns: 0  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 169  |  Zero-branch errors: 1
+
+## Zero-Branch Errors
+
+- `HANDWRITTEN_BRANCH_IN_CHIP`: @chip:circuit-pure file 'crates/ha-ui/src/live_sync/actions.rs:500' contains handwritten 'match' branch; replace with @table:* + pipeline_runtime::operators
 
 ## Registry Errors
 

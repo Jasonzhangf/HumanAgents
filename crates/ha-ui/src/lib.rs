@@ -5,6 +5,7 @@ pub(crate) mod icons;
 pub(crate) mod live_sync;
 pub(crate) mod micro_chips;
 pub(crate) mod ops;
+pub mod provider_routing;
 pub(crate) mod store;
 pub mod wasm_abi;
 
