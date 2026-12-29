@@ -559,6 +559,10 @@ pub(crate) struct RuntimeSettingsDocument {
     pub self_source_repo_path: Option<String>,
     pub rsi_auto_evolve_enabled: bool,
     pub bedrock_tunables: ha_types::BedrockTunables,
+    /// Optional per-model context window overrides. Keys may be `"provider/model"`,
+    /// `"model"`, or `"provider"`; values below 16K are ignored. Falls back to the
+    /// global `context_window_tokens` when no key matches.
+    pub model_context_windows: std::collections::BTreeMap<String, usize>,
 }
 
 impl Default for RuntimeSettingsDocument {
@@ -573,6 +577,7 @@ impl Default for RuntimeSettingsDocument {
             self_source_repo_path: None,
             rsi_auto_evolve_enabled: false,
             bedrock_tunables: ha_types::BedrockTunables::default(),
+            model_context_windows: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -598,6 +603,18 @@ fn normalize_runtime_settings_doc(mut doc: RuntimeSettingsDocument) -> RuntimeSe
         .filter(|s| !s.is_empty());
     doc.bedrock_tunables =
         ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(doc.bedrock_tunables);
+    doc.model_context_windows = doc
+        .model_context_windows
+        .into_iter()
+        .filter_map(|(key, window)| {
+            let key = key.trim().to_ascii_lowercase();
+            if key.is_empty() || window < 16_384 {
+                None
+            } else {
+                Some((key, window))
+            }
+        })
+        .collect();
     doc
 }
 

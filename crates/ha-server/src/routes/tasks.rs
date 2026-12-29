@@ -445,6 +445,7 @@ fn is_closed_ticket_json(v: &Value) -> bool {
 
 struct ComputedAgentContextBudget {
     context_budget: Value,
+    window_tokens: usize,
     proj: ha_runtime::AgentDebugContextProjection,
     ws_bd: Option<ha_operators::context_op::WorkspaceInstructionsBreakdown>,
     tools: Vec<Value>,
@@ -604,7 +605,9 @@ fn compute_agent_context_budget(
         .as_ref()
         .map(|b| (b.agents_md_tokens, b.skills_tokens))
         .unwrap_or((0, 0));
-    let window_tokens = rt.context_window_tokens().max(1);
+    let window_tokens = rt
+        .context_window_tokens_for_task(latest.map(|t| &t.snapshot))
+        .max(1);
     // The rendered system prompt already includes role and workspace instructions.
     let base_tokens = sys_tokens + tools_tokens + ckpt_tokens;
     let estimate_tokens = base_tokens + latest.map_or(0, |t| estimate(&t.snapshot.directive));
@@ -648,6 +651,7 @@ fn compute_agent_context_budget(
     }
     ComputedAgentContextBudget {
         context_budget,
+        window_tokens,
         proj,
         ws_bd,
         tools,
@@ -1142,7 +1146,10 @@ pub async fn get_chat_history(
             folded.latest_rollback_seq,
             rt.tasks_version(),
             context_budget.as_ref().map(|c| c.used_tokens).unwrap_or(0),
-            rt.context_window_tokens()
+            context_budget
+                .as_ref()
+                .map(|c| c.window_tokens)
+                .unwrap_or_else(|| rt.context_window_tokens())
         );
         if etag_matches(&headers_clone, &etag) {
             return (None, etag);
