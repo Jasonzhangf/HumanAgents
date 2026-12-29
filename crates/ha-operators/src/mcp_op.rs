@@ -5,6 +5,7 @@
 //! `ha-runtime/src/mcp/`.
 
 use crate::fsm::{resolve_role_profile_id, RoleProfileId};
+use crate::runtime_policy_tables::find_required_rule;
 use ha_types::{
     ConsoleAgentRole, McpEventDefinition, McpEventDeliveryMode, McpEventOccurrence,
     McpEventSubscription, McpEventSubscriptionStatus, McpResourceInfo, McpServerCapabilitiesSummary,
@@ -1518,23 +1519,29 @@ const MCP_EVENT_LIST_SCOPE_TABLE: &[(McpEventRoleManagePolicy, Option<bool>)] = 
 ];
 
 pub fn evaluate_mcp_event_list_scope(policy: McpEventRoleManagePolicy) -> Option<bool> {
-    appsdk_table_engine::find_rule(MCP_EVENT_LIST_SCOPE_TABLE, |r| r.0 == policy)
-        .expect("MCP_EVENT_LIST_SCOPE_TABLE must be conflict-free")
-        .expect("MCP_EVENT_LIST_SCOPE_TABLE must cover every McpEventRoleManagePolicy")
-        .1
+    find_required_rule(
+        MCP_EVENT_LIST_SCOPE_TABLE,
+        "MCP_EVENT_LIST_SCOPE_TABLE must be conflict-free",
+        "MCP_EVENT_LIST_SCOPE_TABLE must cover every McpEventRoleManagePolicy",
+        |r| r.0 == policy,
+    )
+    .1
 }
 
 pub fn evaluate_mcp_event_manage_scope(
     policy: McpEventRoleManagePolicy,
     target_is_own_project: bool,
 ) -> McpEventScopeAction {
-    appsdk_table_engine::find_rule(MCP_EVENT_MANAGE_SCOPE_TABLE, |r| {
-        r.policy == policy
-            && r.target_is_own_project
-                .is_none_or(|want| want == target_is_own_project)
-    })
-    .expect("MCP_EVENT_MANAGE_SCOPE_TABLE must be conflict-free")
-    .expect("MCP_EVENT_MANAGE_SCOPE_TABLE must cover every McpEventRoleManagePolicy")
+    find_required_rule(
+        MCP_EVENT_MANAGE_SCOPE_TABLE,
+        "MCP_EVENT_MANAGE_SCOPE_TABLE must be conflict-free",
+        "MCP_EVENT_MANAGE_SCOPE_TABLE must cover every McpEventRoleManagePolicy",
+        |r| {
+            r.policy == policy
+                && r.target_is_own_project
+                    .is_none_or(|want| want == target_is_own_project)
+        },
+    )
     .action
 }
 

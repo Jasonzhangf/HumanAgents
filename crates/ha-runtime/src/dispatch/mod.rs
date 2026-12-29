@@ -68,6 +68,27 @@ impl<'a> KernelToolCtx<'a> {
 pub(super) type BoxToolFuture<'a> =
     Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
 
+pub(super) fn require_tool_capability(
+    ctx: &KernelToolCtx<'_>,
+    allowed: fn(&ha_operators::fsm::ToolCapabilityPolicyRow) -> bool,
+    message: &'static str,
+) -> Result<(), String> {
+    let cap = ha_operators::fsm::lookup_tool_capability_for_key(
+        ctx.holder,
+        ctx.snap.policy_subagent_role(),
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
+    if allowed(&cap) {
+        Ok(())
+    } else {
+        Err(err_text(
+            ha_operators::fsm::AgentErrorCode::RoleToolNotAllowed,
+            message,
+        ))
+    }
+}
+
 pub struct KernelToolCall {
     pub rt: Arc<KernelRuntime>,
     pub task_id: String,
