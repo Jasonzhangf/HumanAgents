@@ -1472,10 +1472,13 @@ impl KernelRuntime {
 
         // Dynamic tail inflight-task & soft goal-update projection (preserves BP1-BP4 KV prefix).
         if !resumed_live {
-            let role_is_coordinator = matches!(
-                role,
-                ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo | ConsoleAgentRole::TechMaster
-            ) && policy_subagent_role.is_none();
+            let role_is_coordinator = ha_operators::fsm::lookup_tool_capability_for_key(
+                holder,
+                policy_subagent_role,
+                snap.is_design_member(),
+                !snap.write_scope.is_empty(),
+            )
+            .user_facing_close_root;
             let role_is_implicit_root =
                 role == ConsoleAgentRole::Implicit && policy_subagent_role.is_none();
             let has_human_followup_input = role_is_coordinator
@@ -1702,13 +1705,13 @@ impl KernelRuntime {
                     if spec.is_human_origin {
                         if let Some(snap_opt) = self.read_scheduler().tasks.get(task_id).cloned() {
                             let ak = snap_opt.agent_key.as_deref().unwrap_or("");
-                            let role = ConsoleAgentRole::from_agent_key(ak);
-                            let role_is_coordinator = matches!(
-                                role,
-                                ConsoleAgentRole::Explicit
-                                    | ConsoleAgentRole::Ceo
-                                    | ConsoleAgentRole::TechMaster
-                            ) && snap_opt.policy_subagent_role().is_none();
+                            let role_is_coordinator = ha_operators::fsm::lookup_tool_capability_for_key(
+                                ak,
+                                snap_opt.policy_subagent_role(),
+                                snap_opt.is_design_member(),
+                                !snap_opt.write_scope.is_empty(),
+                            )
+                            .user_facing_close_root;
                             if role_is_coordinator && !snap_opt.is_design_member() {
                                 let proj_id = snap_opt
                                     .project_id
@@ -3411,6 +3414,61 @@ mod checkpoint_version_transition_tests {
         assert!(!post_frozen2.contains("<charter-exploration-nudge projectId="));
         assert!(post_frozen2.contains("<inflight-project-tasks count=\"1\">"), "{post_frozen2}");
 
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn shared_main_session_in_tech_master_mode_receives_goal_update_check_on_human_steering() {
+        let dir = std::path::PathBuf::from(ha_types::test_tmp_root())
+            .join(format!("ha-ctx-tm-goal-check-{}", uuid::Uuid::new_v4()));
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("TM Goal WS", dir.to_str().unwrap(), None, None);
+        let proj = rt
+            .create_project(&ws.id, "TM Goal Proj")
+            .expect("create project");
+        let explicit_key = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+        let created = rt
+            .create_task(
+                crate::TaskCreateInput {
+                    title: "技术大师共享主会话".into(),
+                    directive: "完成核心重构".into(),
+                    project_id: Some(proj.id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    session_id: Some("main".into()),
+                    interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid = created.snapshot.task_id;
+        rt.store
+            .append(
+                &rt.store.journal_path(&tid),
+                "task.input",
+                std::collections::BTreeMap::from([
+                    ("text".into(), serde_json::Value::String("先检查一下另一个分支".into())),
+                    ("source".into(), serde_json::Value::String("user".into())),
+                    ("isHumanOrigin".into(), serde_json::Value::Bool(true)),
+                ]),
+            )
+            .expect("append human steering");
+        let snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (msgs, _layout, _) = rt
+            .assemble_context(&tid, &snap, &explicit_key, ConsoleAgentRole::Explicit, None)
+            .expect("assemble tech master context");
+        assert!(
+            msgs.iter()
+                .any(|m| m.role == MessageRole::User && m.content.contains("<goal-update-check>")),
+            "TechMaster mode on shared main session must receive <goal-update-check> on human steering"
+        );
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
 }
