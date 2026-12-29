@@ -17,7 +17,7 @@ use crate::micro_chips::{
 };
 use crate::ops::{
     build_task_tree_nodes, escape_html, is_role_always_visible, is_task_currently_active,
-    is_task_runtime_actively_working, render_inline_image_card_html, render_safe_markdown_html,
+    is_task_runtime_actively_working, is_task_runtime_online, render_inline_image_card_html, render_safe_markdown_html,
     resolve_role_display_label, resolve_task_role_badge, task_dot_css_class, task_effective_dot_css_class,
     task_effective_status_short_label, task_status_short_label, ui_l0_dom_projection,
     ui_l0_view_guard, ui_task_needs_human_attention, FoldSet,
@@ -3762,16 +3762,14 @@ fn session_task_is_working(
     is_task_currently_active(task) && is_task_runtime_actively_working(task, rt)
 }
 
-/// Overview panes only surface tasks that are currently running or waiting:
+/// Overview panes only surface tasks that are currently online:
 /// stopped/succeeded/failed/archived tasks and tasks whose runtime is offline are excluded.
 fn session_task_is_overview_live(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
 ) -> bool {
     let rt = vm.task_runtime_status.get(&task.task_id).copied();
-    task.status.is_live()
-        && !task.archived
-        && !matches!(rt, Some(ha_types::AgentRuntimeStatus::Offline))
+    is_task_runtime_online(task, rt)
 }
 
 fn session_task_is_waiting(
@@ -3795,7 +3793,7 @@ fn session_subview_counts(vm: &StreamCanvasViewModel<'_>) -> (usize, usize) {
     let working_count = vm
         .session_worker_tasks
         .iter()
-        .filter(|t| session_task_is_working(vm, t))
+        .filter(|t| session_task_is_overview_live(vm, t))
         .count();
     let orchestrator_count = vm
         .session_worker_tasks

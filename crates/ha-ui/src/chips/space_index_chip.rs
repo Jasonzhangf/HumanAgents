@@ -77,29 +77,32 @@ fn project_explicit_agent_key(project_id: &str) -> String {
     format!("{project_id}:explicit")
 }
 
-fn is_worker_task(task: &TaskSnapshot, endpoint_agent_key: &str, store: &UiV2AppStore) -> bool {
-    task.parent_task_id.is_some()
-        || task.subagent_role.is_some()
-        || task
-            .agent_key
-            .as_deref()
-            .is_some_and(|k| k != endpoint_agent_key && !store.is_ceo_agent_key(k))
+fn resolve_sidebar_project_bucket<'a>(
+    store: &'a UiV2AppStore,
+    task: &TaskSnapshot,
+) -> Option<&'a str> {
+    store
+        .projects
+        .iter()
+        .find(|proj| store.task_belongs_to_project(task, &proj.id))
+        .map(|proj| proj.id.as_str())
 }
 
-fn count_project_workers(
-    store: &UiV2AppStore,
-    project_id: &str,
-    endpoint_agent_key: &str,
-) -> usize {
+fn count_project_online_tasks(store: &UiV2AppStore, project_id: &str) -> usize {
     store
         .sse_store
         .tasks()
         .values()
-        .filter(|t| {
-            store.task_belongs_to_project(t, project_id)
-                && store.is_task_actually_working(t)
-                && is_worker_task(t, endpoint_agent_key, store)
-        })
+        .filter(|t| store.is_task_online(t) && resolve_sidebar_project_bucket(store, t) == Some(project_id))
+        .count()
+}
+
+fn count_ceo_online_tasks(store: &UiV2AppStore) -> usize {
+    store
+        .sse_store
+        .tasks()
+        .values()
+        .filter(|t| store.is_task_online(t) && resolve_sidebar_project_bucket(store, t).is_none())
         .count()
 }
 
@@ -264,7 +267,8 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         store.ceo_agent_key.clone(),
     );
     let ceo_pending = store.ceo_pending_approval_count();
-    let ceo_sessions = session_rows_for_agent(store, &ceo_key, "global", 0, 0);
+    let ceo_worker_count = count_ceo_online_tasks(store);
+    let ceo_sessions = session_rows_for_agent(store, &ceo_key, "global", ceo_worker_count, ceo_pending);
     let ceo_unreviewed_count = ceo_sessions.iter().filter(|s| s.has_unreviewed).count();
     let ceo = ProjectSessionsVm {
         id: "global".to_string(),
@@ -274,8 +278,8 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         is_selected: store.scene == PrimaryScene::CeoOriginHome,
         is_expanded: false,
         menu_open: false,
-        worker_count: 0,
-        has_live_execution: false,
+        worker_count: ceo_worker_count,
+        has_live_execution: ceo_worker_count > 0,
         pending_count: ceo_pending,
         unreviewed_count: ceo_unreviewed_count,
         history_expanded: false,
@@ -287,7 +291,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     let mut projects: Vec<ProjectSessionsVm> = Vec::with_capacity(store.projects.len());
     for proj in &store.projects {
         let agent_key = project_explicit_agent_key(&proj.id);
-        let worker_count = count_project_workers(store, &proj.id, &agent_key);
+        let worker_count = count_project_online_tasks(store, &proj.id);
         let pending_count = store.approvals_for_project(&proj.id).len();
         let sessions = session_rows_for_agent(
             store,
@@ -569,10 +573,21 @@ fn emit_ceo_pin_html(ceo: &ProjectSessionsVm) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or("全局总控");
     let esc_preview = escape_html(preview_raw);
+    let ceo_state = mux::mux2_lazy(
+        ceo.worker_count > 0,
+        (),
+        |_| {
+            format!(
+                r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
+                ceo.worker_count
+            )
+        },
+        |_| String::new(),
+    );
     let pending_badge = project_pending_badge_html(ceo);
     let ceo_ic = render_icon_svg(IconId::AgentCeo, 15, DotSemantic::None);
     format!(
-        r#"<div class="sb-ceo-pin"><button type="button" class="sb-ceo-row{active_cls}" data-select-project="global"><span class="{dot_cls}" aria-hidden="true"></span><span class="sb-ceo-ic" aria-hidden="true">{ceo_ic}</span><span class="sb-ceo-meta"><span class="sb-ceo-title">CEO</span><span class="sb-ceo-sub">{esc_preview}</span></span></button>{pending_badge}</div>"#
+        r#"<div class="sb-ceo-pin"><button type="button" class="sb-ceo-row{active_cls}" data-select-project="global"><span class="{dot_cls}" aria-hidden="true"></span><span class="sb-ceo-ic" aria-hidden="true">{ceo_ic}</span><span class="sb-ceo-meta"><span class="sb-ceo-title">CEO</span><span class="sb-ceo-sub">{esc_preview}</span></span></button>{ceo_state}{pending_badge}</div>"#
     )
 }
 
@@ -1483,13 +1498,13 @@ mod tests {
 
         let space_vm = project_space_index_vm(&store).unwrap();
         let proj_vm = space_vm.projects.iter().find(|p| p.id == "iso-proj").unwrap();
-        assert_eq!(proj_vm.worker_count, 2);
+        assert_eq!(proj_vm.worker_count, 3);
         let main_row = proj_vm.sessions.iter().find(|s| s.session_id == "main").unwrap();
         let new_row = proj_vm.sessions.iter().find(|s| s.session_id == "sess-new").unwrap();
         assert_eq!(main_row.dot_cls, "idle");
         assert_eq!(main_row.worker_count, 0);
         assert_eq!(new_row.dot_cls, "live");
-        assert_eq!(new_row.worker_count, 2);
+        assert_eq!(new_row.worker_count, 3);
 
         // Old `main` session must look completely idle in stream and composer.
         let main_stream = crate::chips::borderless_stream_chip::render_borderless_stream_chip(&store).unwrap();
@@ -1594,7 +1609,7 @@ mod tests {
         let p_ses = vm.projects.iter().find(|p| p.id == "p-sesslive").unwrap();
         let p_idl = vm.projects.iter().find(|p| p.id == "p-idle").unwrap();
 
-        assert_eq!(p_exp.worker_count, 0);
+        assert_eq!(p_exp.worker_count, 1);
         assert!(p_exp.has_live_execution && p_exp.is_expanded);
         assert!(p_int.has_live_execution && p_int.is_expanded);
         assert!(p_ses.has_live_execution && p_ses.is_expanded);
@@ -1604,7 +1619,7 @@ mod tests {
         let html_int = emit_project_node_html(p_int);
         let html_ses = emit_project_node_html(p_ses);
         let html_idl = emit_project_node_html(p_idl);
-        assert!(html_exp.contains("is-busy") && html_exp.contains(" expanded") && html_exp.contains("运行中"));
+        assert!(html_exp.contains("is-busy") && html_exp.contains(" expanded") && html_exp.contains("1 workers"));
         assert!(html_int.contains("is-busy") && html_int.contains(" expanded") && html_int.contains("运行中"));
         assert!(html_ses.contains("is-busy") && html_ses.contains(" expanded") && html_ses.contains("运行中"));
         assert!(!html_idl.contains("运行中") && !html_idl.contains("workers") && html_idl.contains(" collapsed"));
@@ -1619,7 +1634,7 @@ mod tests {
         let p_exp_after = vm_after.projects.iter().find(|p| p.id == "p-explicit").unwrap();
         assert!(!p_exp_after.is_expanded);
         let html_after = emit_project_node_html(p_exp_after);
-        assert!(html_after.contains(" collapsed") && html_after.contains("is-busy") && html_after.contains("运行中"));
+        assert!(html_after.contains(" collapsed") && html_after.contains("is-busy") && html_after.contains("1 workers"));
     }
 
     #[test]
@@ -1984,7 +1999,7 @@ mod tests {
         let proj = vm.projects.iter().find(|p| p.id == "humanagent").unwrap();
         let exp = proj.sessions.iter().find(|s| s.session_id == "main").unwrap();
         let tm = proj.tech_master_sessions.iter().find(|s| s.session_id == "main").unwrap();
-        assert_eq!(tm.worker_count, 1);
+        assert_eq!(tm.worker_count, 2);
         assert_eq!(tm.dot_cls, "live");
         assert!(tm.is_tech_master);
         assert_eq!(exp.worker_count, 0, "TechMaster worker must NOT leak to 交互 Agent");
@@ -1992,7 +2007,7 @@ mod tests {
         assert!(!exp.is_tech_master);
 
         let html = emit_project_node_html(proj);
-        assert!(html.contains("TechMaster") && html.contains("1 worker"), "{html}");
+        assert!(html.contains("TechMaster") && html.contains("2 workers"), "{html}");
         assert!(html.contains("空闲交互主会话") && !html.contains("0 workers"), "{html}");
     }
 
@@ -2194,5 +2209,86 @@ mod tests {
             html.contains(&format!(r#"<span class="sb-session-count">{expected_count}</span>"#)),
             "sidebar count must exclude archived sessions (expected {expected_count})"
         );
+    }
+
+    #[test]
+    fn left_rail_online_counts_sum_to_global_including_ceo_patrol_memory_excluding_offline() {
+        let mut store = UiV2AppStore::new(1440);
+        crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_project_id = "global".into();
+        store.active_agent_key = "global:ceo".into();
+        store.projects = vec![crate::store::WorkspaceProjectEntry {
+            id: "proj-a".into(),
+            name: "Alpha".into(),
+            raw_name: "Alpha".into(),
+            workspace_id: "ws-a".into(),
+            workspace_group: "WS".into(),
+            host_id: "local".into(),
+            cwd: "/srv/alpha".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 1,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 0,
+            auto_dispatch_cooldown_secs: 0,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: "proj-a:explicit".into(),
+            is_self_source: false,
+            agents: Vec::new(),
+        }];
+        let mk_task = |tid: &str, pid: &str, ak: &str, role: Option<&str>, status: &str, stage: Option<&str>| {
+            serde_json::from_value::<TaskSnapshot>(serde_json::json!({
+                "taskId": tid,
+                "title": tid,
+                "directive": "d",
+                "projectId": pid,
+                "agentKey": ak,
+                "currentOwner": ak,
+                "subagentRole": role,
+                "sessionId": "main",
+                "ownerEpoch": 1,
+                "status": status,
+                "stage": stage,
+                "createdAt": "2026-12-28T10:00:00Z",
+                "updatedAt": "2026-12-28T10:01:00Z"
+            }))
+            .unwrap()
+        };
+        let seed = [
+            // proj-a: 4 online (running worker, waiting explicit, queued patrol, queued memory)
+            ("t-a-run-worker", "proj-a", "proj-a:implicit", Some("worker"), "running", Some("executing"), Some(ha_types::AgentRuntimeStatus::Busy)),
+            ("t-a-wait-exp", "proj-a", "proj-a:explicit", None, "waiting", Some("executing"), Some(ha_types::AgentRuntimeStatus::Idle)),
+            ("t-a-patrol", "proj-a", "global:patrol", None, "queued", Some("dispatching"), Some(ha_types::AgentRuntimeStatus::Idle)),
+            ("t-a-memory", "proj-a", "global:memory", None, "queued", Some("dispatching"), Some(ha_types::AgentRuntimeStatus::Idle)),
+            ("t-a-offline", "proj-a", "proj-a:implicit", Some("worker"), "running", Some("executing"), Some(ha_types::AgentRuntimeStatus::Offline)),
+            ("t-a-done", "proj-a", "proj-a:implicit", None, "succeeded", Some("closed"), Some(ha_types::AgentRuntimeStatus::Offline)),
+            // global (CEO domain): 4 online (waiting ceo, 2 running implicit workers, queued patrol)
+            ("t-g-ceo-wait", "global", "global:ceo", None, "waiting", Some("executing"), Some(ha_types::AgentRuntimeStatus::Idle)),
+            ("t-g-imp-w1", "global", "global:implicit", Some("worker"), "running", Some("executing"), Some(ha_types::AgentRuntimeStatus::Busy)),
+            ("t-g-imp-w2", "global", "global:implicit", Some("worker"), "running", Some("executing"), Some(ha_types::AgentRuntimeStatus::Busy)),
+            ("t-g-patrol", "global", "global:patrol", None, "queued", Some("dispatching"), Some(ha_types::AgentRuntimeStatus::Idle)),
+            ("t-g-offline", "global", "global:implicit", Some("worker"), "running", Some("executing"), Some(ha_types::AgentRuntimeStatus::Offline)),
+        ];
+        for (tid, pid, ak, role, status, stage, rt) in seed {
+            store.sse_store.upsert_task_snapshot(None, mk_task(tid, pid, ak, role, status, stage));
+            if let Some(st) = rt {
+                store.task_runtime_status.insert(tid.into(), st);
+            }
+        }
+
+        let vm = project_space_index_vm(&store).unwrap();
+        let ceo = vm.ceo.as_ref().unwrap();
+        let proj_a = vm.projects.iter().find(|p| p.id == "proj-a").unwrap();
+        assert_eq!(ceo.worker_count, 4, "CEO row must count all 4 online global tasks (excluding offline)");
+        assert_eq!(proj_a.worker_count, 4, "project row must count all 4 online tasks including waiting/patrol/memory (excluding offline)");
+        let left_html = emit_space_index_html(vm.clone()).unwrap();
+        assert!(left_html.contains("4 workers"), "{left_html}");
+        let shell_html = crate::chips::app_shell_chip::render_app_shell_chip(&store).unwrap();
+        assert!(shell_html.contains("8 Workers"), "global topbar must match ceo + projects online total (8): {shell_html}");
+        assert_eq!(ceo.worker_count + proj_a.worker_count, 8);
     }
 }
