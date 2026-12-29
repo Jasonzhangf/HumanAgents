@@ -1,5 +1,17 @@
+export interface BootstrapRelayConfig {
+  relayUrl: string;
+  accessToken: string;
+  refreshToken?: string;
+  username?: string;
+  hostId?: string;
+  hostName?: string;
+  deviceId?: string;
+}
+
 export interface BootstrapOptions {
   autoFloatOnExit?: boolean;
+  offlineOrigin?: boolean;
+  ztermRelay?: BootstrapRelayConfig | null;
 }
 
 /** Document-start projection of `docs/ui/api/bridge.js` protocol v1 Harmony bootstrap contract. */
@@ -13,10 +25,13 @@ export function bootstrapScript(
       isDefault: ${address === endpoint} }`
   );
   const autoFloatOnExit = options?.autoFloatOnExit !== false;
+  const offlineOrigin = options?.offlineOrigin === true;
+  const relayJson = options?.ztermRelay ? JSON.stringify(options.ztermRelay) : 'null';
   return `window.__HA_CLIENT_BOOTSTRAP__ = Object.freeze({
       protocolVersion: 1,
       platform: "harmony",
       mode: "remote-ui-only",
+      offlineOrigin: ${offlineOrigin},
       capabilities: {
         remoteUiOnly: true,
         canHostLocalDaemon: false,
@@ -25,11 +40,14 @@ export function bootstrapScript(
         supportsEndpointSwitcher: true,
         supportsExternalLinks: true,
         supportsGlobalFloatingWindow: true,
-        supportsInboundShare: true
+        supportsInboundShare: true,
+        supportsZTermRelay: true,
+        supportsNetworkLifecycle: true
       },
       preferences: {
         autoFloatOnExit: ${autoFloatOnExit}
       },
+      ztermRelay: ${relayJson},
       activeEndpoint: ${JSON.stringify(endpoint)},
       endpoints: [${profiles.join(',')}]
   });`;

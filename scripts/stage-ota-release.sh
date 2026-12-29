@@ -117,6 +117,7 @@ if [ "$UI_ONLY" -eq 1 ]; then
   cp "$WASM_PATH" "$UI_V2_DIR/ha_ui.wasm"
   node scripts/sync-client-wasm-ui.mjs --write-manifest >/dev/null
   node scripts/sync-client-wasm-ui.mjs --dest "$ROOT_DIR/clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI" >/dev/null
+node scripts/sync-client-wasm-ui.mjs --dest "$ROOT_DIR/clients/harmony/entry/src/main/resources/rawfile/web" >/dev/null
 
   UI_VER="$(python3 - "$UI_V2_DIR" "${PKG_VER}-${GIT_SHA}" <<'PY'
 import json, os, re, sys
@@ -414,6 +415,7 @@ fi
 cp "$WASM_PATH" "$UI_DIR/v2/ha_ui.wasm"
 node scripts/sync-client-wasm-ui.mjs --write-manifest >/dev/null
 node scripts/sync-client-wasm-ui.mjs --dest "$ROOT_DIR/clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI" >/dev/null
+node scripts/sync-client-wasm-ui.mjs --dest "$ROOT_DIR/clients/harmony/entry/src/main/resources/rawfile/web" >/dev/null
 
 echo "==> Staging OTA pending release (no violent restart)"
 "$BIN_PATH" daemon stage \

@@ -139,6 +139,9 @@ pub fn build_daemon_meta(runtime: &KernelRuntime, auth: &dyn AuthPolicy, headles
         "activeCeoNodeId": cluster.active_ceo_node_id,
         "ceoUrl": runtime.configured_ceo_url(),
         "advertiseUrl": adv,
+        "relayHostId": runtime.zterm_relay_host_id(),
+        "relayConnected": runtime.is_zterm_relay_host_connected(),
+        "relayBaseUrl": runtime.zterm_relay_base_url(),
         "candidateEndpoints": runtime.cached_host_candidate_endpoints(
             adv.as_deref(),
             port,

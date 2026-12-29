@@ -1032,6 +1032,20 @@ body.is-col-resizing .ha-ui-v2-shell.v1-replica > .sidebar{transition:none !impo
 .proj-conc-presets{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 .proj-conc-toggles{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .proj-action-buttons{display:flex;gap:6px;justify-content:flex-end}
+.ha-conn-pill{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:1100;padding:4px 9px;border:1px solid var(--edge);border-radius:999px;background:var(--surface-raised);color:var(--text-muted);font-size:11px;line-height:1.3;cursor:pointer}
+.ha-conn-pill.is-relay{color:var(--text);border-color:var(--edge-strong)}
+.ha-conn-pill.is-offline{color:var(--status-danger);border-color:color-mix(in srgb,var(--status-danger) 45%,transparent)}
+.ha-conn-card{max-width:380px;display:grid;gap:10px}
+.ha-conn-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ha-conn-status-line{font-size:11.5px;color:var(--text-muted);word-break:break-all}
+.ha-conn-section{display:grid;gap:6px;padding-top:8px;border-top:1px solid var(--edge)}
+.ha-conn-label{font-size:11.5px;color:var(--text-muted)}
+.ha-conn-input{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--edge);border-radius:6px;background:var(--bg);color:var(--text);font-size:12px}
+.ha-conn-row{display:flex;gap:8px;flex-wrap:wrap}
+.ha-conn-hosts{display:grid;gap:4px}
+.ha-conn-host-btn{text-align:left;padding:6px 8px;border:1px solid var(--edge);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;cursor:pointer}
+.ha-conn-host-btn.is-active{background:var(--surface-raised);border-color:var(--edge-strong)}
+.ha-conn-feedback{font-size:11.5px;color:var(--text-muted)}
 .proj-delete-btn{padding:3px 8px;border:1px solid color-mix(in srgb, var(--status-danger) 40%, transparent);border-radius:6px;background:transparent;color:var(--status-danger);font-size:11px;cursor:pointer}
 .proj-delete-btn:hover{background:color-mix(in srgb, var(--status-danger) 12%, transparent)}
 

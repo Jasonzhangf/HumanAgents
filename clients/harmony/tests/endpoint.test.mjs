@@ -50,6 +50,7 @@ test('document start publishes the active and saved addresses only on the select
     protocolVersion: 1,
     platform: 'harmony',
     mode: 'remote-ui-only',
+    offlineOrigin: false,
     capabilities: {
       remoteUiOnly: true,
       canHostLocalDaemon: false,
@@ -59,10 +60,13 @@ test('document start publishes the active and saved addresses only on the select
       supportsExternalLinks: true,
       supportsGlobalFloatingWindow: true,
       supportsInboundShare: true,
+      supportsZTermRelay: true,
+      supportsNetworkLifecycle: true,
     },
     preferences: {
       autoFloatOnExit: true,
     },
+    ztermRelay: null,
     activeEndpoint: next + '/ui',
     endpoints: [
       { id: next + '/ui', label: next + '/ui', baseUrl: next + '/ui', isDefault: true },
