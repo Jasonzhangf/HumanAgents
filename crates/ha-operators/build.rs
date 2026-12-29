@@ -119,6 +119,16 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     }
                 }
             }
+
+            // G11a: forbid handwritten tool-name literal branches in tool_ops/.
+            if rel.starts_with("tool_ops/") {
+                if let Some(pat) = contains_handwritten_tool_name_branch(&lines, idx) {
+                    violations.push(format!(
+                        "COMPILE_GATE_VIOLATION [G11]: src/{}:{}: handwritten tool-name branch `{}` is forbidden in tool_ops/; declare a static table evaluated via appsdk_table_engine::find_rule.",
+                        rel, line_no, pat
+                    ));
+                }
+            }
         }
     }
 

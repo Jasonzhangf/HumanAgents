@@ -13,6 +13,7 @@
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync } from 'node:fs';
 import { join, relative, dirname } from 'node:path';
 import { validateManifestEntries } from './slow-evolution-gate.mjs';
+import { runPermissionToolGate } from './permission-tool-gate.mjs';
 
 const ROOT = process.cwd();
 const BASELINE_PATH = 'docs/architecture/quality-baseline.json';
@@ -220,12 +221,17 @@ function main() {
     failures.push(`slowBedrock: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  const permToolResult = runPermissionToolGate({ root: ROOT, all: true });
+  if (!permToolResult.ok) {
+    for (const v of permToolResult.violations) failures.push(`permissionToolGate: ${v}`);
+  }
+
   if (failures.length > 0) {
     console.error(`[quality] FAILED with ${failures.length} violation(s):`);
     for (const f of failures) console.error(`  - ${f}`);
     return 1;
   }
-  console.log('[quality] ok — no new silent-swallow / panic / allow / fs-effector / git-dependency / slow-bedrock violations');
+  console.log('[quality] ok — no new silent-swallow / panic / allow / fs-effector / git-dependency / slow-bedrock / permission-tool-gate violations');
   return 0;
 }
 

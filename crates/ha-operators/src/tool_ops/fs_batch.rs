@@ -22,11 +22,28 @@ use std::{
     path::PathBuf,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FsNativeBatchKind {
+    ReadBatch,
+    MultiEdit,
+    RegexReplace,
+}
+
+// @table:decisions object=FsNativeBatchTool module=fs_batch
+const FS_NATIVE_BATCH_TOOL_TABLE: &[(&'static str, FsNativeBatchKind)] = &[
+    ("fs.read_batch", FsNativeBatchKind::ReadBatch),
+    ("fs.multi_edit", FsNativeBatchKind::MultiEdit),
+    ("fs.regex_replace", FsNativeBatchKind::RegexReplace),
+];
+
+fn lookup_fs_native_batch_kind(name: &str) -> Option<FsNativeBatchKind> {
+    appsdk_table_engine::find_rule(FS_NATIVE_BATCH_TOOL_TABLE, |row| row.0 == name)
+        .expect("FS_NATIVE_BATCH_TOOL_TABLE must be conflict-free")
+        .map(|row| row.1)
+}
+
 pub fn is_fs_native_batch_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "fs.read_batch" | "fs.multi_edit" | "fs.regex_replace"
-    )
+    lookup_fs_native_batch_kind(name).is_some()
 }
 
 fn admit_single_read_path(
@@ -150,11 +167,11 @@ pub fn execute_fs_native_batch_tool(ctx: &ToolContext<'_>, call: &ToolCall) -> T
         .display()
         .to_string();
 
-    match call.name.as_str() {
-        "fs.read_batch" => exec_read_batch(ctx, &canonical_repo, call),
-        "fs.multi_edit" => exec_multi_edit(ctx, &canonical_repo, call),
-        "fs.regex_replace" => exec_regex_replace(ctx, &canonical_repo, call),
-        _ => fail_result(call, &format!("unknown batch fs operator `{}`", call.name)),
+    match lookup_fs_native_batch_kind(&call.name) {
+        Some(FsNativeBatchKind::ReadBatch) => exec_read_batch(ctx, &canonical_repo, call),
+        Some(FsNativeBatchKind::MultiEdit) => exec_multi_edit(ctx, &canonical_repo, call),
+        Some(FsNativeBatchKind::RegexReplace) => exec_regex_replace(ctx, &canonical_repo, call),
+        None => fail_result(call, &format!("unknown batch fs operator `{}`", call.name)),
     }
 }
 

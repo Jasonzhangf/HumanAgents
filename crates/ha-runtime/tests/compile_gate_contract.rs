@@ -72,6 +72,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G7]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G8]"));
     assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G9]"));
+    assert!(ops_build.contains("COMPILE_GATE_VIOLATION [G11]"));
 
     let rt_build = fs::read_to_string(crates_dir.join("ha-runtime/build.rs"))
         .expect("ha-runtime/build.rs must exist");
@@ -83,6 +84,7 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G7]"));
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G8]"));
     assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G9]"));
+    assert!(rt_build.contains("COMPILE_GATE_VIOLATION [G11]"));
 
     let srv_build = fs::read_to_string(crates_dir.join("ha-server/build.rs"))
         .expect("ha-server/build.rs must exist");
@@ -93,6 +95,11 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G4]"));
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G5]"));
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G6]"));
+    assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G11]"));
+
+    let plugins_build = fs::read_to_string(crates_dir.join("ha-plugins/build.rs"))
+        .expect("ha-plugins/build.rs must exist");
+    assert!(plugins_build.contains("COMPILE_GATE_VIOLATION [G11]"));
 
     let ui_build = fs::read_to_string(crates_dir.join("ha-ui/build.rs"))
         .expect("ha-ui/build.rs must exist");
@@ -743,4 +750,56 @@ pub fn good(reason: Option<&str>) -> bool {
 "#,
     );
     runtime_build::check_crate_dir(&tmp_pos.path).expect("table-driven G10 callers must pass");
+}
+
+#[test]
+fn all_gates_reject_g11_handwritten_permission_and_tool_branches() {
+    let rt_neg = TempCrateDir::new("rt_g11_neg");
+    rt_neg.write_file(
+        "src/dispatch/fake.rs",
+        r#"
+pub fn bad(call: &ToolCall, caller_role: ConsoleAgentRole, role: ConsoleAgentRole, sub: Option<SubagentRole>) {
+    if call.name == "read_image" {}
+    let allowed_roots = ["/tmp"];
+    let creds = [".ssh"];
+    if caller_role == ConsoleAgentRole::Ceo {}
+    if !is_tech_master_role(role, sub) {}
+    let _m = ha_config::RoleSurfaceMask::CUA_EXECUTORS;
+    let _ = (allowed_roots, creds);
+}
+"#,
+    );
+    let rt_err = runtime_build::check_crate_dir(&rt_neg.path).expect_err("rt G11 must reject");
+    let rt_joined = rt_err.join("\n");
+    assert!(rt_joined.contains("COMPILE_GATE_VIOLATION [G11]"), "missing G11:\n{rt_joined}");
+    assert!(rt_joined.contains("call.name == \"...\""), "missing G11a:\n{rt_joined}");
+    assert!(rt_joined.contains("allowed_roots"), "missing G11b allowed_roots:\n{rt_joined}");
+    assert!(rt_joined.contains("\".ssh\""), "missing G11b .ssh:\n{rt_joined}");
+    assert!(rt_joined.contains("ConsoleAgentRole::"), "missing G11c role eq:\n{rt_joined}");
+    assert!(rt_joined.contains("is_tech_master_role"), "missing G11c helper:\n{rt_joined}");
+    assert!(rt_joined.contains("RoleSurfaceMask::"), "missing G11c mask:\n{rt_joined}");
+
+    let pl_neg = TempCrateDir::new("pl_g11_neg");
+    pl_neg.write_file(
+        "src/fake.rs",
+        "pub fn bad(call: &ToolCall) { if call.name == \"read_image\" {} }\n",
+    );
+    let pl_err = plugins_build::check_crate_dir(&pl_neg.path).expect_err("plugins G11 must reject");
+    assert!(pl_err.join("\n").contains("COMPILE_GATE_VIOLATION [G11]"));
+
+    let srv_neg = TempCrateDir::new("srv_g11_neg");
+    srv_neg.write_file(
+        "src/routes/fake.rs",
+        "pub fn bad() { let allowed_roots = [\"/x\"]; let _ = allowed_roots; }\n",
+    );
+    let srv_err = server_build::check_crate_dir(&srv_neg.path).expect_err("server G11 must reject");
+    assert!(srv_err.join("\n").contains("COMPILE_GATE_VIOLATION [G11]"));
+
+    let ops_neg = TempCrateDir::new("ops_g11_neg");
+    ops_neg.write_file(
+        "src/tool_ops/fake.rs",
+        "pub fn bad(call: &ToolCall) { match call.name.as_str() { _ => {} } }\n",
+    );
+    let ops_err = operators_build::check_crate_dir(&ops_neg.path).expect_err("ops G11 must reject");
+    assert!(ops_err.join("\n").contains("COMPILE_GATE_VIOLATION [G11]"));
 }

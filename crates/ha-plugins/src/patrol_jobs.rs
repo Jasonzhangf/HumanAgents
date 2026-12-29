@@ -1180,9 +1180,7 @@ impl DefaultPatrolPlugin {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|rk| {
-                    if ha_types::ConsoleAgentRole::from_agent_key(rk)
-                        == ha_types::ConsoleAgentRole::Patrol
-                    {
+                    if ha_operators::fsm::is_patrol_agent_key(rk) {
                         ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
                     } else {
                         rk.to_string()
@@ -1784,8 +1782,7 @@ impl DefaultPatrolPlugin {
                         }
                         Some(rk)
                             if rk != ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY
-                                && ha_types::ConsoleAgentRole::from_agent_key(rk)
-                                    == ha_types::ConsoleAgentRole::Patrol =>
+                                && ha_operators::fsm::is_patrol_agent_key(rk) =>
                         {
                             j.runner_agent_key =
                                 Some(ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string());

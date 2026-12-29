@@ -3150,7 +3150,6 @@ pub(super) fn op_charter_update(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
     let reason = ctx
         .args
         .req_str_with("reason", "charter.update 缺少必填参数 reason（请说明宪章演进原因）")?;
-    let actor_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let is_subagent = ctx.snap.subagent_role.is_some();
     let caller_pid = ctx.caller_project_id();
     let scope = ctx.args.trimmed_or("scope", "project");
@@ -3169,14 +3168,16 @@ pub(super) fn op_charter_update(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
     let weakens_redline_unapproved =
         mutation_kind.eq_ignore_ascii_case("weaken_redline") && !human_approved;
 
-    let actor_is_project_mgr = matches!(
-        actor_role,
-        ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::TechMaster
+    let charter_cap = ha_operators::fsm::lookup_tool_capability_for_key(
+        ctx.holder,
+        ctx.snap.policy_subagent_role(),
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
     );
     let verdict = evaluate_charter_mutation_auth(CharterMutationAuthFacts {
         is_subagent,
-        actor_is_ceo: actor_role == ha_types::ConsoleAgentRole::Ceo,
-        actor_is_explicit: actor_is_project_mgr,
+        actor_is_ceo: charter_cap.charter_is_ceo,
+        actor_is_explicit: charter_cap.charter_is_project_manager,
         target_is_base,
         targets_own_project,
         weakens_redline_unapproved,

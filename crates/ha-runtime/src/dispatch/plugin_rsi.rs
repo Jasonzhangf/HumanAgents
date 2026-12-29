@@ -9,11 +9,11 @@ use crate::plugin_host::{
     rehearsal::{compute_p95_ms, RehearsalOutcome, RehearsalSession},
     rehearsal_project_id, PromotePluginOutcome,
 };
-use crate::tech_master_evolution::is_tech_master_role;
+use ha_operators::fsm::lookup_tool_capability_for_key;
 use crate::{CreateTrustLevel, KernelRuntime};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::task_ops::TaskCreateInput;
-use ha_types::{ConsoleAgentRole, PluginManifest, TaskStatus};
+use ha_types::{PluginManifest, TaskStatus};
 use serde_json::{json, Value};
 
 use std::sync::Arc;
@@ -142,8 +142,13 @@ impl KernelRuntime {
 }
 
 fn require_plugin_rsi_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
-    let role = ConsoleAgentRole::from_agent_key(ctx.holder);
-    if !is_tech_master_role(role, ctx.snap.policy_subagent_role()) && role != ConsoleAgentRole::Ceo {
+    let cap = lookup_tool_capability_for_key(
+        ctx.holder,
+        ctx.snap.policy_subagent_role(),
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
+    if !cap.plugin_rsi_read {
         return Err(err_text(
             AgentErrorCode::RoleToolNotAllowed,
             "plugin.* RSI tools are restricted to TechMaster, SubTechMaster, and CEO roles",
@@ -172,18 +177,18 @@ fn is_self_source_tech_master_ctx(ctx: &KernelToolCtx<'_>) -> bool {
 }
 
 fn ensure_self_source_tech_master_ctx(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
-    if ctx.snap.subagent_role.is_some() {
-        return Err(err_text(
-            AgentErrorCode::RoleToolNotAllowed,
-            &format!(
-                "UPGRADE_AUTHORITY_DENIED: subagent role {:?} cannot exercise self-source TechMaster upgrade authority",
-                ctx.snap.subagent_role
-            ),
-        ));
-    }
     let is_self_source_tm = is_self_source_tech_master_ctx(ctx);
     let verdict = ha_operators::fsm::evaluate_upgrade_authority(is_self_source_tm, false);
     if !verdict.plugin_write {
+        if ctx.snap.subagent_role.is_some() {
+            return Err(err_text(
+                AgentErrorCode::RoleToolNotAllowed,
+                &format!(
+                    "UPGRADE_AUTHORITY_DENIED: subagent role {:?} cannot exercise self-source TechMaster upgrade authority",
+                    ctx.snap.subagent_role
+                ),
+            ));
+        }
         let expected = ctx.rt.self_source_tech_master_agent_key();
         return Err(err_text(
             AgentErrorCode::RoleToolNotAllowed,

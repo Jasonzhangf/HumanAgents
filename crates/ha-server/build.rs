@@ -141,6 +141,26 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     rel, line_no
                 ));
             }
+
+            // G11a/G11b/G11c: forbid handwritten tool-name branches, path allowlists, and role/permission checks.
+            if let Some(pat) = contains_handwritten_tool_name_branch(&lines, idx) {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G11]: src/{}:{}: handwritten tool-name branch `{}` is forbidden in ha-server.",
+                    rel, line_no, pat
+                ));
+            }
+            if let Some(pat) = contains_handwritten_path_permission_bypass(line) {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G11]: src/{}:{}: handwritten path/permission bypass `{}` is forbidden in ha-server.",
+                    rel, line_no, pat
+                ));
+            }
+            if let Some(pat) = contains_handwritten_role_permission_branch(&lines, idx) {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G11]: src/{}:{}: handwritten role/permission branch `{}` is forbidden in ha-server; route through ha_config / ha_operators PDP tables.",
+                    rel, line_no, pat
+                ));
+            }
         }
     }
 

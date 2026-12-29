@@ -550,7 +550,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                 .as_ref()
                 .map(|p| (self.config.data_root.as_path(), p)),
         };
-        if call.name == "read_image" {
+        if ha_operators::fsm::is_read_image_tool(&call.name) {
             return Some(ha_runtime::plugins::exec_read_image_tool(&tctx, call).0);
         }
         Some(ha_operators::tool_ops::run_tool_operator_with_cancel(&tctx, call, None, None).await)
