@@ -921,6 +921,276 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
     ))
 }
 
+/* ---------------- Approvals inbox ---------------- */
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct AuditAdviceWire {
+    #[serde(deserialize_with = "wire_string")]
+    status: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    state: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    verdict: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    decision: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    advice: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    summary: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    reason: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    message: Option<String>,
+}
+
+pub(crate) struct AuditAdviceHydration {
+    pub(crate) status: String,
+    pub(crate) verdict: String,
+    pub(crate) advice: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ApprovalItemWire {
+    #[serde(alias = "task_id", deserialize_with = "wire_string")]
+    task_id: Option<String>,
+    #[serde(alias = "ticket_key", deserialize_with = "wire_string")]
+    ticket_key: Option<String>,
+    #[serde(alias = "ticket_id", deserialize_with = "wire_string")]
+    ticket_id: Option<String>,
+    #[serde(alias = "project_id", deserialize_with = "wire_string")]
+    project_id: Option<String>,
+    #[serde(alias = "project_name", deserialize_with = "wire_string")]
+    project_name: Option<String>,
+    #[serde(alias = "issued_by", deserialize_with = "wire_string")]
+    issued_by: Option<String>,
+    #[serde(alias = "requested_by", deserialize_with = "wire_string")]
+    requested_by: Option<String>,
+    #[serde(alias = "agent_key", deserialize_with = "wire_string")]
+    agent_key: Option<String>,
+    #[serde(alias = "origin_initiator", deserialize_with = "wire_string")]
+    origin_initiator: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    kind: Option<String>,
+    #[serde(alias = "approval_kind", deserialize_with = "wire_string")]
+    approval_kind: Option<String>,
+    #[serde(alias = "kind_label", deserialize_with = "wire_string")]
+    kind_label: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    reason: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    question: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    title: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    directive: Option<String>,
+    #[serde(alias = "requested_by_label", deserialize_with = "wire_string")]
+    requested_by_label: Option<String>,
+    #[serde(deserialize_with = "wire_vec_value")]
+    options: Option<Vec<Value>>,
+    #[serde(alias = "multi_select", deserialize_with = "wire_bool")]
+    multi_select: Option<bool>,
+    #[serde(alias = "workspace_cwd", deserialize_with = "wire_string")]
+    workspace_cwd: Option<String>,
+    #[serde(alias = "audit_advice", deserialize_with = "wire_option_audit_advice")]
+    audit_advice: Option<AuditAdviceWire>,
+    #[serde(alias = "requires_human", deserialize_with = "wire_bool")]
+    requires_human: Option<bool>,
+    #[serde(alias = "current_approver", deserialize_with = "wire_string")]
+    current_approver: Option<String>,
+}
+
+fn wire_option_audit_advice<'de, D>(
+    deserializer: D,
+) -> Result<Option<AuditAdviceWire>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<AuditAdviceWire>(value).ok())
+}
+
+pub(crate) struct ApprovalItemHydration {
+    pub(crate) task_id: String,
+    pub(crate) ticket_id: Option<String>,
+    pub(crate) project_id: Option<String>,
+    pub(crate) project_name: Option<String>,
+    pub(crate) issued_by: Option<String>,
+    pub(crate) origin_initiator: Option<String>,
+    pub(crate) raw_kind: String,
+    pub(crate) kind_label: Option<String>,
+    pub(crate) reason: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) requested_by_label: Option<String>,
+    pub(crate) display_agent_key: Option<String>,
+    pub(crate) options: Vec<String>,
+    pub(crate) multi_select: bool,
+    pub(crate) workspace_cwd: String,
+    pub(crate) audit_advice: Option<AuditAdviceHydration>,
+    pub(crate) has_human_override: bool,
+}
+
+fn parse_approval_options(options: Option<Vec<Value>>) -> Vec<String> {
+    options
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| {
+            let from_string = v.as_str().map(str::trim).filter(|s| !s.is_empty());
+            if let Some(text) = from_string {
+                return Some(text.to_string());
+            }
+            let obj = v.as_object()?;
+            let label = obj.get("label").and_then(Value::as_str);
+            let value = obj.get("value").and_then(Value::as_str);
+            label
+                .or(value)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn parse_approval_item(it: &Value) -> Option<ApprovalItemHydration> {
+    let wire: ApprovalItemWire = serde_json::from_value(it.clone()).ok()?;
+    let task_id = pick_trimmed(wire.task_id, None).unwrap_or_default();
+    let ticket_id = pick_trimmed(wire.ticket_key, None).or(pick_trimmed(wire.ticket_id, None));
+    let project_id = pick_trimmed(wire.project_id, None);
+    let project_name = pick_trimmed(wire.project_name, None);
+    let requested_by = pick_trimmed(wire.requested_by, None);
+    let issued_by = pick_trimmed(wire.issued_by, requested_by.clone())
+        .or_else(|| pick_trimmed(wire.agent_key.clone(), None));
+    let origin_initiator = pick_trimmed(wire.origin_initiator, None);
+    let raw_kind = pick_trimmed(wire.kind, None).or(pick_trimmed(wire.approval_kind, None)).unwrap_or_default();
+    let kind_label = pick_trimmed(wire.kind_label, None);
+    let title = pick_trimmed(wire.title, None).or(pick_trimmed(wire.directive, None));
+    let reason = pick_trimmed(wire.reason, None).or(pick_trimmed(wire.question, None));
+    let requested_by_label = pick_trimmed(wire.requested_by_label, None);
+    let display_agent_key = pick_trimmed(wire.agent_key, requested_by);
+    let options = parse_approval_options(wire.options);
+    let multi_select = wire.multi_select.unwrap_or(false);
+    let workspace_cwd = pick_trimmed(wire.workspace_cwd, None).unwrap_or_default();
+    let audit_advice = wire.audit_advice.map(|adv| AuditAdviceHydration {
+        status: pick_trimmed(adv.status, None).or(pick_trimmed(adv.state, None)).unwrap_or_else(|| "done".to_string()),
+        verdict: pick_trimmed(adv.verdict, None).or(pick_trimmed(adv.decision, None)).unwrap_or_default(),
+        advice: pick_trimmed(adv.advice, None)
+            .or(pick_trimmed(adv.summary, None))
+            .or_else(|| pick_trimmed(adv.reason, None).or(pick_trimmed(adv.message, None)))
+            .unwrap_or_default(),
+    });
+    let current_approver = pick_trimmed(wire.current_approver, None);
+    let has_human_override = wire.requires_human == Some(false)
+        && current_approver.as_deref().is_some_and(|ca| ca != "human");
+    Some(ApprovalItemHydration {
+        task_id,
+        ticket_id,
+        project_id,
+        project_name,
+        issued_by,
+        origin_initiator,
+        raw_kind,
+        kind_label,
+        reason,
+        title,
+        requested_by_label,
+        display_agent_key,
+        options,
+        multi_select,
+        workspace_cwd,
+        audit_advice,
+        has_human_override,
+    })
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ApprovalTicketWire {
+    #[serde(alias = "ticket_key", deserialize_with = "wire_string")]
+    ticket_key: Option<String>,
+    #[serde(alias = "ticket_id", deserialize_with = "wire_string")]
+    ticket_id: Option<String>,
+    #[serde(alias = "project_id", deserialize_with = "wire_string")]
+    project_id: Option<String>,
+    #[serde(alias = "project_name", deserialize_with = "wire_string")]
+    project_name: Option<String>,
+    #[serde(alias = "issued_by", deserialize_with = "wire_string")]
+    issued_by: Option<String>,
+    #[serde(alias = "requested_by", deserialize_with = "wire_string")]
+    requested_by: Option<String>,
+    #[serde(alias = "origin_initiator", deserialize_with = "wire_string")]
+    origin_initiator: Option<String>,
+    #[serde(deserialize_with = "wire_vec_value")]
+    items: Option<Vec<Value>>,
+}
+
+pub(crate) struct ApprovalTicketHydration {
+    pub(crate) ticket_id: String,
+    pub(crate) project_id: String,
+    pub(crate) project_name: String,
+    pub(crate) issued_by: String,
+    pub(crate) origin_initiator: String,
+    pub(crate) items: Vec<ApprovalItemHydration>,
+}
+
+pub(crate) struct ApprovalInboxHydration {
+    pub(crate) tickets: Option<Vec<ApprovalTicketHydration>>,
+    pub(crate) flat_items: Option<Vec<ApprovalItemHydration>>,
+}
+
+pub(crate) fn parse_approvals_inbox(val: &Value) -> ApprovalInboxHydration {
+    #[derive(Debug, Default, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
+    struct InboxEnvelope {
+        #[serde(deserialize_with = "wire_vec_value")]
+        tickets: Option<Vec<Value>>,
+        items: Option<Value>,
+    }
+    let envelope: InboxEnvelope = serde_json::from_value(val.clone()).unwrap_or_default();
+    let tickets = envelope.tickets.map(|ticket_values| {
+        ticket_values
+            .iter()
+            .filter_map(|tkt| serde_json::from_value::<ApprovalTicketWire>(tkt.clone()).ok())
+            .map(|tkt| {
+                let ticket_id = pick_trimmed(tkt.ticket_key, None)
+                    .or(pick_trimmed(tkt.ticket_id, None))
+                    .unwrap_or_else(|| "TKT".to_string());
+                let project_id = pick_trimmed(tkt.project_id, None).unwrap_or_else(|| "global".to_string());
+                let project_name = pick_trimmed(tkt.project_name, None)
+                    .unwrap_or_else(|| project_id.clone());
+                let issued_by = pick_trimmed(tkt.issued_by, None)
+                    .or(pick_trimmed(tkt.requested_by, None))
+                    .unwrap_or_default();
+                let origin_initiator = pick_trimmed(tkt.origin_initiator, None).unwrap_or_default();
+                let items = tkt
+                    .items
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(parse_approval_item)
+                    .collect();
+                ApprovalTicketHydration {
+                    ticket_id,
+                    project_id,
+                    project_name,
+                    issued_by,
+                    origin_initiator,
+                    items,
+                }
+            })
+            .collect()
+    });
+    let flat_values = envelope
+        .items
+        .as_ref()
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array());
+    let flat_items = flat_values.map(|arr| arr.iter().filter_map(parse_approval_item).collect());
+    ApprovalInboxHydration {
+        tickets,
+        flat_items,
+    }
+}
+
 /* ---------------- Runtime tasks / patrol / timers ---------------- */
 
 fn pick_trimmed(a: Option<String>, b: Option<String>) -> Option<String> {
@@ -2205,5 +2475,50 @@ mod tests {
         let patrol_payload = parse_patrol_jobs_payload(&json!({"jobs": [{"id": "a"}], "events": []}));
         assert_eq!(patrol_payload.jobs.unwrap().len(), 1);
         assert!(patrol_payload.has_events);
+    }
+
+    #[test]
+    fn hydrates_approvals_inbox_through_typed_dto() {
+        let payload = json!({
+            "tickets": [{
+                "ticketId": "T1",
+                "project_id": "p1",
+                "items": [{
+                    "taskId": "t-1",
+                    "kind": "permission",
+                    "options": ["允许", { "label": "拒绝" }, { "value": " 总允许 " }],
+                    "multiSelect": true,
+                    "workspaceCwd": " /repo ",
+                    "auditAdvice": { "state": "running", "decision": "approve", "summary": "ok" }
+                }]
+            }],
+            "items": [{
+                "taskId": "t-2",
+                "title": "确认",
+                "requires_human": false,
+                "currentApprover": "agent",
+                "options": [{ "label": " ", "value": "fallback" }]
+            }]
+        });
+        let inbox = parse_approvals_inbox(&payload);
+        let tickets = inbox.tickets.unwrap();
+        assert_eq!(tickets[0].ticket_id, "T1");
+        assert_eq!(tickets[0].project_id, "p1");
+        assert_eq!(tickets[0].project_name, "p1");
+        let item = &tickets[0].items[0];
+        assert_eq!(item.task_id, "t-1");
+        assert_eq!(item.raw_kind, "permission");
+        assert_eq!(item.options, vec!["允许", "拒绝", "总允许"]);
+        assert!(item.multi_select);
+        assert_eq!(item.workspace_cwd, "/repo");
+        let audit = item.audit_advice.as_ref().unwrap();
+        assert_eq!(audit.status, "running");
+        assert_eq!(audit.verdict, "approve");
+        assert_eq!(audit.advice, "ok");
+        let flat = inbox.flat_items.unwrap();
+        assert_eq!(flat[0].task_id, "t-2");
+        assert_eq!(flat[0].title.as_deref(), Some("确认"));
+        assert!(flat[0].has_human_override);
+        assert!(flat[0].options.is_empty());
     }
 }
