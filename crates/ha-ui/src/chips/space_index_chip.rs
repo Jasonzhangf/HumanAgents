@@ -68,6 +68,7 @@ pub struct SpaceIndexViewModel {
     pub account_pill_label: String,
     pub online_hosts_count: usize,
     pub global_paused: bool,
+    pub low_power_mode: bool,
     pub live_hydrating: bool,
     pub is_android_client: bool,
     pub is_remote_ui_only: bool,
@@ -350,6 +351,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         account_pill_label,
         online_hosts_count,
         global_paused: store.remote_flags.global_paused,
+        low_power_mode: store.remote_flags.low_power_mode,
         live_hydrating: store.live_hydrating,
         is_android_client: is_storage_bridge_client(&store.bootstrap),
         is_remote_ui_only: is_remote_ui_only_client(&store.bootstrap),
@@ -769,8 +771,20 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     let mut out = String::with_capacity(6400);
     out.push_str(r#"<aside class="ha-space-index space-rail ha-sessions-sidebar" aria-label="Sessions"><div class="sb-top"><div class="brand"><span class="brand-mark">H</span><span>HumanAgent</span></div>"#);
     let brake_short = mux::mux2(vm.global_paused, "已暂停", "暂停");
+    let power_cls = mux::mux2(
+        vm.low_power_mode,
+        "power-mode-btn compact is-low-power",
+        "power-mode-btn compact",
+    );
+    let power_label = mux::mux2(vm.low_power_mode, "低功耗", "正常");
+    let power_title = mux::mux2(
+        vm.low_power_mode,
+        "低功耗节流已开启（并发受限）· 点击切回正常全速模式",
+        "当前为正常全速模式 · 点击开启低功耗节流",
+    );
+    let power_pressed = mux::mux2(vm.low_power_mode, "true", "false");
     out.push_str(&format!(
-        r#"<button type="button" id="btn-pause-all" class="{brake_cls}" data-ui-act="toggle-global-pause" title="{brake_title}" aria-label="{brake_title}">{brake_ic}<span class="brake-all-label">{brake_short}</span></button></div>"#
+        r#"<div class="sb-top-actions"><button type="button" id="btn-low-power-toggle" class="{power_cls}" data-remote-flag="low_power" title="{power_title}" aria-label="{power_title}" aria-pressed="{power_pressed}"><span class="power-mode-dot" aria-hidden="true"></span><span class="power-mode-label">{power_label}</span></button><button type="button" id="btn-pause-all" class="{brake_cls}" data-ui-act="toggle-global-pause" title="{brake_title}" aria-label="{brake_title}">{brake_ic}<span class="brake-all-label">{brake_short}</span></button></div></div>"#
     ));
     out.push_str(&format!(
         r#"<div class="sb-search-wrap"><button type="button" id="btn-sidebar-search" class="sb-search-btn" data-ui-act="open-global-search" aria-label="搜索项目或历史会话">{search_ic}<span class="lbl">搜索项目或历史会话…</span><span class="kbd-hint">⌘K</span></button></div>"#
@@ -2626,6 +2640,39 @@ mod tests {
         assert!(
             store.approvals_for_project("proj-hide").is_empty(),
             "archiving session must remove its approvals from inbox"
+        );
+    }
+
+    #[test]
+    fn sidebar_header_renders_power_mode_toggle_beside_global_pause() {
+        let mut store = UiV2AppStore::demo(1280);
+        store.remote_flags.low_power_mode = false;
+        let normal_html = render_space_index_chip(&store).unwrap();
+        assert!(
+            normal_html.contains(r#"<div class="sb-top-actions">"#),
+            "sb-top-actions wrapper missing: {normal_html}"
+        );
+        let pwr_pos = normal_html
+            .find(r#"id="btn-low-power-toggle""#)
+            .expect("power mode button must exist");
+        let pause_pos = normal_html
+            .find(r#"id="btn-pause-all""#)
+            .expect("pause button must exist");
+        assert!(pwr_pos < pause_pos, "power mode toggle must sit right beside global Pause");
+        assert!(
+            normal_html.contains(r#"data-remote-flag="low_power""#)
+                && normal_html.contains(r#"aria-pressed="false""#)
+                && normal_html.contains(r#"<span class="power-mode-label">正常</span>"#),
+            "normal power mode button attributes/label mismatch: {normal_html}"
+        );
+
+        store.remote_flags.low_power_mode = true;
+        let low_html = render_space_index_chip(&store).unwrap();
+        assert!(
+            low_html.contains(r#"power-mode-btn compact is-low-power"#)
+                && low_html.contains(r#"aria-pressed="true""#)
+                && low_html.contains(r#"<span class="power-mode-label">低功耗</span>"#),
+            "low power active state attributes/label mismatch: {low_html}"
         );
     }
 }

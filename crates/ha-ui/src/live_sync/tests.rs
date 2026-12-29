@@ -2494,3 +2494,89 @@
         );
         assert_eq!(store.task_live_telemetry["task-live-1"].model, "m2");
     }
+
+    #[test]
+    fn power_mode_toggle_sends_tier_and_syncs_from_http_and_sse() {
+        let mut store = UiV2AppStore::demo(1280);
+        store.live_sync_enabled = true;
+        store.live_base_url = "http://127.0.0.1:10086".into();
+        store.remote_flags.low_power_mode = false;
+
+        // Toggle ON -> sends enabled=true and tier=low_power
+        store
+            .apply_action(crate::store::UiV2Action::ToggleRemoteFlag {
+                flag: "low_power".into(),
+            })
+            .unwrap();
+        assert!(store.remote_flags.low_power_mode);
+        let eff_on = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:system.set_power_mode")
+            .expect("set_power_mode effect must be queued");
+        let body_on = eff_on.request.body_json.as_deref().unwrap_or("");
+        assert!(
+            body_on.contains("\"enabled\":true") && body_on.contains("\"tier\":\"low_power\""),
+            "expected enabled=true & tier=low_power, got: {body_on}"
+        );
+        store.pending_http_effects.clear();
+
+        // HTTP response syncs authoritative enabled=false state
+        let resp = r#"{"ok":true,"powerMode":{"enabled":false,"tier":"normal"}}"#;
+        ingest_http_response(
+            &mut store,
+            "op:system.set_power_mode",
+            200,
+            "application/json",
+            resp,
+        );
+        assert!(!store.remote_flags.low_power_mode);
+        assert!(store
+            .remote_flags
+            .status_notice
+            .as_deref()
+            .is_some_and(|s| s.contains("正常全速")));
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "nodes_metrics"));
+        store.pending_http_effects.clear();
+
+        // Toggle OFF->ON->OFF verifies normal tier payload
+        store.remote_flags.low_power_mode = true;
+        store
+            .apply_action(crate::store::UiV2Action::ToggleRemoteFlag {
+                flag: "low_power".into(),
+            })
+            .unwrap();
+        let eff_off = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "op:system.set_power_mode")
+            .expect("set_power_mode off effect must be queued");
+        let body_off = eff_off.request.body_json.as_deref().unwrap_or("");
+        assert!(
+            body_off.contains("\"enabled\":false") && body_off.contains("\"tier\":\"normal\""),
+            "expected enabled=false & tier=normal, got: {body_off}"
+        );
+        store.pending_http_effects.clear();
+
+        // SSE system.power_mode updates low_power_mode live
+        ingest_sse_event(
+            &mut store,
+            "system.power_mode",
+            Some(101),
+            &json!({
+                "kind": "system.power_mode",
+                "data": {
+                    "powerMode": { "enabled": true, "tier": "low_power" }
+                }
+            })
+            .to_string(),
+        );
+        assert!(store.remote_flags.low_power_mode);
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.tag == "nodes_metrics"));
+    }

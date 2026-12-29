@@ -750,13 +750,18 @@ pub fn on_remote_flag_toggled(store: &mut UiV2AppStore, flag: &str) {
     });
     when(is_low_power, || {
         let en = mux2_lazy(store.remote_flags.low_power_mode, || "true", || "false");
+        let tier = mux2_lazy(
+            store.remote_flags.low_power_mode,
+            || "low_power",
+            || "normal",
+        );
         push_op_json(
             store,
             "op:system.set_power_mode",
             "system",
             "local",
             "set_power_mode",
-            &format!("\"enabled\":{en}"),
+            &format!("\"enabled\":{en},\"tier\":\"{tier}\""),
         );
     });
     when(is_apply_ota, || {
@@ -1258,6 +1263,25 @@ pub fn ingest_http_response(
         || hydrate_vscreen_security(store, &val),
     );
     when(tag == "vscreen_status", || hydrate_vscreen_status(store, &val));
+    when(tag == "op:system.set_power_mode", || {
+        on_some(
+            val.get("powerMode")
+                .and_then(|pm| pm.get("enabled"))
+                .and_then(Value::as_bool),
+            |pm_en| {
+                store.remote_flags.low_power_mode = pm_en;
+            },
+        );
+        store.remote_flags.status_notice = Some(
+            mux::mux2(
+                store.remote_flags.low_power_mode,
+                "已开启低功耗节流模式（并发受限）",
+                "已切回正常全速模式",
+            )
+            .to_string(),
+        );
+        push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
+    });
     when(tag == "local_kernel_status", || {
         let running = val.get("running").and_then(Value::as_bool);
         let msg = mux_opt_lazy(
@@ -2355,5 +2379,21 @@ pub fn ingest_sse_event(
             tail_ok && (kind == "daemon.update_ready" || kind.starts_with("ota.")),
             || push_get_effect(store, "ota_status", "api/daemon/update/status"),
         );
+        when(tail_ok && kind == "system.power_mode", || {
+            let pm_en = val
+                .get("powerMode")
+                .and_then(|pm| pm.get("enabled"))
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    val.get("data")
+                        .and_then(|d| d.get("powerMode"))
+                        .and_then(|pm| pm.get("enabled"))
+                        .and_then(Value::as_bool)
+                });
+            on_some(pm_en, |en| {
+                store.remote_flags.low_power_mode = en;
+            });
+            push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
+        });
     });
 }

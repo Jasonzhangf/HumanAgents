@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-power-mode-header-toggle-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0206",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --lib -- sidebar_header_renders_power_mode_toggle_beside_global_pause power_mode_toggle_sends_tier_and_syncs_from_http_and_sse",
+    "exit_code": 101,
+    "stdout_tail": "Before patch: sidebar header .sb-top only rendered #btn-pause-all without an adjacent low-power toggle; actions.rs omitted explicit tier on set_power_mode and did not sync HTTP response or SSE system.power_mode events into store.remote_flags.low_power_mode.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T08:23:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "User report on live UI v2 (BUG-proj-787818a8-0206)",
+    "exit_code": 1,
+    "stdout_tail": "Live daemon was throttled to effectiveMaxConcurrency=2 by low_power mode hidden in Settings; user asked to switch back to normal immediately and place a clear toggle right beside the global Pause button.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T08:21:20Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib",
+    "exit_code": 0,
+    "stdout_tail": "test result: ok. 161 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T08:32:21Z"
+  },
+  "blackbox_green": {
+    "cmd": "node scripts/generate-ui-semantic-css.mjs --check && node scripts/sync-client-wasm-ui.mjs --check && node --test tests/ui/v2-wasm-behavior-blackbox.test.mjs tests/ui/v2-relay-transport.test.mjs tests/release/multi-client-wasm-sync.test.mjs && pnpm run test:ui:design",
+    "exit_code": 0,
+    "stdout_tail": "ui semantic css ok; ha_ui.wasm buildId=77a00a39aabc1977 (2559767B) synced to iOS OfflineUI and Harmony rawfile/web; JS/WASM/design tests: 15 + 11 = 26 passed, 0 failed.",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T08:31:00Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 615,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "note": "Adds flat neutral #btn-low-power-toggle directly beside #btn-pause-all in .sb-top-actions (space_index_chip.rs), sends explicit tier (low_power|normal) on op:system.set_power_mode, hydrates HTTP response and SSE system.power_mode events into remote_flags.low_power_mode, regenerates docs/ui/v2/styles.css and ha_ui.wasm (buildId=77a00a39aabc1977), and syncs iOS/Harmony OfflineUI.",
+  "updated_at": "2026-12-29T08:32:25Z",
+  "bug_bound_at": "2026-12-29T08:24:50Z",
+  "verified_at": "2026-12-29T08:32:21Z"
+}
