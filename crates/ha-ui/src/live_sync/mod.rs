@@ -95,6 +95,7 @@ mod generic_ops;
 mod hydrate;
 mod hydrate_extras;
 mod task_detail;
+mod wire_dto;
 
 pub(crate) use actions::*;
 pub(crate) use bootstrap::*;

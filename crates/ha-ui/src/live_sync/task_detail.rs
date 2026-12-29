@@ -876,35 +876,7 @@ pub(crate) fn extract_ask_options_value(outer: &Value) -> Vec<String> {
 }
 
 pub(crate) fn parse_session_summary_list(arr: &[Value]) -> Vec<crate::store::ChatSessionSummary> {
-    arr.iter()
-        .filter_map(|s| {
-            let sid = str_or(s, "sessionId", "session_id")?.to_string();
-            let title = str_or(s, "title", "sessionTitle").unwrap_or("会话").to_string();
-            let is_main = s.get("isMain").and_then(Value::as_bool).unwrap_or(sid == "main");
-            let is_sub_session = s.get("isSubSession").and_then(Value::as_bool).unwrap_or(false);
-            let has_live_task = s.get("hasLiveTask").and_then(Value::as_bool).unwrap_or(false);
-            let archived = s.get("archived").and_then(Value::as_bool).unwrap_or(false);
-            let accepts_external_ingress = s
-                .get("acceptsExternalIngress")
-                .and_then(Value::as_bool)
-                .unwrap_or(is_main && !archived);
-            let last_message_preview = str_or(s, "lastMessagePreview", "last_message_preview")
-                .unwrap_or("")
-                .to_string();
-            let updated_at = str_or(s, "updatedAt", "updated_at").unwrap_or("").to_string();
-            Some(crate::store::ChatSessionSummary {
-                session_id: sid,
-                title,
-                is_main,
-                is_sub_session,
-                has_live_task,
-                accepts_external_ingress,
-                last_message_preview,
-                updated_at,
-                archived,
-            })
-        })
-        .collect()
+    wire_dto::parse_session_summary_list(arr)
 }
 
 pub(crate) fn hydrate_agent_sessions_map(store: &mut UiV2AppStore, val: &Value) {

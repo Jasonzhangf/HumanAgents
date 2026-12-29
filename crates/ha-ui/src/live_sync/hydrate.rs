@@ -12,18 +12,6 @@ pub(crate) fn str_or<'a>(v: &'a Value, k1: &str, k2: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-const PLAN_STEP_STATUS_PARSE_TABLE: &[(&str, ha_types::PlanStepStatus)] = &[
-    ("pending", ha_types::PlanStepStatus::Pending),
-    ("in_progress", ha_types::PlanStepStatus::InProgress),
-    ("inprogress", ha_types::PlanStepStatus::InProgress),
-    ("done", ha_types::PlanStepStatus::Done),
-    ("completed", ha_types::PlanStepStatus::Done),
-    ("edited", ha_types::PlanStepStatus::Edited),
-    ("removed", ha_types::PlanStepStatus::Removed),
-    ("failed", ha_types::PlanStepStatus::Failed),
-    ("skipped", ha_types::PlanStepStatus::Skipped),
-];
-
 pub(crate) fn plan_step_status_str(status: ha_types::PlanStepStatus) -> &'static str {
     appsdk_table_engine::find_rule(
         &[
@@ -43,39 +31,7 @@ pub(crate) fn plan_step_status_str(status: ha_types::PlanStepStatus) -> &'static
 }
 
 pub(crate) fn parse_plan_steps_value(v: &Value) -> Vec<ha_types::PlanStep> {
-    v.get("planSteps")
-        .or_else(|| v.get("plan_steps"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .filter_map(|(idx, item)| {
-                    let title = str_or(item, "title", "step")?.to_string();
-                    let id = str_or(item, "id", "id")
-                        .map(str::to_string)
-                        .unwrap_or_else(|| format!("step-{}", idx + 1));
-                    let raw_status = str_or(item, "status", "state")
-                        .unwrap_or("pending")
-                        .to_ascii_lowercase();
-                    let status = appsdk_table_engine::find_rule(
-                        PLAN_STEP_STATUS_PARSE_TABLE,
-                        |(k, _)| *k == raw_status.as_str(),
-                    )
-                    .expect("unique PLAN_STEP_STATUS_PARSE_TABLE rule")
-                    .map(|(_, s)| *s)
-                    .unwrap_or(ha_types::PlanStepStatus::Pending);
-                    let previous_title =
-                        str_or(item, "previousTitle", "previous_title").map(str::to_string);
-                    Some(ha_types::PlanStep {
-                        id,
-                        title,
-                        status,
-                        previous_title,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    wire_dto::parse_plan_steps_value(v)
 }
 
 pub(crate) fn parse_task_status_str(raw: &str) -> TaskStatus {
@@ -158,94 +114,11 @@ pub(crate) fn parse_task_stage_str(raw: &str) -> Option<ha_types::TaskStage> {
 }
 
 pub(crate) fn parse_pending_ask_value(v: &Value) -> Option<ha_types::PendingAsk> {
-    let pa = v.get("pendingAsk").or_else(|| v.get("pending_ask"))?;
-    let question = str_or(pa, "question", "title")?.to_string();
-    let asked_by = str_or(pa, "askedBy", "asked_by").map(str::to_string);
-    let multi_select = pa
-        .get("multiSelect")
-        .or_else(|| pa.get("multi_select"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let options = pa
-        .get("options")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|opt| {
-                    opt.as_str()
-                        .or_else(|| str_or(opt, "label", "value"))
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| ha_types::AskOption {
-                            label: s.to_string(),
-                        })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(ha_types::PendingAsk {
-        question,
-        options,
-        asked_by,
-        multi_select,
-    })
+    wire_dto::parse_pending_ask_value(v)
 }
 
 pub(crate) fn parse_pending_approval_value(v: &Value) -> Option<ha_types::PendingApproval> {
-    let ap = v
-        .get("pendingApproval")
-        .or_else(|| v.get("pending_approval"))?;
-    let approval_id = str_or(ap, "approvalId", "approval_id")
-        .unwrap_or("ap")
-        .to_string();
-    let kind_raw = str_or(ap, "kind", "approvalKind")
-        .unwrap_or("permission")
-        .to_ascii_lowercase();
-    let kind = mux2_lazy(
-        kind_raw == "feedback",
-        || ha_types::ApprovalKind::Feedback,
-        || ha_types::ApprovalKind::Permission,
-    );
-    let reason = str_or(ap, "reason", "title").unwrap_or("").to_string();
-    let requested_by = str_or(ap, "requestedBy", "requested_by")
-        .unwrap_or("")
-        .to_string();
-    let origin_initiator = str_or(ap, "originInitiator", "origin_initiator")
-        .unwrap_or(&requested_by)
-        .to_string();
-    let current_approver = str_or(ap, "currentApprover", "current_approver")
-        .unwrap_or("")
-        .to_string();
-    let escalation_chain = ap
-        .get("escalationChain")
-        .or_else(|| ap.get("escalation_chain"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let requires_human = ap
-        .get("requiresHuman")
-        .or_else(|| ap.get("requires_human"))
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| current_approver == "human");
-    let created_at = str_or(ap, "createdAt", "created_at")
-        .unwrap_or("")
-        .to_string();
-    Some(ha_types::PendingApproval {
-        approval_id,
-        kind,
-        reason,
-        requested_by,
-        origin_initiator,
-        current_approver,
-        escalation_chain,
-        requires_human,
-        blocked_capability: None,
-        created_at,
-    })
+    wire_dto::parse_pending_approval_value(v)
 }
 
 pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot> {
@@ -728,34 +601,7 @@ pub(crate) fn parse_agent_entries(
     proj_id: &str,
     agents_val: Option<&Value>,
 ) -> Vec<AgentSessionEntry> {
-    let mut out = Vec::new();
-    let Some(arr) = agents_val.and_then(Value::as_array) else {
-        return out;
-    };
-    for a in arr {
-        let Some(key) = a.get("key").and_then(Value::as_str).map(str::trim) else {
-            continue;
-        };
-        let Some(()) = (!key.is_empty()).then_some(()) else { continue; };
-        let role = a
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or("explicit")
-            .to_string();
-        let name = a
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(key)
-            .to_string();
-        out.push(AgentSessionEntry {
-            key: key.to_string(),
-            role,
-            name,
-            project_id: proj_id.to_string(),
-        });
-    }
-    out
+    wire_dto::parse_agent_entries(proj_id, agents_val)
 }
 
 pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
@@ -1637,83 +1483,7 @@ fn hydrate_legacy_node_metrics(store: &mut UiV2AppStore, nodes_arr: &[Value]) {
 }
 
 fn parse_provider_pool_entry(p: &Value) -> Option<ProviderPoolOption> {
-    let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
-    let Some(()) = (!(id.is_empty())).then_some(()) else { return None; };
-    let label = p
-        .get("label")
-        .or_else(|| p.get("name"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(id)
-        .to_string();
-    let mut models = Vec::new();
-    on_some(p
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty()), |m| { models.push(m.to_string()); });
-    on_some(p.get("models").and_then(Value::as_array), |marr| { for mv in marr {
-            on_some(mv
-                .as_str()
-                .or_else(|| mv.get("id").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty()), |ms| { when(!models.iter().any(|x| x == ms), || { models.push(ms.to_string()); }); });
-        } });
-    let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-    let authorized = p
-        .get("authorized")
-        .and_then(Value::as_bool)
-        .unwrap_or(enabled);
-    let healthy = enabled && authorized;
-    let kind = p
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("http")
-        .to_string();
-    let protocol = p
-        .get("protocol")
-        .and_then(Value::as_str)
-        .unwrap_or("responses")
-        .to_string();
-    let base_url = p
-        .get("baseUrl")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let max_tokens = p
-        .get("maxTokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(32_768);
-    let effort = p
-        .get("effort")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    let max_k = max_tokens / 1024;
-    let quota_note = mux2_lazy(
-        !enabled,
-        || format!("{kind} · 已停用 · {max_k}K"),
-        || {
-            mux2_lazy(
-                authorized,
-                || format!("{kind} · 在线可用 · max {max_k}K"),
-                || format!("{kind} · 待 OAuth 授权 · max {max_k}K"),
-            )
-        },
-    );
-    Some(ProviderPoolOption {
-        id: id.to_string(),
-        label,
-        kind,
-        protocol,
-        base_url,
-        enabled,
-        max_tokens,
-        models,
-        effort,
-        healthy,
-        quota_note,
-    })
+    wire_dto::parse_provider_pool_entry(p)
 }
 
 fn parse_role_routing_map(val: Option<&Value>) -> BTreeMap<String, RoleRoutingSlot> {
