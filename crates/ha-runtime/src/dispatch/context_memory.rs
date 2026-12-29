@@ -2619,7 +2619,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         ) }?;
 
         if admitted.need_mkdir_local {
-            std::fs::create_dir_all(std::path::Path::new(&admitted.raw_cwd)).map_err(|e| {
+            ha_types::atomic_fs::ensure_dir(std::path::Path::new(&admitted.raw_cwd)).map_err(|e| {
                 err_text(
                     AgentErrorCode::OperationFailed,
                     &format!("创建本地目录失败（{}）：{e}", admitted.raw_cwd),

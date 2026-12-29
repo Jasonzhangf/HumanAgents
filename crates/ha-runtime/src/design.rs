@@ -261,7 +261,7 @@ impl KernelRuntime {
         let workspace_cwd = self.resolve_project_workspace_cwd(&project_id);
         let doc_path = design_shared_doc_path(&self.config.data_root, &design_id)?;
         if let Some(parent) = doc_path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent.join("revisions")) {
+            if let Err(err) = ha_types::atomic_fs::ensure_dir(parent.join("revisions")) {
                 eprintln!("[ha-runtime][design] create_dir_all revisions failed: {err}");
             }
         }
@@ -385,20 +385,20 @@ impl KernelRuntime {
             }
         }
         let path = design_session_path(&self.config.data_root, design_id)?;
-        if let Err(err) = std::fs::remove_file(&path) {
+        if let Err(err) = ha_types::atomic_fs::remove_file_if_exists(&path) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[ha-runtime][design] remove_file session failed: {err}");
             }
         }
         if let Ok(doc_path) = design_final_doc_path(&self.config.data_root, design_id) {
-            if let Err(err) = std::fs::remove_file(&doc_path) {
+            if let Err(err) = ha_types::atomic_fs::remove_file_if_exists(&doc_path) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     eprintln!("[ha-runtime][design] remove_file final doc failed: {err}");
                 }
             }
         }
         if let Ok(ws_dir) = design_workspace_dir(&self.config.data_root, design_id) {
-            if let Err(err) = std::fs::remove_dir_all(&ws_dir) {
+            if let Err(err) = ha_types::atomic_fs::remove_dir_all_if_exists(&ws_dir) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     eprintln!("[ha-runtime][design] remove_dir_all workspace failed: {err}");
                 }
@@ -1048,7 +1048,7 @@ impl KernelRuntime {
             {
                 if let Some(legacy_draft) = loop_plan.legacy_draft_fallback.as_deref() {
                     if let Some(parent) = doc_path.parent() {
-                        if let Err(err) = std::fs::create_dir_all(parent.join("revisions")) {
+                        if let Err(err) = ha_types::atomic_fs::ensure_dir(parent.join("revisions")) {
                             eprintln!(
                                 "[ha-runtime][design] failed to create revisions dir for {}: {err}",
                                 doc_path.display()

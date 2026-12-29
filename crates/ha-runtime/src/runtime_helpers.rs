@@ -156,7 +156,7 @@ impl KernelRuntime {
         if !expanded.is_absolute() {
             return Err("playgroundDir 必须是绝对路径（例如 /path/to/playground）".to_string());
         }
-        std::fs::create_dir_all(&expanded)
+        ha_types::atomic_fs::ensure_dir(&expanded)
             .map_err(|e| format!("无法创建 Playground 目录 {}: {e}", expanded.display()))?;
         ha_config::persist_playground_dir(&self.config.data_root, &expanded)?;
         {
@@ -223,7 +223,7 @@ impl KernelRuntime {
                 let modified = meta.modified().unwrap_or(now);
                 let age = now.duration_since(modified).map(|d| d.as_secs()).unwrap_or(0);
                 if age > TTL_SECS && !is_live_spill {
-                    if let Err(err) = std::fs::remove_file(&path) {
+                    if let Err(err) = ha_types::atomic_fs::remove_file_if_exists(&path) {
                         if err.kind() != std::io::ErrorKind::NotFound {
                             eprintln!(
                                 "[ha-runtime][runtime_helpers] remove_file {} failed: {err}",
@@ -246,7 +246,7 @@ impl KernelRuntime {
                 if is_live_spill {
                     continue;
                 }
-                if std::fs::remove_file(&path).is_ok() {
+                if ha_types::atomic_fs::remove_file_if_exists(&path).is_ok() {
                     total = total.saturating_sub(sz);
                 }
             }

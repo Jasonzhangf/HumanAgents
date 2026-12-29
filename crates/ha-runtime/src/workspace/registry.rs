@@ -220,7 +220,7 @@ impl KernelRuntime {
         if create_if_missing {
             let path = std::path::Path::new(norm_cwd);
             if !path.exists() {
-                std::fs::create_dir_all(path).map_err(|e| {
+                ha_types::atomic_fs::ensure_dir(path).map_err(|e| {
                     KernelError::Invalid(format!("failed to create workspace directory {norm_cwd}: {e}"))
                 })?;
             } else if !path.is_dir() {
@@ -405,14 +405,14 @@ fn migrate_legacy_global_chat_and_agent_files(cfg: &KernelRuntimeConfig) {
         let old_chat = cfg.data_root.join("chat").join(format!("{}_{role_suffix}.jsonl", ha_types::LEGACY_GLOBAL_PROJECT_ID));
         let new_chat = cfg.data_root.join("chat").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}.jsonl"));
         if old_chat.exists() && !new_chat.exists() {
-            if let Err(err) = std::fs::rename(&old_chat, &new_chat) {
+            if let Err(err) = ha_types::atomic_fs::rename_path(&old_chat, &new_chat) {
                 eprintln!("[ha-runtime][workspace] migrate legacy chat {} -> {} failed: {err}", old_chat.display(), new_chat.display());
             }
         }
         let old_agent_dir = cfg.data_root.join("agents").join(format!("{}_{role_suffix}", ha_types::LEGACY_GLOBAL_PROJECT_ID));
         let new_agent_dir = cfg.data_root.join("agents").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}"));
         if old_agent_dir.exists() && !new_agent_dir.exists() {
-            if let Err(err) = std::fs::rename(&old_agent_dir, &new_agent_dir) {
+            if let Err(err) = ha_types::atomic_fs::rename_path(&old_agent_dir, &new_agent_dir) {
                 eprintln!("[ha-runtime][workspace] migrate legacy agent dir {} -> {} failed: {err}", old_agent_dir.display(), new_agent_dir.display());
             }
         }
@@ -653,7 +653,7 @@ pub(crate) fn load_or_init_workspaces(
                     "workspaces.json.corrupt-{}",
                     chrono::Utc::now().timestamp()
                 ));
-                if let Err(err) = std::fs::copy(path, &backup) {
+                if let Err(err) = ha_types::atomic_fs::copy_file(path, &backup) {
                     eprintln!(
                         "[ha-runtime][workspace] failed to back up corrupt workspaces.json to {}: {err}",
                         backup.display()

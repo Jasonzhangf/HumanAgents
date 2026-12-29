@@ -115,13 +115,13 @@ impl LiveOutputCapture {
 
     pub(crate) async fn attach_log_file(&self, path: &std::path::Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
+            ha_types::atomic_fs::ensure_dir(parent)
                 .map_err(|e| format!("创建托管命令日志目录失败（{}）：{e}", parent.display()))?;
         }
-        let file = tokio::fs::File::create(path)
-            .await
-            .map_err(|e| format!("创建托管命令日志文件失败（{}）：{e}", path.display()))?;
+        let file = tokio::fs::File::from_std(
+            ha_types::atomic_fs::create_file(path)
+                .map_err(|e| format!("创建托管命令日志文件失败（{}）：{e}", path.display()))?,
+        );
         let mut attached = AttachedLogFile {
             file,
             written_bytes: 0,

@@ -7,13 +7,4 @@ to justify why the write does not belong to a store/IO shell instead.
 
 | File | Direct write sites |
 | --- | --- |
-| `crates/ha-runtime/src/codex_oauth.rs` | 1 |
-| `crates/ha-runtime/src/compactor.rs` | 21 |
-| `crates/ha-runtime/src/design.rs` | 5 |
-| `crates/ha-runtime/src/dispatch/context_memory.rs` | 1 |
-| `crates/ha-runtime/src/image_gen.rs` | 3 |
-| `crates/ha-runtime/src/managed_exec/capture.rs` | 2 |
-| `crates/ha-runtime/src/runtime_helpers.rs` | 3 |
-| `crates/ha-runtime/src/storage.rs` | 11 |
-| `crates/ha-runtime/src/task_archive.rs` | 9 |
-| `crates/ha-runtime/src/workspace/registry.rs` | 4 |
+

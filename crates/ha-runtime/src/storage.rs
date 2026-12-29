@@ -87,17 +87,17 @@ impl KernelRuntime {
     /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`) exist.
     pub fn ensure_storage_layout_dirs(&self) {
         let layout = self.storage_layout();
-        if let Err(err) = fs::create_dir_all(layout.memory_dir()) {
+        if let Err(err) = ha_types::atomic_fs::ensure_dir(layout.memory_dir()) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[ha-runtime][storage] create_dir_all memory failed: {err}");
             }
         }
-        if let Err(err) = fs::create_dir_all(layout.ontology_dir()) {
+        if let Err(err) = ha_types::atomic_fs::ensure_dir(layout.ontology_dir()) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[ha-runtime][storage] create_dir_all ontology failed: {err}");
             }
         }
-        if let Err(err) = fs::create_dir_all(layout.sessions_dir()) {
+        if let Err(err) = ha_types::atomic_fs::ensure_dir(layout.sessions_dir()) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[ha-runtime][storage] create_dir_all sessions failed: {err}");
             }
@@ -138,23 +138,23 @@ impl KernelRuntime {
             return Err(format!("invalid backup date format (expected YYYY-MM-DD): {date}"));
         }
         let layout = self.storage_layout();
-        if let Err(err) = fs::create_dir_all(layout.memory_dir()) {
+        if let Err(err) = ha_types::atomic_fs::ensure_dir(layout.memory_dir()) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[ha-runtime][storage] create_dir_all memory failed: {err}");
             }
         }
-        if let Err(err) = fs::create_dir_all(layout.ontology_dir()) {
+        if let Err(err) = ha_types::atomic_fs::ensure_dir(layout.ontology_dir()) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[ha-runtime][storage] create_dir_all ontology failed: {err}");
             }
         }
-        if let Err(err) = fs::create_dir_all(layout.sessions_dir()) {
+        if let Err(err) = ha_types::atomic_fs::ensure_dir(layout.sessions_dir()) {
             if err.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[ha-runtime][storage] create_dir_all sessions failed: {err}");
             }
         }
         let target_dir = layout.daily_backup_dir(date);
-        fs::create_dir_all(&target_dir)
+        ha_types::atomic_fs::ensure_dir(&target_dir)
             .map_err(|e| format!("failed to create backup dir {}: {e}", target_dir.display()))?;
 
         let memory_files = copy_dir_recursive(&layout.memory_dir(), &target_dir.join("memory"))?;
@@ -173,13 +173,13 @@ impl KernelRuntime {
         )?;
 
         let mgmt_dst = target_dir.join("management");
-        fs::create_dir_all(&mgmt_dst)
+        ha_types::atomic_fs::ensure_dir(&mgmt_dst)
             .map_err(|e| format!("failed to create management backup dir: {e}"))?;
         let mut mgmt_files = 0usize;
         for name in layout.management_files() {
             let src = self.config.data_root.join(name);
             if src.is_file() {
-                fs::copy(&src, mgmt_dst.join(name))
+                ha_types::atomic_fs::copy_file(&src, mgmt_dst.join(name))
                     .map_err(|e| format!("failed to backup management file {name}: {e}"))?;
                 mgmt_files += 1;
             }
@@ -246,7 +246,7 @@ impl KernelRuntime {
         }
         let remove_count = dates.len() - keep;
         for old_date in dates.into_iter().take(remove_count) {
-            if let Err(err) = fs::remove_dir_all(root.join(old_date)) {
+            if let Err(err) = ha_types::atomic_fs::remove_dir_all_if_exists(root.join(old_date)) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     eprintln!("[ha-runtime][storage] remove_dir_all failed: {err}");
                 }
@@ -502,7 +502,7 @@ impl KernelRuntime {
             return Err("storage_node_read_only".into());
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            ha_types::atomic_fs::ensure_dir(parent).map_err(|e| e.to_string())?;
         }
         ha_types::atomic_write_bytes(&target, bytes).map_err(|e| e.to_string())?;
         Ok(json!({
