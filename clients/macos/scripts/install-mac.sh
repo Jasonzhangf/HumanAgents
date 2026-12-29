@@ -158,5 +158,28 @@ mkdir -p "$UPDATES_DIR"
 MAC_ZIP="$UPDATES_DIR/HumanAgent-macOS-${MAC_VERSION}.zip"
 rm -f "$MAC_ZIP"
 ditto -c -k --keepParent "$APP_BUNDLE" "$MAC_ZIP"
+MAC_ZIP_SHA256="$(shasum -a 256 "$MAC_ZIP" | awk '{print $1}')"
+MAC_RELEASE_NOTES="${HUMANAGENT_MAC_RELEASE_NOTES:-HumanAgent macOS ${MAC_VERSION} (build ${MAC_BUILD})}"
+LATEST_MACOS_JSON="$UPDATES_DIR/latest-macos.json"
+python3 - "$LATEST_MACOS_JSON" "$MAC_VERSION" "$MAC_BUILD" "/updates/$(basename "$MAC_ZIP")" "$MAC_ZIP_SHA256" "$MAC_RELEASE_NOTES" <<'PYMANIFEST'
+import datetime
+import json
+import sys
+
+path, version, build, zip_url, sha256, notes = sys.argv[1:7]
+manifest = {
+    "version": version,
+    "build": build,
+    "zipUrl": zip_url,
+    "sha256": sha256,
+    "notes": notes,
+    "minSystemVersion": "13.0",
+    "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(manifest, handle, ensure_ascii=False, indent=2)
+    handle.write("\n")
+PYMANIFEST
 echo "Installed & signed: $APP_BUNDLE (v${MAC_VERSION} build ${MAC_BUILD})"
-echo "Archived macOS OTA zip: $MAC_ZIP"
+echo "Archived update package: $MAC_ZIP (sha256 ${MAC_ZIP_SHA256})"
+echo "Published macOS update manifest: $LATEST_MACOS_JSON"

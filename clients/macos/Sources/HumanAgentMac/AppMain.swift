@@ -13,6 +13,7 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
 
     var onEndpointChanged: ((String) -> Void)?
     var onCeoFloatingState: ((String?, Int) -> Void)?
+    var onOnline: (() -> Void)?
 
     var ownsRunningLocalDaemon: Bool {
         daemon.ownsRunningDaemon
@@ -113,6 +114,7 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
             ? "HumanAgent"
             : "HumanAgent — \(endpoint)"
         webView.load(URLRequest(url: url))
+        onOnline?()
     }
 
     private func showOfflineFirstScreen() {
@@ -255,6 +257,14 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
     }
 }
 
+extension MainWindowController {
+    static func installedVersionString() -> String {
+        let v = MacUpdateManager.bundleVersion()
+        let b = MacUpdateManager.bundleBuild()
+        return "\(v)（build \(b)）"
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindow: MainWindowController?
     private let notificationBridge = NotificationCenterBridge()
@@ -263,6 +273,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItemController: StatusItemController?
     private var hotKeyRecorder: HotKeyRecorderWindowController?
     private var status = ShellStatus()
+    private var isRelaunchingForUpdate = false
+    private lazy var updateManager = MacUpdateManager(endpointProvider: { [weak self] in
+        self?.mainWindow?.activeEndpoint ?? EndpointNormalizer.defaultLocal
+    })
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let wc = MainWindowController()
@@ -282,6 +296,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.status.abnormal = stateId == "problem"
             if badgeCount > 0 { self.status.pendingCount = badgeCount }
             self.refreshStatusItem()
+        }
+        wc.onOnline = { [weak self] in
+            self?.updateManager.confirmPendingUpdateIfCurrentBundle()
         }
 
         setupMenus(target: wc)
@@ -316,6 +333,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isRelaunchingForUpdate {
+            return .terminateNow
+        }
         guard let wc = mainWindow, wc.ownsRunningLocalDaemon else {
             return .terminateNow
         }
@@ -356,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.onSwitchLocal = { [weak controller] in controller?.switchEndpoint(DaemonRules.defaultLocalEndpoint) }
         item.onPromptSwitchEndpoint = { [weak controller] in controller?.promptEndpointSwitch() }
         item.onRestartDaemon = { [weak controller] in controller?.restartLocalDaemon() }
-        item.onCheckUpdate = nil
+        item.onCheckUpdate = { [weak self] in self?.checkForUpdates() }
         item.onOpenHotKeySettings = { [weak self] in self?.openHotKeyRecorder() }
         item.onSetLoginItem = { [weak self] enabled in self?.applyLoginItem(enabled: enabled) }
         statusItemController = item
@@ -438,6 +458,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.runModal()
         }
         refreshStatusItem()
+    }
+
+    // MARK: - Wave 3 App OTA
+
+    private func checkForUpdates() {
+        updateManager.checkForUpdate { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .failure(let error):
+                    self.showAlert(title: "检查更新失败", message: error.message)
+                case .success(.none):
+                    let version = MainWindowController.installedVersionString()
+                    self.showAlert(title: "已是最新版本", message: "当前已安装 HumanAgent \(version)。")
+                case .success(.some(let manifest)):
+                    self.promptInstall(manifest)
+                }
+            }
+        }
+    }
+
+    private func promptInstall(_ manifest: MacUpdateManifest) {
+        let alert = NSAlert()
+        alert.messageText = "发现新版本 HumanAgent \(manifest.version)"
+        let notes = manifest.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        alert.informativeText = notes.isEmpty ? "是否下载并安装？安装完成后应用会重启。" : "\(notes)\n\n是否下载并安装？安装完成后应用会重启。"
+        alert.addButton(withTitle: "下载并安装")
+        alert.addButton(withTitle: "稍后")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        updateManager.downloadAndStage(manifest) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .failure(let error):
+                    self.showAlert(title: "下载更新失败", message: error.message)
+                case .success(let stagedApp):
+                    self.confirmInstall(manifest: manifest, stagedApp: stagedApp)
+                }
+            }
+        }
+    }
+
+    private func confirmInstall(manifest: MacUpdateManifest, stagedApp: URL) {
+        let alert = NSAlert()
+        alert.messageText = "新版本已下载并校验通过"
+        alert.informativeText = "HumanAgent \(manifest.version) 已通过 SHA-256 与代码签名校验。立即替换当前应用并重启安装？（若新版本启动后未能确认健康，将自动回滚到上一版本。）"
+        alert.addButton(withTitle: "立即重启安装")
+        alert.addButton(withTitle: "稍后")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        installUpdate(manifest: manifest, stagedApp: stagedApp)
+    }
+
+    private func installUpdate(manifest: MacUpdateManifest, stagedApp: URL) {
+        guard let wc = mainWindow else { return }
+        let stopsOwnedDaemon = wc.ownsRunningLocalDaemon
+        if stopsOwnedDaemon {
+            wc.stopOwnedDaemonForQuit()
+        }
+        updateManager.installStagedUpdate(stagedAppURL: stagedApp, manifest: manifest) { [weak self, weak wc] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success:
+                    self.isRelaunchingForUpdate = true
+                    self.relaunchAfterUpdate()
+                case .failure(let error):
+                    self.showAlert(title: "安装更新失败", message: error.message)
+                    if stopsOwnedDaemon {
+                        wc?.restartLocalDaemon()
+                    }
+                }
+            }
+        }
+    }
+
+    private func relaunchAfterUpdate() {
+        let target = updateManager.installURL.path
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "/bin/sleep 1.2; /usr/bin/open \(MacUpdateManager.shellQuote(target))"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        NSApp.terminate(nil)
+    }
+
+    private func showAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        alert.runModal()
     }
 
     private func setupMenus(target: MainWindowController) {

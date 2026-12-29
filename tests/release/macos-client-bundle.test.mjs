@@ -151,3 +151,52 @@ test('login item uses SMAppService and Window menu exposes the main window', () 
   assert.ok(appMain.includes('NSMenu(title: "Window")'), 'App must provide a Window menu');
   assert.ok(appMain.includes('显示 HumanAgent 主窗口'), 'Window menu must reopen the main window');
 });
+// ---- Wave 3: unified App OTA (manifest, checksum, codesign, staging, LKG rollback) ----
+
+const updateSwift = read('clients/macos/Sources/HumanAgentMac/MacUpdate.swift');
+const updateManagerSwift = read('clients/macos/Sources/HumanAgentMac/MacUpdateManager.swift');
+
+test('install-mac.sh publishes latest-macos.json with sha256 next to the OTA zip', () => {
+  assert.ok(installScript.includes('LATEST_MACOS_JSON="$UPDATES_DIR/latest-macos.json"'), 'install-mac.sh must publish latest-macos.json');
+  assert.ok(installScript.includes('shasum -a 256 "$MAC_ZIP"'), 'install-mac.sh must compute sha256 of the OTA zip');
+  assert.ok(installScript.includes('"/updates/$(basename "$MAC_ZIP")"'), 'zipUrl must point at the node /updates/ route');
+  assert.ok(installScript.includes('"version": version'), 'manifest must record the app version');
+  assert.ok(installScript.includes('"sha256": sha256'), 'manifest must record the zip sha256');
+});
+
+test('OTA manifest is served from node /updates/ with local ~/.humanagent/updates fallback', () => {
+  assert.ok(updateManagerSwift.includes('/updates/latest-macos.json'), 'manifest must be fetched from /updates/latest-macos.json');
+  assert.ok(updateManagerSwift.includes('latest-macos.json'), 'local manifest fallback must exist');
+  assert.ok(updateManagerSwift.includes('loadLocalManifest'), 'local fallback loader must exist');
+  assert.ok(updateManagerSwift.includes('defaultUpdatesDir'), 'updates dir must default to ~/.humanagent/updates');
+  assert.ok(updateManagerSwift.includes('.humanagent/updates'), 'updates dir must point at ~/.humanagent/updates');
+  assert.ok(updateManagerSwift.includes('HA_UPDATES_DIR'), 'updates dir override for tests/smoke must be supported');
+});
+
+test('OTA verifies sha256, strict codesign and non-adhoc Apple authority before staging', () => {
+  assert.ok(updateManagerSwift.includes('SHA256Verifier.sha256Hex'), 'OTA must hash the downloaded zip');
+  assert.ok(updateManagerSwift.includes('checksumMismatch'), 'sha256 mismatch must be rejected');
+  assert.ok(updateManagerSwift.includes('--verify", "--deep", "--strict'), 'staged app must pass strict codesign verify');
+  assert.ok(updateSwift.includes('isAdHoc'), 'adhoc signatures must be detected');
+  assert.ok(updateSwift.includes('ad-hoc signature is forbidden'), 'adhoc staged bundles must be rejected');
+  assert.ok(updateSwift.includes('ai.humanagent.mac'), 'bundle identifier must match ai.humanagent.mac');
+  assert.ok(updateSwift.includes('TeamIdentifier='), 'TeamIdentifier must be parsed from codesign -dv output');
+  assert.ok(updateSwift.includes('Apple Development'), 'Apple signing authority chain must be required');
+  assert.ok(updateManagerSwift.includes('verifyStagedApp'), 'staged app verification entry point must exist');
+});
+
+test('OTA stages, backs up LKG, swaps with user confirmation and rolls back unless confirmed healthy', () => {
+  assert.ok(updateManagerSwift.includes('lkg/HumanAgent.app'), 'LKG bundle must be backed up under updates/lkg/');
+  assert.ok(updateManagerSwift.includes('backupFailed'), 'LKG backup failure must abort install');
+  assert.ok(updateManagerSwift.includes('watchdogScript'), 'watchdog rollback script must exist');
+  assert.ok(updateManagerSwift.includes('"confirmed"'), 'update state must record confirmed flag');
+  assert.ok(updateManagerSwift.includes('confirmPendingUpdateIfCurrentBundle'), 'relaunched app must confirm health');
+  assert.ok(appMain.includes('checkForUpdates'), 'menu bar check-for-updates action must be wired');
+  assert.ok(appMain.includes('promptInstall'), 'found update must prompt user before downloading');
+  assert.ok(appMain.includes('confirmInstall'), 'downloaded update must prompt user before replacing the app');
+  assert.ok(appMain.includes('installStagedUpdate'), 'install flow must call the update manager');
+  assert.ok(appMain.includes('confirmPendingUpdateIfCurrentBundle'), 'online UI load must confirm the pending update');
+  assert.ok(appMain.includes('isRelaunchingForUpdate'), 'update relaunch must bypass the quit confirmation prompt');
+  assert.ok(appMain.includes('onCheckUpdate = {'), 'status item must expose 检查更新…');
+  assert.equal(appMain.includes('onCheckUpdate = nil'), false, 'check update menu item must not stay hidden');
+});
