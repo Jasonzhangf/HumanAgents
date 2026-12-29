@@ -318,10 +318,16 @@ impl KernelRuntime {
             req.input_source == "steer",
             req.input_source == "answer",
         )?;
-        let input_text = req
+        let mut input_text = req
             .formatted_text
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("[{} · {}]\n{}", req.banner_tag, req.title, req.directive));
+        if is_shared_main
+            && req.input_source == "ticket_wakeup"
+            && !input_text.contains("QQBot 用户来信")
+        {
+            input_text.push_str("\n\n[回调通道说明：本次唤醒来自后台派发/工单进度回传，并非新的 QQ 用户来信；严禁重复答复历史已结案的 QQ 提问。仅在本次工单本身确需向用户同步关键结果时才汇报本次进展，否则内部核查处理后直接 turn.end。]");
+        }
         let is_enqueue_mode = matches!(req.wake_mode, SessionDeliveryWakeMode::Enqueue { .. });
         let was_reopened;
         let mut post_action = pre_action;

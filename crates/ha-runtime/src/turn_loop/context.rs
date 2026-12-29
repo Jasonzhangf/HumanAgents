@@ -416,6 +416,113 @@ pub(crate) fn hydrate_image_attachments(
     Ok(out)
 }
 
+const SHARED_MAIN_SESSION_IDLE_DIRECTIVE: &str =
+    "主会话待命容器：当前无置顶进行中任务，请仅处理下方最新会话输入或回调通知。";
+
+#[derive(Debug, Default)]
+struct SharedMainDirectiveProjection {
+    directive_override: Option<String>,
+    goal_patches_override: Option<(Vec<ha_types::GoalPatchEntry>, u64)>,
+    clear_directive_images: bool,
+    trailing_inquiry: Option<(String, Vec<ha_types::ImageAttachment>)>,
+    last_close_seq: Option<u64>,
+}
+
+fn project_shared_main_session_directive(
+    snap: &TaskSnapshot,
+    journal_entries: &[ha_types::JournalEntry],
+    has_live_children: bool,
+) -> SharedMainDirectiveProjection {
+    if !KernelRuntime::is_shared_main_session_task(snap) {
+        return SharedMainDirectiveProjection::default();
+    }
+    let last_close_seq = journal_entries
+        .iter()
+        .rev()
+        .find(|e| e.kind == "task.closed")
+        .map(|e| e.seq);
+
+    if let Some(close_seq) = last_close_seq {
+        let mut pre_close_patch_seqs = std::collections::HashSet::new();
+        let mut pre_close_delivery_ids = std::collections::HashSet::new();
+        let mut running_seq = 0u64;
+        for entry in journal_entries.iter().filter(|e| e.seq <= close_seq) {
+            if entry.kind != "task.goal_amended" {
+                continue;
+            }
+            if let Some(ps) = entry
+                .data
+                .get("patchSeq")
+                .and_then(Value::as_u64)
+                .filter(|s| *s > 0)
+            {
+                pre_close_patch_seqs.insert(ps);
+                running_seq = running_seq.max(ps);
+            } else {
+                running_seq = running_seq.saturating_add(1);
+                pre_close_patch_seqs.insert(running_seq);
+            }
+            if let Some(did) = entry
+                .data
+                .get("deliveryEventId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                pre_close_delivery_ids.insert(did);
+            }
+        }
+        let active_patches: Vec<ha_types::GoalPatchEntry> = snap
+            .goal_patches
+            .iter()
+            .filter(|p| {
+                !pre_close_patch_seqs.contains(&p.patch_seq)
+                    && p.delivery_event_id
+                        .as_deref()
+                        .is_none_or(|id| !pre_close_delivery_ids.contains(id))
+            })
+            .cloned()
+            .collect();
+        let active_patch_seq = active_patches
+            .iter()
+            .map(|p| p.patch_seq)
+            .max()
+            .unwrap_or(0);
+        return SharedMainDirectiveProjection {
+            directive_override: Some(SHARED_MAIN_SESSION_IDLE_DIRECTIVE.to_string()),
+            goal_patches_override: Some((active_patches, active_patch_seq)),
+            clear_directive_images: true,
+            trailing_inquiry: None,
+            last_close_seq: Some(close_seq),
+        };
+    }
+
+    let is_unconverted_inquiry = snap.goal_patches.is_empty()
+        && snap.plan_steps.is_empty()
+        && !has_live_children
+        && snap.checkpoints.is_empty()
+        && !snap.directive.trim().is_empty();
+    if !is_unconverted_inquiry {
+        return SharedMainDirectiveProjection::default();
+    }
+    let trimmed_directive = snap.directive.trim();
+    let already_in_task_input = journal_entries.iter().any(|e| {
+        e.kind == "task.input"
+            && e.data
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.trim() == trimmed_directive)
+    });
+    SharedMainDirectiveProjection {
+        directive_override: Some(SHARED_MAIN_SESSION_IDLE_DIRECTIVE.to_string()),
+        goal_patches_override: None,
+        clear_directive_images: true,
+        trailing_inquiry: (!already_in_task_input)
+            .then(|| (snap.directive.clone(), snap.images.clone())),
+        last_close_seq: None,
+    }
+}
+
 pub(crate) fn stage_task_directive_images(
     data_root: &std::path::Path,
     task_id: &str,
@@ -1091,13 +1198,35 @@ impl KernelRuntime {
                 ha_operators::context_op::format_user_triggered_skills_block(&refs)
             };
 
-        let staged_snap_owned = if !snap.images.is_empty()
+        let has_live_children = KernelRuntime::is_shared_main_session_task(snap)
+            && self.read_scheduler().tasks.values().any(|t| {
+                !t.archived
+                    && !t.status.is_terminal()
+                    && t.parent_task_id.as_deref() == Some(task_id)
+            });
+        let main_directive_projection =
+            project_shared_main_session_directive(snap, &journal_entries, has_live_children);
+        let staged_snap_owned = if main_directive_projection.directive_override.is_some()
+            || main_directive_projection.goal_patches_override.is_some()
+            || main_directive_projection.clear_directive_images
+            || !snap.images.is_empty()
             || subagent_boot_briefing.is_some()
             || default_mcp_header.is_some()
         {
             let mut next = snap.clone();
-            if !snap.images.is_empty() {
-                let note = stage_task_directive_images(&self.config.data_root, task_id, &snap.images)
+            if let Some(ref d) = main_directive_projection.directive_override {
+                next.directive = d.clone();
+            }
+            if main_directive_projection.clear_directive_images {
+                next.images.clear();
+            }
+            if let Some((ref patches, active_seq)) = main_directive_projection.goal_patches_override
+            {
+                next.goal_patches = patches.clone();
+                next.active_goal_patch_seq = active_seq;
+            }
+            if !next.images.is_empty() {
+                let note = stage_task_directive_images(&self.config.data_root, task_id, &next.images)
                     .map_err(|err| KernelError::Invalid(err.message))?;
                 next.images.clear();
                 if let Some(lines) = note {
@@ -1273,6 +1402,32 @@ impl KernelRuntime {
             initial_images.extend(hydrated);
         }
 
+        if let Some((mut inquiry_text, inquiry_imgs)) = main_directive_projection.trailing_inquiry {
+            if !inquiry_imgs.is_empty() {
+                let staged_note =
+                    stage_task_directive_images(&self.config.data_root, task_id, &inquiry_imgs)
+                        .map_err(|err| KernelError::Invalid(err.message))?;
+                if let Some(lines) = staged_note {
+                    if !inquiry_text.is_empty() {
+                        inquiry_text.push_str("\n\n");
+                    }
+                    inquiry_text.push_str(&lines);
+                }
+            }
+            let already_tail = assembled.messages.iter().rev().any(|m| {
+                m.role == MessageRole::User && m.content.contains(inquiry_text.trim())
+            });
+            if !already_tail {
+                assembled.messages.push(ha_types::ModelMessage {
+                    role: MessageRole::User,
+                    content: inquiry_text,
+                    images: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+        }
+
         // Append-only KV-cache-safe `$skill` injection: attach `<user-triggered-skills>` directly
         // to the first User message mentioning each skill so earlier BP1/BP2/BP3/BP4 bytes never move.
         let mut loaded_skills: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1362,13 +1517,19 @@ impl KernelRuntime {
                         ha_operators::fsm::TurnContextInflightProjectionMode::ProjectInflightWithGoalUpdateHint
                             | ha_operators::fsm::TurnContextInflightProjectionMode::GoalUpdateHintOnly
                     ) {
+                        let scoped_journal = main_directive_projection
+                            .last_close_seq
+                            .map_or(journal_entries.as_slice(), |cs| {
+                                let pos = journal_entries.partition_point(|e| e.seq <= cs);
+                                &journal_entries[pos..]
+                            });
                         let human_steerings =
                             ha_operators::goal_patch_op::extract_human_steering_trajectory(
-                                &journal_entries,
+                                scoped_journal,
                             );
                         Some(ha_operators::goal_patch_op::format_goal_trajectory_context(
-                            &snap.directive,
-                            &snap.goal_patches,
+                            &effective_snap.directive,
+                            &effective_snap.goal_patches,
                             &human_steerings,
                         ))
                     } else {
@@ -1561,14 +1722,30 @@ impl KernelRuntime {
                                     );
                                 let history =
                                     full_history.get_or_insert_with(|| self.store.replay(&path));
+                                let proj =
+                                    project_shared_main_session_directive(&snap_opt, history, false);
+                                let scoped_history =
+                                    proj.last_close_seq.map_or(history.as_slice(), |cs| {
+                                        let pos = history.partition_point(|e| e.seq <= cs);
+                                        &history[pos..]
+                                    });
+                                let traj_directive = proj
+                                    .directive_override
+                                    .as_deref()
+                                    .unwrap_or(&snap_opt.directive);
+                                let traj_patches = proj
+                                    .goal_patches_override
+                                    .as_ref()
+                                    .map(|(p, _)| p.as_slice())
+                                    .unwrap_or(&snap_opt.goal_patches);
                                 let human_steerings =
                                     ha_operators::goal_patch_op::extract_human_steering_trajectory(
-                                        history,
+                                        scoped_history,
                                     );
                                 let traj =
                                     ha_operators::goal_patch_op::format_goal_trajectory_context(
-                                        &snap_opt.directive,
-                                        &snap_opt.goal_patches,
+                                        traj_directive,
+                                        traj_patches,
                                         &human_steerings,
                                     );
                                 if let Some(digest) =
@@ -2621,6 +2798,190 @@ mod checkpoint_version_transition_tests {
         assert!(combined.contains(&imp_tid), "got={combined}");
         assert!(combined.contains("<goal-update-check>"), "got={combined}");
 
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn shared_main_session_pure_inquiry_stays_in_tail_and_clears_after_close_on_ticket_wakeup() {
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "ctx-idle-dir-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ceo = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+        let qq_directive = "[QQBot 用户来信 · 等价用户输入通道 · 哪里入哪里出：必须使用 qqbot.send 原路回复，正文第一行必须写 [CEO]]\n我是说这个事件会有多少护照被影响？数量级";
+
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "新需求（命名中）".into(),
+                    directive: qq_directive.into(),
+                    project_id: Some("global".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(ceo.clone()),
+                    agent_key: Some(ceo.clone()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create ceo task");
+        let tid = created.snapshot.task_id;
+        let jp = rt.store.journal_path(&tid);
+
+        // Turn 1 (pure unconverted inquiry): idle container directive at top, QQ inquiry in tail.
+        let snap1 = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (msgs1, _layout1, _) = rt
+            .assemble_context(&tid, &snap1, &ceo, ConsoleAgentRole::Ceo, None)
+            .expect("assemble turn 1");
+        let user_msgs1: Vec<&str> = msgs1
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .map(|m| m.content.as_str())
+            .collect();
+        let directive_msg1 = user_msgs1
+            .iter()
+            .find(|c| c.contains(SHARED_MAIN_SESSION_IDLE_DIRECTIVE))
+            .expect("Layer::Directive should show idle container");
+        assert!(!directive_msg1.contains("QQBot 用户来信"), "{directive_msg1}");
+        assert!(!directive_msg1.contains("护照"), "{directive_msg1}");
+        let tail1 = user_msgs1.last().copied().unwrap_or("");
+        assert!(tail1.contains("QQBot 用户来信"), "tail1={tail1}");
+        assert!(tail1.contains("护照"), "tail1={tail1}");
+
+        // Add a pre-close goal patch, then close the task, reopen on unrelated ticket_wakeup.
+        rt.store
+            .append(
+                &jp,
+                "task.goal_amended",
+                BTreeMap::from([
+                    ("text".into(), json!("旧轮次置顶目标：核对护照数量级")),
+                    ("mode".into(), json!("append")),
+                ]),
+            )
+            .expect("append pre-close goal patch");
+        rt.store
+            .append(
+                &jp,
+                "task.closed",
+                BTreeMap::from([("outcome".into(), json!("succeeded"))]),
+            )
+            .expect("close task");
+        rt.deliver_and_wake_task(crate::task_lifecycle::SessionDeliveryRequest {
+            task_id: &tid,
+            title: "派发任务结果通知",
+            directive: "tkt-ceo-0040 已推进",
+            formatted_text: None,
+            raw_user_text: Some("tkt-ceo-0040 已推进"),
+            ticket_id: None,
+            images: &[],
+            banner_tag: "派发结果回传",
+            reopen_reason: "派发结果回传",
+            input_source: "ticket_wakeup",
+            delivery_event_id: Some("evt-unrelated-ticket-1"),
+            wake_mode: crate::task_lifecycle::SessionDeliveryWakeMode::Enqueue {
+                drain_immediately: false,
+                park_on_approval_wait: false,
+            },
+        })
+        .expect("deliver ticket_wakeup");
+
+        let snap2 = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (msgs2, _layout2, _) = rt
+            .assemble_context(&tid, &snap2, &ceo, ConsoleAgentRole::Ceo, None)
+            .expect("assemble after ticket_wakeup");
+        let combined2 = msgs2
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(combined2.contains(SHARED_MAIN_SESSION_IDLE_DIRECTIVE));
+        assert!(!combined2.contains("QQBot 用户来信"), "old QQ directive leaked: {combined2}");
+        assert!(!combined2.contains("qqbot.send"), "old qqbot.send leaked: {combined2}");
+        assert!(!combined2.contains("护照"), "old question leaked: {combined2}");
+        assert!(!combined2.contains("旧轮次置顶目标"), "pre-close goal patch leaked: {combined2}");
+        assert!(combined2.contains("tkt-ceo-0040 已推进"), "ticket wakeup missing: {combined2}");
+        assert!(combined2.contains("并非新的 QQ 用户来信"), "channel note missing: {combined2}");
+
+        // A NEW goal patch added AFTER task.closed IS retained until the next close.
+        rt.store
+            .append(
+                &jp,
+                "task.goal_amended",
+                BTreeMap::from([
+                    ("text".into(), json!("新轮次进行中目标：跟进 tkt-ceo-0040 验收")),
+                    ("mode".into(), json!("append")),
+                ]),
+            )
+            .expect("append post-close goal patch");
+        let snap3 = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (msgs3, _layout3, _) = rt
+            .assemble_context(&tid, &snap3, &ceo, ConsoleAgentRole::Ceo, None)
+            .expect("assemble with post-close goal patch");
+        let combined3 = msgs3
+            .iter()
+            .filter(|m| m.role == MessageRole::User)
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(combined3.contains("新轮次进行中目标：跟进 tkt-ceo-0040 验收"), "{combined3}");
+        assert!(!combined3.contains("旧轮次置顶目标"), "{combined3}");
+        assert!(!combined3.contains("护照"), "{combined3}");
+
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn dedicated_subagent_task_still_pins_directive_at_top() {
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "ctx-dedicated-dir-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let holder = "proj-x:implicit";
+        let worker = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Scoped worker".into(),
+                    directive: "Fix routing bug in provider_router.rs".into(),
+                    project_id: Some("proj-x".into()),
+                    creator_id: Some(holder.into()),
+                    initial_owner: Some(holder.into()),
+                    agent_key: Some(holder.into()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create worker");
+        let tid = worker.snapshot.task_id;
+        let snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let (msgs, _layout, _) = rt
+            .assemble_context(&tid, &snap, &holder.to_string(), ConsoleAgentRole::Implicit, None)
+            .expect("assemble worker context");
+        let has_pinned = msgs.iter().any(|m| {
+            m.role == MessageRole::User && m.content.contains("Fix routing bug in provider_router.rs")
+        });
+        assert!(has_pinned, "dedicated worker must keep directive pinned");
+        assert!(
+            !msgs.iter().any(|m| m.content.contains(SHARED_MAIN_SESSION_IDLE_DIRECTIVE)),
+            "dedicated worker must not use shared main idle directive"
+        );
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
 }
