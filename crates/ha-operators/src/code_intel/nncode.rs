@@ -37,6 +37,11 @@ const COPIED_ENVELOPE_KEYS: &[&str] = &[
     "truncated",
     "skippedFiles",
     "mode",
+    "executionTrace",
+    "pattern",
+    "looseMatches",
+    "looseCount",
+    "skippedExtensions",
 ];
 
 /// Result of one `code.*` execution, carrying telemetry fields plus the tool payload.

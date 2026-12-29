@@ -717,3 +717,80 @@ fi
         assert_eq!(record["verifiedCount"], 0);
     }
 }
+
+
+#[test]
+fn bug0199_search_envelope_preserves_trace_and_loose_evidence() {
+    let raw = serde_json::json!({
+        "status": "not_found", "pattern": "missing", "matches": [],
+        "executionTrace": {"backend": "rg", "rgExitCode": 1},
+        "looseMatches": [{"file": "src/lib.rs", "line": 3, "matchTier": "loose"}],
+        "looseCount": 1, "skippedExtensions": [".txt"]
+    });
+    let out = nncode::normalize("search", 1, &raw.to_string());
+    assert!(out.delivered && !out.ok);
+    let actual: Value = serde_json::from_str(&out.text).unwrap();
+    for key in ["executionTrace", "pattern", "looseMatches", "looseCount", "skippedExtensions"] {
+        assert_eq!(actual.get(key), raw.get(key), "lost {key}: {}", out.text);
+    }
+}
+
+#[test]
+fn bug0199_single_language_symbols_not_found_preserves_trace() {
+    let raw = serde_json::json!({
+        "status": "not_found", "language": "rust", "queryKind": "symbols",
+        "symbol": "BUG0199_absent_symbol", "verifiedCount": 0, "verifiedMatches": [],
+        "executionTrace": {"astVerifiedSites": 0, "steps": [{"op": "RG_EXACT", "rgExitCode": 1}]}
+    });
+    let out = nncode::normalize("symbols", 1, &raw.to_string());
+    assert!(out.delivered && !out.ok);
+    let actual: Value = serde_json::from_str(&out.text).unwrap();
+    assert_eq!(actual["status"], "not_found");
+    assert_eq!(actual["language"], "rust");
+    assert!(actual.get("resultsByLanguage").is_none());
+    assert_eq!(actual.get("executionTrace"), raw.get("executionTrace"));
+}
+
+#[test]
+fn bug0199_code_op_real_search_not_found_envelope() {
+    if !real_nn_code_available() {
+        eprintln!("skipping real nn-code integration test: nn-code binary not installed");
+        return;
+    }
+    let call = code_op("bug0199-search", "search", &[
+        ("query", serde_json::json!("BUG0199_absent_search_pattern")),
+        ("scope", serde_json::json!("crates/ha-operators/src/code_intel/nncode.rs")),
+    ]);
+    run_real_entry(call, 1, |r| {
+        println!("BUG0199 real code.op search: ok={} output={}", r.ok, r.output);
+        assert!(r.ok, "not_found is a delivered result: {}", r.output);
+        let v: Value = serde_json::from_str(&r.output).unwrap();
+        assert_eq!(v["status"], "not_found");
+        assert_eq!(v["rc"], 1);
+        assert_eq!(v["pattern"], "BUG0199_absent_search_pattern");
+        assert_eq!(v["matches"], serde_json::json!([]));
+        assert_eq!(v["executionTrace"]["backend"], "rg", "{}", r.output);
+        assert_eq!(v["executionTrace"]["rgExitCode"], 1, "{}", r.output);
+    });
+}
+
+#[test]
+fn bug0199_code_op_real_single_language_symbols_not_found_trace() {
+    if !real_nn_code_available() {
+        eprintln!("skipping real nn-code integration test: nn-code binary not installed");
+        return;
+    }
+    let call = code_op("bug0199-symbols", "symbols", &[
+        ("symbol", serde_json::json!("BUG0199_absent_symbol")),
+        ("scope", serde_json::json!("crates/ha-operators/src/code_intel/nncode.rs")),
+    ]);
+    run_real_entry(call, 1, |r| {
+        println!("BUG0199 real code.op symbols: ok={} output={}", r.ok, r.output);
+        let v: Value = serde_json::from_str(&r.output).unwrap();
+        assert_eq!(v["status"], "not_found");
+        assert_eq!(v["language"], "rust");
+        assert_eq!(v["rc"], 1);
+        assert!(v.get("resultsByLanguage").is_none(), "must be truly single-language");
+        assert!(v["executionTrace"]["steps"].is_array(), "{}", r.output);
+    });
+}
