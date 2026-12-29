@@ -461,10 +461,16 @@ fn is_task_owned_by(task: &ha_runtime::ProjectedTask, key: &str) -> bool {
 fn select_latest_own_task_for_context(
     rt: &ha_runtime::KernelRuntime,
     key: &str,
+    session_id: Option<&str>,
 ) -> Option<ha_runtime::ProjectedTask> {
-    let tasks = rt
+    let mut tasks = rt
         .list_tasks_for_agent_sliced(Some(key), false, Some(8), Some(16))
         .0;
+    // Context budget is per (agent_key, session_id): a blank sub-session must not inherit a
+    // different session's latest task and its token water level.
+    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+        let _cutoff = rt.retain_tasks_for_chat_timeline_in_session(Some(key), Some(sid), &mut tasks);
+    }
     let own: Vec<&ha_runtime::ProjectedTask> = tasks
         .iter()
         .filter(|t| is_task_owned_by(t, key))
@@ -606,7 +612,9 @@ fn compute_agent_context_budget(
         Some(obs) => (obs, obs.saturating_sub(base_tokens)),
         None => (
             if has_active_or_live_turn {
-                estimate_tokens
+                // `estimate_tokens` only covers base prompt + directive; live in-turn messages
+                // (`live_est_tokens`) must be counted too or the UI water level under-reports.
+                estimate_tokens.saturating_add(live_est_tokens)
             } else {
                 base_tokens
             },
@@ -751,7 +759,7 @@ pub async fn get_agent_state(
             Vec::new()
         };
         let context_budget = {
-            let own_latest = select_latest_own_task_for_context(&rt, &key);
+            let own_latest = select_latest_own_task_for_context(&rt, &key, None);
             compute_agent_context_budget(&rt, &key, own_latest.as_ref(), false, None, false, None)
                 .context_budget
         };
@@ -1101,7 +1109,7 @@ pub async fn get_chat_history(
         let first_seq = folded.first_seq;
         let latest_rollback_seq = folded.latest_rollback_seq;
         let context_budget = if q.before_seq.is_none() {
-            let own_latest = select_latest_own_task_for_context(&rt, &eff_agent_key);
+            let own_latest = select_latest_own_task_for_context(&rt, &eff_agent_key, Some(&resolved_session_id));
             Some(compute_agent_context_budget(
                 &rt,
                 &eff_agent_key,

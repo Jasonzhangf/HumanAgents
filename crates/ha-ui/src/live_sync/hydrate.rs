@@ -2041,10 +2041,18 @@ fn ingest_single_approval_item(
     default_origin: &str,
 ) {
     let task_id = str_or(it, "taskId", "task_id").unwrap_or("");
-    let is_internal_only = it.get("requiresHuman").and_then(Value::as_bool) == Some(false)
-        && str_or(it, "currentApprover", "current_approver").is_some_and(|ca| ca != "human");
+    let snap_needs_human = store
+        .sse_store
+        .get_task(task_id)
+        .map(|snap| !snap.archived && crate::ops::is_human_decision_required(snap));
+    // TaskSnapshot (TASK_ATTENTION_CLASS_TABLE) is authoritative whenever it is loaded;
+    // only fall back to the inbox item's own `requiresHuman` JSON when no snapshot exists.
+    let needs_human = snap_needs_human.unwrap_or_else(|| {
+        !(it.get("requiresHuman").and_then(Value::as_bool) == Some(false)
+            && str_or(it, "currentApprover", "current_approver").is_some_and(|ca| ca != "human"))
+    });
     let skip = task_id.is_empty()
-        || is_internal_only
+        || !needs_human
         || items.iter().any(|existing| existing.id == task_id);
     when(!skip, || {
         let ticket_id = str_or(it, "ticketKey", "ticketId")
