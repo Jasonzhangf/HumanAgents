@@ -325,6 +325,15 @@ impl KernelRuntime {
         self.write_scheduler().pending_context_resets.remove(task_id)
     }
 
+    pub(crate) fn take_pending_atomic_checkpoint_save(
+        &self,
+        task_id: &str,
+    ) -> Option<crate::PendingAtomicCheckpointSave> {
+        self.write_scheduler()
+            .pending_atomic_checkpoint_saves
+            .remove(task_id)
+    }
+
     /// Captures a lightweight workspace fingerprint (Git HEAD + dirty file hashes, or
     /// bounded directory walk for non-Git directories) for checkpoint branch diffing.
     pub(crate) fn capture_workspace_fingerprint(

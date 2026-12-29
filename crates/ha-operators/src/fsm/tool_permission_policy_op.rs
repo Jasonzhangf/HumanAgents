@@ -702,6 +702,54 @@ pub fn is_breakthrough_execution_tool(tool_name: &str) -> bool {
     !override_excluded.unwrap_or_else(group_excluded)
 }
 
+// ---------------------------------------------------------------------------
+// Mandatory human-reply gate tool classification (G11 table-driven SSOT)
+// ---------------------------------------------------------------------------
+
+pub const USER_REPLY_TOOL_TABLE: &[&'static str] = &[
+    "user.reply",
+    "user.update",
+    "user.present",
+    "ask.user",
+    "task.close",
+    "qqbot.send",
+    "user.op",
+];
+
+pub const GATED_SILENT_EXEC_TOOL_TABLE: &[&'static str] = &[
+    "exec_command",
+    "exec.op",
+    "write_file",
+    "edit_file",
+    "swarm.spawn",
+    "swarm.send",
+    "swarm.stop",
+    "swarm.op",
+    "remote.exec",
+    "browser.op",
+];
+
+pub fn is_user_reply_tool_call(call: &ToolCall) -> bool {
+    let direct = USER_REPLY_TOOL_TABLE.contains(&call.name.as_str());
+    let task_close = call.name == "task.op"
+        && call
+            .arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a.eq_ignore_ascii_case("close"));
+    let turn_end_summary = call.name == "turn.end"
+        && call
+            .arguments
+            .get("userSummary")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    direct || task_close || turn_end_summary
+}
+
+pub fn is_gated_silent_exec_tool(tool_name: &str) -> bool {
+    GATED_SILENT_EXEC_TOOL_TABLE.contains(&tool_name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

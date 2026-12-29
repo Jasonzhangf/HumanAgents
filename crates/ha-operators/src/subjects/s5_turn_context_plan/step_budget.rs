@@ -109,6 +109,7 @@ pub struct StepContextBudgetContext<'a> {
     pub prompt: Option<&'a ModelMessage>,
     pub preloaded_inputs: &'a [PreloadedSwarmInputEntry],
     pub tail_last_seq: Option<u64>,
+    pub atomic_save_prompt: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -296,9 +297,13 @@ fn evaluate_live_and_folded_inner(
         should_force_rotate,
         final_plan,
         |fp| {
-            let retain_from = fp
-                .retain_from_idx
-                .unwrap_or(base_len.min(messages.len()));
+            let is_atomic_save = cmp::is_some(&ctx.atomic_save_prompt);
+            let retain_from = mux::mux2_lazy(
+                is_atomic_save,
+                &fp,
+                |_| base_len.min(messages.len()),
+                |fp| fp.retain_from_idx.unwrap_or(base_len.min(messages.len())),
+            );
             BudgetStepPlan {
                 action: PlanAction::RotateCheckpoint,
                 retain_from_idx: Some(retain_from),
@@ -373,10 +378,10 @@ fn slice_rotation_candidate(
         .map(|(_, msg)| msg)
         .collect();
 
-    cand.messages.push(ModelMessage {
-        role: MessageRole::User,
-        content: format!(
-            "{}\n\n[强制约束] 本次请求仅用于轮内压缩摘要，严禁调用任何工具（即使工具列表存在，也必须保持 tool_calls 为空），只输出纯文本压缩交接内容。",
+    let instruction_body = ctx
+        .atomic_save_prompt
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
             build_live_turn_compaction_instruction_with_root_goal(
                 &crate::goal_patch_op::format_folded_directive(
                     &ctx.snap.directive,
@@ -386,6 +391,11 @@ fn slice_rotation_candidate(
                 &ctx.initial_layout.latest_instruction,
                 &ctx.snap.checkpoints,
             )
+        });
+    cand.messages.push(ModelMessage {
+        role: MessageRole::User,
+        content: format!(
+            "{instruction_body}\n\n[强制约束] 本次请求仅用于轮内压缩摘要，严禁调用任何工具（即使工具列表存在，也必须保持 tool_calls 为空）。"
         ),
         images: Vec::new(),
         tool_calls: Vec::new(),

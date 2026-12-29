@@ -9,50 +9,122 @@ use uuid::Uuid;
 pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentSaveContextResetRule {
-    pub explicit_compact: bool,
-    pub exceeds_watermark: Option<bool>,
-    pub reset_live_context: bool,
+pub enum AgentSaveExecutionMode {
+    AtomicLlmSummarizeAndCompact,
+    DirectSaveAndReset,
+    DirectArchiveOnly,
 }
 
-// @table:decisions object=AgentSaveContextReset module=checkpoint_op
-pub const AGENT_SAVE_CONTEXT_RESET_TABLE: &[AgentSaveContextResetRule] = &[
-    AgentSaveContextResetRule {
-        explicit_compact: true,
-        exceeds_watermark: None,
-        reset_live_context: true,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentSaveExecutionModeRule {
+    pub in_live_turn_loop: bool,
+    pub explicit_archive_only: bool,
+    pub mode: AgentSaveExecutionMode,
+}
+
+// @table:decisions object=AgentSaveExecutionMode module=checkpoint_op
+pub const AGENT_SAVE_EXECUTION_MODE_TABLE: &[AgentSaveExecutionModeRule] = &[
+    AgentSaveExecutionModeRule {
+        in_live_turn_loop: true,
+        explicit_archive_only: false,
+        mode: AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact,
     },
-    AgentSaveContextResetRule {
-        explicit_compact: false,
-        exceeds_watermark: Some(true),
-        reset_live_context: true,
+    AgentSaveExecutionModeRule {
+        in_live_turn_loop: true,
+        explicit_archive_only: true,
+        mode: AgentSaveExecutionMode::DirectArchiveOnly,
     },
-    AgentSaveContextResetRule {
-        explicit_compact: false,
-        exceeds_watermark: Some(false),
-        reset_live_context: false,
+    AgentSaveExecutionModeRule {
+        in_live_turn_loop: false,
+        explicit_archive_only: false,
+        mode: AgentSaveExecutionMode::DirectSaveAndReset,
+    },
+    AgentSaveExecutionModeRule {
+        in_live_turn_loop: false,
+        explicit_archive_only: true,
+        mode: AgentSaveExecutionMode::DirectArchiveOnly,
     },
 ];
 
-impl AgentSaveContextResetRule {
-    fn matches(&self, explicit_compact: bool, exceeds_watermark: bool) -> bool {
-        self.explicit_compact == explicit_compact
-            && self.exceeds_watermark.is_none_or(|v| v == exceeds_watermark)
-    }
+/// Resolves how `checkpoint.save` executes based on live-turn context and explicit `compact=false`.
+/// Default (`compact` omitted or `true`) always summarizes/compacts; `compact=false` is archive-only.
+pub fn resolve_agent_save_execution_mode(
+    in_live_turn_loop: bool,
+    explicit_archive_only: bool,
+) -> AgentSaveExecutionMode {
+    let row = appsdk_table_engine::find_rule(AGENT_SAVE_EXECUTION_MODE_TABLE, |r| {
+        r.in_live_turn_loop == in_live_turn_loop
+            && r.explicit_archive_only == explicit_archive_only
+    })
+    .expect("AGENT_SAVE_EXECUTION_MODE_TABLE is mutually exclusive and total")
+    .expect("AGENT_SAVE_EXECUTION_MODE_TABLE covers all combinations");
+    row.mode
 }
 
-/// Decides whether `checkpoint.save` schedules a `PendingContextReset` and clears live context.
-/// Below the 45% context watermark without `compact=true`, saves are archive-only to preserve KV cache.
-pub fn should_reset_live_context_on_agent_save(
-    explicit_compact: bool,
-    exceeds_watermark: bool,
-) -> bool {
-    let row = appsdk_table_engine::find_rule(AGENT_SAVE_CONTEXT_RESET_TABLE, |r| {
-        r.matches(explicit_compact, exceeds_watermark)
-    })
-    .expect("AGENT_SAVE_CONTEXT_RESET_TABLE is mutually exclusive and total")
-    .expect("AGENT_SAVE_CONTEXT_RESET_TABLE covers all combinations");
-    row.reset_live_context
+/// Structured JSON payload emitted by the atomic `checkpoint.save` LLM summary turn.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct StructuredCheckpointSummary {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, alias = "summary")]
+    pub conclusion: Option<String>,
+    #[serde(default, alias = "verifiedFacts", alias = "keyFacts", alias = "key_facts")]
+    pub verified_facts: Vec<String>,
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+    #[serde(default, alias = "nextGoal")]
+    pub next_goal: Option<String>,
+    #[serde(default, alias = "errorsAndCorrections")]
+    pub errors_and_corrections: Vec<String>,
+    #[serde(default, alias = "criticalContext")]
+    pub critical_context: Vec<String>,
+}
+
+fn clean_non_empty_lines(items: Vec<String>) -> Vec<String> {
+    items
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn clean_opt_string(opt: Option<String>) -> Option<String> {
+    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Parses a structured JSON checkpoint summary (allowing optional markdown code fences or
+/// surrounding whitespace). Returns `None` if input is plain text or contains no useful fields.
+pub fn parse_structured_checkpoint_summary(raw: &str) -> Option<StructuredCheckpointSummary> {
+    let trimmed = raw.trim();
+    let stripped = if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or(rest);
+        after_lang.trim().strip_suffix("```").unwrap_or(after_lang).trim()
+    } else {
+        trimmed
+    };
+    let start = stripped.find('{')?;
+    let end = stripped.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let mut parsed: StructuredCheckpointSummary =
+        serde_json::from_str(&stripped[start..=end]).ok()?;
+    parsed.title = clean_opt_string(parsed.title);
+    parsed.conclusion = clean_opt_string(parsed.conclusion);
+    parsed.next_goal = clean_opt_string(parsed.next_goal);
+    parsed.verified_facts = clean_non_empty_lines(parsed.verified_facts);
+    parsed.artifacts = clean_non_empty_lines(parsed.artifacts);
+    parsed.errors_and_corrections = clean_non_empty_lines(parsed.errors_and_corrections);
+    parsed.critical_context = clean_non_empty_lines(parsed.critical_context);
+    let has_any = parsed.title.is_some()
+        || parsed.conclusion.is_some()
+        || parsed.next_goal.is_some()
+        || !parsed.verified_facts.is_empty()
+        || !parsed.artifacts.is_empty();
+    has_any.then_some(parsed)
 }
 pub const ACTIVE_GOAL_ANCHOR_TAG: &str = "<active-goal-anchor>";
 pub const MAX_CHECKPOINT_KEY_FACTS: usize = 48;
@@ -1836,11 +1908,24 @@ mod tests {
     }
 
     #[test]
-    fn agent_save_context_reset_table_is_total_and_archive_only_below_watermark() {
-        assert!(!should_reset_live_context_on_agent_save(false, false));
-        assert!(should_reset_live_context_on_agent_save(false, true));
-        assert!(should_reset_live_context_on_agent_save(true, false));
-        assert!(should_reset_live_context_on_agent_save(true, true));
+    fn agent_save_execution_mode_table_is_total_and_defaults_to_compact() {
+        assert_eq!(AGENT_SAVE_EXECUTION_MODE_TABLE.len(), 4);
+        assert_eq!(
+            resolve_agent_save_execution_mode(true, false),
+            AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode(true, true),
+            AgentSaveExecutionMode::DirectArchiveOnly
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode(false, false),
+            AgentSaveExecutionMode::DirectSaveAndReset
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode(false, true),
+            AgentSaveExecutionMode::DirectArchiveOnly
+        );
     }
 
     #[test]
@@ -1974,6 +2059,41 @@ mod tests {
             None,
         );
         assert!(prepared_blank.data().compressed.as_ref().unwrap().key_facts.is_empty());
+    }
+
+    #[test]
+    fn rotated_checkpoint_parses_structured_json_summary() {
+        let json_summary = r#"```json
+{
+  "title": "Phase 1 Done",
+  "conclusion": "Core path verified end-to-end",
+  "verifiedFacts": ["a.rs:10 checked"],
+  "artifacts": ["commit-1"],
+  "nextGoal": "Phase 2",
+  "errorsAndCorrections": ["fixed race condition"],
+  "criticalContext": ["keep API stable"]
+}
+```"#;
+        let draft = crate::subjects::s5_turn_context_plan::prepare_rotated_checkpoint_draft_input_pure(
+            &crate::subjects::s5_turn_context_plan::DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            120,
+            10_000,
+            3,
+            "Fallback title",
+            crate::wasm_chips::budget::RotationReason::ContextThresholdExceeded,
+            &[],
+            json_summary,
+        )
+        .expect("structured JSON summary must succeed");
+        let comp = draft.compressed.expect("compressed checkpoint");
+        assert_eq!(comp.purpose.as_deref(), Some("Phase 1 Done"));
+        assert_eq!(comp.process.as_deref(), Some("Phase 2"));
+        assert_eq!(comp.key_facts, vec!["a.rs:10 checked".to_string()]);
+        assert_eq!(comp.artifacts, vec!["commit-1".to_string()]);
+        let result = comp.result.unwrap_or_default();
+        assert!(result.contains("Core path verified end-to-end"));
+        assert!(result.contains("fixed race condition"));
+        assert!(result.contains("keep API stable"));
     }
 }
 

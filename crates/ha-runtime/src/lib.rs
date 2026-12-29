@@ -203,6 +203,17 @@ pub struct PendingContextReset {
     pub reminder_message: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PendingAtomicCheckpointSave {
+    pub reason: Option<String>,
+    pub title_hint: Option<String>,
+    pub goal_id: Option<String>,
+    pub tags: Vec<String>,
+    pub next_goal_hint: Option<String>,
+    pub hint_facts: Vec<String>,
+    pub hint_artifacts: Vec<String>,
+}
+
 /// L1 Bounded Context: Runtime configuration, policy overrides, power/system metrics,
 /// cluster lease state, and topology snapshot.
 ///
@@ -259,6 +270,7 @@ pub(crate) struct TaskSchedulerState {
     pub(crate) active_intake_aborts: HashMap<String, watch::Sender<bool>>,
     pub(crate) completed_intake_results: HashMap<String, Value>,
     pub(crate) pending_context_resets: HashMap<String, PendingContextReset>,
+    pub(crate) pending_atomic_checkpoint_saves: HashMap<String, PendingAtomicCheckpointSave>,
     pub(crate) checkpoint_loads_by_task: HashMap<String, u8>,
 }
 
@@ -619,6 +631,7 @@ impl KernelRuntime {
                 active_intake_aborts: HashMap::new(),
                 completed_intake_results: HashMap::new(),
                 pending_context_resets: HashMap::new(),
+                pending_atomic_checkpoint_saves: HashMap::new(),
                 checkpoint_loads_by_task: HashMap::new(),
             }),
             mailbox_state: RwLock::new(MailboxHubState {

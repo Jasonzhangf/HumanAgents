@@ -36,6 +36,7 @@ pub(crate) struct TurnToolState {
     pub folded_goal_patch_seq: u64,
     pub frozen_len: usize,
     pub cached_tool_tokens: usize,
+    pub unanswered_human_steps: Option<u8>,
 }
 
 pub(crate) struct ToolBatchOutcome {
@@ -513,6 +514,31 @@ impl KernelRuntime {
         // Count tool calls strictly for telemetry observability; zero artificial request/call caps.
         state.turn_tool_calls_used = state.turn_tool_calls_used.saturating_add(tool_calls.len());
 
+        // Mandatory human-reply gate for user-facing interactive roles:
+        // Allow 1 fast check batch on new human input; if still unanswered on the next batch,
+        // block silent execution/orchestration tools until a user-facing reply tool is included.
+        let role_can_chat = ha_operators::fsm::lookup_role_policy_for_key(
+            holder,
+            snap.policy_subagent_role(),
+            snap.is_design_member(),
+        )
+        .can_emit_user_chat;
+        let batch_has_user_reply = tool_calls
+            .iter()
+            .any(ha_operators::fsm::is_user_reply_tool_call);
+        let mut emit_unanswered_human_reminder = false;
+        let mut block_silent_exec = false;
+        if role_can_chat {
+            if batch_has_user_reply {
+                state.unanswered_human_steps = None;
+            } else if state.unanswered_human_steps == Some(0) {
+                state.unanswered_human_steps = Some(1);
+                emit_unanswered_human_reminder = true;
+            } else if state.unanswered_human_steps.is_some_and(|n| n >= 1) {
+                block_silent_exec = true;
+            }
+        }
+
         // Execute pre-dispatch gate through S5 Subject `S5_TOOL_EXEC_GATE`
         // (`AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`).
         let mut admitted_batch = admit_tool_exec_gate(
@@ -861,6 +887,13 @@ impl KernelRuntime {
                     "[tool skipped: earlier tool paused or ended this turn]"
                 };
                 (skipped(reason), 0)
+            } else if block_silent_exec
+                && ha_operators::fsm::is_gated_silent_exec_tool(&call.name)
+            {
+                (
+                    skipped("交互必回门禁：用户刚发来新消息且已连续 1 步未向用户回复。请立即调用 user.reply（可与调度工具同批并行）或 ask.user / task.close 回应用户，再继续后续操作。"),
+                    0,
+                )
             } else {
                 assert!(!parallel, "every parallel call must have a result");
                 let t0 = std::time::Instant::now();
@@ -950,7 +983,7 @@ impl KernelRuntime {
                         }
                         state.messages[start..end].to_vec()
                     });
-                    self.handle_kernel_tool_with_save_tail(
+                    self.handle_kernel_tool_in_live_turn(
                         task_id,
                         snap,
                         holder,
@@ -1384,19 +1417,43 @@ impl KernelRuntime {
             });
             let watermark = (self.config.context_window_tokens > 0).then(|| {
                 let tool_toks = state.cached_tool_tokens;
-                let estimated_tokens = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
+                let local_est = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
                     tool_toks,
                     &state.messages,
                     None,
                 )
                 .unwrap_or(tool_toks);
+                let provider_tokens = self
+                    .latest_task_usage_input_tokens(task_id, holder)
+                    .map(|v| v as usize)
+                    .unwrap_or(0);
                 ha_operators::fsm::ContextWatermarkTelemetry {
-                    estimated_tokens,
+                    estimated_tokens: local_est.max(provider_tokens),
                     window_tokens: self.config.context_window_tokens,
                     auto_rotate_percent: self.config.compact_threshold_percent,
                     can_proactive_save: tool_policy.allowed_names.contains(&"checkpoint.save"),
                 }
             });
+            let (suggest_offset_percent, urgent_offset_percent) =
+                if matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
+                    && snap.policy_subagent_role().is_none()
+                {
+                    let auto_pct = self.config.compact_threshold_percent.clamp(20, 98) as u8;
+                    let suggest_off = auto_pct.saturating_sub(35).clamp(10, 50);
+                    let urgent_off = auto_pct
+                        .saturating_sub(40)
+                        .clamp(5, suggest_off.saturating_sub(1).max(5));
+                    (suggest_off, urgent_off)
+                } else {
+                    (
+                        bedrock_tunables
+                            .context
+                            .context_watermark_suggest_offset_percent,
+                        bedrock_tunables
+                            .context
+                            .context_watermark_urgent_offset_percent,
+                    )
+                };
             let footer = ha_operators::fsm::repeat_tool_guard_op::format_tool_round_execution_footer_from_params(
                 &ha_operators::fsm::repeat_tool_guard_op::ToolRoundFooterParams {
                     slot_name: &slot_name,
@@ -1408,12 +1465,8 @@ impl KernelRuntime {
                     turn_steps_used: state.turn_tool_calls_used,
                     swarm_slot_tag: swarm_slot_tag.as_deref(),
                     watermark,
-                    suggest_offset_percent: bedrock_tunables
-                        .context
-                        .context_watermark_suggest_offset_percent,
-                    urgent_offset_percent: bedrock_tunables
-                        .context
-                        .context_watermark_urgent_offset_percent,
+                    suggest_offset_percent,
+                    urgent_offset_percent,
                     role_step_reminder_threshold: bedrock_tunables
                         .turn_loop
                         .role_step_reminder_threshold,
@@ -1422,6 +1475,11 @@ impl KernelRuntime {
             if let Some(last_msg) = state.messages.last_mut() {
                 last_msg.content.push_str("\n\n");
                 last_msg.content.push_str(&footer);
+                if emit_unanswered_human_reminder {
+                    last_msg.content.push_str(
+                        "\n[交互提醒] 用户刚发来新消息且尚未收到任何可见回复：下一跳必须先调用 user.reply（或 ask.user / task.close）回应用户，告知已收到并说明当前核查/处置状态，禁止继续静默调用执行工具。",
+                    );
+                }
                 let ledger_entries = self.store.replay_fold(&journal_path, Vec::new(), |acc, entry| {
                     if matches!(entry.kind.as_str(), "tool.call" | "tool.result") {
                         acc.push(entry);
@@ -1669,6 +1727,7 @@ mod code_intel_telemetry_tests {
             folded_goal_patch_seq: 0,
             frozen_len: 0,
             cached_tool_tokens: 0,
+            unanswered_human_steps: None,
         }
     }
 

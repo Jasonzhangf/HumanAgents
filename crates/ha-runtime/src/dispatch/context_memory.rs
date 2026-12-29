@@ -1025,15 +1025,21 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     ) {
         return Err("CheckpointCursor transition forbids Save".into());
     }
-    let title_raw = ctx.args.trimmed("title").ok_or("checkpoint.save 需要非空 title")?;
-    let conclusion = ctx
-        .args
-        .trimmed("conclusion")
-        .ok_or("checkpoint.save 需要非空 conclusion")?;
-    let title: String = title_raw.replace('\n', " ").trim().chars().take(50).collect();
+    let explicit_archive_only = ctx
+        .call
+        .arguments
+        .get("compact")
+        .and_then(Value::as_bool)
+        == Some(false);
+    let mode = ha_operators::checkpoint_op::resolve_agent_save_execution_mode(
+        ctx.in_live_turn_loop,
+        explicit_archive_only,
+    );
     let verified_facts = ctx.args.str_vec("verifiedFacts");
     let artifacts = ctx.args.str_vec("artifacts");
     let next_goal = ctx.args.trimmed("nextGoal").map(ToString::to_string);
+    let raw_tags = ctx.args.str_vec("tags");
+    let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
 
     let snap = load_full_task_snapshot(ctx.rt, ctx.task_id)
         .ok_or_else(|| format!("找不到当前任务：{}", ctx.task_id))?;
@@ -1043,6 +1049,49 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             ctx.task_id
         ));
     }
+
+    if mode == ha_operators::checkpoint_op::AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact {
+        let mut hint_facts = verified_facts;
+        if let Some(conc) = ctx.args.trimmed("conclusion").filter(|s| !s.is_empty()) {
+            if hint_facts.is_empty() {
+                hint_facts.push(conc.to_string());
+            }
+        }
+        let reason = ctx
+            .args
+            .trimmed("reason")
+            .or_else(|| ctx.args.trimmed("conclusion"))
+            .map(ToString::to_string);
+        let title_hint = ctx.args.trimmed("title").map(ToString::to_string);
+        ctx.rt.write_scheduler().pending_atomic_checkpoint_saves.insert(
+            ctx.task_id.to_string(),
+            crate::PendingAtomicCheckpointSave {
+                reason,
+                title_hint,
+                goal_id: explicit_goal_id.map(ToString::to_string),
+                tags: raw_tags,
+                next_goal_hint: next_goal,
+                hint_facts,
+                hint_artifacts: artifacts,
+            },
+        );
+        return Ok(serde_json::to_string(&json!({
+            "ok": true,
+            "saved": false,
+            "atomicCompactionScheduled": true,
+            "mode": "atomic_llm_summarize_and_compact",
+            "liveContextResetScheduled": true,
+            "message": "已触发原子总结压缩：下一跳将自动生成结构化 Checkpoint 并重建精简上下文后继续推理。",
+        }))
+        .unwrap_or_default());
+    }
+
+    let title_raw = ctx.args.trimmed("title").ok_or("checkpoint.save 需要非空 title")?;
+    let conclusion = ctx
+        .args
+        .trimmed("conclusion")
+        .ok_or("checkpoint.save 需要非空 conclusion")?;
+    let title: String = title_raw.replace('\n', " ").trim().chars().take(50).collect();
 
     let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
     let ckpt_bound = snap
@@ -1169,8 +1218,6 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         fp,
     );
     prepared.set_lookup_history(merged_lookups);
-    let raw_tags = ctx.args.str_vec("tags");
-    let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
     let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
         &raw_tags,
         explicit_goal_id,
@@ -1189,22 +1236,9 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         }
     };
 
-    let explicit_compact = ctx.args.bool_or("compact", false);
-    let current_context_tokens = ctx
-        .rt
-        .latest_task_usage_input_tokens(ctx.task_id, ctx.holder)
-        .map(|v| v as usize)
-        .unwrap_or_else(|| {
-            live_slice
-                .iter()
-                .map(|m| m.content.chars().count() / 4)
-                .sum()
-        });
-    let watermark_tokens = (ctx.rt.config.context_window_tokens * 45) / 100;
-    let exceeds_watermark = current_context_tokens >= watermark_tokens;
-    let should_reset_live = ha_operators::checkpoint_op::should_reset_live_context_on_agent_save(
-        explicit_compact,
-        exceeds_watermark,
+    let should_reset_live = matches!(
+        mode,
+        ha_operators::checkpoint_op::AgentSaveExecutionMode::DirectSaveAndReset
     );
 
     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(ctx.task_id) {

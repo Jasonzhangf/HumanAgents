@@ -4888,24 +4888,24 @@
         "id": "checkpoint.save",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Save a structured handoff milestone (verified facts, key outcomes, auto-captured file/code lookup history) and compact live context.",
+          "description": "Atomically summarize the settled milestone via structured LLM turn, persist checkpoint (facts, outcomes, auto-captured lookup history), compact live context, and resume reasoning.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
             "properties": {
               "artifacts": {
-                "description": "Key outcomes, edited files, commits, PRs, or deliverables.",
+                "description": "Optional deliverable/artifact hints.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "compact": {
-                "description": "Reset live context if true; archive-only below 45% otherwise.",
+                "description": "Default true: atomic LLM structured summary & context compaction; pass false for archive-only snapshot.",
                 "type": "boolean"
               },
               "conclusion": {
-                "description": "Distilled verified conclusion and key outcomes for handoff.",
+                "description": "Optional distilled conclusion hint.",
                 "type": "string"
               },
               "goalId": {
@@ -4913,7 +4913,11 @@
                 "type": "string"
               },
               "nextGoal": {
-                "description": "Immediate concrete next step.",
+                "description": "Optional immediate next-step hint.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why saving now (e.g. milestone reached / sub-phase settled).",
                 "type": "string"
               },
               "tags": {
@@ -4924,21 +4928,17 @@
                 "type": "array"
               },
               "title": {
-                "description": "Concise <= 50-char title.",
+                "description": "Optional concise <= 50-char title hint.",
                 "type": "string"
               },
               "verifiedFacts": {
-                "description": "Concrete verified facts: file paths, symbols, commands, test/runtime evidence.",
+                "description": "Optional concrete verified fact hints.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               }
             },
-            "required": [
-              "title",
-              "conclusion"
-            ],
             "type": "object"
           },
           "permission": {

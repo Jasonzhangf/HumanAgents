@@ -141,6 +141,7 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     args: ha_types::JsonOpArgs(&shard_call.arguments),
                     turn_file_changes: ctx.turn_file_changes,
                     pre_save_messages: None,
+                    in_live_turn_loop: ctx.in_live_turn_loop,
                 };
                 results.push(execute_single_swarm_spawn(shard_ctx).await?);
             }
@@ -1412,6 +1413,7 @@ mod tests {
             args: ha_types::JsonOpArgs(&spawn_call.arguments),
             turn_file_changes: &[],
             pre_save_messages: None,
+            in_live_turn_loop: false,
         })
         .await
         .err()
@@ -1452,6 +1454,7 @@ mod tests {
             args: ha_types::JsonOpArgs(&spawn_call.arguments),
             turn_file_changes: &[],
             pre_save_messages: None,
+            in_live_turn_loop: false,
         })
         .await
         .err()
@@ -1515,6 +1518,7 @@ mod tests {
             args: ha_types::JsonOpArgs(&list_call.arguments),
             turn_file_changes: &[],
             pre_save_messages: None,
+            in_live_turn_loop: false,
         })
         .expect("swarm.list must succeed");
         let list_json: Value = serde_json::from_str(&list_raw).unwrap();
@@ -1537,6 +1541,7 @@ mod tests {
             args: ha_types::JsonOpArgs(&spawn_call.arguments),
             turn_file_changes: &[],
             pre_save_messages: None,
+            in_live_turn_loop: false,
         })
         .await;
         assert!(ok_res.is_ok(), "single spawn with 2 free slots must succeed: {:?}", ok_res.err());
@@ -1572,6 +1577,7 @@ mod tests {
             args: ha_types::JsonOpArgs(&spawn_call.arguments),
             turn_file_changes: &[],
             pre_save_messages: None,
+            in_live_turn_loop: false,
         })
         .await
         .err()
@@ -1607,6 +1613,7 @@ mod tests {
             args: ha_types::JsonOpArgs(&spawn_call.arguments),
             turn_file_changes: &[],
             pre_save_messages: None,
+            in_live_turn_loop: false,
         })
         .await
         .err()
@@ -1686,6 +1693,7 @@ mod tests {
             args: ha_types::JsonOpArgs(&spawn_call.arguments),
             turn_file_changes: &[],
             pre_save_messages: None,
+            in_live_turn_loop: false,
         })
         .await
         .expect("TechMaster with breakthrough trajectory must succeed in cloning context to worker");

@@ -557,7 +557,7 @@ impl KernelRuntime {
             }
             if sched.active.contains(req.task_id) {
                 sched.pending_requeue.insert(req.task_id.to_string());
-                let tx = if spec.is_human_origin && !prev_was_human {
+                let tx = if spec.is_human_origin {
                     sched.abort_txs.get(req.task_id).cloned()
                 } else {
                     None
@@ -861,6 +861,77 @@ mod tests {
             .iter()
             .any(|id| id == "eid-preempt-1"));
 
+        if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
+            eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn deliver_and_wake_task_human_message_preempts_active_human_turn() {
+        let (rt, dir) = setup_cas_test_runtime("human-preempt-human");
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "human task".into(),
+                    directive: "initial user turn".into(),
+                    project_id: Some("proj-preempt".into()),
+                    agent_key: Some("proj-preempt:explicit".into()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid = created.snapshot.task_id.clone();
+
+        rt.store
+            .append(
+                &rt.store.journal_path(&tid),
+                "task.input",
+                BTreeMap::from([
+                    ("text".into(), Value::String("first human turn".into())),
+                    ("source".into(), Value::String("user".into())),
+                    ("isHumanOrigin".into(), Value::Bool(true)),
+                ]),
+            )
+            .unwrap();
+        let human_snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        assert!(human_snap.last_input_is_human_origin);
+
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        {
+            let mut st = rt.write_scheduler();
+            st.tasks.insert(tid.clone(), Arc::new(human_snap));
+            st.active.insert(tid.clone());
+            st.abort_txs.insert(tid.clone(), abort_tx);
+        }
+
+        let res = rt
+            .deliver_and_wake_task(SessionDeliveryRequest {
+                task_id: &tid,
+                title: "human follow-up",
+                directive: "stop and answer me now",
+                formatted_text: Some("stop and answer me now"),
+                raw_user_text: Some("stop and answer me now"),
+                ticket_id: None,
+                images: &[],
+                banner_tag: "user",
+                reopen_reason: "user",
+                input_source: "user",
+                delivery_event_id: Some("eid-preempt-human-2"),
+                wake_mode: SessionDeliveryWakeMode::Enqueue {
+                    drain_immediately: false,
+                    park_on_approval_wait: false,
+                },
+            })
+            .expect("deliver_and_wake_task");
+        assert!(res.woke);
+        assert!(
+            *abort_rx.borrow(),
+            "new human input must preempt active human-initiated long turn"
+        );
+        assert!(rt.read_scheduler().pending_requeue.contains(&tid));
         if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
             eprintln!("warning: failed to remove test temp dir {}: {err}", dir.display());
         }

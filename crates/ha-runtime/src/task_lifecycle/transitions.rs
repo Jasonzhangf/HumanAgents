@@ -776,6 +776,17 @@ impl KernelRuntime {
                 .rebuild_task_snapshot(tid)
                 .ok_or_else(|| KernelError::UnknownTask(tid.clone()))?;
             self.cache_task_snapshot(tid, rebuilt);
+            if reason == "steered" && !close_tasks {
+                let watermark_tokens = (self.config.context_window_tokens * 45) / 100;
+                let latest_tokens = snap_b
+                    .agent_key
+                    .as_deref()
+                    .and_then(|ak| self.latest_task_usage_input_tokens(tid, ak))
+                    .unwrap_or(0) as usize;
+                if watermark_tokens > 0 && latest_tokens >= watermark_tokens {
+                    self.clear_live_turn_context(tid);
+                }
+            }
             if reconcile_plan {
                 self.reconcile_plan_steps_on_terminal(tid, "stopped");
             }
@@ -1371,7 +1382,15 @@ impl KernelRuntime {
             if let Some(current) = self.store.rebuild_task_snapshot(task_id) {
                 self.cache_task_snapshot(task_id, current);
             }
-            self.read_scheduler().active.contains(task_id)
+            let mut st = self.write_scheduler();
+            let mut mailbox = self.write_mailbox();
+            if st.active.contains(task_id) {
+                st.pending_requeue.insert(task_id.to_string());
+                Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, task_id);
+                true
+            } else {
+                false
+            }
         };
 
         if !is_active_now {
@@ -1535,7 +1554,13 @@ impl KernelRuntime {
                 if let Some(current) = self.store.rebuild_task_snapshot(task_id) {
                     self.cache_task_snapshot(task_id, current);
                 }
-                let is_active_now = self.read_scheduler().active.contains(task_id);
+                let mut st = self.write_scheduler();
+                let mut mailbox = self.write_mailbox();
+                let is_active_now = st.active.contains(task_id);
+                if emit_task_input && is_active_now {
+                    st.pending_requeue.insert(task_id.to_string());
+                    Self::cancel_coalesced_notification_wake_in_state(&mut mailbox, task_id);
+                }
                 Some((next_seq, is_active_now))
             }
         };
@@ -1988,4 +2013,68 @@ fn wake_task_via_chip(
     };
 
     rt.apply_admitted_task_wakeup(&admitted, input_text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn active_followup_and_goal_amend_insert_pending_requeue() {
+        let dir = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "active-requeue-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let created = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Active requeue test".into(),
+                    directive: "Initial goal".into(),
+                    project_id: Some("proj-requeue".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-requeue:explicit".into()),
+                    agent_key: Some("proj-requeue:explicit".into()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid = created.snapshot.task_id;
+
+        // Mark task active to simulate an in-flight turn.
+        rt.write_scheduler().active.insert(tid.clone());
+        rt.deliver_followup_input_with_delivery_id(&tid, "active followup", vec![], Some("ev-fu-1"))
+            .await
+            .expect("deliver followup while active");
+        assert!(
+            rt.read_scheduler().pending_requeue.contains(&tid),
+            "deliver_followup_input_with_delivery_id must insert active task into pending_requeue"
+        );
+
+        rt.write_scheduler().pending_requeue.remove(&tid);
+        rt.amend_task_goal_portfolio(
+            &tid,
+            (ha_types::GoalPatchMode::Append, "active goal amend", None),
+            ha_types::GoalPortfolioPatchMeta::default(),
+            vec![],
+            (Some("ev-amend-1"), true),
+        )
+        .await
+        .expect("amend goal while active");
+        assert!(
+            rt.read_scheduler().pending_requeue.contains(&tid),
+            "amend_task_goal_portfolio(emit_task_input=true) must insert active task into pending_requeue"
+        );
+
+        rt.write_scheduler().active.remove(&tid);
+        let _ignored = std::fs::remove_dir_all(&dir);
+    }
 }

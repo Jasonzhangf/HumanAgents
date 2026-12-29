@@ -285,6 +285,7 @@ impl KernelRuntime {
         {
             let mut st = self.write_scheduler();
             st.pending_context_resets.remove(task_id);
+            st.pending_atomic_checkpoint_saves.remove(task_id);
             st.checkpoint_loads_by_task.remove(task_id);
         }
         let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {

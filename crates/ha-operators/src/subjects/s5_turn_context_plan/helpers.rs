@@ -557,8 +557,66 @@ pub fn append_preloaded_swarm_inputs_pure(
     Ok(0)
 }
 
-/// Validates a model-produced live checkpoint rotation summary and constructs `CommitCheckpointInput`.
-pub fn prepare_rotated_checkpoint_draft_input_pure(
+#[derive(Debug, Clone, Default)]
+pub struct AtomicCheckpointDraftHints<'a> {
+    pub title_hint: Option<&'a str>,
+    pub next_goal_hint: Option<&'a str>,
+    pub hint_facts: &'a [String],
+    pub hint_artifacts: &'a [String],
+}
+
+fn clamp_chars_with_ellipsis(raw: &str, max_chars: usize) -> String {
+    mux::mux2_lazy(
+        raw.chars().count() <= max_chars,
+        (),
+        |_| raw.to_string(),
+        |_| {
+            let mut s: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
+            s.push('…');
+            s
+        },
+    )
+}
+
+fn merge_unique_strings(primary: Vec<String>, extra: &[String]) -> Vec<String> {
+    primary
+        .into_iter()
+        .chain(extra.iter().cloned())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .fold(Vec::<String>::new(), |mut acc, item| {
+            let dup = acc.iter().any(|existing| existing.eq_ignore_ascii_case(&item));
+            mux::mux2_lazy(
+                dup,
+                (),
+                |_| {},
+                |_| acc.push(item),
+            );
+            acc
+        })
+}
+
+fn append_optional_section(dst: &mut String, heading: &str, items: &[String]) {
+    let nonempty = logic::not(items.is_empty());
+    mux::mux2_lazy(
+        nonempty,
+        dst,
+        |out| {
+            out.push_str("\n\n## ");
+            out.push_str(heading);
+            items.iter().for_each(|line| {
+                out.push_str("\n- ");
+                out.push_str(line);
+            });
+        },
+        |_| {},
+    );
+}
+
+/// Validates a model-produced live checkpoint rotation or atomic `checkpoint.save` summary
+/// (parsing structured JSON when present, falling back cleanly to plain text) and builds
+/// `CommitCheckpointInput`.
+pub fn prepare_rotated_checkpoint_draft_input_with_hints_pure(
     policy: &TurnContextPolicyTable,
     summary_tokens: usize,
     budget_trigger: usize,
@@ -567,6 +625,7 @@ pub fn prepare_rotated_checkpoint_draft_input_pure(
     reason: RotationReason,
     turn_file_changes: &[FileChangeRecord],
     summary_text: &str,
+    hints: AtomicCheckpointDraftHints<'_>,
 ) -> Result<CommitCheckpointInput, RetryError> {
     let trimmed = summary_text.trim();
     let Some(()) = logic::not(trimmed.is_empty()).then_some(()) else {
@@ -585,29 +644,97 @@ pub fn prepare_rotated_checkpoint_draft_input_pure(
     };
     let reason_label = lookup_rotation_reason_label(reason);
     let max_chars = policy.rotation_short_summary_chars.max(2);
-    let short_summary: String = mux::mux2_lazy(
-        trimmed.chars().count() <= max_chars,
-        (),
-        |_| trimmed.to_string(),
-        |_| {
-            let mut s: String = trimmed.chars().take(max_chars - 1).collect();
-            s.push('…');
-            s
-        },
-    );
+    let parsed_opt = crate::checkpoint_op::parse_structured_checkpoint_summary(trimmed);
+    let compressed = parsed_opt
+        .map(|parsed| {
+            let purpose = parsed
+                .title
+                .or_else(|| {
+                    hints
+                        .title_hint
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .map(|t| clamp_chars_with_ellipsis(&t.replace('\n', " "), 50))
+                .unwrap_or_else(|| format!("阶段进展：{task_title}"));
+            let conclusion_base = parsed.conclusion.unwrap_or_else(|| purpose.clone());
+            let mut result_body = conclusion_base.clone();
+            append_optional_section(&mut result_body, "错误与纠偏", &parsed.errors_and_corrections);
+            append_optional_section(&mut result_body, "关键约束", &parsed.critical_context);
+            let process = parsed
+                .next_goal
+                .or_else(|| {
+                    hints
+                        .next_goal_hint
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| reason_label.into());
+            let short_summary = clamp_chars_with_ellipsis(&conclusion_base, max_chars);
+            CompressedCheckpoint {
+                summary: short_summary,
+                purpose: Some(purpose),
+                process: Some(process),
+                result: Some(result_body),
+                key_facts: merge_unique_strings(parsed.verified_facts, hints.hint_facts),
+                artifacts: merge_unique_strings(parsed.artifacts, hints.hint_artifacts),
+                file_changes: turn_file_changes.to_vec(),
+            }
+        })
+        .unwrap_or_else(|| {
+            let purpose = hints
+                .title_hint
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|t| clamp_chars_with_ellipsis(&t.replace('\n', " "), 50))
+                .unwrap_or_else(|| format!("阶段进展：{task_title}"));
+            let process = hints
+                .next_goal_hint
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| reason_label.into());
+            CompressedCheckpoint {
+                summary: clamp_chars_with_ellipsis(trimmed, max_chars),
+                purpose: Some(purpose),
+                process: Some(process),
+                result: Some(trimmed.to_string()),
+                key_facts: merge_unique_strings(Vec::new(), hints.hint_facts),
+                artifacts: merge_unique_strings(Vec::new(), hints.hint_artifacts),
+                file_changes: turn_file_changes.to_vec(),
+            }
+        });
     Ok(CommitCheckpointInput {
         outcome: "continued".into(),
-        summary: short_summary.clone(),
+        summary: compressed.summary.clone(),
         turn_count,
-        compressed: Some(CompressedCheckpoint {
-            summary: short_summary,
-            purpose: Some(format!("阶段进展：{task_title}")),
-            process: Some(reason_label.into()),
-            result: Some(trimmed.to_string()),
-            key_facts: Vec::new(),
-            artifacts: Vec::new(),
-            file_changes: turn_file_changes.to_vec(),
-        }),
+        compressed: Some(compressed),
         recovery_state: None,
     })
+}
+
+/// Validates a model-produced live checkpoint rotation summary and constructs `CommitCheckpointInput`.
+pub fn prepare_rotated_checkpoint_draft_input_pure(
+    policy: &TurnContextPolicyTable,
+    summary_tokens: usize,
+    budget_trigger: usize,
+    turn_count: u64,
+    task_title: &str,
+    reason: RotationReason,
+    turn_file_changes: &[FileChangeRecord],
+    summary_text: &str,
+) -> Result<CommitCheckpointInput, RetryError> {
+    prepare_rotated_checkpoint_draft_input_with_hints_pure(
+        policy,
+        summary_tokens,
+        budget_trigger,
+        turn_count,
+        task_title,
+        reason,
+        turn_file_changes,
+        summary_text,
+        AtomicCheckpointDraftHints::default(),
+    )
 }

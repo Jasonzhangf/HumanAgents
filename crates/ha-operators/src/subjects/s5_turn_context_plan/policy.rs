@@ -378,5 +378,6 @@ pub struct PreloadedSwarmInputEntry {
     pub ts: String,
     pub model_tag_zh: &'static str,
     pub is_directed: bool,
+    pub is_human_origin: bool,
     pub payload: PreloadedSwarmPayload,
 }

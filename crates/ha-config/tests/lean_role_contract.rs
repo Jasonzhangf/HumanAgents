@@ -1095,4 +1095,24 @@ fn isomorphic_scope_bounded_managers_and_tagged_checkpoint_buoy_contract() {
             "{label} prompt must mention optional completed-task search (`onlyCompleted=true`)"
         );
     }
+    for (label, prompt) in [("ceo", ceo), ("explicit", explicit)] {
+        assert!(
+            prompt.contains("入口即用户 · 第一时间回应"),
+            "{label} prompt must enforce fast/slow Interaction-First triage"
+        );
+        assert!(
+            prompt.contains("NEVER run builds"),
+            "{label} prompt must forbid inline builds/tests inside interactive coordinators"
+        );
+    }
+    let core_identity = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("prompts/items/core_identity.md"),
+    )
+    .expect("read core_identity.md");
+    assert!(
+        core_identity.contains("checkpoint.op(action=\"save\"")
+            && core_identity.contains("atomically summarize")
+            && core_identity.contains("any watermark"),
+        "core_identity.md must document watermark-independent atomic checkpoint.op(action=\"save\")"
+    );
 }

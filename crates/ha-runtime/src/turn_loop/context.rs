@@ -740,6 +740,7 @@ pub(crate) struct RotatedCheckpointCommitParams<'a> {
     pub(crate) rot: PendingCheckpointRotation,
     pub(crate) summary_text: &'a str,
     pub(crate) prompt: Option<&'a ha_operators::context_op::layers::TransientPrompt>,
+    pub(crate) atomic_save: Option<&'a crate::PendingAtomicCheckpointSave>,
 }
 
 impl KernelRuntime {
@@ -1774,6 +1775,7 @@ impl KernelRuntime {
                 ts: entry.ts.clone(),
                 model_tag_zh: spec.model_tag_zh,
                 is_directed: spec.source == SWARM_DIRECTED_INPUT,
+                is_human_origin: spec.is_human_origin,
                 payload,
             });
         }
@@ -1842,6 +1844,28 @@ impl KernelRuntime {
         prompt: Option<&ModelMessage>,
         budget_request: StepContextBudgetRequest,
     ) -> Result<StepBudgetPlan, RetryError> {
+        self.prepare_step_context_budget_with_force_rotate_and_prompt(
+            task_id,
+            snap,
+            layout,
+            request,
+            prompt,
+            budget_request,
+            None,
+        )
+        .map(|(plan, _)| plan)
+    }
+
+    pub(crate) fn prepare_step_context_budget_with_force_rotate_and_prompt(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        layout: &mut TurnLayout,
+        request: &mut ModelRequest,
+        prompt: Option<&ModelMessage>,
+        budget_request: StepContextBudgetRequest,
+        atomic_save_prompt: Option<&str>,
+    ) -> Result<(StepBudgetPlan, bool), RetryError> {
         let ctx_tunables = self.bedrock_tunables().context;
         let context_policy = turn_context_policy_from_tunables(&ctx_tunables);
         let budget = Budget::new_with_tunables(
@@ -1854,6 +1878,7 @@ impl KernelRuntime {
         let (preloaded_inputs, tail_last_seq) = self
             .preload_pending_swarm_inputs(task_id, layout)
             .map_err(|err| context_error("context.input_source", err.to_string()))?;
+        let saw_human_input = preloaded_inputs.iter().any(|e| e.is_human_origin);
 
         let step_ctx = StepContextBudgetContext {
                     policy: &context_policy,
@@ -1865,6 +1890,7 @@ impl KernelRuntime {
                     prompt,
                     preloaded_inputs: &preloaded_inputs,
                     tail_last_seq,
+                    atomic_save_prompt,
         };
         let outcome = s5_step_context_budget_plan()
             .run(&step_ctx, budget_request)
@@ -1893,7 +1919,7 @@ impl KernelRuntime {
                 if clear_tools {
                     request.tools.clear();
                 }
-                Ok(plan)
+                Ok((plan, saw_human_input))
             }
         }
     }
@@ -1913,6 +1939,7 @@ impl KernelRuntime {
             mut rot,
             summary_text,
             prompt,
+            atomic_save,
         } = params;
         let ctx_tunables = self.bedrock_tunables().context;
         let context_policy = turn_context_policy_from_tunables(&ctx_tunables);
@@ -1924,42 +1951,97 @@ impl KernelRuntime {
             &ctx_tunables,
         );
         let recent_quote_max_chars = ctx_tunables.recent_quote_max_chars;
-        let composed_summary =
+        let is_atomic_save = atomic_save.is_some();
+        let composed_summary = if is_atomic_save {
+            summary_text.to_string()
+        } else {
             ha_operators::fsm::compose_checkpoint_result_with_recent_quote(
                 summary_text,
                 &rot.compacted_span,
                 recent_quote_max_chars,
                 budget.trigger,
                 ha_operators::context_op::budget::estimate,
-            );
+            )
+        };
         let trimmed_summary = composed_summary.trim();
         let summary_tokens = if trimmed_summary.is_empty() {
             0
         } else {
             ha_operators::context_op::budget::estimate(trimmed_summary)
         };
-        let ckpt_input = prepare_rotated_checkpoint_draft_input_pure(
-            &context_policy,
-            summary_tokens,
-            budget.trigger,
-            snap.turn_count,
-            &snap.title,
-            rot.reason,
-            turn_file_changes,
-            &composed_summary,
-        )?;
+        let hints = match atomic_save {
+            Some(s) => ha_operators::subjects::s5_turn_context_plan::AtomicCheckpointDraftHints {
+                title_hint: s.title_hint.as_deref(),
+                next_goal_hint: s.next_goal_hint.as_deref(),
+                hint_facts: &s.hint_facts,
+                hint_artifacts: &s.hint_artifacts,
+            },
+            None => ha_operators::subjects::s5_turn_context_plan::AtomicCheckpointDraftHints::default(),
+        };
+        let ckpt_input =
+            ha_operators::subjects::s5_turn_context_plan::prepare_rotated_checkpoint_draft_input_with_hints_pure(
+                &context_policy,
+                summary_tokens,
+                budget.trigger,
+                snap.turn_count,
+                &snap.title,
+                rot.reason,
+                turn_file_changes,
+                &composed_summary,
+                hints,
+            )?;
         let mut draft = ha_operators::checkpoint_op::prepare_checkpoint(ckpt_input);
         let base = self
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
-        draft.set_tree_metadata(
-            base.active_checkpoint_id.clone(),
-            ha_types::CheckpointKind::AutoRotation,
-            None,
-            None,
-            None,
-        );
+        let ckpt_kind = if is_atomic_save {
+            ha_types::CheckpointKind::AgentSave
+        } else {
+            ha_types::CheckpointKind::AutoRotation
+        };
+        if let Some(save) = atomic_save {
+            let entries = self.store.replay(&self.store.journal_path(task_id));
+            let fp = base
+                .workspace_cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::Path::new)
+                .filter(|p| p.is_dir())
+                .map(|p| self.capture_workspace_fingerprint(p));
+            ha_operators::checkpoint_op::enrich_checkpoint_from_spine_and_journal(
+                &mut draft,
+                &base,
+                &entries,
+                ckpt_kind,
+                fp,
+            );
+            let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
+                &save.tags,
+                save.goal_id.as_deref(),
+                Some(&base),
+            );
+            draft.set_tags(enriched_tags);
+            if let Some(title) = draft
+                .data()
+                .compressed
+                .as_ref()
+                .and_then(|c| c.purpose.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                draft.set_title(title.chars().take(50).collect::<String>());
+            }
+        } else {
+            draft.set_tree_metadata(
+                base.active_checkpoint_id.clone(),
+                ckpt_kind,
+                None,
+                None,
+                None,
+            );
+        }
         // Preview the post-commit snapshot through the replay reducer so the next request
         // renders the handoff that was just produced (active_checkpoint_id advances here).
         let candidate = ha_store::snapshot_after_checkpoint(&base, draft.data());
@@ -2012,6 +2094,7 @@ impl KernelRuntime {
             .persist_checkpoint_tail(task_id, rot.retained_steps, &rot.retained)
             .map_err(|err| context_error("context.checkpoint", format!("保存保留轮次失败：{err}")))?;
         draft.set_recovery_state(recovery.clone());
+        let saved_ckpt_id = draft.data().checkpoint_id.clone();
         if let Err(err) = draft.commit(&self.store, task_id, None) {
             self.store.discard_checkpoint_tail(task_id, &recovery).map_err(|cleanup| {
                 context_error("context.checkpoint", format!("写入 Checkpoint 失败：{err}，清理保留轮次失败：{cleanup}"))
@@ -2037,6 +2120,15 @@ impl KernelRuntime {
             ),
         )?;
         self.clear_live_turn_context(task_id);
+        if is_atomic_save {
+            self.broadcast_update(
+                "task.updated",
+                json!({
+                    "taskId": task_id,
+                    "checkpointSaved": saved_ckpt_id,
+                }),
+            );
+        }
         Ok(RotationResult::Published(next_messages, next_layout))
     }
 

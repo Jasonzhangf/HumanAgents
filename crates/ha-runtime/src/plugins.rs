@@ -1798,6 +1798,7 @@ impl KernelRuntime {
                 rot,
                 summary_text,
                 prompt,
+                atomic_save: None,
             },
         )
     }

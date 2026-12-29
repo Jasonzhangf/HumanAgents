@@ -2,7 +2,7 @@
   "schema": "humanagent-bug-ledger-ids/v1",
   "generated_at": "2026-12-29T09:44:15Z",
   "source": "bugs.jsonl",
-  "bug_count": 336,
+  "bug_count": 337,
   "bug_ids": [
     "BUG-global-0001",
     "BUG-global-0003",
@@ -12,6 +12,7 @@
     "BUG-global-0015",
     "BUG-global-0016",
     "BUG-global-0017",
+    "BUG-global-0018",
     "BUG-proj--Users-fanzha-0008",
     "BUG-proj--Users-fanzha-0011",
     "BUG-proj--Users-fanzha-0014",

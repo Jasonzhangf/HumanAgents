@@ -324,58 +324,59 @@ async fn checkpoint_save_below_watermark_is_archive_only_unless_compact_or_high_
     rt.save_live_turn_context(&tid, live_ctx.clone());
     rt.set_latest_task_usage_input_tokens_for_test(&tid, holder, 32_000);
 
-    // 1. Below 45% without compact=true -> archive-only (keeps live context warm).
+    // 1. Default save (compact omitted) below 45% -> resets live context (milestone-driven compact default).
     let snap1 = rt.store.rebuild_task_snapshot(&tid).expect("snap1");
-    let save_archive = ToolCall {
-        call_id: "call-save-archive".into(),
+    let save_default = ToolCall {
+        call_id: "call-save-default".into(),
         name: "checkpoint.op".into(),
         arguments: [
             ("action".into(), json!("save")),
-            ("title".into(), json!("Mid-phase archive")),
-            ("conclusion".into(), json!("Phase 1 findings recorded without reset")),
+            ("title".into(), json!("Milestone compact default")),
+            ("conclusion".into(), json!("Default save compacts live context independently of watermark")),
         ]
         .into_iter()
         .collect(),
     };
     let res1 = rt
-        .handle_kernel_tool_with_save_tail(&tid, &snap1, holder, &save_archive, &[], Some(vec![]))
+        .handle_kernel_tool_with_save_tail(&tid, &snap1, holder, &save_default, &[], Some(vec![]))
         .await
-        .expect("save archive");
+        .expect("save default");
     assert!(res1.ok, "save failed: {}", res1.output);
     let payload1: Value = serde_json::from_str(&res1.output).expect("json");
     assert_eq!(payload1["saved"], true);
     assert_eq!(
-        payload1["liveContextResetScheduled"], false,
-        "below-watermark save without compact=true must NOT reset live context"
+        payload1["liveContextResetScheduled"], true,
+        "default save without compact=false must reset live context"
     );
-    assert!(rt.has_live_turn_context(&tid));
-    assert!(rt.take_pending_context_reset_for_plugin(&tid).is_none());
+    assert!(!rt.has_live_turn_context(&tid));
+    assert!(rt.take_pending_context_reset_for_plugin(&tid).is_some());
 
-    // 2. Below 45% WITH compact=true -> resets live context.
+    // 2. Explicit compact=false below 45% -> archive-only (keeps live context warm).
+    rt.save_live_turn_context(&tid, live_ctx.clone());
     let snap2 = rt.store.rebuild_task_snapshot(&tid).expect("snap2");
-    let save_compact = ToolCall {
-        call_id: "call-save-compact".into(),
+    let save_archive = ToolCall {
+        call_id: "call-save-archive".into(),
         name: "checkpoint.op".into(),
         arguments: [
             ("action".into(), json!("save")),
-            ("compact".into(), json!(true)),
-            ("title".into(), json!("Explicit compact")),
-            ("conclusion".into(), json!("Explicitly requested compaction reset")),
+            ("compact".into(), json!(false)),
+            ("title".into(), json!("Explicit archive-only")),
+            ("conclusion".into(), json!("Archived without resetting live context")),
         ]
         .into_iter()
         .collect(),
     };
     let res2 = rt
-        .handle_kernel_tool_with_save_tail(&tid, &snap2, holder, &save_compact, &[], Some(vec![]))
+        .handle_kernel_tool_with_save_tail(&tid, &snap2, holder, &save_archive, &[], Some(vec![]))
         .await
-        .expect("save compact");
-    assert!(res2.ok, "save compact failed: {}", res2.output);
+        .expect("save archive");
+    assert!(res2.ok, "save archive failed: {}", res2.output);
     let payload2: Value = serde_json::from_str(&res2.output).expect("json");
-    assert_eq!(payload2["liveContextResetScheduled"], true);
-    assert!(!rt.has_live_turn_context(&tid));
-    assert!(rt.take_pending_context_reset_for_plugin(&tid).is_some());
+    assert_eq!(payload2["liveContextResetScheduled"], false);
+    assert!(rt.has_live_turn_context(&tid));
+    assert!(rt.take_pending_context_reset_for_plugin(&tid).is_none());
 
-    // 3. Above 45% without compact=true -> resets live context automatically.
+    // 3. Above 45% without compact=false -> resets live context automatically.
     rt.save_live_turn_context(&tid, live_ctx);
     let high_tokens = ((rt.config.context_window_tokens * 45) / 100) as u64 + 1_000;
     rt.set_latest_task_usage_input_tokens_for_test(&tid, holder, high_tokens);
@@ -399,6 +400,481 @@ async fn checkpoint_save_below_watermark_is_archive_only_unless_compact_or_high_
     let payload3: Value = serde_json::from_str(&res3.output).expect("json");
     assert_eq!(payload3["liveContextResetScheduled"], true);
     assert!(!rt.has_live_turn_context(&tid));
+
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+fn mock_responses_tool_sse(call_id: &str, name: &str, args: Value, resp_id: &str) -> String {
+    let args_str = serde_json::to_string(&args).unwrap();
+    format!(
+        "event: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "call_id": call_id,
+                "name": name,
+                "arguments": args_str,
+            }
+        }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": { "input_tokens": 500, "output_tokens": 50, "total_tokens": 550 }
+            }
+        })
+    )
+}
+
+fn mock_responses_text_sse(text: &str, resp_id: &str) -> String {
+    format!(
+        "event: response.output_text.delta\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({ "type": "response.output_text.delta", "delta": text }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": { "input_tokens": 500, "output_tokens": 80, "total_tokens": 580 }
+            }
+        })
+    )
+}
+
+async fn spawn_mock_responses_server(
+    handler: impl Fn(usize, &Value) -> String + Send + Sync + 'static,
+) -> (String, Arc<std::sync::Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock server");
+    let addr = listener.local_addr().expect("mock addr");
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seq = Arc::new(AtomicUsize::new(0));
+    let handler = Arc::new(handler);
+    let captured_bg = Arc::clone(&captured);
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured_bg);
+            let seq = Arc::clone(&seq);
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end: Option<usize> = None;
+                let mut content_len: usize = 0;
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(hend) = header_end {
+                        if buf.len() >= hend + content_len {
+                            break;
+                        }
+                    }
+                }
+                let Some(hend) = header_end else { return };
+                let body_bytes = &buf[hend..(hend + content_len).min(buf.len())];
+                let body: Value = serde_json::from_slice(body_bytes).unwrap_or_else(|_| json!({}));
+                let idx = seq.fetch_add(1, Ordering::SeqCst);
+                captured.lock().unwrap().push(body.clone());
+                let sse = (handler)(idx, &body);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                drop(socket.write_all(resp.as_bytes()).await);
+                drop(socket.shutdown().await);
+            });
+        }
+    });
+
+    (format!("http://{addr}"), captured, handle)
+}
+
+#[tokio::test]
+async fn atomic_checkpoint_save_runs_llm_summary_persists_structured_ckpt_and_resumes_in_same_turn() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dummy_rt, dir) = make_temp_runtime("atomic-save");
+    drop(_dummy_rt);
+    std::fs::write(
+        dir.join("node.json"),
+        r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+    )
+    .expect("seed node.json");
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).expect("create ws");
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let (base_url, captured, srv) = spawn_mock_responses_server(move |_idx, body| {
+        let s = body.to_string();
+        if !s.contains("ATOMIC-SAVE-TEST-GOAL") {
+            return mock_responses_tool_sse(
+                "other-end",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "idle" }),
+                "resp-other",
+            );
+        }
+        match step.fetch_add(1, Ordering::SeqCst) {
+            0 => mock_responses_tool_sse(
+                "call-save-atomic",
+                "checkpoint.op",
+                json!({ "action": "save", "reason": "phase 1 complete", "tags": ["m1"] }),
+                "resp-atomic-1",
+            ),
+            1 => {
+                assert!(
+                    s.contains("verifiedFacts") && s.contains("JSON"),
+                    "step 2 must receive atomic structured-JSON summary instruction, got: {}",
+                    &s[..s.len().min(600)]
+                );
+                mock_responses_text_sse(
+                    r#"{"title":"Phase 1 Milestone","conclusion":"Verified core flow","verifiedFacts":["src/foo.rs:42 verified"],"artifacts":["report.md"],"nextGoal":"Start phase 2"}"#,
+                    "resp-atomic-2",
+                )
+            }
+            _ => mock_responses_tool_sse(
+                "call-end-atomic",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "done after atomic save" }),
+                "resp-atomic-3",
+            ),
+        }
+    })
+    .await;
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "AtomicProj").expect("create proj");
+    let holder = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Implicit);
+
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Atomic Save Task".into(),
+                directive: "ATOMIC-SAVE-TEST-GOAL: verify atomic checkpoint.save".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some(ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit)),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder.clone()),
+                session_id: Some("atomic-s1".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    rt.enqueue(&tid).expect("enqueue");
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let final_snap = loop {
+        let snap = rt.get_task(&tid).expect("task exists").snapshot;
+        if !snap.checkpoints.is_empty()
+            && matches!(
+                snap.status,
+                ha_types::TaskStatus::Succeeded
+                    | ha_types::TaskStatus::Failed
+                    | ha_types::TaskStatus::Waiting
+                    | ha_types::TaskStatus::ReadyForReview
+            )
+        {
+            break snap;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for atomic save turn, status={:?}, ckpts={}",
+            snap.status,
+            snap.checkpoints.len()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+    srv.abort();
+
+    let reqs = captured.lock().unwrap().clone();
+    let test_reqs: Vec<&Value> = reqs
+        .iter()
+        .filter(|b| b.to_string().contains("ATOMIC-SAVE-TEST-GOAL"))
+        .collect();
+    let journal_diag = std::fs::read_to_string(rt.store.journal_path(&tid)).unwrap_or_default();
+    assert!(
+        test_reqs.len() >= 3,
+        "expected >= 3 LLM requests (save -> atomic summarize -> resume), got {} (total reqs={}, status={:?}, ckpts={}, journal_tail={})",
+        test_reqs.len(),
+        reqs.len(),
+        final_snap.status,
+        final_snap.checkpoints.len(),
+        &journal_diag[journal_diag.len().saturating_sub(1000)..]
+    );
+    let resumed_body = test_reqs[2].to_string();
+    assert!(
+        resumed_body.contains("Verified core flow")
+            && resumed_body.contains("src/foo.rs:42 verified")
+            && resumed_body.contains("report.md"),
+        "resumed turn must carry structured checkpoint handoff; input={:?}",
+        test_reqs[2].get("input")
+    );
+
+    let agent_save = final_snap
+        .checkpoints
+        .iter()
+        .find(|c| c.kind == ha_types::CheckpointKind::AgentSave)
+        .expect("must persist AgentSave checkpoint");
+    assert_eq!(agent_save.title, "Phase 1 Milestone");
+    assert!(
+        agent_save.tags.iter().any(|t| t == "goal:m1"),
+        "expected normalized tag goal:m1, got {:?}",
+        agent_save.tags
+    );
+    let comp = agent_save.compressed.as_ref().expect("compressed");
+    assert!(comp.key_facts.iter().any(|f| f == "src/foo.rs:42 verified"));
+    assert!(comp.artifacts.iter().any(|a| a == "report.md"));
+
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn steer_above_watermark_clears_live_turn_context_while_below_preserves() {
+    let (rt, dir) = make_temp_runtime("steer-watermark");
+    let holder = "proj-steer:explicit";
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Steer watermark task".into(),
+                directive: "Test steer high-water clearing".into(),
+                project_id: Some("proj-steer".into()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(holder.into()),
+                agent_key: Some(holder.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    let live_ctx = ha_runtime::LiveTurnContext::sample_for_test(
+        holder,
+        0,
+        vec![ModelMessage {
+            role: MessageRole::User,
+            content: "warm steer context".into(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }],
+    );
+
+    // Below 45% watermark -> steer preserves live-turn-context.json
+    rt.save_live_turn_context(&tid, live_ctx.clone());
+    rt.set_latest_task_usage_input_tokens_for_test(&tid, holder, 32_000);
+    rt.steer_task_with_delivery_id(&tid, "minor steer below watermark", vec![], None)
+        .await
+        .expect("steer below");
+    assert!(
+        rt.has_live_turn_context(&tid),
+        "steer below 45% watermark must preserve live-turn-context.json"
+    );
+
+    // At/above 45% watermark -> steer clears live-turn-context.json
+    rt.save_live_turn_context(&tid, live_ctx);
+    let high_tokens = ((rt.config.context_window_tokens * 45) / 100) as u64 + 1_000;
+    rt.set_latest_task_usage_input_tokens_for_test(&tid, holder, high_tokens);
+    rt.steer_task_with_delivery_id(&tid, "steer above watermark", vec![], None)
+        .await
+        .expect("steer above");
+    assert!(
+        !rt.has_live_turn_context(&tid),
+        "steer at/above 45% watermark must clear live-turn-context.json"
+    );
+
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn mandatory_human_reply_gate_allows_one_fast_check_then_blocks_silent_exec() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dummy_rt, dir) = make_temp_runtime("human-reply-gate");
+    drop(_dummy_rt);
+    std::fs::write(
+        dir.join("node.json"),
+        r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+    )
+    .expect("seed node.json");
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).expect("create ws");
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let (base_url, captured, srv) = spawn_mock_responses_server(move |_idx, body| {
+        let s = body.to_string();
+        if !s.contains("REPLY-GATE-TEST-GOAL") {
+            return mock_responses_tool_sse(
+                "other-end",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "idle", "userSummary": "idle" }),
+                "resp-other",
+            );
+        }
+        match step.fetch_add(1, Ordering::SeqCst) {
+            0 => mock_responses_tool_sse(
+                "call-fast-check",
+                "exec_command",
+                json!({ "command": "echo fast-check" }),
+                "resp-gate-1",
+            ),
+            1 => {
+                assert!(
+                    s.contains("[交互提醒]"),
+                    "step 2 must receive [交互提醒] after 1 silent fast-check step"
+                );
+                mock_responses_tool_sse(
+                    "call-silent-2",
+                    "exec_command",
+                    json!({ "command": "echo silent-2" }),
+                    "resp-gate-2",
+                )
+            }
+            2 => {
+                assert!(
+                    s.contains("交互必回门禁"),
+                    "step 3 must see 交互必回门禁 rejection after 2nd silent exec batch"
+                );
+                mock_responses_tool_sse(
+                    "call-user-reply",
+                    "user.reply",
+                    json!({ "message": "收到，我已核查完毕", "needsUserCorrection": false }),
+                    "resp-gate-3",
+                )
+            }
+            _ => mock_responses_tool_sse(
+                "call-end-gate",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "replied", "userSummary": "已核查并回复用户", "needsUserCorrection": false }),
+                "resp-gate-4",
+            ),
+        }
+    })
+    .await;
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "GateProj").expect("create proj");
+    let holder = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Reply Gate Task".into(),
+                directive: "REPLY-GATE-TEST-GOAL: verify mandatory human reply gate".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder.clone()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    let updated = rt
+        .deliver_followup_input_with_delivery_id(
+            &tid,
+            "REPLY-GATE-TEST-GOAL: status?",
+            vec![],
+            None,
+        )
+        .await
+        .expect("deliver human followup input");
+    assert!(
+        updated.snapshot.last_input_is_human_origin,
+        "deliver_followup_input_with_delivery_id must mark last_input_is_human_origin"
+    );
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let snap = rt.get_task(&tid).expect("task exists").snapshot;
+        if matches!(
+            snap.status,
+            ha_types::TaskStatus::Succeeded
+                | ha_types::TaskStatus::Failed
+                | ha_types::TaskStatus::Waiting
+                | ha_types::TaskStatus::ReadyForReview
+        ) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for reply-gate turn, status={:?}",
+            snap.status
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    srv.abort();
+
+    let reqs = captured.lock().unwrap().clone();
+    let test_reqs: Vec<&Value> = reqs
+        .iter()
+        .filter(|b| b.to_string().contains("REPLY-GATE-TEST-GOAL"))
+        .collect();
+    let journal_text = std::fs::read_to_string(rt.store.journal_path(&tid)).unwrap_or_default();
+    assert!(
+        test_reqs.len() >= 4,
+        "expected >= 4 LLM requests (fast-check -> blocked exec -> user.reply -> turn.end), got {} (total reqs={}, journal_tail={})",
+        test_reqs.len(),
+        reqs.len(),
+        &journal_text[journal_text.len().saturating_sub(1000)..]
+    );
+    assert!(
+        journal_text.contains("交互必回门禁"),
+        "journal must record the 交互必回门禁 rejection"
+    );
+    assert!(
+        journal_text.contains("收到，我已核查完毕"),
+        "journal must record the user.reply message"
+    );
 
     drop(std::fs::remove_dir_all(&dir));
 }

@@ -26,6 +26,7 @@ impl KernelRuntime {
         sched.approval_audits.remove(task_id);
         sched.done_notifies.remove(task_id);
         sched.pending_context_resets.remove(task_id);
+        sched.pending_atomic_checkpoint_saves.remove(task_id);
         sched.checkpoint_loads_by_task.remove(task_id);
     }
 

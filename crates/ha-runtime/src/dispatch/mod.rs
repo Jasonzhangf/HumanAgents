@@ -45,6 +45,7 @@ pub(crate) struct KernelToolCtx<'a> {
     pub args: DispatchArgs<'a>,
     pub turn_file_changes: &'a [FileChangeRecord],
     pub pre_save_messages: Option<&'a [ha_types::ModelMessage]>,
+    pub in_live_turn_loop: bool,
 }
 
 impl<'a> KernelToolCtx<'a> {
@@ -75,6 +76,7 @@ pub struct KernelToolCall {
     pub call: ToolCall,
     pub turn_file_changes: Vec<FileChangeRecord>,
     pub pre_save_messages: Option<Vec<ha_types::ModelMessage>>,
+    pub in_live_turn_loop: bool,
 }
 
 pub enum KernelToolOutcome {
@@ -94,6 +96,7 @@ macro_rules! sync_tool {
                 args: ha_config::JsonOpArgs(&c.call.arguments),
                 turn_file_changes: &c.turn_file_changes,
                 pre_save_messages: c.pre_save_messages.as_deref(),
+                in_live_turn_loop: c.in_live_turn_loop,
             };
             KernelToolOutcome::Ready($f(&ctx))
         }
@@ -114,6 +117,7 @@ macro_rules! async_tool {
                     args: ha_config::JsonOpArgs(&c.call.arguments),
                     turn_file_changes: &c.turn_file_changes,
                     pre_save_messages: c.pre_save_messages.as_deref(),
+                    in_live_turn_loop: c.in_live_turn_loop,
                 };
                 $f(ctx).await
             }))
@@ -309,6 +313,49 @@ impl KernelRuntime {
         turn_file_changes: &[FileChangeRecord],
         pre_save_messages: Option<Vec<ha_types::ModelMessage>>,
     ) -> Option<ToolResult> {
+        self.handle_kernel_tool_inner(
+            task_id,
+            snap,
+            holder,
+            call,
+            turn_file_changes,
+            pre_save_messages,
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn handle_kernel_tool_in_live_turn(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        call: &ToolCall,
+        turn_file_changes: &[FileChangeRecord],
+        pre_save_messages: Option<Vec<ha_types::ModelMessage>>,
+    ) -> Option<ToolResult> {
+        self.handle_kernel_tool_inner(
+            task_id,
+            snap,
+            holder,
+            call,
+            turn_file_changes,
+            pre_save_messages,
+            true,
+        )
+        .await
+    }
+
+    async fn handle_kernel_tool_inner(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        call: &ToolCall,
+        turn_file_changes: &[FileChangeRecord],
+        pre_save_messages: Option<Vec<ha_types::ModelMessage>>,
+        in_live_turn_loop: bool,
+    ) -> Option<ToolResult> {
         let effective_call: std::borrow::Cow<'_, ToolCall> =
             if ha_operators::fsm::is_meta_unwrap_tool(&call.name) {
             match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(call) {
@@ -345,6 +392,7 @@ impl KernelRuntime {
             pre_save_messages: ha_operators::fsm::is_checkpoint_save_tool_call(call)
                 .then_some(pre_save_messages)
                 .flatten(),
+            in_live_turn_loop,
         };
         let outcome = match bound.invoke(invoke_args) {
             KernelToolOutcome::Ready(res) => res,

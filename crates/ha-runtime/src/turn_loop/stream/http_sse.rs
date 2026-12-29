@@ -95,6 +95,15 @@ impl KernelRuntime {
         };
         let mut prompt: Option<TransientPrompt> = initial_prompt;
         let mut pending_rotation: Option<super::super::context::PendingCheckpointRotation> = None;
+        let mut active_atomic_save: Option<crate::PendingAtomicCheckpointSave> = None;
+        let role_can_chat = ha_operators::fsm::lookup_role_policy_for_key(
+            holder,
+            snap.policy_subagent_role(),
+            snap.is_design_member(),
+        )
+        .can_emit_user_chat;
+        let mut unanswered_human_steps: Option<u8> =
+            (role_can_chat && snap.last_input_is_human_origin).then_some(0);
 
         let (stat_agent_cat, stat_work_role) =
             crate::stats::classify_task_agent_and_role(holder, snap);
@@ -295,30 +304,55 @@ impl KernelRuntime {
                         let prep_result = (|| -> Result<ModelRequest, RetryError> {
                             let reminder = prompt.as_ref().map(TransientPrompt::message);
                             let force_rotate = std::mem::take(&mut force_rotate_next_step);
+                            let atomic_prompt_owned = if force_rotate {
+                                active_atomic_save.as_ref().map(|save| {
+                                    ha_operators::context_op::build_atomic_checkpoint_save_instruction(
+                                        &ha_operators::goal_patch_op::format_folded_directive(
+                                            &snap.directive,
+                                            &snap.goal_patches,
+                                            snap.active_goal_patch_seq,
+                                        ),
+                                        &layout.latest_instruction,
+                                        &snap.checkpoints,
+                                        save.reason.as_deref(),
+                                        save.title_hint.as_deref(),
+                                        save.next_goal_hint.as_deref(),
+                                    )
+                                })
+                            } else {
+                                None
+                            };
                             let pause_auto_summary = ha_operators::fsm::evaluate_compaction_pressure_backoff(
                                 &compaction_pressure_state,
                             ) == ha_operators::fsm::CompactionPressureDisposition::PauseAutoSummary;
                             let pre_budget_messages = (pause_auto_summary && !force_rotate)
                                 .then(|| req.messages.clone());
-                            match self.prepare_step_context_budget_with_force_rotate(
-                                task_id,
-                                snap,
-                                layout,
-                                &mut req,
-                                reminder.as_ref(),
-                                ha_operators::subjects::s5_turn_context_plan::StepContextBudgetRequest {
-                                    checkpoint_interval_steps: self.config.checkpoint_interval_steps,
-                                    keep_recent_steps: pending_rotation
-                                        .as_ref()
-                                        .map_or(self.config.compact_keep_recent_steps, |r| r.retained_steps),
-                                    force_rotate,
-                                },
-                            )? {
+                            let (budget_plan, saw_human_input) =
+                                self.prepare_step_context_budget_with_force_rotate_and_prompt(
+                                    task_id,
+                                    snap,
+                                    layout,
+                                    &mut req,
+                                    reminder.as_ref(),
+                                    ha_operators::subjects::s5_turn_context_plan::StepContextBudgetRequest {
+                                        checkpoint_interval_steps: self.config.checkpoint_interval_steps,
+                                        keep_recent_steps: pending_rotation
+                                            .as_ref()
+                                            .map_or(self.config.compact_keep_recent_steps, |r| r.retained_steps),
+                                        force_rotate,
+                                    },
+                                    atomic_prompt_owned.as_deref(),
+                                )?;
+                            if role_can_chat && saw_human_input {
+                                unanswered_human_steps = Some(0);
+                            }
+                            match budget_plan {
                                 super::super::context::StepBudgetPlan::Normal { folded } => {
                                     if folded || req.messages.len() != messages.len() {
                                         messages = req.messages.clone();
                                     }
                                     pending_rotation = None;
+                                    active_atomic_save = None;
                                     req.messages.extend(layout.resume_message().cloned());
                                     req.messages.extend(reminder);
                                 }
@@ -539,6 +573,7 @@ impl KernelRuntime {
                                                             (abort_rx, tool_policy, &mut messages, &mut prompt, layout),
                                                             (&mut endpoint, &mut resolved_provider_id, &mut resolved_key_id, turn, &mut tried_providers, is_ceo_emergency_pool, cache_key.as_deref(), session_id.as_deref()),
                                                             (&mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace, &mut last_failed_tool, &mut consecutive_tool_failures, &mut repeat_tool_chain, &mut readonly_exploration_state, &mut compaction_pressure_state, &mut tool_fold_cache_state, &mut pending_rotation, &mut rotated_this_step),
+                                                            (&mut active_atomic_save, &mut force_rotate_next_step, &mut unanswered_human_steps),
                                                             (stat_project_id.as_str(), stat_agent_cat, stat_work_role, call_latency_ms, sent_sticky_turn_state, cached_tool_tokens),
                                                             ok_out,
                                                         ).await?;
@@ -805,6 +840,11 @@ impl KernelRuntime {
             &mut Option<super::super::context::PendingCheckpointRotation>,
             &mut bool,
         ),
+        (active_atomic_save, force_rotate_next_step, unanswered_human_steps): (
+            &mut Option<crate::PendingAtomicCheckpointSave>,
+            &mut bool,
+            &mut Option<u8>,
+        ),
         (stat_project_id, stat_agent_cat, stat_work_role, call_latency_ms, sent_sticky_turn_state, cached_tool_tokens): (
             &str,
             &str,
@@ -967,6 +1007,7 @@ impl KernelRuntime {
                     (abort_rx, tool_policy, messages, prompt, layout),
                     (endpoint, resolved_provider_id, resolved_key_id, turn, tried_providers, is_ceo_emergency_pool, cache_key, session_id),
                     (turn_file_changes, compaction_pressure_state, pending_rotation, rotated_this_step),
+                    active_atomic_save,
                     &text,
                 )
                 .await;
@@ -1109,11 +1150,13 @@ impl KernelRuntime {
                             folded_goal_patch_seq: layout.folded_goal_patch_seq,
                             frozen_len: layout.frozen_len,
                             cached_tool_tokens,
+                            unanswered_human_steps: *unanswered_human_steps,
                             inbox: std::mem::take(&mut layout.inbox),
                         },
                     )
                     .await;
                 layout.inbox = batch_outcome.state.inbox;
+                *unanswered_human_steps = batch_outcome.state.unanswered_human_steps;
                 *prompt = batch_outcome.prompt;
                 *messages = batch_outcome.state.messages;
                 *turn_file_changes = batch_outcome.state.turn_file_changes;
@@ -1126,7 +1169,10 @@ impl KernelRuntime {
                 if batch_outcome.turn_ended {
                     ControlFlow::Break(())
                 } else {
-                    if let Some(reset) = self.take_pending_context_reset(task_id) {
+                    if let Some(atomic_save) = self.take_pending_atomic_checkpoint_save(task_id) {
+                        *active_atomic_save = Some(atomic_save);
+                        *force_rotate_next_step = true;
+                    } else if let Some(reset) = self.take_pending_context_reset(task_id) {
                         match self.rebuild_context_after_checkpoint_branch(
                             task_id,
                             holder,
@@ -1199,6 +1245,7 @@ impl KernelRuntime {
             &mut Option<super::super::context::PendingCheckpointRotation>,
             &mut bool,
         ),
+        active_atomic_save: &mut Option<crate::PendingAtomicCheckpointSave>,
         text: &str,
     ) -> Result<ControlFlow<()>, String> {
         turn.tried_provider_count = tried_providers.len();
@@ -1308,6 +1355,7 @@ impl KernelRuntime {
                         rot,
                         summary_text: text,
                         prompt: prompt.as_ref(),
+                        atomic_save: active_atomic_save.as_ref(),
                     },
                 ) {
                     Ok(outcome) => {
@@ -1317,6 +1365,7 @@ impl KernelRuntime {
                             RotationResult::Published(new_messages, new_layout) => {
                                 *messages = new_messages;
                                 *layout = new_layout;
+                                *active_atomic_save = None;
                                 *compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
                                     *compaction_pressure_state,
                                     ha_operators::fsm::CompactionPressureEvent::Succeeded,

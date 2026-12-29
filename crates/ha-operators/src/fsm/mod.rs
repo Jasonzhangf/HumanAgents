@@ -87,15 +87,18 @@ pub mod tool_permission_policy_op;
 pub use tool_permission_policy_op::{
     default_wake_for_comm_tool, evaluate_cluster_stabilize_permission,
     is_breakthrough_execution_tool, is_checkpoint_journal_fold_tool,
-    is_checkpoint_save_tool_call, is_clone_context_target_role_allowed, is_implicit_agent_key,
+    is_checkpoint_save_tool_call, is_clone_context_target_role_allowed,
+    is_gated_silent_exec_tool, is_implicit_agent_key,
     is_meta_unwrap_tool, is_patrol_agent_key, is_read_image_tool, is_swarm_board_fold_tool,
-    is_swarm_read_fold_tool, is_tech_master_role_profile, lookup_tool_capability_for_key,
+    is_swarm_read_fold_tool, is_tech_master_role_profile, is_user_reply_tool_call,
+    lookup_tool_capability_for_key,
     lookup_tool_capability_policy, lookup_tool_exec_special_kind, parse_cluster_stabilize_action,
     resolve_approval_tool_decision, ClusterStabilizeAction, ClusterStabilizeAuthDecision,
     ToolCapabilityPolicyRow, ToolExecSpecialKind, APPROVAL_TOOL_DECISION_TABLE,
     BREAKTHROUGH_EXCLUDED_TOOL_GROUPS_TABLE, BREAKTHROUGH_EXCLUDED_TOOL_OVERRIDES_TABLE,
     CLONE_CONTEXT_TARGET_ROLE_TABLE, CLUSTER_STABILIZE_ACTION_TABLE,
-    COMM_SEND_DEFAULT_WAKE_TABLE, TOOL_CAPABILITY_PERMISSION_TABLE, TOOL_EXEC_SPECIAL_KIND_TABLE,
+    COMM_SEND_DEFAULT_WAKE_TABLE, GATED_SILENT_EXEC_TOOL_TABLE, TOOL_CAPABILITY_PERMISSION_TABLE,
+    TOOL_EXEC_SPECIAL_KIND_TABLE, USER_REPLY_TOOL_TABLE,
 };
 pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
