@@ -163,7 +163,12 @@ mod tests {
 
     #[test]
     fn ui_state_partial_merge_filters_transient_folds_and_roundtrips() {
-        let tmp = PathBuf::from("/Volumes/extension/tmp/humanagent/ui-state-unit-test");
+        let base = if std::path::Path::new("/Volumes/extension/tmp/humanagent").exists() {
+            PathBuf::from("/Volumes/extension/tmp/humanagent")
+        } else {
+            std::env::temp_dir().join("humanagent")
+        };
+        let tmp = base.join(format!("ui-state-unit-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
