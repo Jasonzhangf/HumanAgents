@@ -8,8 +8,12 @@
   "covered_files": [
     "crates/ha-config/src/op_contract_table.rs",
     "crates/ha-operators/src/node_registry_op.rs",
+    "crates/ha-operators/src/qqbot_op.rs",
+    "crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/policy.rs",
     "crates/ha-runtime/src/dispatch/mod.rs",
-    "crates/ha-store/src/snapshot.rs"
+    "crates/ha-store/src/snapshot.rs",
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs"
   ],
   "whitebox_repro": {
     "cmd": "! grep -Fq 'cluster.stabilize' crates/ha-config/src/op_contract_table.rs && exit 1",
@@ -26,18 +30,18 @@
     "ran_at": "2026-12-29T01:05:10Z"
   },
   "whitebox_green": {
-    "cmd": "grep -Fq 'cluster.stabilize' crates/ha-config/src/op_contract_table.rs && grep -Fq 'goal_id' crates/ha-store/src/snapshot.rs && grep -Fq 'draining' crates/ha-operators/src/node_registry_op.rs",
+    "cmd": "grep -Fq 'cluster.stabilize' crates/ha-config/src/op_contract_table.rs && grep -Fq 'goal_id' crates/ha-store/src/snapshot.rs && grep -Fq 'draining' crates/ha-operators/src/node_registry_op.rs && cargo test -p ha-operators --test tool_mismatch_recognition_whitebox role_scoped_schemas_filter_mux_actions_and_swarm_roles >/dev/null",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "is enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.70s\n     Running tests/tool_mismatch_recognition_whitebox.rs (target/debug/deps/tool_mismatch_recognition_whitebox-105901840032ddd6)\n",
+    "ran_at": "2026-12-29T02:05:08Z"
+  },
+  "blackbox_green": {
+    "cmd": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node scripts/quality-gates.mjs >/dev/null && python3 scripts/tools/chip-netlist.py build --root . --strict --require-registry --enforce-reuse --enforce-zero-branch >/dev/null && CHIP_NETLIST_PATH=$PWD/scripts/tools/chip-netlist.py node scripts/check-chip-docs-drift.mjs >/dev/null",
     "exit_code": 0,
     "stdout_tail": "",
     "stderr_tail": "",
-    "ran_at": "2026-12-29T01:23:10Z"
-  },
-  "blackbox_green": {
-    "cmd": "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" node scripts/quality-gates.mjs && python3 scripts/tools/chip-netlist.py build --root . --strict --enforce-zero-branch > /dev/null && PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" CHIP_NETLIST_PATH=scripts/tools/chip-netlist.py node scripts/check-chip-docs-drift.mjs",
-    "exit_code": 0,
-    "stdout_tail": "[quality] ok\n[chip-docs-drift] docs/chip-netlist.md and docs/chip-diagrams.md are in sync\n",
-    "stderr_tail": "",
-    "ran_at": "2026-12-29T01:23:20Z"
+    "ran_at": "2026-12-29T02:05:27Z"
   },
   "netlist_summary": {
     "files_scanned": 612,
@@ -60,7 +64,7 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2026-12-29T01:23:25Z",
+  "updated_at": "2026-12-29T02:05:30Z",
   "bug_bound_at": "2026-12-29T01:05:00Z",
-  "verified_at": "2026-12-29T01:23:25Z"
+  "verified_at": "2026-12-29T02:05:30Z"
 }
