@@ -196,9 +196,7 @@ impl KernelRuntime {
         let token = parse_local_codex_auth_json(&raw, now_ms).map_err(KernelError::Invalid)?;
         self.save_codex_oauth_token(&clean_id, &token)
             .map_err(KernelError::Invalid)?;
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config())
     }
 
     /// Deletes stored OAuth credentials for a `codex-oauth` provider entry.
@@ -212,9 +210,7 @@ impl KernelRuntime {
                 }
             }
         }
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config())
     }
 
     /// Starts a browser PKCE OAuth login flow for a `codex-oauth` provider entry.
@@ -287,8 +283,7 @@ impl KernelRuntime {
                         if let Err(err) = runtime.save_codex_oauth_token(&pid_clone, &token) {
                             eprintln!("[ha-runtime][codex_oauth] save_codex_oauth_token failed: {err}");
                         }
-                        let view = runtime.get_provider_pool_config();
-                        runtime.broadcast_update("providers.updated", view);
+                        runtime.publish_provider_pool_config();
                         let html = oauth_html_page(
                             "Codex OAuth 授权成功",
                             "已安全保存 OAuth 令牌到 ~/.humanagent/oauth/，现在可以关闭此标签页并返回 HumanAgent。",

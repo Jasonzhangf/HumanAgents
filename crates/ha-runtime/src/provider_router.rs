@@ -180,6 +180,21 @@ impl KernelRuntime {
         eff
     }
 
+    /// Single publication path for the provider pool configuration view:
+    /// builds the fresh projection and broadcasts `providers.updated` once.
+    pub(crate) fn publish_provider_pool_config(&self) -> Value {
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        view
+    }
+
+    /// Same as `publish_provider_pool_config`, for mutations that change effective
+    /// routing and must invalidate in-flight routing delegation via epoch bump.
+    pub(crate) fn publish_provider_pool_config_after_routing_change(&self) -> Value {
+        self.bump_provider_routing_epoch();
+        self.publish_provider_pool_config()
+    }
+
     pub fn upsert_provider_pool_entry(
         &self,
         entry: ha_config::ProviderPoolEntry,
@@ -190,10 +205,7 @@ impl KernelRuntime {
             let mut st = self.write_provider();
             st.provider_pool.insert(saved.id.clone(), saved);
         }
-        self.bump_provider_routing_epoch();
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config_after_routing_change())
     }
 
     pub fn set_provider_max_inflight(
@@ -222,9 +234,7 @@ impl KernelRuntime {
             }
         }
         self.provider_gate_notify.notify_waiters();
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config())
     }
 
     pub fn delete_provider_pool_entry(&self, provider_id: &str) -> Result<Value, KernelError> {
@@ -242,10 +252,7 @@ impl KernelRuntime {
                 st.default_fallback_model_id = None;
             }
         }
-        self.bump_provider_routing_epoch();
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config_after_routing_change())
     }
 
     pub fn update_provider_defaults(
@@ -301,10 +308,7 @@ impl KernelRuntime {
                 }
             }
         }
-        self.bump_provider_routing_epoch();
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config_after_routing_change())
     }
 
     pub fn update_ceo_provider_override(
@@ -376,10 +380,7 @@ impl KernelRuntime {
                 st.subagent_defaults.insert("ceo".to_string(), next_ceo);
             }
         }
-        self.bump_provider_routing_epoch();
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config_after_routing_change())
     }
 
     pub fn sync_open_session_tasks_to_routing(
@@ -651,10 +652,7 @@ impl KernelRuntime {
                 st.project_provider_overrides.insert(clean_pid, next_override);
             }
         }
-        self.bump_provider_routing_epoch();
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config_after_routing_change())
     }
 
     pub fn effective_image_output_dir(&self) -> PathBuf {
@@ -695,9 +693,7 @@ impl KernelRuntime {
             let mut st = self.write_provider();
             st.image_generation = cfg;
         }
-        let view = self.get_provider_pool_config();
-        self.broadcast_update("providers.updated", view.clone());
-        Ok(view)
+        Ok(self.publish_provider_pool_config())
     }
 
     /// Unified closed-loop terminal failure escalation operator.

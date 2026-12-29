@@ -11459,6 +11459,9 @@
                 "description": "Optional wide-DAG parallel shards (>=2 independent read-only tracks or disjoint writeScope slices).",
                 "items": {
                   "properties": {
+                    "cloneContext": {
+                      "type": "boolean"
+                    },
                     "dependsOn": {
                       "items": {
                         "type": "string"
@@ -11839,6 +11842,9 @@
                 },
                 "type": "array"
               },
+              "cloneContext": {
+                "type": "boolean"
+              },
               "deliveryMode": {
                 "enum": [
                   "parallel",
@@ -11895,6 +11901,9 @@
               "shards": {
                 "items": {
                   "properties": {
+                    "cloneContext": {
+                      "type": "boolean"
+                    },
                     "dependsOn": {
                       "items": {
                         "type": "string"
