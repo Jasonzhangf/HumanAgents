@@ -794,3 +794,45 @@ fn bug0199_code_op_real_single_language_symbols_not_found_trace() {
         assert!(v["executionTrace"]["steps"].is_array(), "{}", r.output);
     });
 }
+
+#[test]
+fn bug0213_normalize_preserves_complete_diagnostic_hint() {
+    let raw = serde_json::json!({
+        "status": "not_found", "pattern": "a|b", "matches": [],
+        "diagnosticHint": {"code": "LITERAL_PATTERN_LOOKS_REGEX", "message": "Use regex: true", "patterns": ["|", ".*", "\\.", "^"]}
+    });
+    let out = nncode::normalize("search", 1, &raw.to_string());
+    assert!(out.delivered && !out.ok);
+    let actual: Value = serde_json::from_str(&out.text).unwrap();
+    assert_eq!(actual.get("diagnosticHint"), raw.get("diagnosticHint"), "{}", out.text);
+}
+
+#[test]
+#[ignore = "requires the installed pinned nn-code; run explicitly for BUG0213 acceptance"]
+fn bug0213_real_code_op_literal_search_preserves_diagnostic_hint() {
+    assert!(real_nn_code_available(), "BUG0213 requires the installed real nn-code binary");
+    let repo = repo_root_path();
+    let scope = "crates/ha-operators/src/code_intel/nncode.rs";
+    let raw = with_nn_code_bin(None, || {
+        std::process::Command::new(nncode::resolve_binary().unwrap())
+            .args(["search", "--repo", repo.to_str().unwrap(), "--scope", scope, "--pattern", "a|b", "--compact"])
+            .output().unwrap()
+    });
+    println!("BUG0213 raw command: nn-code search --repo {} --scope {scope} --pattern 'a|b' --compact", repo.display());
+    println!("BUG0213 raw rc={:?} output={}", raw.status.code(), String::from_utf8_lossy(&raw.stdout));
+    assert_eq!(raw.status.code(), Some(1));
+    let expected: Value = serde_json::from_slice(&raw.stdout).unwrap();
+    assert!(expected.get("diagnosticHint").is_some(), "real binary must emit diagnosticHint: {expected}");
+    let call = code_op("bug0213-search", "search", &[
+        ("params", serde_json::json!({"pattern": "a|b", "scope": scope})),
+    ]);
+    run_real_entry(call, 1, |r| {
+        println!("BUG0213 normalized code.op(action=search, params={{pattern:a|b,scope:{scope}}}): ok={} output={}", r.ok, r.output);
+        assert!(r.ok, "not_found must be delivered: {}", r.output);
+        let actual: Value = serde_json::from_str(&r.output).unwrap();
+        assert_eq!(actual["status"], "not_found");
+        assert_eq!(actual["pattern"], "a|b");
+        assert_eq!(actual["executionTrace"]["mode"], "literal_substring");
+        assert_eq!(actual.get("diagnosticHint"), expected.get("diagnosticHint"));
+    });
+}
