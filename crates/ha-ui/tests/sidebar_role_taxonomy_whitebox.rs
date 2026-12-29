@@ -94,7 +94,7 @@ fn sidebar_html_with_running_roles() -> String {
 fn sidebar_is_sessions_only_and_summarizes_working_workers() {
     let html = sidebar_html_with_running_roles();
     assert!(html.contains("ha-sessions-sidebar"), "sidebar renders the Sessions-only shell: {html}");
-    assert!(html.contains("proj-busy-badge") && html.contains("workers"), "project row summarizes working workers: {html}");
+    assert!(html.contains("3 workers") && !html.contains("proj-busy-badge"), "expanded project shows working workers once on its session row without duplicating on the project header: {html}");
     assert!(html.contains(r#"data-select-chat-session="#), "session rows are listed directly: {html}");
     assert!(html.contains(r#"data-sidebar-project-menu="proj-route""#), "project menu stays available: {html}");
     assert!(!html.contains("ws-peek-name"), "old role peeks are removed: {html}");

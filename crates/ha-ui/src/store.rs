@@ -1480,6 +1480,7 @@ impl UiV2Action {
                     "context" | "context_layers" => DrawerKind::ContextLayers,
                     "paths_modal" | "allowed_paths" => DrawerKind::AllowedPaths,
                     "approvals" | "ceo_pulse_approvals" => DrawerKind::CeoPulseApprovals,
+                    "global_workers" | "workers_distribution" => DrawerKind::GlobalWorkers,
                     "mobile_exec" => DrawerKind::MobileExec,
                     _ => DrawerKind::ChangesDiff,
                 };
@@ -3310,7 +3311,7 @@ impl UiV2AppStore {
             .values()
             .filter(|t| {
                 self.task_belongs_to_session(t, endpoint_agent_key, project_id, session_id)
-                    && self.is_task_online(t)
+                    && self.is_task_actually_working(t)
                     && self.resolve_task_session_id(t) == target_sid
             })
             .count()
@@ -4276,7 +4277,9 @@ impl UiV2AppStore {
                 self.sync_active_provider_model_from_scope();
                 live_sync::on_project_selected(self, clean_id, &explicit_ak);
                 let _decision = self.scroll_anchor.jump_to_bottom();
-                if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX {
+                if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX
+                    || self.drawer.drawer_kind == DrawerKind::GlobalWorkers
+                {
                     self.drawer.close_overlays();
                 }
             }
@@ -4324,7 +4327,9 @@ impl UiV2AppStore {
                 self.reveal_active_project_fold();
                 live_sync::on_session_selected(self, clean_ak);
                 let _decision = self.scroll_anchor.jump_to_bottom();
-                if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
+                if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX
+                    || self.drawer.drawer_kind == DrawerKind::GlobalWorkers
+                {
                     self.drawer.close_overlays();
                 }
             }

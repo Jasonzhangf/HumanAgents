@@ -55,6 +55,7 @@ pub enum DrawerKind {
     McpPicker,
     AllowedPaths,
     CeoPulseApprovals,
+    GlobalWorkers,
     ContextLayers,
     MediaPreview,
     HtmlPreview,

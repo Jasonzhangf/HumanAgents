@@ -17,7 +17,6 @@ use crate::ops::{
 };
 use crate::store::{ChatSessionSummary, SessionSearchHit, UiV2AppStore};
 use ha_types::circuit_ops::{mux2_lazy, on_some, when};
-use ha_types::TaskSnapshot;
 use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::mux;
 
@@ -53,6 +52,7 @@ pub struct ProjectSessionsVm {
     pub is_expanded: bool,
     pub menu_open: bool,
     pub worker_count: usize,
+    pub unlisted_worker_count: usize,
     pub has_live_execution: bool,
     pub pending_count: usize,
     pub unreviewed_count: usize,
@@ -75,35 +75,6 @@ pub struct SpaceIndexViewModel {
 
 fn project_explicit_agent_key(project_id: &str) -> String {
     format!("{project_id}:explicit")
-}
-
-fn resolve_sidebar_project_bucket<'a>(
-    store: &'a UiV2AppStore,
-    task: &TaskSnapshot,
-) -> Option<&'a str> {
-    store
-        .projects
-        .iter()
-        .find(|proj| store.task_belongs_to_project(task, &proj.id))
-        .map(|proj| proj.id.as_str())
-}
-
-fn count_project_online_tasks(store: &UiV2AppStore, project_id: &str) -> usize {
-    store
-        .sse_store
-        .tasks()
-        .values()
-        .filter(|t| store.is_task_online(t) && resolve_sidebar_project_bucket(store, t) == Some(project_id))
-        .count()
-}
-
-fn count_ceo_online_tasks(store: &UiV2AppStore) -> usize {
-    store
-        .sse_store
-        .tasks()
-        .values()
-        .filter(|t| store.is_task_online(t) && resolve_sidebar_project_bucket(store, t).is_none())
-        .count()
 }
 
 fn format_session_relative_age(updated_at: &str, now_ms: i64) -> String {
@@ -261,13 +232,14 @@ fn session_rows_for_agent(
 
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
     let online_hosts_count = store.hosts.iter().filter(|h| h.online).count().max(1);
+    let dist = crate::ops::build_global_workers_distribution(store);
     let ceo_key = mux::mux2_owned(
         store.ceo_agent_key.trim().is_empty(),
         "global:ceo".to_string(),
         store.ceo_agent_key.clone(),
     );
     let ceo_pending = store.ceo_pending_approval_count();
-    let ceo_worker_count = count_ceo_online_tasks(store);
+    let ceo_worker_count = dist.ceo_running_count();
     let ceo_sessions = session_rows_for_agent(store, &ceo_key, "global", ceo_worker_count, ceo_pending);
     let ceo_unreviewed_count = ceo_sessions.iter().filter(|s| s.has_unreviewed).count();
     let ceo = ProjectSessionsVm {
@@ -279,6 +251,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         is_expanded: false,
         menu_open: false,
         worker_count: ceo_worker_count,
+        unlisted_worker_count: ceo_worker_count,
         has_live_execution: ceo_worker_count > 0,
         pending_count: ceo_pending,
         unreviewed_count: ceo_unreviewed_count,
@@ -291,7 +264,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     let mut projects: Vec<ProjectSessionsVm> = Vec::with_capacity(store.projects.len());
     for proj in &store.projects {
         let agent_key = project_explicit_agent_key(&proj.id);
-        let worker_count = count_project_online_tasks(store, &proj.id);
+        let worker_count = dist.project_running_count(&proj.id);
         let pending_count = store.approvals_for_project(&proj.id).len();
         let sessions = session_rows_for_agent(
             store,
@@ -309,6 +282,13 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             },
             |_| Vec::new(),
         );
+        let shown_session_workers: usize = sessions
+            .iter()
+            .chain(tech_master_sessions.iter())
+            .filter(|r| !r.archived && r.pending_count == 0)
+            .map(|r| r.worker_count)
+            .sum();
+        let unlisted_worker_count = worker_count.saturating_sub(shown_session_workers);
         let upgrade_pending_count = mux::mux2(proj.is_self_source, upgrade_pending_global, 0);
         let name = store.project_display_name(Some(&proj.id), None);
         let fold_key = format!("space_proj:{}", proj.id);
@@ -335,6 +315,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             is_expanded: store.folds.is_open_or(&fold_key, default_expanded),
             menu_open: store.folds.is_open(&format!("proj_menu:{}", proj.id)),
             worker_count,
+            unlisted_worker_count,
             has_live_execution,
             pending_count,
             unreviewed_count,
@@ -372,28 +353,32 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
 }
 
 fn project_state_html(proj: &ProjectSessionsVm) -> String {
-    mux::mux2_lazy(
-        proj.worker_count > 0,
-        (),
-        |_| {
-            format!(
+    if !proj.is_expanded {
+        if proj.worker_count > 0 {
+            return format!(
                 r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
                 proj.worker_count
-            )
-        },
+            );
+        }
+    } else if proj.unlisted_worker_count > 0 {
+        return format!(
+            r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>后台 +{}</span>"#,
+            proj.unlisted_worker_count
+        );
+    } else if proj.worker_count > 0 {
+        // Visible session rows below already show the running count once — never double-display.
+        return String::new();
+    }
+    mux::mux2_lazy(
+        proj.has_live_execution,
+        (),
+        |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
         |_| {
             mux::mux2_lazy(
-                proj.has_live_execution,
+                proj.unreviewed_count > 0,
                 (),
-                |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
-                |_| {
-                    mux::mux2_lazy(
-                        proj.unreviewed_count > 0,
-                        (),
-                        |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-unread"><span class="dot unread" aria-hidden="true"></span>已完成</span>"#),
-                        |_| String::new(),
-                    )
-                },
+                |_| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-unread"><span class="dot unread" aria-hidden="true"></span>已完成</span>"#),
+                |_| String::new(),
             )
         },
     )
@@ -1082,6 +1067,7 @@ pub fn render_space_index_chip(store: &UiV2AppStore) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_types::TaskSnapshot;
 
     #[test]
     fn renders_sessions_only_with_worker_counts() {
@@ -1610,6 +1596,7 @@ mod tests {
         let p_idl = vm.projects.iter().find(|p| p.id == "p-idle").unwrap();
 
         assert_eq!(p_exp.worker_count, 1);
+        assert_eq!(p_exp.unlisted_worker_count, 0);
         assert!(p_exp.has_live_execution && p_exp.is_expanded);
         assert!(p_int.has_live_execution && p_int.is_expanded);
         assert!(p_ses.has_live_execution && p_ses.is_expanded);
@@ -1619,7 +1606,10 @@ mod tests {
         let html_int = emit_project_node_html(p_int);
         let html_ses = emit_project_node_html(p_ses);
         let html_idl = emit_project_node_html(p_idl);
-        assert!(html_exp.contains("is-busy") && html_exp.contains(" expanded") && html_exp.contains("1 workers"));
+        assert!(
+            html_exp.contains("is-busy") && html_exp.contains(" expanded") && html_exp.contains("1 worker") && !html_exp.contains("1 workers"),
+            "expanded project must show worker count once on session row (not duplicated on project header): {html_exp}"
+        );
         assert!(html_int.contains("is-busy") && html_int.contains(" expanded") && html_int.contains("运行中"));
         assert!(html_ses.contains("is-busy") && html_ses.contains(" expanded") && html_ses.contains("运行中"));
         assert!(!html_idl.contains("运行中") && !html_idl.contains("workers") && html_idl.contains(" collapsed"));
@@ -1633,6 +1623,8 @@ mod tests {
         let vm_after = project_space_index_vm(&store).unwrap();
         let p_exp_after = vm_after.projects.iter().find(|p| p.id == "p-explicit").unwrap();
         assert!(!p_exp_after.is_expanded);
+        let html_exp_collapsed = emit_project_node_html(p_exp_after);
+        assert!(html_exp_collapsed.contains("1 workers"), "collapsed project must surface its worker count: {html_exp_collapsed}");
         let html_after = emit_project_node_html(p_exp_after);
         assert!(html_after.contains(" collapsed") && html_after.contains("is-busy") && html_after.contains("1 workers"));
     }
@@ -2283,12 +2275,17 @@ mod tests {
         let vm = project_space_index_vm(&store).unwrap();
         let ceo = vm.ceo.as_ref().unwrap();
         let proj_a = vm.projects.iter().find(|p| p.id == "proj-a").unwrap();
-        assert_eq!(ceo.worker_count, 4, "CEO row must count all 4 online global tasks (excluding offline)");
-        assert_eq!(proj_a.worker_count, 4, "project row must count all 4 online tasks including waiting/patrol/memory (excluding offline)");
+        assert_eq!(ceo.worker_count, 2, "CEO row must count only the 2 genuinely running global tasks");
+        assert_eq!(proj_a.worker_count, 1, "project row must count only the 1 running task (not waiting/queued patrol/memory/offline)");
         let left_html = emit_space_index_html(vm.clone()).unwrap();
-        assert!(left_html.contains("4 workers"), "{left_html}");
+        assert!(left_html.contains("2 workers"), "CEO pin must show 2 workers: {left_html}");
+        assert!(
+            left_html.contains("后台 +1") || left_html.contains("1 worker"),
+            "expanded project must show unlisted 后台 +1 or single session badge without duplicating: {left_html}"
+        );
         let shell_html = crate::chips::app_shell_chip::render_app_shell_chip(&store).unwrap();
-        assert!(shell_html.contains("8 Workers"), "global topbar must match ceo + projects online total (8): {shell_html}");
-        assert_eq!(ceo.worker_count + proj_a.worker_count, 8);
+        assert!(shell_html.contains("3 Workers"), "global topbar must match ceo (2) + projects (1) = 3 running Workers: {shell_html}");
+        assert!(shell_html.contains(r#"data-open-drawer="global_workers""#), "{shell_html}");
+        assert_eq!(ceo.worker_count + proj_a.worker_count, 3);
     }
 }

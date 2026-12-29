@@ -127,6 +127,7 @@ fn drawer_kind_wire(k: DrawerKind) -> &'static str {
         DrawerKind::McpPicker => "mcp_picker",
         DrawerKind::AllowedPaths => "allowed_paths",
         DrawerKind::CeoPulseApprovals => "ceo_pulse_approvals",
+        DrawerKind::GlobalWorkers => "global_workers",
         DrawerKind::ContextLayers => "context_layers",
         DrawerKind::MediaPreview => "media_preview",
         DrawerKind::HtmlPreview => "html_preview",

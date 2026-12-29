@@ -3117,10 +3117,10 @@ mark{
 .ha-ui-v2-shell .ha-topbar-single .subtle-btn.icon-only-btn:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
 .ha-ui-v2-shell .ha-topbar-single .top-corner-pill svg,
 .ha-ui-v2-shell .ha-topbar-single #header-right-actions .subtle-btn svg{width:18px;height:18px}
-.ha-ui-v2-shell #ha-busy-pill,.ha-ui-v2-shell .busy-pill{
+.ha-ui-v2-shell #ha-busy-pill,.ha-ui-v2-shell #ha-workers-pill,.ha-ui-v2-shell .busy-pill{
   height:30px;padding:0 7px;border:none;border-radius:6px;background:transparent;font-size:12.5px;gap:5px;color:color-mix(in srgb,var(--text) 76%,transparent);
 }
-.ha-ui-v2-shell #ha-busy-pill:hover,.ha-ui-v2-shell .busy-pill:hover{background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.ha-ui-v2-shell #ha-busy-pill:hover,.ha-ui-v2-shell #ha-workers-pill:hover,.ha-ui-v2-shell .busy-pill:hover{background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
 .ha-ui-v2-shell .brake-all-btn{
   width:auto !important;min-height:28px !important;padding:0 8px !important;gap:4px;
   border:none;border-radius:6px;background:transparent;color:var(--status-danger);box-shadow:none;
@@ -4205,3 +4205,87 @@ button.session-tree-rel-chip:hover{color:var(--text);border-color:var(--edge-str
 @media (max-width:420px){
   .v2-live-tile-grid{grid-template-columns:1fr}
 }
+
+/* ---- Global Workers Distribution Drawer (pure flat DESIGN.md) ---- */
+.ha-ui-v2-shell .gw-drawer{display:flex;flex-direction:column;gap:10px;padding:4px 0 12px}
+.ha-ui-v2-shell .gw-summary{
+  display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:7px;
+  background:color-mix(in srgb,var(--text) 4%,transparent);
+}
+.ha-ui-v2-shell .gw-summary-title{font-size:14px;font-weight:650;line-height:1.3;color:var(--text)}
+.ha-ui-v2-shell .gw-summary-sub{font-size:11.5px;font-weight:500;line-height:1.4;color:var(--text-muted)}
+.ha-ui-v2-shell .gw-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.ha-ui-v2-shell .gw-kpi-cell{
+  display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:7px;
+  background:color-mix(in srgb,var(--text) 4%,transparent);min-width:0;
+}
+.ha-ui-v2-shell .gw-kpi-label{
+  display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:500;
+  color:var(--text-muted);white-space:nowrap;
+}
+.ha-ui-v2-shell .gw-kpi-val{font-size:15px;font-weight:650;line-height:1.25;color:var(--text)}
+.ha-ui-v2-shell .gw-role-strip{display:flex;flex-wrap:wrap;gap:4px}
+.ha-ui-v2-shell .gw-role-chip{
+  display:inline-flex;align-items:center;padding:2px 7px;border-radius:6px;
+  background:color-mix(in srgb,var(--text) 5%,transparent);
+  font-size:11.5px;font-weight:500;line-height:1.3;color:var(--text-muted);white-space:nowrap;
+}
+.ha-ui-v2-shell .gw-section-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:4px 0 3px;border-bottom:1px solid var(--edge);
+  font-size:12px;font-weight:600;color:var(--text-muted);
+}
+.ha-ui-v2-shell .gw-empty{
+  padding:10px;border-radius:7px;background:color-mix(in srgb,var(--text) 3.5%,transparent);
+  font-size:12.5px;color:var(--text-muted);
+}
+.ha-ui-v2-shell .gw-group{
+  display:flex;flex-direction:column;border-radius:7px;overflow:hidden;
+  background:color-mix(in srgb,var(--text) 3.5%,transparent);
+}
+.ha-ui-v2-shell .gw-group-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:7px 9px;border-bottom:1px solid var(--edge);min-width:0;
+}
+.ha-ui-v2-shell .gw-group-meta{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
+.ha-ui-v2-shell .gw-group-title{
+  font-size:13.5px;font-weight:600;line-height:1.3;color:var(--text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.ha-ui-v2-shell .gw-group-sub{font-size:11.5px;font-weight:500;line-height:1.3;color:var(--text-muted)}
+.ha-ui-v2-shell .gw-group-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.ha-ui-v2-shell .gw-group-count{
+  padding:2px 6px;border-radius:5px;background:color-mix(in srgb,var(--text) 7%,transparent);
+  font-size:11px;font-weight:600;color:var(--text);white-space:nowrap;
+}
+.ha-ui-v2-shell .gw-enter-btn{
+  height:26px;padding:0 7px;border:none;border-radius:6px;
+  background:transparent;color:var(--accent);font-size:11.5px;font-weight:500;
+  cursor:pointer;white-space:nowrap;
+}
+.ha-ui-v2-shell .gw-enter-btn:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.ha-ui-v2-shell .gw-task-list{display:flex;flex-direction:column}
+.ha-ui-v2-shell .gw-task-row{
+  display:flex;align-items:center;gap:7px;width:100%;padding:6px 9px;border:none;
+  border-top:1px solid color-mix(in srgb,var(--text) 5%,transparent);
+  background:transparent;text-align:left;cursor:pointer;min-width:0;
+}
+.ha-ui-v2-shell .gw-task-row:first-child{border-top:none}
+.ha-ui-v2-shell .gw-task-row:hover{background:color-mix(in srgb,var(--text) 7%,transparent)}
+.ha-ui-v2-shell .gw-task-row:focus-visible{outline:2px solid var(--focus);outline-offset:-1px}
+.ha-ui-v2-shell .gw-task-main{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
+.ha-ui-v2-shell .gw-task-title{
+  font-size:13px;font-weight:500;line-height:1.3;color:var(--text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.ha-ui-v2-shell .gw-task-meta{
+  font-size:11.5px;font-weight:500;line-height:1.3;color:var(--text-muted);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.ha-ui-v2-shell .gw-task-go{flex:0 0 auto;font-size:11.5px;color:var(--text-muted);white-space:nowrap}
+.ha-ui-v2-shell .gw-task-row:hover .gw-task-go{color:var(--text)}
+.ha-ui-v2-shell .gw-drawer .dot{width:6px;height:6px;border-radius:999px;flex:0 0 auto}
+.ha-ui-v2-shell .gw-drawer .dot.live{background:var(--status-success)}
+.ha-ui-v2-shell .gw-drawer .dot.wait{background:var(--status-waiting)}
+.ha-ui-v2-shell .gw-drawer .dot.alert{background:var(--status-danger)}
+.ha-ui-v2-shell .gw-drawer .dot.idle{background:var(--status-neutral)}

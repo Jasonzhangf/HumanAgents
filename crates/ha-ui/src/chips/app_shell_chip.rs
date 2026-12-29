@@ -138,6 +138,7 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
             (kind == DrawerKind::AllowedPaths, |_| "免审批工作目录管理"),
             (kind == DrawerKind::ContextLayers, |_| "上下文管理 · 请求与分层解析"),
             (kind == DrawerKind::CeoPulseApprovals, |_| "待审批收件箱"),
+            (kind == DrawerKind::GlobalWorkers, |_| "全局 Workers 分布"),
             (kind == DrawerKind::MobileExec, |_| "手机执行"),
             (kind == DrawerKind::MediaPreview, |_| "图像原片预览"),
             (kind == DrawerKind::HtmlPreview, |_| "HTML 沙箱预览"),
@@ -178,6 +179,9 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
             }),
             (kind == DrawerKind::CeoPulseApprovals, |(_, store)| {
                 render_ceo_pulse_ckpt_chip(store)
+            }),
+            (kind == DrawerKind::GlobalWorkers, |(_, store)| {
+                Ok(crate::ops::render_global_workers_drawer(store))
             }),
             (kind == DrawerKind::MobileExec, |(_, store)| {
                 Ok(render_mobile_exec_drawer(store))
@@ -226,7 +230,7 @@ fn render_scope_menu(
         r#"<button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button>"#,
     );
     format!(
-        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button>{mobile_exec_item}<button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button><button type="button" class="pop-row" role="menuitem" data-route="nav.bento_hub"><span>更多工作台面板 ›</span><span class="muted">全部</span></button></div></div>"#
+        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="global_workers"><span>全局 Workers 分布</span><span class="muted">分布 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button>{mobile_exec_item}<button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button><button type="button" class="pop-row" role="menuitem" data-route="nav.bento_hub"><span>更多工作台面板 ›</span><span class="muted">全部</span></button></div></div>"#
     )
 }
 
@@ -242,16 +246,18 @@ fn step_assemble_slots_opts(
     let proj = plan.projection;
 
     let total_pending_cnt = store.total_projected_approval_count();
-    let live_tasks: Vec<_> = store
-        .sse_store
-        .tasks()
-        .values()
-        .filter(|t| store.is_task_online(t))
-        .collect();
-    let active_worker_cnt = live_tasks.len();
-    let live_drill_tid = live_tasks.first().map(|t| t.task_id.as_str());
+    let dist = crate::ops::build_global_workers_distribution(store);
+    let active_worker_cnt = dist.running_total;
+    let pending_queue_cnt = dist.non_running_total();
+    let show_workers_pill = active_worker_cnt > 0 || pending_queue_cnt > 0;
+    let live_drill_tid = dist
+        .running_groups
+        .first()
+        .and_then(|g| g.tasks.first())
+        .or_else(|| dist.pending_groups.first().and_then(|g| g.tasks.first()))
+        .map(|t| t.task_id.as_str());
     let conflict_paused = store.vscreen_state.conflict_paused;
-    let show_busy_pill = active_worker_cnt > 0 || total_pending_cnt > 0 || conflict_paused;
+    let show_busy_pill = show_workers_pill || total_pending_cnt > 0 || conflict_paused;
 
     let proj_display = mux::mux2_lazy(
         store.scene == PrimaryScene::CeoOriginHome,
@@ -342,64 +348,75 @@ fn step_assemble_slots_opts(
         },
         |_| String::new(),
     );
-    let busy_pill_html = mux::mux2_lazy(
-        show_busy_pill,
-        (),
-        |_| {
-            let dot_cls = mux::priority_mux(
-                [
-                    (conflict_paused, "dot warn"),
-                    (total_pending_cnt > 0, "dot wait"),
-                ],
+    let busy_pill_html = if !show_busy_pill {
+        String::new()
+    } else if total_pending_cnt == 0 && !conflict_paused {
+        let (dot_cls, short_lbl, full_lbl) = if active_worker_cnt > 0 {
+            (
                 "dot breathe is-success",
-            );
-            let target_attr = mux::mux2_lazy(
-                total_pending_cnt > 0,
-                (),
-                |_| r#"data-open-drawer="approvals""#.to_string(),
-                |_| {
-                    mux::mux2_lazy(
-                        conflict_paused,
-                        (),
-                        |_| r#"data-open-drawer="mobile_exec""#.to_string(),
-                        |_| {
-                            mux::mux_opt_lazy(
-                                live_drill_tid,
-                                |tid| format!(r#"data-drill-task="{}""#, escape_html(tid)),
-                                || r#"data-open-drawer="approvals""#.to_string(),
-                            )
-                        },
-                    )
-                },
-            );
-            let short_lbl = mux::mux2_owned(
-                conflict_paused,
-                format!("{active_worker_cnt}·{total_pending_cnt}!"),
-                format!("{active_worker_cnt}·{total_pending_cnt}"),
-            );
-            let workers_part = mux::mux2_owned(
-                active_worker_cnt > 0,
+                format!("{active_worker_cnt}"),
                 format!("{active_worker_cnt} Workers"),
-                String::new(),
-            );
-            let pending_part = mux::mux2_owned(
-                total_pending_cnt > 0,
-                format!("待审批 · {total_pending_cnt}"),
-                String::new(),
-            );
-            let conflict_part = mux::mux2(conflict_paused, "冲突暂停", "");
-            let full_lbl = [workers_part.as_str(), pending_part.as_str(), conflict_part]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let full_esc = escape_html(&full_lbl);
-            format!(
-                r#"<button type="button" class="busy-pill tabular" id="ha-busy-pill" {target_attr} title="{full_esc}" aria-label="{full_esc}"><span class="{dot_cls}" aria-hidden="true"></span><span class="busy-pill-text-short">{short_lbl}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#
             )
-        },
-        |_| String::new(),
-    );
+        } else {
+            (
+                "dot wait",
+                format!("待{pending_queue_cnt}"),
+                format!("待执行 {pending_queue_cnt}"),
+            )
+        };
+        let full_esc = escape_html(&full_lbl);
+        format!(
+            r#"<button type="button" class="busy-pill tabular" id="ha-busy-pill" data-open-drawer="global_workers" title="{full_esc} · 点击查看各项目分布" aria-label="{full_esc}"><span class="{dot_cls}" aria-hidden="true"></span><span class="busy-pill-text-short">{short_lbl}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#
+        )
+    } else {
+        let workers_sibling = if show_workers_pill {
+            let (w_dot, w_short, w_full) = if active_worker_cnt > 0 {
+                (
+                    "dot breathe is-success",
+                    format!("{active_worker_cnt}"),
+                    format!("{active_worker_cnt} Workers"),
+                )
+            } else {
+                (
+                    "dot wait",
+                    format!("待{pending_queue_cnt}"),
+                    format!("待执行 {pending_queue_cnt}"),
+                )
+            };
+            let w_esc = escape_html(&w_full);
+            format!(
+                r#"<button type="button" class="busy-pill tabular" id="ha-workers-pill" data-open-drawer="global_workers" title="{w_esc} · 点击查看各项目分布" aria-label="{w_esc}"><span class="{w_dot}" aria-hidden="true"></span><span class="busy-pill-text-short">{w_short}</span><span class="busy-pill-text-full">{w_esc}</span></button>"#
+            )
+        } else {
+            String::new()
+        };
+        let dot_cls = mux::mux2(conflict_paused, "dot warn", "dot wait");
+        let target_attr = mux::mux2(
+            total_pending_cnt > 0,
+            r#"data-open-drawer="approvals""#,
+            r#"data-open-drawer="mobile_exec""#,
+        );
+        let short_lbl = mux::mux2_owned(
+            conflict_paused,
+            format!("{total_pending_cnt}!"),
+            format!("{total_pending_cnt}"),
+        );
+        let pending_part = mux::mux2_owned(
+            total_pending_cnt > 0,
+            format!("待审批 · {total_pending_cnt}"),
+            String::new(),
+        );
+        let conflict_part = mux::mux2(conflict_paused, "冲突暂停", "");
+        let full_lbl = [pending_part.as_str(), conflict_part]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let full_esc = escape_html(&full_lbl);
+        format!(
+            r#"{workers_sibling}<button type="button" class="busy-pill tabular" id="ha-busy-pill" {target_attr} title="{full_esc}" aria-label="{full_esc}"><span class="{dot_cls}" aria-hidden="true"></span><span class="busy-pill-text-short">{short_lbl}</span><span class="busy-pill-text-full">{full_esc}</span></button>"#
+        )
+    };
     let scope_expanded = store.scope_menu_open;
     let scope_menu_html = mux::mux2_lazy(
         scope_expanded,
@@ -730,9 +747,23 @@ mod tests {
         assert!(scope_html.contains("id=\"ha-scope-menu\""));
         assert!(scope_html.contains(r#"data-center-tab="session""#));
         assert!(scope_html.contains(r#"data-center-tab="board""#));
+        assert!(scope_html.contains(r#"data-open-drawer="global_workers""#));
         assert!(scope_html.contains(r#"data-open-drawer="mobile_exec""#));
         assert!(scope_html.contains(r#"data-ui-act="open-project-search""#));
         mobile.apply_action(UiV2Action::ToggleScopeMenu).unwrap();
+
+        // Opening global_workers drawer renders distribution summary and project navigation.
+        mobile
+            .apply_action(UiV2Action::OpenPreview {
+                kind: DrawerKind::GlobalWorkers,
+                target: String::new(),
+            })
+            .unwrap();
+        let gw_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(gw_html.contains("全局 Workers 分布"), "{gw_html}");
+        assert!(gw_html.contains(r#"data-global-workers-drawer="1""#), "{gw_html}");
+        assert!(gw_html.contains("各项目运行中分布"), "{gw_html}");
+        mobile.apply_action(UiV2Action::CloseOverlays).unwrap();
 
         mobile
             .apply_action(UiV2Action::SetDebugMode { on: true })

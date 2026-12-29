@@ -94,6 +94,14 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
         description: "拉出审批收件箱与上下文检查点抽屉",
     },
     UiRouteRow {
+        action_key: "nav.drawer.global_workers",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::GlobalWorkers,
+            panel_tab: "",
+        },
+        description: "拉出全局 Workers 分布抽屉",
+    },
+    UiRouteRow {
         action_key: "nav.drawer.context",
         target: RouteTarget::Drawer {
             kind: DrawerKind::ContextLayers,
