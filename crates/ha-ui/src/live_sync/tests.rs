@@ -2217,3 +2217,280 @@
         .unwrap();
         assert_eq!(body2["subagentDefaults"]["ceo"]["effort"], "");
     }
+
+    #[test]
+    fn reconciles_tech_master_mode_from_live_task_so_composer_matches_running_model() {
+        use crate::store::{
+            ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2Action,
+            UiV2ProviderScope,
+        };
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_reconcile_tm"), None);
+        store.live_hydrating = false;
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "rcc-responses".into(),
+                label: "rcc-responses".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["auto".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "rcc-10000".into(),
+                label: "rcc-10000".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:10000".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["deepseek-tm".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "rcc-responses".into();
+        store.default_model_id = "auto".into();
+        store.project_provider_overrides.insert(
+            "proj-93fbbb9c".into(),
+            ProjectProviderOverrideState {
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "rcc-10000".into(),
+                        model: "deepseek-tm".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        store.active_project_id = "proj-93fbbb9c".into();
+        store.active_agent_key = "proj-93fbbb9c:explicit".into();
+        store.sync_active_provider_model_from_scope();
+        assert!(!store.is_tech_master_mode_active());
+        assert_eq!(store.provider_model.active_model, "auto");
+
+        let runtime_payload = json!({
+            "activeTasks": [{
+                "taskId": "task-tm-live",
+                "title": "live tm",
+                "directive": "diag",
+                "projectId": "proj-93fbbb9c",
+                "agentKey": "proj-93fbbb9c:explicit",
+                "sessionId": "main",
+                "interactiveMode": "tech_master",
+                "status": "running",
+                "ownerEpoch": 1,
+                "createdAt": "2026-12-29T00:00:00Z",
+                "updatedAt": "2026-12-29T00:00:00Z"
+            }]
+        });
+        hydrate_runtime_and_tasks(&mut store, &runtime_payload);
+        assert!(store.is_tech_master_mode_active());
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_model.active_model, "deepseek-tm");
+
+        // Explicit manual toggle back to normal must NOT be snapped back by subsequent hydration.
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: false })
+            .unwrap();
+        assert!(!store.is_tech_master_mode_active());
+        hydrate_runtime_and_tasks(&mut store, &runtime_payload);
+        assert!(!store.is_tech_master_mode_active());
+        assert_eq!(store.provider_model.active_model, "auto");
+    }
+
+    #[test]
+    fn model_picker_manager_and_worker_bundle_mutations_emit_single_exit_payloads() {
+        use crate::provider_routing::{
+            apply_provider_route_mutation, resolve_active_provider_route, ProviderRouteMutation,
+        };
+        use crate::store::{
+            ProjectProviderOverrideState, ProviderPoolOption, RoleRoutingSlot, UiV2Action,
+        };
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_bundle_picker"), None);
+        store.pending_http_effects.clear();
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "p1".into(),
+                label: "p1".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:4444".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m1".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "p2".into(),
+                label: "p2".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: "http://127.0.0.1:10000".into(),
+                enabled: true,
+                max_tokens: 32_768,
+                models: vec!["m2".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "p1".into();
+        store.default_model_id = "m1".into();
+        store.active_project_id = "proj-b".into();
+        store.active_agent_key = "proj-b:explicit".into();
+        store.project_provider_overrides.insert(
+            "proj-b".into(),
+            ProjectProviderOverrideState {
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "p2".into(),
+                        model: "m2".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        let initial = resolve_active_provider_route(&store);
+        assert!(initial.worker_follows_manager);
+        assert_eq!(initial.worker_provider_id, "p2");
+        assert_eq!(initial.worker_model, "m2");
+
+        // Set worker effort for TechMaster scope -> writes tech_master_worker.effort.
+        store.pending_http_effects.clear();
+        let eff_out = apply_provider_route_mutation(
+            &mut store,
+            ProviderRouteMutation::SetWorkerEffort {
+                effort: "low".into(),
+            },
+        );
+        sync_provider_persist_plan(&mut store, eff_out.persist);
+        let eff_body: Value = serde_json::from_str(
+            store
+                .pending_http_effects
+                .last()
+                .unwrap()
+                .request
+                .body_json
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            eff_body["subagentDefaults"]["tech_master_worker"]["effort"],
+            "low"
+        );
+
+        // Pin fixed worker model -> preserves effort, emits syncOpenSessionAgentKey.
+        store.pending_http_effects.clear();
+        let fix_out = apply_provider_route_mutation(
+            &mut store,
+            ProviderRouteMutation::SetWorkerModel {
+                provider_id: "p1".into(),
+                model: "m1".into(),
+            },
+        );
+        sync_provider_persist_plan(&mut store, fix_out.persist);
+        let after_fix = resolve_active_provider_route(&store);
+        assert!(!after_fix.worker_follows_manager);
+        assert_eq!(after_fix.worker_provider_id, "p1");
+        assert_eq!(after_fix.worker_model, "m1");
+        assert_eq!(after_fix.effective_worker_effort, "low");
+        let fix_body: Value = serde_json::from_str(
+            store
+                .pending_http_effects
+                .last()
+                .unwrap()
+                .request
+                .body_json
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fix_body["projectId"], "proj-b");
+        assert_eq!(
+            fix_body["subagentDefaults"]["tech_master_worker"]["provider"],
+            "p1"
+        );
+        assert_eq!(
+            fix_body["subagentDefaults"]["tech_master_worker"]["model"],
+            "m1"
+        );
+        assert_eq!(
+            fix_body["subagentDefaults"]["tech_master_worker"]["effort"],
+            "low"
+        );
+        assert_eq!(fix_body["syncOpenSessionAgentKey"], "proj-b:explicit");
+
+        // Switch worker back to follow manager -> preserves effort and snaps back to p2/m2.
+        store.pending_http_effects.clear();
+        let follow_out = apply_provider_route_mutation(
+            &mut store,
+            ProviderRouteMutation::FollowManagerWorkerModel,
+        );
+        sync_provider_persist_plan(&mut store, follow_out.persist);
+        let after_follow = resolve_active_provider_route(&store);
+        assert!(after_follow.worker_follows_manager);
+        assert_eq!(after_follow.worker_provider_id, "p2");
+        assert_eq!(after_follow.worker_model, "m2");
+        assert_eq!(after_follow.effective_worker_effort, "low");
+        let follow_body: Value = serde_json::from_str(
+            store
+                .pending_http_effects
+                .last()
+                .unwrap()
+                .request
+                .body_json
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            follow_body["subagentDefaults"]["tech_master_worker"]["effort"],
+            "low"
+        );
+        assert_eq!(
+            follow_body["subagentDefaults"]["tech_master_worker"]
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            ""
+        );
+
+        // SSE task.updated with model immediately updates live telemetry card.
+        ingest_sse_event(
+            &mut store,
+            "task.updated",
+            Some(99),
+            &json!({
+                "kind": "task.updated",
+                "data": {
+                    "taskId": "task-live-1",
+                    "providerId": "p2",
+                    "model": "m2",
+                    "reason": "live_routing_epoch_switch"
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(store.task_live_telemetry["task-live-1"].model, "m2");
+    }

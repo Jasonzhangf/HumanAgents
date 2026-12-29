@@ -647,7 +647,8 @@ fn compiled_role_prompts_only_reference_role_exposed_tools() {
                             || line.contains("Checkpoints")
                             || line.contains("Pacing")
                             || line.contains("Use `exec.op`")
-                            || line.contains("Safety"));
+                            || line.contains("Safety")
+                            || line.contains("Host & Execution Boundary"));
                         let is_scoped_qualifier = (tok == "exec.op"
                             && line.contains("(non-memory roles)"))
                             || (tok == "escalate.op"
@@ -869,7 +870,7 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
     for required in [
         "I/O Object Contract",
         "只理解桥接与结果兜底，不亲自施工",
-        "项目架构、合规、完成度、证据可完成性",
+        "项目架构、契约符合度、完成度、证据可完成性",
     ] {
         assert!(
             explicit_prompt.contains(required),
@@ -893,7 +894,7 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
     for required in [
         "I/O Object Contract",
         "项目架构（Project Architecture）",
-        "合规（Compliance）",
+        "契约符合度（Charter & Gate Conformance）",
         "完成度（Completeness）",
         "证据可完成性（Evidence & Achievability）",
         "是否满足要求、能不能达到",
@@ -901,6 +902,35 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         assert!(
             reviewer_prompt.contains(required),
             "reviewer prompt must encode 4D pre-delivery review marker `{required}`"
+        );
+    }
+
+    // Universal technical & fact-only zero-judgment stance across all 9 compiled role prompts:
+    for (role, sub, label) in [
+        (ConsoleAgentRole::Ceo, None, "ceo"),
+        (ConsoleAgentRole::Explicit, None, "explicit"),
+        (ConsoleAgentRole::Implicit, None, "implicit"),
+        (ConsoleAgentRole::Patrol, None, "patrol"),
+        (ConsoleAgentRole::Memory, None, "memory"),
+        (ConsoleAgentRole::Auditor, None, "auditor"),
+        (ConsoleAgentRole::TechMaster, None, "tech_master"),
+        (ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Worker), "worker"),
+        (ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Reviewer), "reviewer"),
+    ] {
+        let p = ha_config::prompt_profile(role, sub).prompt;
+        for marker in [
+            "Objective Fact & Goal-Only Stance",
+            "技术与事实本位",
+            "不做任何主观/政治/泛安全评判",
+        ] {
+            assert!(
+                p.contains(marker),
+                "{label} compiled prompt must enforce objective fact-only zero-judgment marker `{marker}`"
+            );
+        }
+        assert!(
+            !p.contains("Never bypass auth"),
+            "{label} compiled prompt must not carry generic RLHF refusal trigger `Never bypass auth`"
         );
     }
     for required in [

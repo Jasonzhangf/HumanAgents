@@ -1720,6 +1720,15 @@ pub fn on_generic_backend_op(
             store.provider_ui_picker_provider = target_id.trim().to_string();
         },
     );
+    when(
+        resource == "provider_ui" && op == "select_picker_target",
+        || {
+            let is_worker = target_id.trim().eq_ignore_ascii_case("worker")
+                || arg1.trim().eq_ignore_ascii_case("worker");
+            store.provider_ui_picker_target_worker = is_worker;
+            store.sync_active_provider_model_from_scope();
+        },
+    );
     when(resource == "provider" && op == "set_session_model", || {
         let pid = target_id.trim();
         let model = arg1.trim();
@@ -1740,6 +1749,34 @@ pub fn on_generic_backend_op(
         });
         sync_provider_persist_plan(store, outcome.persist);
     });
+    when(resource == "provider" && op == "set_worker_model", || {
+        let pid = target_id.trim();
+        let model = arg1.trim();
+        let outcome = crate::provider_routing::apply_provider_route_mutation(
+            store,
+            crate::provider_routing::ProviderRouteMutation::SetWorkerModel {
+                provider_id: pid.to_string(),
+                model: model.to_string(),
+            },
+        );
+        on_some(outcome.notice, |notice| {
+            store.remote_flags.status_notice = Some(notice);
+        });
+        sync_provider_persist_plan(store, outcome.persist);
+    });
+    when(
+        resource == "provider" && op == "follow_manager_worker_model",
+        || {
+            let outcome = crate::provider_routing::apply_provider_route_mutation(
+                store,
+                crate::provider_routing::ProviderRouteMutation::FollowManagerWorkerModel,
+            );
+            on_some(outcome.notice, |notice| {
+                store.remote_flags.status_notice = Some(notice);
+            });
+            sync_provider_persist_plan(store, outcome.persist);
+        },
+    );
     when(resource == "provider" && op == "set_session_effort", || {
         let outcome = crate::provider_routing::apply_provider_route_mutation(
             store,

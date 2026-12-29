@@ -69,6 +69,7 @@ pub const V2_PROVIDER_ROLE_TABLE: &[V2ProviderRoleRule] = &[
     V2ProviderRoleRule { key: "task_review", label: "任务审查", is_primary: true, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: Some("reviewer") },
     V2ProviderRoleRule { key: "auditor", label: "深度审计", is_primary: true, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: None },
     V2ProviderRoleRule { key: "tech_master", label: "技术大师", is_primary: true, default_effort: "high", built_in_effort: "high", legacy_fallback_key: None },
+    V2ProviderRoleRule { key: "tech_master_worker", label: "技术大师 Worker", is_primary: true, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: None },
     V2ProviderRoleRule { key: "memory_review", label: "记忆审查", is_primary: false, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: Some("reviewer") },
     V2ProviderRoleRule { key: "patrol", label: "巡检", is_primary: false, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
     V2ProviderRoleRule { key: "image_gen", label: "生图", is_primary: false, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
@@ -824,7 +825,7 @@ fn render_routing_row_html(
     let g_fb_model = global_slot.map(|s| s.fallback_model.as_str()).unwrap_or("");
     let built_in_eff = role_meta.map(|r| r.built_in_effort).unwrap_or("");
 
-    let route = resolve_v2_effective_route(
+    let mut route = resolve_v2_effective_route(
         store,
         scope_kind,
         is_default_row,
@@ -835,6 +836,74 @@ fn render_routing_row_html(
         g_prov,
         g_model,
     );
+    let tmw_unset = role_key == "tech_master_worker"
+        && cur_prov.trim().is_empty()
+        && cur_model.trim().is_empty();
+    let tmw_bundle_override = tmw_unset.then(|| {
+        let slot_has_model = |s: &RoleRoutingSlot| {
+            !s.provider.trim().is_empty() || !s.model.trim().is_empty()
+        };
+        let proj_tm = (scope_kind == V2RouteScopeKind::Project)
+            .then(|| resolve_v2_project_override(store, scope))
+            .flatten()
+            .and_then(|(_, ov)| ov.subagent_defaults.get("tech_master"))
+            .filter(|s| slot_has_model(s));
+        let global_tmw = (scope_kind == V2RouteScopeKind::Project)
+            .then(|| store.role_routing.get("tech_master_worker"))
+            .flatten()
+            .filter(|s| slot_has_model(s));
+        let global_tm = store
+            .role_routing
+            .get("tech_master")
+            .filter(|s| slot_has_model(s));
+        let eff_tm_base_p = mux::mux2(
+            !proj_def_prov.trim().is_empty(),
+            proj_def_prov.trim(),
+            store.default_provider_id.trim(),
+        );
+        let eff_tm_base_m = mux::mux2(
+            !proj_def_model.trim().is_empty(),
+            proj_def_model.trim(),
+            store.default_model_id.trim(),
+        );
+        mux::mux_opt_lazy(
+            proj_tm,
+            |s| {
+                let p = mux::mux2(!s.provider.trim().is_empty(), s.provider.trim(), eff_tm_base_p);
+                let m = mux::mux2(!s.model.trim().is_empty(), s.model.trim(), eff_tm_base_m);
+                Some((p.to_string(), m.to_string(), "跟随技术大师"))
+            },
+            || {
+                mux::mux_opt_lazy(
+                    global_tmw,
+                    |_| None,
+                    || {
+                        let p = global_tm
+                            .map(|s| s.provider.trim())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(eff_tm_base_p);
+                        let m = global_tm
+                            .map(|s| s.model.trim())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(eff_tm_base_m);
+                        (!p.is_empty()).then(|| (p.to_string(), m.to_string(), "跟随技术大师"))
+                    },
+                )
+            },
+        )
+    }).flatten();
+    if let Some((eff_p, eff_m, lbl)) = tmw_bundle_override {
+        let model_disp = mux::mux2_owned(
+            !eff_m.trim().is_empty(),
+            eff_m,
+            pool_default_model(store, &eff_p),
+        );
+        route.effective_provider = eff_p.clone();
+        route.display_value = format_prov_model(&eff_p, &model_disp);
+        route.origin_label = lbl;
+        route.is_inherited = true;
+        route.has_effective = true;
+    }
     let inherit_preview = resolve_v2_effective_route(
         store,
         scope_kind,
@@ -846,10 +915,17 @@ fn render_routing_row_html(
         g_prov,
         g_model,
     );
-    let inherit_label = mux::mux2_owned(
-        inherit_preview.has_effective,
-        format!("{} · {}", inherit_preview.origin_label, inherit_preview.display_value),
-        "继承默认（未配置）".to_string(),
+    let inherit_label = mux::mux2_lazy(
+        role_key == "tech_master_worker",
+        (),
+        |_| "跟随技术大师".to_string(),
+        |_| {
+            mux::mux2_owned(
+                inherit_preview.has_effective,
+                format!("{} · {}", inherit_preview.origin_label, inherit_preview.display_value),
+                "继承默认（未配置）".to_string(),
+            )
+        },
     );
 
     let model_btn_cls = mux::mux2(

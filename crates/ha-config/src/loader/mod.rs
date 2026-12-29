@@ -30,6 +30,7 @@ pub const SUBAGENT_ROLE_KEYS: &[&str] = &[
     "memory_review",
     "auditor",
     "tech_master",
+    "tech_master_worker",
     "ceo",
     "explicit",
     "implicit",

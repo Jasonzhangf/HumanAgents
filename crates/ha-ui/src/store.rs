@@ -1815,6 +1815,7 @@ pub struct UiV2AppStore {
     pub provider_ui_show_more_roles: bool,
     pub provider_ui_open_cell: Option<(String, String)>,
     pub provider_ui_picker_provider: String,
+    pub provider_ui_picker_target_worker: bool,
     pub provider_ui_show_advanced: bool,
     pub provider_config_writes_in_flight: u32,
     pub mcp_servers: Vec<McpServerRow>,
@@ -1891,6 +1892,7 @@ pub struct UiV2AppStore {
     pub bedrock_health: Option<BedrockHealthVm>,
     pub bedrock_tunables_json: String,
     pub tech_master_mode_agents: std::collections::BTreeSet<String>,
+    pub user_explicit_mode_agents: std::collections::BTreeSet<String>,
     pub android_storage_policy: AndroidStoragePolicyState,
     pub sandbox_state: PRootSandboxState,
     pub zterm_state: ZTermRemoteState,
@@ -2034,6 +2036,7 @@ impl UiV2AppStore {
             provider_ui_show_more_roles: false,
             provider_ui_open_cell: None,
             provider_ui_picker_provider: String::new(),
+            provider_ui_picker_target_worker: false,
             provider_ui_show_advanced: false,
             provider_config_writes_in_flight: 0,
             mcp_servers: Vec::new(),
@@ -2110,6 +2113,7 @@ impl UiV2AppStore {
             bedrock_health: None,
             bedrock_tunables_json: String::new(),
             tech_master_mode_agents: std::collections::BTreeSet::new(),
+            user_explicit_mode_agents: std::collections::BTreeSet::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2532,6 +2536,7 @@ impl UiV2AppStore {
             provider_ui_show_more_roles: false,
             provider_ui_open_cell: None,
             provider_ui_picker_provider: String::new(),
+            provider_ui_picker_target_worker: false,
             provider_ui_show_advanced: false,
             provider_config_writes_in_flight: 0,
             mcp_servers: Vec::new(),
@@ -2611,6 +2616,7 @@ impl UiV2AppStore {
             bedrock_health: None,
             bedrock_tunables_json: String::new(),
             tech_master_mode_agents: std::collections::BTreeSet::new(),
+            user_explicit_mode_agents: std::collections::BTreeSet::new(),
             android_storage_policy: AndroidStoragePolicyState::default(),
             sandbox_state: PRootSandboxState::default(),
             zterm_state: ZTermRemoteState::default(),
@@ -2688,8 +2694,62 @@ impl UiV2AppStore {
         } else {
             self.tech_master_mode_agents.remove(&canon)
         };
+        self.provider_ui_picker_target_worker = false;
+        self.provider_model.picker_target_worker = false;
         self.sync_active_provider_model_from_scope();
         changed
+    }
+
+    /// Reconciles TechMaster interactive mode from live running root tasks so the composer
+    /// mode & model always match the running task even if `ui-state.json` had not saved it yet.
+    /// Never overrides an explicit manual toggle performed by the user in this page session.
+    pub fn reconcile_interactive_mode_from_live_tasks(&mut self) {
+        let mut live_by_agent: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+        for t in self.sse_store.tasks().values() {
+            if t.archived
+                || t.status.is_terminal()
+                || t.parent_task_id.is_some()
+                || t.subagent_role.is_some()
+                || t.interactive_mode != Some(ha_types::InteractiveMode::TechMaster)
+            {
+                continue;
+            }
+            let Some(ak) = t.agent_key.as_deref() else {
+                continue;
+            };
+            let Some(canon) = Self::canonical_interactive_mode_key(ak) else {
+                continue;
+            };
+            let active_sid = self
+                .active_session_by_agent
+                .get(&canon)
+                .map(String::as_str)
+                .unwrap_or(self.active_session_id.as_str());
+            let matches_sid = t
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(|sid| sid.is_empty() || sid == active_sid);
+            live_by_agent
+                .entry(canon)
+                .or_default()
+                .push(matches_sid);
+        }
+        let mut changed = false;
+        for (canon, entries) in live_by_agent {
+            if self.user_explicit_mode_agents.contains(&canon)
+                || self.tech_master_mode_agents.contains(&canon)
+            {
+                continue;
+            }
+            if entries.len() == 1 || entries.iter().any(|m| *m) {
+                self.tech_master_mode_agents.insert(canon);
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_active_provider_model_from_scope_preserving_picker();
+        }
     }
 
     pub fn resolved_active_provider_id_and_model(&self) -> Option<(String, String)> {
@@ -2745,8 +2805,13 @@ impl UiV2AppStore {
     fn sync_active_provider_model_from_scope_inner(&mut self, reset_picker_cursor: bool) {
         let route = crate::provider_routing::resolve_active_provider_route(self);
         self.provider_model.project_override_enabled = route.is_project_override;
+        self.provider_model.worker_follows_manager = route.worker_follows_manager;
+        self.provider_model.worker_provider = route.worker_provider_id.clone();
+        self.provider_model.worker_model = route.worker_model.clone();
         self.provider_model.worker_effort = route.worker_effort;
         self.provider_model.effective_worker_effort = route.effective_worker_effort;
+        self.provider_model.active_scope_label = route.active_scope_label.to_string();
+        self.provider_model.picker_target_worker = self.provider_ui_picker_target_worker;
         self.provider_model.active_effort = route.explicit_effort;
         self.provider_model.effective_effort = route.effective_effort;
         if route.unconfigured {
@@ -2771,7 +2836,14 @@ impl UiV2AppStore {
                     .iter()
                     .any(|p| p.enabled && p.id == self.provider_ui_picker_provider);
             if reset_picker_cursor || !self.is_provider_picker_browsing() || !picker_valid {
-                self.provider_ui_picker_provider = route.provider_id;
+                self.provider_ui_picker_provider = if self.provider_ui_picker_target_worker
+                    && !route.worker_follows_manager
+                    && !route.worker_provider_id.is_empty()
+                {
+                    route.worker_provider_id
+                } else {
+                    route.provider_id
+                };
             }
         } else if !route.provider_id.is_empty() {
             self.provider_model.active_provider = route.provider_label;
@@ -4147,6 +4219,7 @@ impl UiV2AppStore {
                                 | DrawerKind::AllowedPaths
                         ) {
                             if matches!(kind, DrawerKind::ModelPicker | DrawerKind::ComposerInject) {
+                                self.provider_ui_picker_target_worker = false;
                                 self.sync_active_provider_model_from_scope();
                             }
                             live_sync::on_composer_inject_opened(self);
@@ -5203,13 +5276,17 @@ impl UiV2AppStore {
                 if ak.ends_with(":tech_master") && !enabled {
                     let explicit_ak =
                         format!("{}:explicit", ak.trim_end_matches(":tech_master"));
+                    if let Some(canon) = Self::canonical_interactive_mode_key(&explicit_ak) {
+                        self.user_explicit_mode_agents.insert(canon);
+                    }
                     let _ = self.set_interactive_mode_for_agent(&explicit_ak, false);
                     self.ui_state_user_mutated_prefs = true;
                     return self.apply_action(UiV2Action::SelectSession {
                         agent_key: explicit_ak,
                     });
                 }
-                if Self::canonical_interactive_mode_key(&ak).is_some() {
+                if let Some(canon) = Self::canonical_interactive_mode_key(&ak) {
+                    self.user_explicit_mode_agents.insert(canon);
                     let _ = self.set_interactive_mode_for_agent(&ak, enabled);
                     self.session_subview = "interactive".to_string();
                     self.ui_state_user_mutated_prefs = true;

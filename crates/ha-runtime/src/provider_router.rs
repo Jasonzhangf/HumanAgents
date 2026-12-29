@@ -160,14 +160,24 @@ impl KernelRuntime {
     ) -> ha_operators::provider_routing_op::EffectiveProjectProviderRouting {
         let project_override =
             self.resolve_project_provider_override_in_state(ws_st, st, project_id);
-        ha_operators::provider_routing_op::merge_project_provider_routing(
+        let mut eff = ha_operators::provider_routing_op::merge_project_provider_routing(
             st.default_provider_id.as_deref(),
             st.default_model_id.as_deref(),
             st.default_fallback_provider_id.as_deref(),
             st.default_fallback_model_id.as_deref(),
             &st.subagent_defaults,
             project_override,
-        )
+        );
+        let tmw_cfg = synthesize_tech_master_worker_role_config(
+            &eff,
+            project_override,
+            &st.subagent_defaults,
+        );
+        if !tmw_cfg.is_empty() {
+            eff.subagent_defaults
+                .insert("tech_master_worker".to_string(), tmw_cfg);
+        }
+        eff
     }
 
     pub fn upsert_provider_pool_entry(
@@ -376,52 +386,93 @@ impl KernelRuntime {
         self: &Arc<Self>,
         agent_key: &str,
     ) -> Result<usize, KernelError> {
-        let clean_ak = agent_key.trim();
-        if clean_ak.is_empty() {
-            return Ok(0);
-        }
-        let target_ids: Vec<String> = {
+        self.sync_open_tasks_to_live_routing(LiveRoutingSyncScope::AgentKey(agent_key))
+    }
+
+    pub fn sync_open_tasks_to_live_routing(
+        self: &Arc<Self>,
+        scope: LiveRoutingSyncScope<'_>,
+    ) -> Result<usize, KernelError> {
+        let target_ids: Vec<(String, bool)> = {
             let st = self.read_scheduler();
             st.tasks
                 .values()
                 .filter(|t| {
                     !t.archived
                         && t.stage != Some(ha_types::TaskStage::Closed)
-                        && t.agent_key.as_deref() == Some(clean_ak)
                         && !t.provider_override_pinned
-                        && (t.provider_id.is_some() || t.model_override.is_some())
+                        && task_matches_live_routing_scope(&st.tasks, t, scope)
                 })
-                .map(|t| t.task_id.clone())
+                .map(|t| {
+                    (
+                        t.task_id.clone(),
+                        t.provider_id.is_some() || t.model_override.is_some(),
+                    )
+                })
                 .collect()
         };
         let mut updated_count = 0usize;
-        for tid in target_ids {
-            let mut data = BTreeMap::new();
-            data.insert("providerId".into(), Value::String(String::new()));
-            data.insert("modelOverride".into(), Value::String(String::new()));
-            data.insert("reason".into(), Value::String("跟随会话路由覆盖更新".into()));
-            data.insert("switchedBy".into(), Value::String("session:routing_sync".into()));
-            data.insert("overrideSource".into(), Value::String("session_routing_sync".into()));
-            self.store
-                .append(&self.store.journal_path(&tid), "task.model_switched", data)?;
-            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                self.write_scheduler().tasks.insert(tid.clone(), Arc::new(rebuilt.clone()));
-                self.bump_tasks_version();
-                self.broadcast_update(
-                    "task.model_switched",
-                    json!({
-                        "taskId": tid,
-                        "providerId": rebuilt.provider_id,
-                        "modelOverride": rebuilt.model_override,
-                        "reason": "跟随会话路由覆盖更新",
-                    }),
-                );
-                updated_count += 1;
+        for (tid, had_stale_override) in target_ids {
+            if had_stale_override {
+                let mut data = BTreeMap::new();
+                data.insert("providerId".into(), Value::String(String::new()));
+                data.insert("modelOverride".into(), Value::String(String::new()));
+                data.insert("reason".into(), Value::String("跟随会话路由覆盖更新".into()));
+                data.insert("switchedBy".into(), Value::String("session:routing_sync".into()));
+                data.insert("overrideSource".into(), Value::String("session_routing_sync".into()));
+                self.store
+                    .append(&self.store.journal_path(&tid), "task.model_switched", data)?;
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                    self.write_scheduler()
+                        .tasks
+                        .insert(tid.clone(), Arc::new(rebuilt.clone()));
+                    self.broadcast_update(
+                        "task.model_switched",
+                        json!({
+                            "taskId": tid,
+                            "providerId": rebuilt.provider_id,
+                            "modelOverride": rebuilt.model_override,
+                            "reason": "跟随会话路由覆盖更新",
+                        }),
+                    );
+                }
             }
+            let latest_snap = self.read_scheduler().tasks.get(&tid).cloned();
+            if let Some(snap) = latest_snap {
+                if let Ok(admitted) = admit_provider_select(
+                    self,
+                    ha_types::ProviderSelectMode::TaskTurn,
+                    (Some(&snap), None),
+                    (None, None),
+                    (false, true, false),
+                ) {
+                    if let Some(model) = admitted
+                        .selected_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.refresh_task_live_endpoint_for_routing(
+                            &tid,
+                            &admitted.selected_provider_id,
+                            model,
+                        );
+                        self.broadcast_update(
+                            "task.updated",
+                            json!({
+                                "taskId": tid,
+                                "providerId": admitted.selected_provider_id,
+                                "model": model,
+                                "reason": "live_routing_epoch_switch",
+                            }),
+                        );
+                    }
+                }
+            }
+            updated_count += 1;
         }
-        if updated_count > 0 {
-            self.bump_provider_routing_epoch();
-        }
+        self.bump_provider_routing_epoch();
+        self.bump_tasks_version();
         Ok(updated_count)
     }
 
@@ -517,7 +568,17 @@ impl KernelRuntime {
             default_failover_strategy: if clear { None } else { norm_opt(default_failover_strategy) },
             subagent_defaults: normalized_roles,
         };
-        let next_override = if clear {
+        let raw_tmw = if clear {
+            None
+        } else {
+            raw_override.subagent_defaults.get("tech_master_worker").cloned()
+        };
+        let raw_tm_has_model_override = !clear
+            && raw_override.subagent_defaults.get("tech_master").is_some_and(|c| {
+                c.provider.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || c.model.as_deref().is_some_and(|s| !s.trim().is_empty())
+            });
+        let mut next_override = if clear {
             ha_config::ProjectProviderOverrideConfig::default()
         } else {
             ha_operators::provider_routing_op::prune_redundant_project_provider_override(
@@ -529,6 +590,35 @@ impl KernelRuntime {
                 raw_override,
             )
         };
+        if let Some(tmw) = raw_tmw {
+            let tmw_prov = norm_opt(tmw.provider.clone());
+            let tmw_model = norm_opt(tmw.model.clone());
+            if tmw_prov.is_some() || tmw_model.is_some() {
+                let g_tmw = global_roles.get("tech_master_worker");
+                let same_prov = |a: Option<&str>, b: Option<&str>| match (
+                    a.map(str::trim).filter(|s| !s.is_empty()),
+                    b.map(str::trim).filter(|s| !s.is_empty()),
+                ) {
+                    (Some(x), Some(y)) => {
+                        ha_config::canonical_provider_id(x) == ha_config::canonical_provider_id(y)
+                    }
+                    (None, None) => true,
+                    _ => false,
+                };
+                let matches_global_tmw = g_tmw.is_some_and(|g| {
+                    same_prov(tmw_prov.as_deref(), g.provider.as_deref())
+                        && tmw_model == norm_opt(g.model.clone())
+                });
+                if raw_tm_has_model_override || !matches_global_tmw {
+                    let slot = next_override
+                        .subagent_defaults
+                        .entry("tech_master_worker".to_string())
+                        .or_default();
+                    slot.provider = tmw_prov;
+                    slot.model = tmw_model;
+                }
+            }
+        }
         let persist_arg = if clear || next_override.is_empty() {
             None
         } else {
@@ -909,6 +999,7 @@ mod s10_provider_routing_impl {
 
 use crate::cluster::now_epoch_ms;
 use crate::KernelRuntime;
+use std::sync::Arc;
 use ha_config::{canonical_provider_id, ProviderPoolEntry, SubagentDefaultConfig};
 use ha_operators::provider_health_op::{
     effective_circuit_state, is_provider_routable, CircuitState,
@@ -1087,6 +1178,297 @@ pub fn admit_provider_select(
     )
 }
 
+/// Scope for immediate live routing synchronization across open unpinned tasks & workers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveRoutingSyncScope<'a> {
+    Project(&'a str),
+    Ceo,
+    Global,
+    AgentKey(&'a str),
+}
+
+fn non_empty_trimmed(opt: Option<&str>) -> Option<String> {
+    opt.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn slot_has_model_override(slot: &ha_config::SubagentDefaultConfig) -> bool {
+    slot.provider.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || slot.model.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn task_is_tech_master_root(snap: &TaskSnapshot) -> bool {
+    snap.is_tech_master_mode()
+        || snap.policy_subagent_role() == Some(ha_types::SubagentRole::TechMaster)
+        || snap
+            .agent_key
+            .as_deref()
+            .is_some_and(|ak| ha_types::ConsoleAgentRole::from_agent_key(ak) == ha_types::ConsoleAgentRole::TechMaster)
+}
+
+pub(crate) fn is_task_under_tech_master_lineage_in_map(
+    tasks: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
+    snap: &TaskSnapshot,
+) -> bool {
+    let mut parent_id = snap
+        .parent_task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if parent_id.is_none() {
+        return false;
+    }
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..16 {
+        let Some(pid) = parent_id else {
+            break;
+        };
+        if !visited.insert(pid) {
+            break;
+        }
+        let Some(anc) = tasks.get(pid) else {
+            return snap.creator_id.as_deref().is_some_and(|c| {
+                ha_types::ConsoleAgentRole::from_agent_key(c)
+                    == ha_types::ConsoleAgentRole::TechMaster
+            });
+        };
+        if task_is_tech_master_root(anc) {
+            return true;
+        }
+        parent_id = anc
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+    }
+    false
+}
+
+fn task_matches_project_id(t: &TaskSnapshot, target_pid: &str, target_canon: &str) -> bool {
+    if let Some(pid) = t.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if pid.eq_ignore_ascii_case(target_pid)
+            || ha_types::canonical_project_id(pid).eq_ignore_ascii_case(target_canon)
+        {
+            return true;
+        }
+    }
+    if let Some(ak) = t.agent_key.as_deref().map(str::trim).filter(|s| s.contains(':')) {
+        let pid = ha_types::project_id_from_agent_key(ak);
+        if pid.eq_ignore_ascii_case(target_pid)
+            || ha_types::canonical_project_id(pid).eq_ignore_ascii_case(target_canon)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn task_matches_live_routing_scope(
+    tasks: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
+    t: &TaskSnapshot,
+    scope: LiveRoutingSyncScope<'_>,
+) -> bool {
+    match scope {
+        LiveRoutingSyncScope::Global => true,
+        LiveRoutingSyncScope::Project(raw_pid) => {
+            let pid = raw_pid.trim();
+            if pid.is_empty() {
+                return false;
+            }
+            let canon = ha_types::canonical_project_id(pid);
+            if task_matches_project_id(t, pid, canon) {
+                return true;
+            }
+            let mut cur = t.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let mut visited = std::collections::HashSet::new();
+            for _ in 0..16 {
+                let Some(parent_id) = cur else { break };
+                if !visited.insert(parent_id) {
+                    break;
+                }
+                let Some(anc) = tasks.get(parent_id) else { break };
+                if task_matches_project_id(anc, pid, canon) {
+                    return true;
+                }
+                cur = anc.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            }
+            false
+        }
+        LiveRoutingSyncScope::Ceo => {
+            if t.agent_key
+                .as_deref()
+                .is_some_and(|ak| ak.eq_ignore_ascii_case("global:ceo"))
+            {
+                return true;
+            }
+            let mut cur = t.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let mut visited = std::collections::HashSet::new();
+            for _ in 0..16 {
+                let Some(parent_id) = cur else { break };
+                if !visited.insert(parent_id) {
+                    break;
+                }
+                let Some(anc) = tasks.get(parent_id) else { break };
+                if anc
+                    .agent_key
+                    .as_deref()
+                    .is_some_and(|ak| ak.eq_ignore_ascii_case("global:ceo"))
+                {
+                    return true;
+                }
+                cur = anc.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            }
+            false
+        }
+        LiveRoutingSyncScope::AgentKey(raw_ak) => {
+            let ak = raw_ak.trim();
+            if ak.is_empty() {
+                return false;
+            }
+            if ak.eq_ignore_ascii_case("global:ceo") {
+                return task_matches_live_routing_scope(tasks, t, LiveRoutingSyncScope::Ceo);
+            }
+            if ak.contains(':') {
+                let pid = ha_types::project_id_from_agent_key(ak);
+                if !pid.trim().is_empty() {
+                    return task_matches_live_routing_scope(
+                        tasks,
+                        t,
+                        LiveRoutingSyncScope::Project(pid),
+                    );
+                }
+            }
+            if t.agent_key.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(ak)) {
+                return true;
+            }
+            let mut cur = t.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let mut visited = std::collections::HashSet::new();
+            for _ in 0..16 {
+                let Some(parent_id) = cur else { break };
+                if !visited.insert(parent_id) {
+                    break;
+                }
+                let Some(anc) = tasks.get(parent_id) else { break };
+                if anc.agent_key.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(ak)) {
+                    return true;
+                }
+                cur = anc.parent_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            }
+            false
+        }
+    }
+}
+
+/// Synthesizes the effective `tech_master_worker` role config with bundled follow-manager semantics:
+/// 1. Project fixed `tech_master_worker` (`provider`/`model`)
+/// 2. Project `tech_master` override -> worker follows project TechMaster
+/// 3. Global fixed `tech_master_worker` (`provider`/`model`)
+/// 4. Bundled follow effective `tech_master` (or global default)
+pub(crate) fn synthesize_tech_master_worker_role_config(
+    eff: &ha_operators::provider_routing_op::EffectiveProjectProviderRouting,
+    project_override: Option<&ha_config::ProjectProviderOverrideConfig>,
+    global_roles: &BTreeMap<String, ha_config::SubagentDefaultConfig>,
+) -> ha_config::SubagentDefaultConfig {
+    let proj_tmw = project_override.and_then(|ov| ov.subagent_defaults.get("tech_master_worker"));
+    let proj_tm = project_override.and_then(|ov| ov.subagent_defaults.get("tech_master"));
+    let global_tmw = global_roles.get("tech_master_worker");
+    let eff_tm = eff.subagent_defaults.get("tech_master");
+
+    let eff_tm_prov = eff_tm
+        .and_then(|c| non_empty_trimmed(c.provider.as_deref()))
+        .or_else(|| non_empty_trimmed(eff.default_provider.as_deref()));
+    let eff_tm_model = eff_tm
+        .and_then(|c| non_empty_trimmed(c.model.as_deref()))
+        .or_else(|| non_empty_trimmed(eff.default_model.as_deref()));
+
+    let proj_tmw_fixed = proj_tmw.is_some_and(slot_has_model_override);
+    let proj_tm_override = proj_tm.is_some_and(slot_has_model_override);
+    let global_tmw_fixed = global_tmw.is_some_and(slot_has_model_override);
+
+    let (provider, model) = if proj_tmw_fixed {
+        let p_tmw = proj_tmw.expect("checked some");
+        let prov = non_empty_trimmed(p_tmw.provider.as_deref());
+        let model = non_empty_trimmed(p_tmw.model.as_deref());
+        if prov.is_some() {
+            (prov, model)
+        } else {
+            (eff_tm_prov.clone(), model)
+        }
+    } else if proj_tm_override {
+        (eff_tm_prov.clone(), eff_tm_model.clone())
+    } else if global_tmw_fixed {
+        let g_tmw = global_tmw.expect("checked some");
+        let prov = non_empty_trimmed(g_tmw.provider.as_deref());
+        let model = non_empty_trimmed(g_tmw.model.as_deref());
+        if prov.is_some() {
+            (prov, model)
+        } else {
+            (eff_tm_prov.clone(), model)
+        }
+    } else {
+        (eff_tm_prov.clone(), eff_tm_model.clone())
+    };
+
+    let effort = proj_tmw
+        .and_then(|c| non_empty_trimmed(c.effort.as_deref()))
+        .or_else(|| global_tmw.and_then(|c| non_empty_trimmed(c.effort.as_deref())))
+        .or_else(|| {
+            eff.subagent_defaults
+                .get("worker")
+                .and_then(|w| non_empty_trimmed(w.effort.as_deref()))
+        })
+        .or_else(|| Some("medium".to_string()));
+
+    let has_fb = |c: &ha_config::SubagentDefaultConfig| {
+        non_empty_trimmed(c.fallback_provider.as_deref()).is_some()
+            || !c.fallback_providers.is_empty()
+            || non_empty_trimmed(c.failover_strategy.as_deref()).is_some()
+    };
+    let fb_src = if proj_tmw.is_some_and(has_fb) {
+        proj_tmw
+    } else if !proj_tm_override && global_tmw.is_some_and(has_fb) {
+        global_tmw
+    } else {
+        eff_tm
+    };
+    let (fallback_provider, fallback_model, fallback_providers, failover_strategy) = match fb_src {
+        Some(c) => (
+            non_empty_trimmed(c.fallback_provider.as_deref()),
+            non_empty_trimmed(c.fallback_model.as_deref()),
+            c.fallback_providers
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+            non_empty_trimmed(c.failover_strategy.as_deref()),
+        ),
+        None => (None, None, Vec::new(), None),
+    };
+
+    ha_config::SubagentDefaultConfig {
+        provider,
+        model,
+        effort,
+        fallback_provider,
+        fallback_model,
+        fallback_providers,
+        failover_strategy,
+    }
+}
+
+fn resolve_effective_task_role_key(rt: &KernelRuntime, snap: &TaskSnapshot) -> String {
+    let base = role_routing_key_for_task(snap);
+    if matches!(base, "worker" | "implicit")
+        && is_task_under_tech_master_lineage_in_map(&rt.read_scheduler().tasks, snap)
+    {
+        "tech_master_worker".to_string()
+    } else {
+        base.to_string()
+    }
+}
+
 pub fn admit_provider_select_for_mode(
     rt: &KernelRuntime,
     mode: ProviderSelectMode,
@@ -1099,7 +1481,7 @@ pub fn admit_provider_select_for_mode(
     (allow_default_fallback, require_enabled, require_auth_and_circuit): (bool, bool, bool),
 ) -> Result<AdmittedProviderSelect, String> {
     let task_role_key = task
-        .map(|snap| role_routing_key_for_task(snap).to_string())
+        .map(|snap| resolve_effective_task_role_key(rt, snap))
         .or_else(|| {
             (interactive_mode == Some(ha_types::InteractiveMode::TechMaster))
                 .then(|| "tech_master".to_string())
@@ -1144,7 +1526,7 @@ fn admit_provider_failover(
     agent_key: Option<&str>,
     exclude_providers: &[String],
 ) -> Result<AdmittedProviderFailover, String> {
-    let task_role_key = task.map(|snap| role_routing_key_for_task(snap).to_string());
+    let task_role_key = task.map(|snap| resolve_effective_task_role_key(rt, snap));
     let project_id = resolve_scope_project_id(task, agent_key);
     let ctx = build_routing_context(rt, project_id, task_role_key);
     let req = ProviderFailoverRequest {

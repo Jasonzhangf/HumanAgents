@@ -1919,6 +1919,7 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
         },
     );
     recompute_project_task_counts(store);
+    store.reconcile_interactive_mode_from_live_tasks();
     let pending_agent = store.pending_submission.as_ref().map(|p| p.agent_key.clone());
     on_some(pending_agent, |pending_ak| {
         let has_live_for_ak = store

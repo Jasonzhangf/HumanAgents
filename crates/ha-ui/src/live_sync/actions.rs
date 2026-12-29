@@ -1764,6 +1764,7 @@ pub fn ingest_sse_event(
                     store.live_tasks_hydrated = true;
                     let _merged = store.sse_store.upsert_task_snapshot(None, snap);
                     recompute_project_task_counts(store);
+                    store.reconcile_interactive_mode_from_live_tasks();
                 });
             },
         );
@@ -1796,6 +1797,26 @@ pub fn ingest_sse_event(
             },
         );
         let kind = val.get("kind").and_then(Value::as_str).unwrap_or(event_name);
+        when(kind == "task.updated" || kind == "task.model_switched", || {
+            let d = val.get("data").unwrap_or(&val);
+            let ev_tid = inline_task_id
+                .as_deref()
+                .or_else(|| str_or(d, "taskId", "task_id"))
+                .or_else(|| str_or(&val, "taskId", "task_id"));
+            let ev_model = str_or(d, "model", "modelOverride")
+                .or_else(|| str_or(&val, "model", "modelOverride"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            on_some(ev_tid, |tid| {
+                on_some(ev_model, |model| {
+                    store
+                        .task_live_telemetry
+                        .entry(tid.to_string())
+                        .or_default()
+                        .model = model.to_string();
+                });
+            });
+        });
         let reasoning_delta = val.get("data").and_then(|d| {
             d.get("reasoningDelta")
                 .or_else(|| d.get("reasoning_delta"))
