@@ -921,6 +921,203 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
     ))
 }
 
+/* ---------------- Runtime tasks / patrol / timers ---------------- */
+
+fn pick_trimmed(a: Option<String>, b: Option<String>) -> Option<String> {
+    a.or(b).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn wire_pause_state<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    let Some(obj) = value.as_object() else {
+        return Ok(None);
+    };
+    Ok(obj
+        .get("paused")
+        .or_else(|| obj.get("globalPaused"))
+        .and_then(Value::as_bool))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RuntimeTasksWire {
+    #[serde(alias = "context_window_tokens", deserialize_with = "wire_exact_u64")]
+    context_window_tokens: Option<u64>,
+    #[serde(alias = "busy_input_mode", deserialize_with = "wire_string")]
+    busy_input_mode: Option<String>,
+    sandbox_mode: Option<Value>,
+    mode: Option<Value>,
+    #[serde(alias = "pause_state", deserialize_with = "wire_pause_state")]
+    pause_state: Option<bool>,
+    #[serde(alias = "default_provider", deserialize_with = "wire_string")]
+    default_provider: Option<String>,
+    #[serde(alias = "default_model", deserialize_with = "wire_string")]
+    default_model: Option<String>,
+    #[serde(deserialize_with = "wire_vec_value")]
+    providers: Option<Vec<Value>>,
+    #[serde(alias = "patrol_jobs", deserialize_with = "wire_vec_value")]
+    patrol_jobs: Option<Vec<Value>>,
+    #[serde(alias = "pending_timers", deserialize_with = "wire_vec_value")]
+    pending_timers: Option<Vec<Value>>,
+    tasks: Option<Value>,
+    #[serde(alias = "active_tasks")]
+    active_tasks: Option<Value>,
+    #[serde(alias = "tasks_version", deserialize_with = "wire_exact_u64")]
+    tasks_version: Option<u64>,
+    #[serde(alias = "tasks_has_more", deserialize_with = "wire_bool")]
+    tasks_has_more: Option<bool>,
+    #[serde(alias = "tasks_total", deserialize_with = "wire_exact_u64")]
+    tasks_total: Option<u64>,
+}
+
+pub(crate) struct RuntimeTasksHydration {
+    pub(crate) context_window_tokens: Option<u64>,
+    pub(crate) busy_input_mode: Option<String>,
+    pub(crate) sandbox_mode: Option<String>,
+    pub(crate) global_paused: Option<bool>,
+    pub(crate) default_provider: Option<String>,
+    pub(crate) default_model: Option<String>,
+    pub(crate) providers: Option<Vec<Value>>,
+    pub(crate) patrol_jobs: Option<Vec<Value>>,
+    pub(crate) pending_timers: Option<Vec<Value>>,
+    pub(crate) task_items: Option<Vec<Value>>,
+    pub(crate) is_active_slice: bool,
+    pub(crate) tasks_version: Option<u64>,
+    pub(crate) truncated_task_page: bool,
+}
+
+pub(crate) fn parse_runtime_tasks_hydration(val: &Value) -> RuntimeTasksHydration {
+    let wire: RuntimeTasksWire = serde_json::from_value(val.clone()).unwrap_or_default();
+    let sandbox_mode = wire
+        .sandbox_mode
+        .as_ref()
+        .or(wire.mode.as_ref())
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let is_active_slice = wire.tasks.is_none() && wire.active_tasks.is_some();
+    let task_items = wire
+        .tasks
+        .as_ref()
+        .or(wire.active_tasks.as_ref())
+        .and_then(Value::as_array)
+        .cloned();
+    let truncated_task_page = task_items.as_ref().is_some_and(|items| {
+        wire.tasks_has_more.unwrap_or(false)
+            || wire
+                .tasks_total
+                .is_some_and(|total| total > items.len() as u64)
+    });
+    RuntimeTasksHydration {
+        context_window_tokens: wire.context_window_tokens,
+        busy_input_mode: wire.busy_input_mode,
+        sandbox_mode,
+        global_paused: wire.pause_state,
+        default_provider: wire.default_provider,
+        default_model: wire.default_model,
+        providers: wire.providers,
+        patrol_jobs: wire.patrol_jobs,
+        pending_timers: wire.pending_timers,
+        task_items,
+        is_active_slice,
+        tasks_version: wire.tasks_version,
+        truncated_task_page,
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PatrolJobWire {
+    #[serde(alias = "job_id", deserialize_with = "wire_string")]
+    job_id: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    id: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    name: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    status: Option<String>,
+    #[serde(alias = "last_outcome", deserialize_with = "wire_string")]
+    last_outcome: Option<String>,
+    #[serde(deserialize_with = "wire_bool")]
+    enabled: Option<bool>,
+    #[serde(alias = "project_id", deserialize_with = "wire_string")]
+    project_id: Option<String>,
+    #[serde(alias = "interval_secs", deserialize_with = "wire_exact_u64")]
+    interval_secs: Option<u64>,
+}
+
+pub(crate) struct PatrolJobHydration {
+    pub(crate) job_id: Option<String>,
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) enabled: bool,
+    pub(crate) project_id: String,
+    pub(crate) interval_secs: Option<u64>,
+}
+
+pub(crate) fn parse_patrol_jobs(pjobs: &[Value]) -> Vec<PatrolJobHydration> {
+    pjobs
+        .iter()
+        .filter_map(|j| serde_json::from_value::<PatrolJobWire>(j.clone()).ok())
+        .map(|j| {
+            let id = j.id;
+            PatrolJobHydration {
+            job_id: pick_trimmed(j.job_id, None).or(pick_trimmed(id.clone(), None)),
+            name: pick_trimmed(j.name, id).unwrap_or_else(|| "定时巡检".to_string()),
+            status: pick_trimmed(j.status, j.last_outcome).unwrap_or_else(|| "active".to_string()),
+            enabled: j.enabled.unwrap_or(true),
+            project_id: j.project_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "global".to_string()),
+            interval_secs: j.interval_secs,
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PendingTimerWire {
+    #[serde(alias = "holder_agent", deserialize_with = "wire_string")]
+    holder_agent: Option<String>,
+    #[serde(alias = "project_id", deserialize_with = "wire_string")]
+    project_id: Option<String>,
+}
+
+pub(crate) fn parse_pending_timer_projects(timers: &[Value]) -> Vec<String> {
+    timers
+        .iter()
+        .filter_map(|t| serde_json::from_value::<PendingTimerWire>(t.clone()).ok())
+        .map(|t| {
+            let holder = t.holder_agent.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_default();
+            let pid = pick_trimmed(t.project_id, None)
+                .unwrap_or_else(|| ha_types::project_id_from_agent_key(&holder).to_string());
+            let clean = pid.trim();
+            if clean.is_empty() { "global".to_string() } else { clean.to_string() }
+        })
+        .collect()
+}
+
+pub(crate) struct PatrolJobsPayload {
+    pub(crate) jobs: Option<Vec<Value>>,
+    pub(crate) has_events: bool,
+}
+
+pub(crate) fn parse_patrol_jobs_payload(val: &Value) -> PatrolJobsPayload {
+    let jobs = val
+        .get("jobs")
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array())
+        .cloned();
+    PatrolJobsPayload {
+        jobs,
+        has_events: val.get("events").is_some(),
+    }
+}
+
 /* ---------------- Workspaces ---------------- */
 
 fn wire_exact_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
@@ -1960,5 +2157,53 @@ mod tests {
         assert_eq!(store.projects[1].workspace_group, "repo");
         assert_eq!(store.projects[1].host_id, "remote");
         assert_eq!(store.self_source_repo_path.as_deref(), Some("/work/repo"));
+    }
+
+    #[test]
+    fn hydrates_runtime_tasks_and_patrol_timers_through_typed_dto() {
+        let payload = json!({
+            "contextWindowTokens": 128000,
+            "busyInputMode": "queue",
+            "sandboxMode": "turbo",
+            "pauseState": {"globalPaused": true},
+            "defaultProvider": "rcc",
+            "defaultModel": "gpt-5.4",
+            "providers": [{"id": "rcc", "models": ["gpt-5.4"]}],
+            "patrolJobs": [{
+                "jobId": " j1 ",
+                "name": "Patrol",
+                "lastOutcome": "failed",
+                "project_id": " p1 ",
+                "intervalSecs": 60
+            }],
+            "pendingTimers": [{"holderAgent": "p2:ceo"}, {"projectId": "  "}],
+            "activeTasks": [{"id": "t1"}],
+            "tasksVersion": 7,
+            "tasksTotal": 2
+        });
+        let rt = parse_runtime_tasks_hydration(&payload);
+        assert_eq!(rt.context_window_tokens, Some(128000));
+        assert_eq!(rt.busy_input_mode.as_deref(), Some("queue"));
+        assert_eq!(rt.sandbox_mode.as_deref(), Some("turbo"));
+        assert_eq!(rt.global_paused, Some(true));
+        assert_eq!(rt.default_provider.as_deref(), Some("rcc"));
+        assert_eq!(rt.task_items.as_ref().unwrap().len(), 1);
+        assert!(rt.is_active_slice);
+        assert!(rt.truncated_task_page);
+        assert_eq!(rt.tasks_version, Some(7));
+
+        let jobs = parse_patrol_jobs(rt.patrol_jobs.as_ref().unwrap());
+        assert_eq!(jobs[0].job_id.as_deref(), Some("j1"));
+        assert_eq!(jobs[0].status, "failed");
+        assert_eq!(jobs[0].project_id, "p1");
+        assert_eq!(jobs[0].interval_secs, Some(60));
+
+        let timer_projects = parse_pending_timer_projects(rt.pending_timers.as_ref().unwrap());
+        assert_eq!(timer_projects[0], "p2");
+        assert_eq!(timer_projects[1], "global");
+
+        let patrol_payload = parse_patrol_jobs_payload(&json!({"jobs": [{"id": "a"}], "events": []}));
+        assert_eq!(patrol_payload.jobs.unwrap().len(), 1);
+        assert!(patrol_payload.has_events);
     }
 }
