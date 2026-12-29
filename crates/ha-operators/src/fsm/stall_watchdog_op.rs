@@ -198,10 +198,15 @@ pub fn evaluate_stall_watchdog_step(
 
 // @table:decisions object=StallProgressEvent module=stall-watchdog
 pub const STALL_PROGRESS_EVENT_TABLE: &[(&'static str, bool)] = &[
+    ("model.request", false),
     ("model.text", false),
     ("model.reasoning", false),
+    ("tool.call", false),
     ("checkpoint", false),
     ("task.input", false),
+    ("task.reopened", false),
+    ("task.started", false),
+    ("task.resumed", false),
     ("tool.result", true),
 ];
 
@@ -353,5 +358,33 @@ pub fn merge_review_wakeup_markers(a: &str, b: &str) -> String {
         (attempt_b, ts_b)
     };
     format_review_wakeup_marker(attempt, ts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stall_progress_events_include_lifecycle_reopen_start_resume_and_request_tool_call() {
+        for kind in [
+            "model.request",
+            "model.text",
+            "model.reasoning",
+            "tool.call",
+            "checkpoint",
+            "task.input",
+            "task.reopened",
+            "task.started",
+            "task.resumed",
+        ] {
+            assert!(
+                is_stall_progress_event(kind, None),
+                "{kind} must count as real stall progress"
+            );
+        }
+        assert!(is_stall_progress_event("tool.result", Some(true)));
+        assert!(!is_stall_progress_event("tool.result", Some(false)));
+        assert!(!is_stall_progress_event("tool.result", None));
+    }
 }
 

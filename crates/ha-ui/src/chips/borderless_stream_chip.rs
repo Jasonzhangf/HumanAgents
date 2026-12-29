@@ -1491,13 +1491,18 @@ fn render_live_inline_turn_html(
                 .filter(|s| !s.trim().is_empty())
         })
         .or(anomaly_msg);
+    let has_real_error = task.error.is_some()
+        || detail
+            .and_then(|d| d.error_text.as_deref())
+            .is_some_and(|s| !s.trim().is_empty());
     let show_error_card = is_failed
-        || task.error.is_some()
-        || anomaly_msg.is_some()
-        || (error_text_opt.is_some()
+        || task.status == ha_types::TaskStatus::Blocked
+        || (has_real_error
             && !matches!(
                 task.status,
-                ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::Stopped
+                ha_types::TaskStatus::Running
+                    | ha_types::TaskStatus::Succeeded
+                    | ha_types::TaskStatus::Stopped
             ));
     let is_disconnected = vm.is_disconnected && task.status.is_live();
     let empty_turn = !task.status.is_live()
@@ -1706,7 +1711,9 @@ fn render_live_inline_turn_html(
         detail,
         is_disconnected,
     );
-    let is_child_turn = task.parent_task_id.is_some() || tree_depth > 0;
+    let is_child_turn = task.parent_task_id.is_some()
+        || tree_depth > 0
+        || !crate::ops::is_user_facing_interactive_task(task);
     let recovery_class = detail
         .and_then(|d| d.recovery_class.as_deref())
         .or_else(|| {
@@ -1765,15 +1772,7 @@ fn render_live_inline_turn_html(
                                 retryable,
                                 recovery_class,
                             );
-                            let badge_lbl = mux::mux2(
-                                is_failed,
-                                "执行失败",
-                                mux::mux2(
-                                    task.status == ha_types::TaskStatus::Blocked,
-                                    "任务受阻",
-                                    "状态异常",
-                                ),
-                            );
+                            let badge_lbl = mux::mux2(is_failed, "执行失败", "任务受阻");
                             format!(
                                 r#"<div class="v2-live-error-card" data-inline-error-task="{tid}" style="margin-top:6px;padding:8px 10px;border-radius:7px;background:var(--surface);border:1px solid var(--edge);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}</div><div style="font-size:13px;line-height:1.45;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;">{}</div><div style="font-size:12px;line-height:1.4;color:var(--text-muted);margin-top:4px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="mini-pill-action" data-task-act="resume" data-tid="{tid}" style="background:var(--primary, var(--text));color:var(--on-primary, var(--bg));border-radius:6px;padding:5px 10px;font-size:12px;font-weight:600;">恢复继续</button><button type="button" class="mini-pill-action" data-drill-task="{tid}" style="background:var(--surface-raised);color:var(--text);border-radius:6px;padding:5px 10px;font-size:12px;">查看轨迹 ›</button></div></div>"#,
                                 render_dot_label(DotSemantic::Abnormal, badge_lbl, true),

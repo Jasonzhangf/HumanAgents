@@ -279,7 +279,7 @@ pub struct LiveJournalTransientStepRule {
 pub const LIVE_JOURNAL_TRANSIENT_STEP_TABLE: &[LiveJournalTransientStepRule] = &[
     LiveJournalTransientStepRule { kind: "task.retry",                action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "正在退避重试" },
     LiveJournalTransientStepRule { kind: "task.empty_response_retry", action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "空响应自动重试" },
-    LiveJournalTransientStepRule { kind: "task.stalled",              action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "任务长时间无进展" },
+    LiveJournalTransientStepRule { kind: "task.stalled",              action: LiveJournalStepAction::Keep,                  status_step_status: "",                fallback_note: "" },
     LiveJournalTransientStepRule { kind: "task.error",                action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "推理执行失败" },
     LiveJournalTransientStepRule { kind: "task.failed",               action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "执行失败" },
     LiveJournalTransientStepRule { kind: "task.auto_recovery",        action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "自动恢复核查" },
@@ -377,9 +377,9 @@ pub struct TaskAnomalyFallbackRule {
 
 // @table:decisions object=TaskAnomalyFallback module=task_fsm_gate_op
 pub const TASK_ANOMALY_EVENT_TABLE: &[TaskAnomalyFallbackRule] = &[
-    TaskAnomalyFallbackRule { kind: "task.state_anomaly", fallback_message: "任务状态异常",     clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: true  },
-    TaskAnomalyFallbackRule { kind: "task.error",         fallback_message: "推理执行失败",     clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: true  },
-    TaskAnomalyFallbackRule { kind: "task.stalled",       fallback_message: "任务长时间无进展", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: true  },
+    TaskAnomalyFallbackRule { kind: "task.state_anomaly", fallback_message: "", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: false },
+    TaskAnomalyFallbackRule { kind: "task.error",         fallback_message: "推理执行失败", clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: true  },
+    TaskAnomalyFallbackRule { kind: "task.stalled",       fallback_message: "", clears_anomaly: false, clears_reasoning_stream: false, is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.failed",        fallback_message: "执行失败",         clears_anomaly: false, clears_reasoning_stream: true,  is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.auto_recovery",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
     TaskAnomalyFallbackRule { kind: "task.retry_resumed",       fallback_message: "",                 clears_anomaly: true,  clears_reasoning_stream: false, is_anomaly: false },
@@ -424,7 +424,7 @@ pub struct InlineErrorCardRule {
 // @table:decisions object=InlineErrorCard module=task_fsm_gate_op
 pub const INLINE_ERROR_CARD_POLICY_TABLE: &[InlineErrorCardRule] = &[
     InlineErrorCardRule { show_error_card: Some(false), is_child: None,        recovery_class: None,                                     mode: InlineErrorCardMode::Hidden },
-    InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(true),  recovery_class: None,                                     mode: InlineErrorCardMode::SubduedChildNote },
+    InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(true),  recovery_class: None,                                     mode: InlineErrorCardMode::Hidden },
     InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(false), recovery_class: Some("recoverable_infra"),                mode: InlineErrorCardMode::RootAutoRecoveryPending },
     InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(false), recovery_class: Some("recoverable_with_provider_switch"), mode: InlineErrorCardMode::RootAutoRecoveryPending },
     InlineErrorCardRule { show_error_card: Some(true),  is_child: Some(false), recovery_class: None,                                     mode: InlineErrorCardMode::RootActionRequired },
@@ -704,6 +704,10 @@ fn dot_semantic_from_core(dot: TaskSemanticDot) -> DotSemantic {
 pub fn resolve_task_role_badge(snap: &TaskSnapshot) -> (IconId, &'static str) {
     let (icon_key, badge) = ha_types::task_projection_core::resolve_task_role_badge(snap);
     (icon_id_for_key(icon_key), badge)
+}
+
+pub fn is_user_facing_interactive_task(snap: &TaskSnapshot) -> bool {
+    resolve_task_role_badge(snap).1 == "交互"
 }
 
 /// Maps `TaskSnapshot` + optional backend `AgentRuntimeStatus` to monochrome tree connector edge class.
@@ -1322,7 +1326,7 @@ mod tests {
         assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 23);
         assert_eq!(
             resolve_inline_error_card_mode(true, true, Some("recoverable_infra")),
-            InlineErrorCardMode::SubduedChildNote
+            InlineErrorCardMode::Hidden
         );
         assert_eq!(
             resolve_inline_error_card_mode(true, false, Some("recoverable_infra")),
@@ -1352,9 +1356,11 @@ mod tests {
         assert_eq!(err_rule.status_step_status, "fail");
         assert_eq!(err_rule.fallback_note, "推理执行失败");
         let stall_rule = resolve_live_journal_transient_step("task.stalled").unwrap();
-        assert_eq!(stall_rule.action, LiveJournalStepAction::SetTransientError);
-        assert_eq!(stall_rule.status_step_status, "transient_error");
-        assert_eq!(stall_rule.fallback_note, "任务长时间无进展");
+        assert_eq!(stall_rule.action, LiveJournalStepAction::Keep);
+        assert_eq!(stall_rule.status_step_status, "");
+        assert_eq!(stall_rule.fallback_note, "");
+        assert!(!resolve_task_anomaly_event("task.stalled").unwrap().is_anomaly);
+        assert!(!resolve_task_anomaly_event("task.state_anomaly").unwrap().is_anomaly);
         assert!(resolve_error_recovery_hint(false, Some("recoverable_with_provider_switch")).contains("切换模型"));
         assert!(resolve_error_recovery_hint(true, None).contains("支持重试"));
         assert!(resolve_error_recovery_hint(false, None).contains("恢复继续"));

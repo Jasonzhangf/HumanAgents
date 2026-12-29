@@ -476,7 +476,7 @@ fn sse_error_stalled_and_anomaly_populate_and_clear_store_and_trigger_refreshes(
     }));
     assert!(!render_c3().contains("远端连接超时"));
 
-    // task.stalled & task.state_anomaly populate, task.succeeded / task.closed clear
+    // task.stalled & task.state_anomaly must NOT surface user-facing anomaly banners or cards
     dispatch(json!({
         "cmd": "dispatch_action",
         "action": {
@@ -500,30 +500,10 @@ fn sse_error_stalled_and_anomaly_populate_and_clear_store_and_trigger_refreshes(
         }
     }));
     let c3_anom = render_c3();
-    assert!(c3_anom.contains("任务长时间无进展"), "{c3_anom}");
-    assert!(c3_anom.contains("delivery_cas_exhausted"), "{c3_anom}");
-
-    dispatch(json!({
-        "cmd": "dispatch_action",
-        "action": {
-            "act": "ingest_sse_event",
-            "event_name": "update",
-            "seq": 14,
-            "data_json": json!({ "seq": 14, "kind": "task.succeeded", "data": { "taskId": "task-stalled-1" } }).to_string()
-        }
-    }));
-    dispatch(json!({
-        "cmd": "dispatch_action",
-        "action": {
-            "act": "ingest_sse_event",
-            "event_name": "update",
-            "seq": 15,
-            "data_json": json!({ "seq": 15, "kind": "task.closed", "data": { "taskId": "task-anom-1" } }).to_string()
-        }
-    }));
-    let c3_cleared = render_c3();
-    assert!(!c3_cleared.contains("任务长时间无进展"), "{c3_cleared}");
-    assert!(!c3_cleared.contains("delivery_cas_exhausted"), "{c3_cleared}");
+    assert!(!c3_anom.contains("任务长时间无进展"), "task.stalled must not surface banner: {c3_anom}");
+    assert!(!c3_anom.contains("delivery_cas_exhausted"), "task.state_anomaly must not surface banner: {c3_anom}");
+    assert!(!c3_anom.contains(">状态异常<"), "must not render 状态异常 badge: {c3_anom}");
+    assert!(!c3_anom.contains("v2-live-error-card"), "running tasks must not render inline error cards: {c3_anom}");
 }
 
 #[test]
@@ -583,9 +563,9 @@ fn stalled_journal_step_renders_error_head_and_reason() {
         }
     }));
     let c3 = render_c3();
-    assert!(c3.contains(r#"class="v2-live-stream-head is-error""#), "{c3}");
-    assert!(c3.contains("超过 10 分钟无新进展"), "{c3}");
-    assert!(!c3.contains("v2-live-step-svg is-spinning"), "{c3}");
+    assert!(!c3.contains(r#"class="v2-live-stream-head is-error""#), "stalled journal step must not turn stream head red: {c3}");
+    assert!(!c3.contains("v2-live-error-card"), "stalled journal step must not render error card: {c3}");
+    assert!(!c3.contains("状态异常"), "stalled journal step must not render 状态异常: {c3}");
 }
 
 #[test]
@@ -796,4 +776,60 @@ fn reopened_running_task_clears_stale_turn_hard_timeout_error_card() {
         !c3.contains("turn_hard_timeout"),
         "reopened running task must clear stale turn_hard_timeout step: {c3}"
     );
+}
+
+#[test]
+fn implicit_leader_and_stalled_running_task_never_render_state_anomaly_card() {
+    boot_project_fi();
+    let tasks = json!({
+        "tasks": [{
+            "taskId": "task-imp-leader-stall",
+            "projectId": "proj-fi",
+            "agentKey": "proj-fi:implicit",
+            "creatorId": "proj-fi:explicit",
+            "sessionId": "main",
+            "title": "内部 Leader 任务",
+            "status": "running",
+            "stage": "executing",
+            "createdAt": "2026-12-29T13:30:00Z",
+            "updatedAt": "2026-12-29T13:49:39Z"
+        }]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": tasks.to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "task.stalled",
+            "data_json": json!({
+                "taskId": "task-imp-leader-stall",
+                "message": "任务已持续 300 秒无新事件（仅观测提醒，框架不强杀）"
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "task.state_anomaly",
+            "data_json": json!({
+                "taskId": "task-imp-leader-stall",
+                "reason": "delivery_cas_exhausted"
+            }).to_string()
+        }
+    }));
+    let c3 = render_c3();
+    assert!(!c3.contains("状态异常"), "must never render 状态异常 badge: {c3}");
+    assert!(!c3.contains("v2-live-error-card"), "must never render v2-live-error-card for running/internal task: {c3}");
+    assert!(!c3.contains("恢复继续"), "must never render 恢复继续 button for internal/stalled task: {c3}");
+    assert!(!c3.contains("v2-live-stream-head is-error"), "must never mark stalled running task head as error: {c3}");
 }

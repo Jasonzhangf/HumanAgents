@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/silence-stall-and-anomaly-cards-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0019",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/stall_watchdog_op.rs",
+    "crates/ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test error_recovery_ui_whitebox implicit_leader_and_stalled_running_task_never_render_state_anomaly_card",
+    "exit_code": 101,
+    "stdout_tail": "<button type=\"button\" class=\"session-worker-tab\" data-focus-worker=\"task-imp-leader-stall\"><span class=\"dot live\" aria-hidden=\"true\"></span><span>内部 Leader 任务</span></button></div><div class=\"session-tree-list\"><div class=\"session-tree-group\" data-tree-root=\"task-imp-leader-stall\" data-has-children=\"false\"><button type=\"button\" class=\"session-overview-row\" data-focus-worker=\"task-imp-leader-stall\"><span class=\"dot live\" aria-hidden=\"true\"></span><span class=\"session-overview-main\"><span class=\"session-tree-head-line\"><span class=\"session-overview-title\">内部 Leader 任务</span><span class=\"session-overview-role\">Leader</span></span><span class=\"session-tree-rel\"><span class=\"session-tree-rel-chip\">由交互 Agent委托</span></span><span class=\"session-overview-note\">内部 Leader 任务</span></span><span class=\"session-overview-right\"><span class=\"session-overview-status\">运行中</span></span></button></div></div></div></div></div></div></div>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    implicit_leader_and_stalled_running_task_never_render_state_anomaly_card\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "ro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 21s\n     Running tests/error_recovery_ui_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/error_recovery_ui_whitebox-e64057e24dd99136)\nerror: test failed, to rerun pass `-p ha-ui --test error_recovery_ui_whitebox`\n",
+    "ran_at": "2026-12-29T13:59:20Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test store_lifecycle_error_recovery_blackbox reopened_task_is_not_falsely_stalled_and_stall_never_broadcasts_user_sse",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest reopened_task_is_not_falsely_stalled_and_stall_never_broadcasts_user_sse ... FAILED\n\nfailures:\n\n---- reopened_task_is_not_falsely_stalled_and_stall_never_broadcasts_user_sse stdout ----\n[ha-store] corrupt mid-file JSONL line in /Volumes/extension/tmp/humanagent/store_lifecycle_err_stall_reopen_silence_2d33c8b66811485ab8bd1efda6d7c617/tasks/task-6f6e7eb0/journal.jsonl skipped: invalid number at line 1 column 2\n\nthread 'reopened_task_is_not_falsely_stalled_and_stall_never_broadcasts_user_sse' (241935412) panicked at crates/ha-runtime/tests/store_lifecycle_error_recovery_blackbox.rs:436:5:\nreopened/started task 5s ago must not be falsely flagged as stalled: [\"task-6f6e7eb0\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    reopened_task_is_not_falsely_stalled_and_stall_never_broadcasts_user_sse\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.85s\n\n",
+    "stderr_tail": "iant `QuarantineRetryExhausted` is never constructed\n  --> crates/ha-runtime/src/boot_recovery.rs:37:5\n   |\n33 | pub(crate) enum PoisonPillDecision {\n   |                 ------------------ variant in this enum\n...\n37 |     QuarantineRetryExhausted { retry_count: u64 },\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `PoisonPillDecision` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:76:15\n   |\n76 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 22s\n     Running tests/store_lifecycle_error_recovery_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/store_lifecycle_error_recovery_blackbox-8cd476bcbd6258f6)\nerror: test failed, to rerun pass `-p ha-runtime --test store_lifecycle_error_recovery_blackbox`\n",
+    "ran_at": "2026-12-29T14:03:09Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test error_recovery_ui_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 10 tests\ntest disconnected_running_task_freezes_indicator_and_omits_ticking_timer ... ok\ntest reopened_running_task_clears_stale_turn_hard_timeout_error_card ... ok\ntest task_error_table_and_inline_recovery_card_render_in_main_stream ... ok\ntest resume_action_dispatches_reopen_for_failed_and_resume_for_waiting ... ok\ntest stalled_journal_step_renders_error_head_and_reason ... ok\ntest implicit_leader_and_stalled_running_task_never_render_state_anomaly_card ... ok\ntest child_failure_renders_subdued_note_without_resume_button_and_nonlive_child_hidden ... ok\ntest closed_historical_failure_without_error_stays_hidden_from_inline_stream ... ok\ntest task_detail_ignores_non_human_input_for_open_ask_user_and_falls_back_error_text ... ok\ntest sse_error_stalled_and_anomaly_populate_and_clear_store_and_trigger_refreshes ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n\n",
+    "stderr_tail": "ning: function `render_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/error_recovery_ui_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/error_recovery_ui_whitebox-e64057e24dd99136)\n",
+    "ran_at": "2026-12-29T14:17:49Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test store_lifecycle_error_recovery_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 5 tests\ntest deadline_guard_artifact_and_corrupted_waiting_user_tables_cover_all_combinations ... ok\ntest reopened_task_is_not_falsely_stalled_and_stall_never_broadcasts_user_sse ... ok\ntest detect_stalled_active_tasks_emits_deduped_sse_without_mutating_journal ... ok\ntest corrupted_waiting_user_without_artifacts_times_out_for_both_implicit_and_explicit ... ok\ntest ficlash_managed_exec_timeout_during_ask_user_preserves_approval_and_chat_history ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.35s\n\n",
+    "stderr_tail": "::ChatDeliveryAppendInput;\n     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: variant `QuarantineRetryExhausted` is never constructed\n  --> crates/ha-runtime/src/boot_recovery.rs:37:5\n   |\n33 | pub(crate) enum PoisonPillDecision {\n   |                 ------------------ variant in this enum\n...\n37 |     QuarantineRetryExhausted { retry_count: u64 },\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `PoisonPillDecision` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `evaluate_poison_pill_quarantine` is never used\n  --> crates/ha-runtime/src/boot_recovery.rs:76:15\n   |\n76 | pub(crate) fn evaluate_poison_pill_quarantine(\n   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s\n     Running tests/store_lifecycle_error_recovery_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/store_lifecycle_error_recovery_blackbox-8cd476bcbd6258f6)\n",
+    "ran_at": "2026-12-29T14:18:07Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T14:18:10Z",
+  "bug_bound_at": "2026-12-29T14:03:09Z",
+  "verified_at": "2026-12-29T14:18:10Z"
+}
