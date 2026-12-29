@@ -15,7 +15,8 @@ use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
 use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use crate::qqbot_op::{
-    parse_qq_leading_bracket_header, parse_qq_slash_command, resolve_qqbot_route_pure,
+    format_qq_quoted_preview, parse_qq_slash_command,
+    resolve_qqbot_route_pure,
     QqQuoteRouteInput, QqResolvedRoute, QqSlashCommandKind, QqWorkspaceRouteView,
 };
 use ha_types::{
@@ -182,10 +183,7 @@ fn assemble_local_qqbot_prompt<'a>(
         .map(str::trim)
         .filter(|qt| !qt.is_empty())
         .map(|qt| {
-            lines.push(format!(
-                "（引用消息：{}）",
-                qt.chars().take(quoted_preview_max_chars).collect::<String>()
-            ));
+            lines.push(format_qq_quoted_preview(qt, quoted_preview_max_chars));
         });
     (!body.is_empty())
         .then(|| lines.push(body.to_string()))
@@ -259,18 +257,8 @@ fn resolve_qqbot_inbound_route<'a>(
                     let Some(QqResolvedRoute::NotFound { requested }) = resolved_route else {
                         return Err("missing NotFound route resolution".to_string());
                     };
-                    let is_unresolved_quote = logic::and(
-                        ctx.is_quote_reply,
-                        parse_qq_leading_bracket_header(&validated.text).0.is_none(),
-                    );
-                    let reply_text = mux::mux2_owned(
-                        is_unresolved_quote,
-                        format!(
-                            "[系统] 无法解析被引用消息的原发件对象（{requested}），未转发给 CEO。请使用 [project] 前缀指定目标，或发送 /list 查看可用目标。"
-                        ),
-                        format!(
-                            "[系统] 未找到投递目标「{requested}」，未转发给 CEO。请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
-                        ),
+                    let reply_text = format!(
+                        "[系统] 未找到投递目标「{requested}」，未转发给 CEO。请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
                     );
                     break 'route QqbotDispatchRoute::RejectInvalid {
                         requested,

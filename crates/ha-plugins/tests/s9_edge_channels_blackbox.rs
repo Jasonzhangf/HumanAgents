@@ -521,15 +521,106 @@ async fn qqbot_quote_reply_to_project_approval_routes_directly_and_clears_approv
     );
 }
 
-#[tokio::test]
-async fn qqbot_quote_reply_to_unresolved_target_fails_closed_without_ceo() {
-    let dir = std::env::temp_dir().join(format!(
+// A single isolated intake has completed before we drain its synchronous broadcasts.
+// Never feed the responder the expected body, the inbound payload or the intake result.
+async fn fake_ceo_reply(
+    rt: &KernelRuntime,
+    mut events: tokio::sync::broadcast::Receiver<ha_types::SseFrame>,
+    after_seq: u64,
+) -> (Value, String, u64) {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut chats = Vec::new();
+    let mut deliveries = Vec::new();
+    loop {
+        let event = match events.try_recv() {
+            Ok(event) => event,
+            Err(TryRecvError::Empty) => break,
+            Err(err) => panic!("lost delivery event: {err}"),
+        };
+        match event.kind {
+            "chat.message" => {
+                let chat = event.data_value().unwrap();
+                if chat["role"] == "user" {
+                    chats.push(chat);
+                }
+            }
+            "qqbot.inbound" => deliveries.push(event.data_value().unwrap()),
+            _ => {}
+        }
+    }
+    assert_eq!(deliveries.len(), 1, "{deliveries:?}");
+    assert_eq!(chats.len(), 1, "{chats:?}");
+    let delivery = deliveries.pop().unwrap();
+    let agent = delivery["targetAgent"].as_str().unwrap();
+    assert_eq!(agent, DEFAULT_CEO_AGENT_KEY);
+    assert_eq!(chats[0]["agentKey"], agent);
+    let session = chats[0]["sessionId"].as_str().unwrap();
+    assert_eq!(session, rt.resolve_external_ingress_session_id(agent));
+    let history = rt.read_chat_history_for_session(Some(agent), Some(session));
+    let current: Vec<_> = history
+        .iter()
+        .filter(|entry| {
+            entry.seq > after_seq && entry.data.get("role").and_then(Value::as_str) == Some("user")
+        })
+        .collect();
+    assert_eq!(current.len(), 1, "{current:?}");
+    let prompt = current[0].data["content"].as_str().unwrap();
+    let header = delivery["senderHeader"].as_str().unwrap();
+    let batch = delivery["batchId"].as_str().unwrap();
+    let body = prompt.lines().last().unwrap();
+    let reply = format!("{header} 已收到：{body}\n{session} {batch}");
+    let meta = rt.qqbot_sender_meta_for(Some(agent), None, chats[0]["taskId"].as_str());
+    let sent = rt
+        .qqbot_send_with_meta(Some(&reply), None, None, None, Some(&meta))
+        .await
+        .unwrap();
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert!(sent.get("error").is_none());
+    (delivery, prompt.to_owned(), current[0].seq)
+}
+
+async fn check_ceo_relay(cases: Vec<(QqbotInboundPayload, &str)>) {
+    let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
         "ha-s9-quote-unresolved-{}",
         uuid::Uuid::new_v4().simple()
     ));
     let _cleanup = RemoveOnDrop(dir.clone());
 
+    // The fake CEO uses the normal outbound relay; no QQ credentials or contacts.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(socket);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /api/op/qqbot/global "), "{line}");
+            let mut size = None;
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (key, value) = line.split_once(':').unwrap();
+                if key.eq_ignore_ascii_case("content-length") {
+                    size = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut buf = vec![0; size.unwrap()];
+            stream.read_exact(&mut buf).await.unwrap();
+            tx.send(serde_json::from_slice::<Value>(&buf).unwrap())
+                .unwrap();
+            stream.get_mut().write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+            ).await.unwrap();
+        }
+    });
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        ceo_url: Some(url.clone()),
         data_root: Some(dir),
         provider: Some("fake".into()),
         ..Default::default()
@@ -537,24 +628,135 @@ async fn qqbot_quote_reply_to_unresolved_target_fails_closed_without_ceo() {
     let rt = KernelRuntime::new(cfg, true);
     ha_plugins::install_default_plugins(&rt);
 
-    let mut missing_addr = base_payload("qq-u1", "继续");
-    missing_addr.is_quote_reply = true;
-    missing_addr.quoted_address = None;
-    let res1 = rt.qqbot_receive_inbound(missing_addr).await.unwrap();
-    assert_eq!(res1["ok"], false, "unindexed quote-reply must fail closed: {res1}");
-    assert_eq!(res1["error"], "target_not_found");
+    assert_eq!(rt.configured_ceo_url().as_deref(), Some(url.as_str()));
+    assert!(!rt.is_active_ceo_node());
+    let session = rt.resolve_external_ingress_session_id(DEFAULT_CEO_AGENT_KEY);
+    let mut after_seq = 0;
+    // The HTTP send contract carries no QQ recipient or reply ID. Only the fake
+    // relay maps the echoed event batch back to the original C2C binding.
+    let mut bindings = std::collections::HashMap::new();
+    for (payload, expected_prompt) in cases {
+        let batch = payload.batch_id.clone().unwrap();
+        let ids = payload.message_ids.clone();
+        let is_quote = payload.is_quote_reply;
+        assert_eq!(payload.target_scope, "c2c");
+        assert_eq!(payload.target_id, payload.sender_id);
+        assert!(bindings
+            .insert(
+                batch.clone(),
+                (payload.target_id.clone(), ids.last().unwrap().clone())
+            )
+            .is_none());
+        let events = rt.subscribe_events();
+        let res = rt.qqbot_receive_inbound(payload).await.unwrap();
+        assert_eq!(res["ok"], true, "{res}");
+        assert!(res.get("error").is_none(), "{res}");
+        assert!(res["chat"].get("error").is_none(), "{res}");
+        assert_eq!(res["targetAgent"], DEFAULT_CEO_AGENT_KEY);
+        assert_eq!(res["senderHeader"], "[CEO]");
+        assert!(replies.is_empty(), "unexpected automatic QQ reply");
 
-    let mut stale_addr = base_payload("qq-u1", "继续");
-    stale_addr.is_quote_reply = true;
-    stale_addr.quoted_address = Some("stale-deleted-proj".into());
-    let res2 = rt.qqbot_receive_inbound(stale_addr).await.unwrap();
-    assert_eq!(res2["ok"], false, "stale quote-reply must fail closed: {res2}");
-    assert_eq!(res2["error"], "target_not_found");
+        let (event, prompt, seq) = fake_ceo_reply(&rt, events, after_seq).await;
+        after_seq = seq;
+        assert_eq!(event["batchId"], batch);
+        assert_eq!(event["messageCount"], ids.len());
+        assert_eq!(event["isQuoteReply"], is_quote);
+        let (instructions, delivered) = prompt.split_once('\n').unwrap();
+        assert!(instructions.contains("必须写 [CEO]"));
+        assert_eq!(delivered, expected_prompt);
+        let outbound = replies.try_recv().unwrap();
+        assert_eq!(outbound["op"], "send");
+        assert_eq!(outbound["senderMeta"]["agentKey"], DEFAULT_CEO_AGENT_KEY);
+        let text = outbound["text"].as_str().unwrap();
+        let (answer, correlation) = text.split_once('\n').unwrap();
+        let (reply_session, reply_batch) = correlation.split_once(' ').unwrap();
+        assert_eq!(reply_session, session);
+        let (target, reply_to) = &bindings[reply_batch];
+        assert_eq!(target, "qq-u1");
+        assert_eq!(reply_to, ids.last().unwrap());
+        assert_eq!(
+            answer,
+            format!("[CEO] 已收到：{}", expected_prompt.lines().last().unwrap())
+        );
+        assert!(replies.is_empty(), "duplicate QQ reply");
+    }
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
 
-    assert!(
-        rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).is_empty(),
-        "CEO must never receive unresolved quote-replies"
-    );
+#[tokio::test]
+async fn qqbot_unresolved_quote_delivers_once_to_ceo() {
+    let mut cases = Vec::new();
+    for (id, address, body, expected) in [
+        ("normal", None, "普通回信对照", "普通回信对照"),
+        (
+            "missing",
+            None,
+            "继续查缺失引用",
+            "（引用消息：之前的进度报告）\n继续查缺失引用",
+        ),
+        (
+            "stale",
+            Some("stale-deleted-proj"),
+            "继续查过期引用",
+            "（引用消息：之前的进度报告）\n继续查过期引用",
+        ),
+    ] {
+        let mut payload = base_payload("qq-u1", body);
+        payload.batch_id = Some(format!("batch-{id}"));
+        payload.message_ids = vec![format!("msg-{id}")];
+        payload.is_quote_reply = id != "normal";
+        payload.quoted_address = address.map(str::to_owned);
+        payload.quoted_text = payload.is_quote_reply.then(|| "之前的进度报告".into());
+        cases.push((payload, expected));
+    }
+    check_ceo_relay(cases).await;
+}
+
+#[tokio::test]
+async fn qqbot_ceo_batch_keeps_both_appended_unresolved_previews() {
+    use ha_plugins::qqbot::{QqbotBatchCoalescer, QqbotBatchInboundMessage};
+    use std::time::{Duration, Instant};
+
+    let mut coalescer = QqbotBatchCoalescer::new(Duration::from_secs(30), Duration::from_secs(60));
+    let start = Instant::now();
+    for (offset, id, body, address, preview) in [
+        (0, "m1", "先汇报进度", None, None),
+        (1, "m2", "再查第一项", None, Some("第一份报告")),
+        (
+            2,
+            "m3",
+            "再查第二项",
+            Some("deleted-proj"),
+            Some("第二份报告"),
+        ),
+    ] {
+        let msg = QqbotBatchInboundMessage {
+            sender_id: "qq-u1".into(),
+            message_id: id.into(),
+            content: body.into(),
+            attachments: vec![],
+            failed_attachments: vec![],
+            newly_bound: false,
+            is_quote_reply: preview.is_some(),
+            quoted_address: address.map(str::to_owned),
+            quoted_agent_key: None,
+            quoted_project_id: None,
+            quoted_task_id: None,
+            quoted_text: preview.map(str::to_owned),
+        };
+        assert!(coalescer
+            .ingest(msg, "local", &[], &[], start + Duration::from_secs(offset))
+            .is_empty());
+    }
+    let mut due = coalescer.drain_due(start + Duration::from_secs(33));
+    assert_eq!(due.len(), 1);
+    let batch = due.pop().unwrap();
+    assert_eq!(batch.message_ids, ["m1", "m2", "m3"]);
+    assert!(coalescer
+        .drain_due(start + Duration::from_secs(70))
+        .is_empty());
+    check_ceo_relay(vec![(batch, "先汇报进度\n\n（引用消息：第一份报告）\n再查第一项\n\n（引用消息：第二份报告）\n再查第二项")]).await;
 }
 
 #[tokio::test]
@@ -624,7 +826,7 @@ async fn qqbot_quote_reply_permission_approval_requires_explicit_verb_and_clears
 }
 
 #[tokio::test]
-async fn qqbot_batch_coalescer_locks_target_for_30s_and_splits_on_target_switch_or_invalid_quote() {
+async fn qqbot_batch_coalescer_locks_target_for_30s_and_splits_on_target_switch_or_unresolved_quote() {
     use ha_operators::qqbot_op::QqWorkspaceRouteView;
     use ha_plugins::qqbot::{QqbotBatchCoalescer, QqbotBatchInboundMessage};
     use std::time::{Duration, Instant};
@@ -796,29 +998,52 @@ async fn qqbot_batch_coalescer_locks_target_for_30s_and_splits_on_target_switch_
     let ceo_res = rt.qqbot_receive_inbound(due_ceo.into_iter().next().unwrap()).await.unwrap();
     assert_eq!(ceo_res["targetAgent"], DEFAULT_CEO_AGENT_KEY);
 
-    // 4. Unresolved quote after Alpha flushes Alpha and immediately rejects unresolved quote without touching CEO.
+    // 4. An unresolved quote flushes Alpha and starts a separate CEO batch.
     let t4 = t0 + Duration::from_secs(400);
     let ceo_count_before = rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).len();
     assert!(coalescer
-        .ingest(msg("m10", "[Alpha] 正常消息", false, None, None, None, vec![]), "local", &ws_views, &[], t4)
+        .ingest(
+            msg("m10", "[Alpha] 正常消息", false, None, None, None, vec![]),
+            "local",
+            &ws_views,
+            &[],
+            t4
+        )
         .is_empty());
-    let flushed_and_invalid = coalescer.ingest(
-        msg("m11", "坏引用", true, Some("ghost-proj"), None, None, vec![]),
+    let flushed = coalescer.ingest(
+        msg(
+            "m11",
+            "坏引用",
+            true,
+            Some("ghost-proj"),
+            None,
+            None,
+            vec![],
+        ),
         "local",
         &ws_views,
         &[],
         t4 + Duration::from_secs(5),
     );
-    assert_eq!(flushed_and_invalid.len(), 2);
-    let mut it = flushed_and_invalid.into_iter();
-    let r_ok = rt.qqbot_receive_inbound(it.next().unwrap()).await.unwrap();
+    assert_eq!(flushed.len(), 1);
+    let r_ok = rt
+        .qqbot_receive_inbound(flushed.into_iter().next().unwrap())
+        .await
+        .unwrap();
     assert_eq!(r_ok["ok"], true);
     assert_eq!(r_ok["targetAgent"], explicit_a);
-    let r_err = rt.qqbot_receive_inbound(it.next().unwrap()).await.unwrap();
-    assert_eq!(r_err["ok"], false);
-    assert_eq!(r_err["error"], "target_not_found");
     assert_eq!(
         rt.read_chat_history(Some(DEFAULT_CEO_AGENT_KEY)).len(),
         ceo_count_before
     );
+    let due = coalescer.drain_due(t4 + Duration::from_secs(36));
+    assert_eq!(due.len(), 1);
+    let quote = due.into_iter().next().unwrap();
+    assert_eq!(quote.target_id, "qq-u1");
+    assert_eq!(quote.message_ids, ["m11"]);
+    assert_eq!(quote.quoted_text.as_deref(), Some("[ghost-proj] 之前消息"));
+    assert_eq!(quote.text, "坏引用");
+    let delivered = rt.qqbot_receive_inbound(quote).await.unwrap();
+    assert_eq!(delivered["targetAgent"], DEFAULT_CEO_AGENT_KEY);
+    assert!(coalescer.drain_due(t4 + Duration::from_secs(70)).is_empty());
 }
