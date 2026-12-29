@@ -17,8 +17,8 @@ use ha_types::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use pipeline_runtime::operators::parse_gate;
 
 const CHAT_SESSIONS_FILENAME: &str = "chat-sessions.json";
@@ -116,20 +116,62 @@ fn extract_body_snippet(content: &str, query_lower: &str, radius_chars: usize) -
     Some(snippet)
 }
 
-pub(crate) fn load_chat_session_ledger(data_root: &Path) -> ChatSessionLedger {
-    let path = ledger_path(data_root);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return ChatSessionLedger::default();
-    };
-    serde_json::from_str::<ChatSessionLedger>(&raw).unwrap_or_default()
+/// Single authoritative owner for the `sessions/chat-sessions.json` ledger.
+///
+/// All mutations are copy-on-write and atomically persisted before becoming visible in memory:
+/// a failed mutation or failed disk write never leaves in-memory session state ahead of disk.
+pub(crate) struct ChatSessionStore {
+    path: PathBuf,
+    ledger: RwLock<ChatSessionLedger>,
 }
 
-fn save_chat_session_ledger(data_root: &Path, ledger: &ChatSessionLedger) -> Result<(), KernelError> {
-    let path = ledger_path(data_root);
-    let body = serde_json::to_string_pretty(ledger)
-        .map_err(|e| KernelError::Invalid(format!("serialize chat-sessions.json failed: {e}")))?;
-    atomic_write_str_creating_parent(&path, &body)
-        .map_err(|e| KernelError::Io(std::io::Error::other(format!("save chat-sessions.json failed: {e}"))))
+impl ChatSessionStore {
+    pub(crate) fn load(data_root: &Path) -> Self {
+        let path = ledger_path(data_root);
+        let ledger = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ChatSessionLedger>(&raw).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            ledger: RwLock::new(ledger),
+        }
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, ChatSessionLedger> {
+        self.ledger.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn persist(&self, ledger: &ChatSessionLedger) -> Result<(), KernelError> {
+        let body = serde_json::to_string_pretty(ledger)
+            .map_err(|e| KernelError::Invalid(format!("serialize chat-sessions.json failed: {e}")))?;
+        atomic_write_str_creating_parent(&self.path, &body).map_err(|e| {
+            KernelError::Io(std::io::Error::other(format!(
+                "save chat-sessions.json failed: {e}"
+            )))
+        })
+    }
+
+    fn update<F, R>(&self, mutate: F) -> Result<R, KernelError>
+    where
+        F: FnOnce(&mut ChatSessionLedger) -> Result<R, KernelError>,
+    {
+        let mut guard = self.ledger.write().unwrap_or_else(|e| e.into_inner());
+        let mut next = guard.clone();
+        let out = mutate(&mut next)?;
+        self.persist(&next)?;
+        *guard = next;
+        Ok(out)
+    }
+
+    fn update_best_effort<F, R>(&self, label: &str, mutate: F)
+    where
+        F: FnOnce(&mut ChatSessionLedger) -> Result<R, KernelError>,
+    {
+        if let Err(err) = self.update(mutate) {
+            eprintln!("[ha-runtime][chat_sessions] {label} save failed: {err}");
+        }
+    }
 }
 
 fn summarize_legacy_journal(entries: &[ha_types::JournalEntry]) -> (Option<String>, Option<String>, usize, Option<String>, Option<String>) {
@@ -212,7 +254,7 @@ impl KernelRuntime {
     }
 
     pub fn resolve_external_ingress_session_id(&self, agent_key: &str) -> String {
-        let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+        let ledger = self.chat_sessions.read();
         Self::resolve_external_ingress_in_ledger(&ledger, agent_key)
     }
 
@@ -221,7 +263,7 @@ impl KernelRuntime {
         agent_key: &str,
         target_session_id: &str,
     ) -> (bool, Value) {
-        let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+        let ledger = self.chat_sessions.read();
         let cur_sid = Self::resolve_external_ingress_in_ledger(&ledger, agent_key);
         let cur_key = session_ledger_key(agent_key, &cur_sid);
         let cur_rec = ledger.sessions.get(&cur_key);
@@ -305,7 +347,7 @@ impl KernelRuntime {
         let sid = normalize_session_id(Some(session_id));
         let key = session_ledger_key(agent_key, &sid);
         {
-            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+            let ledger = self.chat_sessions.read();
             if let Some(existing) = ledger.sessions.get(&key) {
                 return Ok(existing.clone());
             }
@@ -318,12 +360,14 @@ impl KernelRuntime {
             let is_sub = policy.allow_create_sub;
             ChatSessionRecord { session_id: sid.clone(), agent_key: agent_key.to_string(), project_id: project_id_from_agent_key(agent_key).to_string(), role: policy.role_segment.to_string(), is_main: false, is_sub_session: is_sub, title: default_session_title(false, is_sub), created_at: now.clone(), updated_at: now, last_message_preview: None, message_count: 0, archived: false, }
         };
-        {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
-            ledger.sessions.entry(key).or_insert_with(|| rec.clone());
-            save_chat_session_ledger(&self.config.data_root, &ledger)?;
-        }
-        Ok(rec)
+        self.chat_sessions.update(|ledger| {
+            let inserted = ledger
+                .sessions
+                .entry(key)
+                .or_insert_with(|| rec.clone())
+                .clone();
+            Ok(inserted)
+        })
     }
 
     fn live_session_slots_for_agent(&self, agent_key: &str) -> HashSet<String> {
@@ -366,19 +410,18 @@ impl KernelRuntime {
         let main_path = self.chat_path_for_session(Some(agent_key), Some(DEFAULT_MAIN_SESSION_ID));
         let main_key = session_ledger_key(agent_key, DEFAULT_MAIN_SESSION_ID);
         let should_hydrate_main = {
-            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+            let ledger = self.chat_sessions.read();
             !ledger.sessions.contains_key(&main_key)
                 && (main_path.is_file() || policy.default_entry == ChatSessionDefaultEntryMode::AlwaysMain)
         };
         if should_hydrate_main {
             let rec = self.build_main_record_from_disk(agent_key);
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
-            ledger.sessions.entry(main_key).or_insert(rec);
-            if let Err(err) = save_chat_session_ledger(&self.config.data_root, &ledger) {
-                eprintln!("[ha-runtime][chat_sessions] hydrate main save failed: {err}");
-            }
+            self.chat_sessions.update_best_effort("hydrate main", |ledger| {
+                ledger.sessions.entry(main_key).or_insert(rec);
+                Ok(())
+            });
         }
-        let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+        let ledger = self.chat_sessions.read();
         let has_any_ledger_record = ledger.sessions.values().any(|rec| rec.agent_key == agent_key);
         let mut items: Vec<ChatSessionRecord> = ledger
             .sessions
@@ -446,7 +489,7 @@ impl KernelRuntime {
         let pid_filter = parse_gate::first_non_empty(&[project_id.as_deref()]);
         let self_tm_key = self.self_source_tech_master_agent_key();
         let mut agent_keys: Vec<String> = {
-            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+            let ledger = self.chat_sessions.read();
             let mut set: HashSet<String> = ledger
                 .sessions
                 .values()
@@ -591,9 +634,8 @@ impl KernelRuntime {
             entry,
         )?;
 
-        let prev_ingress_sid = {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
-            let prev = Self::resolve_external_ingress_in_ledger(&ledger, agent_key);
+        let prev_ingress_sid = self.chat_sessions.update(|ledger| {
+            let prev = Self::resolve_external_ingress_in_ledger(ledger, agent_key);
             ledger
                 .sessions
                 .insert(session_ledger_key(agent_key, &sid), rec.clone());
@@ -610,9 +652,8 @@ impl KernelRuntime {
                     .last_active_by_agent
                     .insert(agent_key.to_string(), sid.clone());
             }
-            save_chat_session_ledger(&self.config.data_root, &ledger)?;
-            prev
-        };
+            Ok(prev)
+        })?;
 
         let ingress_after = if policy.transferable_single_ingress {
             sid.clone()
@@ -659,7 +700,7 @@ impl KernelRuntime {
             self.ensure_session_record(agent_key, DEFAULT_MAIN_SESSION_ID)?
         } else {
             let key = session_ledger_key(agent_key, &sid);
-            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+            let ledger = self.chat_sessions.read();
             ledger
                 .sessions
                 .get(&key)
@@ -685,7 +726,7 @@ impl KernelRuntime {
         }
         let key = session_ledger_key(agent_key, &sid);
         let (target_exists, current_ingress_sid, has_other_active_ingress, prompt_payload) = {
-            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+            let ledger = self.chat_sessions.read();
             let exists = ledger.sessions.contains_key(&key);
             let cur_sid = Self::resolve_external_ingress_in_ledger(&ledger, agent_key);
             let cur_rec = ledger.sessions.get(&session_ledger_key(agent_key, &cur_sid));
@@ -734,8 +775,7 @@ impl KernelRuntime {
             decision == ha_operators::fsm::SessionIngressReviveDecision::TransferIngressAndRevive;
         let prev_ingress_opt = (transferred || (policy.transferable_single_ingress && current_ingress_sid != sid))
             .then_some(current_ingress_sid.clone());
-        let updated_rec = {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+        let updated_rec = self.chat_sessions.update(|ledger| {
             let rec = ledger
                 .sessions
                 .get_mut(&key)
@@ -751,9 +791,8 @@ impl KernelRuntime {
                     .last_active_by_agent
                     .insert(agent_key.to_string(), sid.clone());
             }
-            save_chat_session_ledger(&self.config.data_root, &ledger)?;
-            cloned
-        };
+            Ok(cloned)
+        })?;
         let ingress_after = self.resolve_external_ingress_session_id(agent_key);
         let sessions = self.list_sessions_json_for_agent(agent_key, true, Some(30));
         self.broadcast_update(
@@ -794,18 +833,15 @@ impl KernelRuntime {
             drop(self.ensure_session_record(agent_key, DEFAULT_MAIN_SESSION_ID)?);
         }
         let key = session_ledger_key(agent_key, &sid);
-        let updated = {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+        let updated = self.chat_sessions.update(|ledger| {
             let rec = ledger
                 .sessions
                 .get_mut(&key)
                 .ok_or_else(|| KernelError::Invalid(format!("未找到会话 `{sid}`")))?;
             rec.title = clean_title;
             rec.updated_at = chrono::Utc::now().to_rfc3339();
-            let cloned = rec.clone();
-            save_chat_session_ledger(&self.config.data_root, &ledger)?;
-            cloned
-        };
+            Ok(rec.clone())
+        })?;
         self.broadcast_update(
             "session.updated",
             json!({
@@ -910,8 +946,7 @@ impl KernelRuntime {
             }
         }
         let key = session_ledger_key(agent_key, &sid);
-        let next_active_sid = {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+        let next_active_sid = self.chat_sessions.update(|ledger| {
             let rec = ledger
                 .sessions
                 .get_mut(&key)
@@ -950,17 +985,16 @@ impl KernelRuntime {
                     }
                 }
             }
-            save_chat_session_ledger(&self.config.data_root, &ledger)?;
             if policy.default_entry == ChatSessionDefaultEntryMode::AlwaysMain {
-                DEFAULT_MAIN_SESSION_ID.to_string()
+                Ok(DEFAULT_MAIN_SESSION_ID.to_string())
             } else {
-                ledger
+                Ok(ledger
                     .last_active_by_agent
                     .get(agent_key)
                     .cloned()
-                    .unwrap_or_else(|| DEFAULT_MAIN_SESSION_ID.to_string())
+                    .unwrap_or_else(|| DEFAULT_MAIN_SESSION_ID.to_string()))
             }
-        };
+        })?;
         self.broadcast_update(
             "session.updated",
             json!({
@@ -1006,8 +1040,7 @@ impl KernelRuntime {
             ha_store::remove_file_if_exists(&chat_path)?;
         }
         let key = session_ledger_key(agent_key, &sid);
-        let next_active_sid = {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+        let next_active_sid = self.chat_sessions.update(|ledger| {
             let removed = ledger.sessions.remove(&key);
             if removed.is_none() && !had_file {
                 return Err(KernelError::Invalid(format!("未找到会话 `{sid}`")));
@@ -1051,17 +1084,16 @@ impl KernelRuntime {
                     }
                 }
             }
-            save_chat_session_ledger(&self.config.data_root, &ledger)?;
             if policy.default_entry == ChatSessionDefaultEntryMode::AlwaysMain {
-                DEFAULT_MAIN_SESSION_ID.to_string()
+                Ok(DEFAULT_MAIN_SESSION_ID.to_string())
             } else {
-                ledger
+                Ok(ledger
                     .last_active_by_agent
                     .get(agent_key)
                     .cloned()
-                    .unwrap_or_else(|| DEFAULT_MAIN_SESSION_ID.to_string())
+                    .unwrap_or_else(|| DEFAULT_MAIN_SESSION_ID.to_string()))
             }
-        };
+        })?;
         self.broadcast_update(
             "session.updated",
             json!({
@@ -1133,8 +1165,7 @@ impl KernelRuntime {
             ha_types::agent_key_for_project(project_id, ha_types::ConsoleAgentRole::Implicit),
         ];
         let mut archived_events: Vec<(String, String)> = Vec::new();
-        {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+        self.chat_sessions.update_best_effort("archive_ticket_sub_sessions", |ledger| {
             let now = chrono::Utc::now().to_rfc3339();
             for ak in &targets {
                 let key = session_ledger_key(ak, &sid);
@@ -1147,16 +1178,12 @@ impl KernelRuntime {
                     }
                 }
                 if changed {
-                    Self::repoint_agent_session_pointers_locked(&mut ledger, ak, &sid);
+                    Self::repoint_agent_session_pointers_locked(ledger, ak, &sid);
                     archived_events.push((ak.clone(), sid.clone()));
                 }
             }
-            if !archived_events.is_empty() {
-                if let Err(err) = save_chat_session_ledger(&self.config.data_root, &ledger) {
-                    eprintln!("[chat_sessions] archive_ticket_sub_sessions save failed: {err}");
-                }
-            }
-        }
+            Ok(())
+        });
         for (ak, archived_sid) in archived_events {
             self.broadcast_update(
                 "session.updated",
@@ -1185,8 +1212,7 @@ impl KernelRuntime {
         let stale_cutoff_ms = now_ms - 10 * 60 * 1000;
         let now_rfc = chrono::Utc::now().to_rfc3339();
         let mut archived_events: Vec<(String, String, &'static str)> = Vec::new();
-        {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+        self.chat_sessions.update_best_effort("reconcile_stale_sub_sessions", |ledger| {
             let keys: Vec<String> = ledger.sessions.keys().cloned().collect();
             for key in keys {
                 let reason = match ledger.sessions.get(&key) {
@@ -1218,16 +1244,12 @@ impl KernelRuntime {
                     } else {
                         continue;
                     };
-                    Self::repoint_agent_session_pointers_locked(&mut ledger, &ak, &sid);
+                    Self::repoint_agent_session_pointers_locked(ledger, &ak, &sid);
                     archived_events.push((ak, sid, reason));
                 }
             }
-            if !archived_events.is_empty() {
-                if let Err(err) = save_chat_session_ledger(&self.config.data_root, &ledger) {
-                    eprintln!("[chat_sessions] reconcile_stale_sub_sessions save failed: {err}");
-                }
-            }
-        }
+            Ok(())
+        });
         let count = archived_events.len();
         for (ak, sid, reason) in archived_events {
             self.broadcast_update(
@@ -1253,8 +1275,7 @@ impl KernelRuntime {
         let sid = validate_session_id(session_id)?;
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
         let key = session_ledger_key(agent_key, &sid);
-        let updated_rec = {
-            let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+        let updated_rec = self.chat_sessions.update(|ledger| {
             let rec = ledger
                 .sessions
                 .get_mut(&key)
@@ -1279,9 +1300,8 @@ impl KernelRuntime {
                         .insert(agent_key.to_string(), sid.clone());
                 }
             }
-            save_chat_session_ledger(&self.config.data_root, &ledger)?;
-            cloned
-        };
+            Ok(cloned)
+        })?;
         let live_slots = self.live_session_slots_for_agent(agent_key);
         let sessions_json = self.list_sessions_json_for_agent(agent_key, true, Some(50));
         self.broadcast_update(
@@ -1320,68 +1340,66 @@ impl KernelRuntime {
         } else {
             None
         };
-        let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
-        let is_other_non_ingress = policy.transferable_single_ingress
-            && ledger
-                .external_ingress_by_agent
-                .get(agent_key)
-                .is_some_and(|cur| cur != &sid);
-        let is_main = is_main_session_id(&sid);
-        let is_sub = !is_main && policy.allow_create_sub;
-        let rec = ledger.sessions.entry(key).or_insert_with(|| ChatSessionRecord {
-            session_id: sid.clone(),
-            agent_key: agent_key.to_string(),
-            project_id: project_id_from_agent_key(agent_key).to_string(),
-            role: policy.role_segment.to_string(),
-            is_main,
-            is_sub_session: is_sub,
-            title: default_session_title(is_main, is_sub),
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            last_message_preview: None,
-            message_count: 0,
-            archived: false,
-        });
-        if !is_other_non_ingress {
-            rec.archived = false;
-        }
-        rec.updated_at = now;
-        rec.message_count = rec.message_count.saturating_add(1);
-        if !preview.is_empty() {
-            rec.last_message_preview = Some(preview);
-        }
-        if let Some(t) = auto_title {
-            if is_placeholder_title(&rec.title)
-                && !(is_main && policy.mode == ha_types::ChatSessionRolePolicyMode::SingleMainWithSubs)
-            {
-                rec.title = t;
+        self.chat_sessions.update_best_effort("touch_session_on_message", |ledger| {
+            let is_other_non_ingress = policy.transferable_single_ingress
+                && ledger
+                    .external_ingress_by_agent
+                    .get(agent_key)
+                    .is_some_and(|cur| cur != &sid);
+            let is_main = is_main_session_id(&sid);
+            let is_sub = !is_main && policy.allow_create_sub;
+            let rec = ledger.sessions.entry(key).or_insert_with(|| ChatSessionRecord {
+                session_id: sid.clone(),
+                agent_key: agent_key.to_string(),
+                project_id: project_id_from_agent_key(agent_key).to_string(),
+                role: policy.role_segment.to_string(),
+                is_main,
+                is_sub_session: is_sub,
+                title: default_session_title(is_main, is_sub),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                last_message_preview: None,
+                message_count: 0,
+                archived: false,
+            });
+            if !is_other_non_ingress {
+                rec.archived = false;
             }
-        }
-        if role == "user"
-            && policy.default_entry == ChatSessionDefaultEntryMode::LastActiveOrMain
-            && !is_other_non_ingress
-        {
-            ledger
-                .last_active_by_agent
-                .insert(agent_key.to_string(), sid);
-        }
-        if let Err(err) = save_chat_session_ledger(&self.config.data_root, &ledger) {
-            eprintln!("[ha-runtime][chat_sessions] touch_session_on_message save failed: {err}");
-        }
+            rec.updated_at = now;
+            rec.message_count = rec.message_count.saturating_add(1);
+            if !preview.is_empty() {
+                rec.last_message_preview = Some(preview);
+            }
+            if let Some(t) = auto_title {
+                if is_placeholder_title(&rec.title)
+                    && !(is_main && policy.mode == ha_types::ChatSessionRolePolicyMode::SingleMainWithSubs)
+                {
+                    rec.title = t;
+                }
+            }
+            if role == "user"
+                && policy.default_entry == ChatSessionDefaultEntryMode::LastActiveOrMain
+                && !is_other_non_ingress
+            {
+                ledger
+                    .last_active_by_agent
+                    .insert(agent_key.to_string(), sid);
+            }
+            Ok(())
+        });
     }
 
     pub(crate) fn reset_session_metadata(&self, agent_key: &str, session_id: &str) {
         let sid = normalize_session_id(Some(session_id));
         let key = session_ledger_key(agent_key, &sid);
-        let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(rec) = ledger.sessions.get_mut(&key) {
-            rec.updated_at = chrono::Utc::now().to_rfc3339();
-            rec.message_count = 0;
-            rec.last_message_preview = None;
-            if let Err(err) = save_chat_session_ledger(&self.config.data_root, &ledger) {
-                eprintln!("[ha-runtime][chat_sessions] reset_session_metadata save failed: {err}");
+        self.chat_sessions.update_best_effort("reset_session_metadata", |ledger| {
+            if let Some(rec) = ledger.sessions.get_mut(&key) {
+                rec.updated_at = chrono::Utc::now().to_rfc3339();
+                rec.message_count = 0;
+                rec.last_message_preview = None;
             }
-        }
+            Ok(())
+        });
     }
 
     pub(crate) fn resolve_task_session_id(&self, task_id: Option<&str>) -> Option<String> {
@@ -1443,7 +1461,7 @@ impl KernelRuntime {
         let clamped_limit = limit.clamp(1, 200);
 
         let records: Vec<ChatSessionRecord> = {
-            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
+            let ledger = self.chat_sessions.read();
             ledger
                 .sessions
                 .values()
@@ -1599,11 +1617,40 @@ mod tests {
             message_count: 1,
             archived,
         };
-        let mut ledger = rt.chat_sessions.write().unwrap();
-        ledger
-            .sessions
-            .insert(session_ledger_key(agent_key, session_id), rec);
-        save_chat_session_ledger(&rt.config.data_root, &ledger).unwrap();
+        rt.chat_sessions
+            .update(|ledger| {
+                ledger
+                    .sessions
+                    .insert(session_ledger_key(agent_key, session_id), rec);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn chat_session_store_commits_copy_on_write_only_after_atomic_persist() {
+        let (rt, _tmp) = make_test_runtime("store-atomic");
+        seed_session(
+            &rt,
+            "proj-atomic:explicit",
+            "s-keep",
+            "Keep",
+            Some("preview"),
+            "2026-12-29T00:00:00Z",
+            false,
+        );
+        let key = session_ledger_key("proj-atomic:explicit", "s-keep");
+        let failed = rt.chat_sessions.update::<_, ()>(|ledger| {
+            ledger.sessions.clear();
+            Err(KernelError::Invalid("simulated mutation failure".into()))
+        });
+        assert!(failed.is_err());
+        assert!(rt.chat_sessions.read().sessions.contains_key(&key));
+        let reloaded = ChatSessionStore::load(&rt.config.data_root);
+        assert_eq!(
+            reloaded.read().sessions.get(&key).map(|r| r.title.as_str()),
+            Some("Keep")
+        );
     }
 
     fn append_chat_msg(rt: &KernelRuntime, agent_key: &str, session_id: &str, role: &str, content: &str) {
@@ -1746,12 +1793,13 @@ mod tests {
         seed_session(&rt, ak, "s-keep", "Active Ingress", Some("current"), "2026-12-27T01:00:00Z", false);
         seed_session(&rt, ak, "s-arch", "Archived Target", Some("secret needle"), "2026-12-26T01:00:00Z", false);
         append_chat_msg(&rt, ak, "s-arch", "user", "hello archived body");
-        {
-            let mut ledger = rt.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
-            ledger.external_ingress_by_agent.insert(ak.to_string(), "s-keep".to_string());
-            ledger.last_active_by_agent.insert(ak.to_string(), "s-keep".to_string());
-            save_chat_session_ledger(&rt.config.data_root, &ledger).unwrap();
-        }
+        rt.chat_sessions
+            .update(|ledger| {
+                ledger.external_ingress_by_agent.insert(ak.to_string(), "s-keep".to_string());
+                ledger.last_active_by_agent.insert(ak.to_string(), "s-keep".to_string());
+                Ok(())
+            })
+            .unwrap();
 
         let arch = rt.archive_chat_session(ak, "s-arch").await.unwrap();
         assert_eq!(arch["archivedSessionId"], "s-arch");
@@ -1810,12 +1858,13 @@ mod tests {
         let sid = ha_types::ticket_session_id(ticket_id);
         seed_session(&rt, ak, "main", "主会话", Some("human"), "2026-12-28T01:00:00Z", false);
         seed_session(&rt, ak, &sid, "[来自 Other] Legacy", Some("ticket"), "2026-12-28T02:00:00Z", false);
-        {
-            let mut ledger = rt.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
-            ledger.external_ingress_by_agent.insert(ak.to_string(), sid.clone());
-            ledger.last_active_by_agent.insert(ak.to_string(), sid.clone());
-            save_chat_session_ledger(&rt.config.data_root, &ledger).unwrap();
-        }
+        rt.chat_sessions
+            .update(|ledger| {
+                ledger.external_ingress_by_agent.insert(ak.to_string(), sid.clone());
+                ledger.last_active_by_agent.insert(ak.to_string(), sid.clone());
+                Ok(())
+            })
+            .unwrap();
 
         rt.archive_ticket_sub_sessions_if_settled(pid, ticket_id);
 

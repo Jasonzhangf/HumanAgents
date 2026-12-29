@@ -426,7 +426,7 @@ pub struct KernelRuntime {
     pub(crate) sse_tunnel_tx: broadcast::Sender<ha_operators::zterm_bridge_op::ZTermSseTunnelEvent>,
     pub(crate) active_sse_relays: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub(crate) zterm_relay_host_connected: std::sync::atomic::AtomicBool,
-    pub(crate) chat_sessions: RwLock<chat_sessions::ChatSessionLedger>,
+    pub(crate) chat_sessions: chat_sessions::ChatSessionStore,
     pub(crate) ui_state: RwLock<ui_state::PersistedUiState>,
     pub(crate) browser_bridge: browser_bridge::BrowserBridgeState,
     pub(crate) started_at: Instant,
@@ -483,7 +483,7 @@ impl KernelRuntime {
         let initial_memory_audit_trigger_mode =
             saved_memory_audit_trigger_mode.unwrap_or(config.memory_audit_trigger_mode);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
-        let initial_chat_sessions = chat_sessions::load_chat_session_ledger(&config.data_root);
+        let initial_chat_sessions = chat_sessions::ChatSessionStore::load(&config.data_root);
         let initial_ui_state = ui_state::load_ui_state(&config.data_root);
         let initial_agent_inbox = inbox::load_agent_inbox(&config.data_root);
         let initial_watchdog_woken = Self::load_watchdog_woken_state(&config.data_root);
@@ -701,7 +701,7 @@ impl KernelRuntime {
             sse_tunnel_tx,
             active_sse_relays: std::sync::Mutex::new(HashMap::new()),
             zterm_relay_host_connected: std::sync::atomic::AtomicBool::new(false),
-            chat_sessions: RwLock::new(initial_chat_sessions),
+            chat_sessions: initial_chat_sessions,
             ui_state: RwLock::new(initial_ui_state),
             browser_bridge: browser_bridge::BrowserBridgeState::default(),
             started_at: Instant::now(),
