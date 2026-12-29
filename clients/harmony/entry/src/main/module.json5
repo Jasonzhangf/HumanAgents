@@ -16,6 +16,7 @@
       "startWindowBackground": "$color:start_window_background",
       "exported": true,
       "launchType": "singleton",
+      "backgroundModes": ["multiDeviceConnection"],
       "skills": [
         { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
         {
@@ -33,7 +34,9 @@
       ]
     }],
     "requestPermissions": [
-      { "name": "ohos.permission.INTERNET" }
+      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.GET_NETWORK_INFO" },
+      { "name": "ohos.permission.KEEP_BACKGROUND_RUNNING" }
     ]
   }
 }

@@ -173,7 +173,26 @@ pub async fn sse_events(
             }
         }
     });
-    let chunks = head.chain(live.flatten());
+    let heartbeat = stream::unfold(
+        tokio::time::interval(std::time::Duration::from_secs(10)),
+        |mut iv| async move {
+            iv.tick().await;
+            let ts = chrono::Utc::now().timestamp_millis();
+            let payload = json!({ "ts": ts });
+            Some((
+                stream::iter(
+                    sse_data_chunks("heartbeat", None, Bytes::from(payload.to_string()))
+                        .into_iter()
+                        .map(Ok::<Bytes, Infallible>),
+                ),
+                iv,
+            ))
+        },
+    )
+    .skip(1)
+    .flatten();
+    let live_and_hb = futures_util::stream::select(live.flatten(), heartbeat);
+    let chunks = head.chain(live_and_hb);
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/event-stream")

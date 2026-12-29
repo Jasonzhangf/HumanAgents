@@ -45,6 +45,7 @@ pub mod tickets;
 mod turn_loop;
 mod workspace;
 mod zterm_bridge;
+mod zterm_relay_host;
 mod review_gate;
 mod runtime_helpers;
 pub mod task_lifecycle;
@@ -424,6 +425,7 @@ pub struct KernelRuntime {
     >,
     pub(crate) sse_tunnel_tx: broadcast::Sender<ha_operators::zterm_bridge_op::ZTermSseTunnelEvent>,
     pub(crate) active_sse_relays: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    pub(crate) zterm_relay_host_connected: std::sync::atomic::AtomicBool,
     pub(crate) chat_sessions: RwLock<chat_sessions::ChatSessionLedger>,
     pub(crate) ui_state: RwLock<ui_state::PersistedUiState>,
     pub(crate) browser_bridge: browser_bridge::BrowserBridgeState,
@@ -698,6 +700,7 @@ impl KernelRuntime {
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
             sse_tunnel_tx,
             active_sse_relays: std::sync::Mutex::new(HashMap::new()),
+            zterm_relay_host_connected: std::sync::atomic::AtomicBool::new(false),
             chat_sessions: RwLock::new(initial_chat_sessions),
             ui_state: RwLock::new(initial_ui_state),
             browser_bridge: browser_bridge::BrowserBridgeState::default(),
@@ -769,6 +772,7 @@ impl KernelRuntime {
                 runtime.spawn_tech_master_evolution_loop();
             }
             runtime.spawn_zterm_bridge_loop();
+            runtime.spawn_zterm_relay_host_loop();
             if !runtime.config.headless && tier_profile.enable_browser_bridge {
                 runtime.spawn_browser_bridge_loop();
             }

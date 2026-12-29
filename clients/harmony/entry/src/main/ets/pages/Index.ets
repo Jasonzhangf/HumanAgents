@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { url } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
-import { http } from '@kit.NetworkKit';
+import { connection, http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { bootstrapScriptForOrigin } from '../client/bootstrap';
 import { EndpointPickerBridge, pickerProxyPermission } from '../client/bridge';
@@ -11,9 +11,8 @@ import {
   extractCandidateEndpointsFromMeta,
   mergeCandidateEndpoints,
   normalizeEndpoint,
-  shouldOpenEndpointPickerOnBoot,
 } from '../client/endpoint';
-import { EndpointStore } from '../client/endpoint-store';
+import { EndpointStore, RelayConfig } from '../client/endpoint-store';
 import {
   CeoFloatingSnapshot,
   createIdleCeoFloatingSnapshot,
@@ -21,6 +20,28 @@ import {
 } from '../client/floating-state';
 import { GlobalFloatingController } from '../client/global-float';
 import { inboundQueue, ingestDropEvent } from '../client/inbound-reader';
+
+// ArkWeb gives resource:// documents an opaque origin, so module scripts and WASM cannot load.
+// Serve bundled OfflineUI assets under one local virtual origin so UI opens instantaneously offline.
+const APP_ORIGIN = 'http://humanagent.localhost/';
+const LOCAL_ORIGIN_RULE = 'http://humanagent.localhost';
+const NATIVE_FOREGROUND_RESUME_SCRIPT =
+  'window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.notifyForegroundResume && window.__HA_NATIVE_LIFECYCLE__.notifyForegroundResume()';
+const NATIVE_NETWORK_CHANGE_SCRIPT =
+  'window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.notifyNetworkChange && window.__HA_NATIVE_LIFECYCLE__.notifyNetworkChange()';
+
+const CONTENT_TYPES: Record<string, string> = {
+  'html': 'text/html',
+  'js': 'text/javascript',
+  'css': 'text/css',
+  'wasm': 'application/wasm',
+  'json': 'application/json',
+  'svg': 'image/svg+xml',
+  'png': 'image/png',
+  'jpg': 'image/jpeg',
+  'jpeg': 'image/jpeg',
+  'webp': 'image/webp',
+};
 
 const ALLOWED_DROP_TYPES: uniformTypeDescriptor.UniformDataType[] = [
   uniformTypeDescriptor.UniformDataType.IMAGE,
@@ -37,9 +58,61 @@ interface MetaOkResponse {
   ok?: boolean;
 }
 
-interface CandidateRaceHit {
-  winner: string;
-  discovered: string[];
+class NetworkBridge {
+  private netCon: connection.NetConnection | null = null;
+  private runJs: ((script: string) => void) | null = null;
+  private debounceTimer: number = -1;
+  private startedAt: number = 0;
+
+  start(runJs: (script: string) => void): void {
+    this.runJs = runJs;
+    if (this.netCon !== null) {
+      return;
+    }
+    try {
+      const con = connection.createNetConnection();
+      this.netCon = con;
+      this.startedAt = Date.now();
+      const onChange = (): void => this.scheduleNotify();
+      con.on('netAvailable', onChange);
+      con.on('netCapabilitiesChange', onChange);
+      con.on('netConnectionPropertiesChange', onChange);
+      con.on('netLost', onChange);
+      con.register((error) => {
+        if (error) {
+          hilog.warn(0x0000, 'HumanAgent', 'Cannot register Harmony net listener: %{public}s', error.message ?? String(error.code));
+        }
+      });
+    } catch (error) {
+      hilog.warn(0x0000, 'HumanAgent', 'Cannot create Harmony net connection: %{public}s', String(error));
+    }
+  }
+
+  private scheduleNotify(): void {
+    if (Date.now() - this.startedAt < 800) {
+      return;
+    }
+    if (this.debounceTimer !== -1) {
+      clearTimeout(this.debounceTimer);
+    }
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = -1;
+      this.runJs?.(NATIVE_NETWORK_CHANGE_SCRIPT);
+    }, 150);
+  }
+
+  dispose(): void {
+    if (this.debounceTimer !== -1) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = -1;
+    }
+    const con = this.netCon;
+    this.netCon = null;
+    this.runJs = null;
+    if (con) {
+      con.unregister((_error) => {});
+    }
+  }
 }
 
 class WebSession {
@@ -55,16 +128,20 @@ class WebSession {
 
   constructor(
     id: number,
-    address: url.URL,
     endpoints: string[],
     bridge: EndpointPickerBridge,
     autoFloatOnExit: boolean,
+    relayConfig: RelayConfig | null,
   ) {
     this.id = id;
-    this.endpoint = endpoints[0];
-    this.origin = address.origin;
-    this.script = bootstrapScriptForOrigin(this.endpoint, this.origin, endpoints, { autoFloatOnExit });
-    this.permission = pickerProxyPermission(address.protocol.slice(0, -1), address.hostname, address.port);
+    this.endpoint = endpoints[0] ?? '';
+    this.origin = LOCAL_ORIGIN_RULE;
+    this.script = bootstrapScriptForOrigin(this.endpoint, this.origin, endpoints, {
+      autoFloatOnExit,
+      offlineOrigin: true,
+      ztermRelay: relayConfig,
+    });
+    this.permission = pickerProxyPermission('http', 'humanagent.localhost', '');
     this.bridge = bridge;
   }
 }
@@ -77,7 +154,8 @@ struct Index {
   private nextSessionId: number = 0;
   private floatingController?: GlobalFloatingController;
   private latestFloatingSnapshot: CeoFloatingSnapshot = createIdleCeoFloatingSnapshot('');
-  private failoverInFlight: boolean = false;
+  private network: NetworkBridge = new NetworkBridge();
+  private lastResumeNotifiedAt: number = 0;
   private inboundReadyHandler: () => void = () => {
     this.flushInboundToWeb();
   };
@@ -85,6 +163,7 @@ struct Index {
     if (this.floatingController?.isRunning()) {
       void this.floatingController.stop();
     }
+    this.notifyForegroundResume();
   };
   private appBackgroundHandler: () => void = () => {
     if (this.autoFloatEnabled && !this.floatingController?.isRunning()) {
@@ -103,7 +182,7 @@ struct Index {
   @State private addressInput: string = '';
   @State private pickerError: string = '';
   @State private pageError: string = '';
-  @State private loading: boolean = true;
+  @State private loading: boolean = false;
   @State private saving: boolean = false;
   @State private dragActive: boolean = false;
   @State private dropNotice: string = '';
@@ -115,6 +194,7 @@ struct Index {
       this.store = new EndpointStore(this.context);
       const saved = this.store.load();
       this.autoFloatEnabled = this.store.loadAutoFloatOnExit();
+      const relayConfig = this.store.loadRelayConfig();
       const candidates = mergeCandidateEndpoints(saved, DEFAULT_PRESET_ENDPOINTS);
       this.endpoints = candidates;
       this.addressInput = candidates[0] ?? '';
@@ -128,13 +208,26 @@ struct Index {
       this.context.eventHub.on('ha:inbound-ready', this.inboundReadyHandler);
       this.context.eventHub.on('ha:app-foreground', this.appForegroundHandler);
       this.context.eventHub.on('ha:app-background', this.appBackgroundHandler);
-      void this.bootConnect(candidates);
+      // Mount bundled OfflineUI immediately on boot (never block UI launch on LAN/Tailscale IP probes).
+      this.mount(this.createSession(candidates, relayConfig));
     } catch (error) {
       this.showPickerError(error);
     }
   }
 
+  onPageShow(): void {
+    this.notifyForegroundResume();
+  }
+
+  onPageHide(): void {
+    const session = this.sessions[0];
+    if (session && session.attached) {
+      session.controller.onInactive();
+    }
+  }
+
   aboutToDisappear(): void {
+    this.network.dispose();
     if (this.dropNoticeTimer >= 0) {
       clearTimeout(this.dropNoticeTimer);
       this.dropNoticeTimer = -1;
@@ -147,6 +240,64 @@ struct Index {
     if (this.floatingController) {
       this.floatingController.destroy();
       this.floatingController = undefined;
+    }
+  }
+
+  private notifyForegroundResume(): void {
+    const session = this.sessions[0];
+    if (!session || !session.attached) {
+      return;
+    }
+    const now = Date.now();
+    if (now - this.lastResumeNotifiedAt < 120) {
+      return;
+    }
+    this.lastResumeNotifiedAt = now;
+    session.controller.onActive();
+    if (session.pageLoaded) {
+      session.controller.runJavaScript(NATIVE_FOREGROUND_RESUME_SCRIPT).catch((error: Object) => {
+        hilog.warn(0x0000, 'HumanAgent', 'Foreground resume JS failed: %{public}s', String(error));
+      });
+    }
+  }
+
+  private serveLocalAsset(requestUrl: string): WebResourceResponse | null {
+    if (!requestUrl.startsWith(APP_ORIGIN)) {
+      return null;
+    }
+    const withoutOrigin = requestUrl.slice(APP_ORIGIN.length).split(/[?#]/)[0];
+    const relPath = withoutOrigin && withoutOrigin !== '/' ? withoutOrigin.replace(/^\/+/, '') : 'index.html';
+    if (relPath.includes('..') || !this.context) {
+      const errResp = new WebResourceResponse();
+      errResp.setResponseCode(404);
+      errResp.setReasonMessage('Not Found');
+      errResp.setResponseData('');
+      return errResp;
+    }
+    try {
+      const bytes = this.context.resourceManager.getRawFileContentSync(`web/${relPath}`);
+      const dot = relPath.lastIndexOf('.');
+      const ext = dot >= 0 ? relPath.slice(dot + 1).toLowerCase() : 'html';
+      const mime = CONTENT_TYPES[ext] ?? 'application/octet-stream';
+      const response = new WebResourceResponse();
+      response.setResponseCode(200);
+      response.setReasonMessage('OK');
+      response.setResponseMimeType(mime);
+      response.setResponseEncoding('utf-8');
+      response.setResponseData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      response.setResponseIsReady(true);
+      response.setResponseHeader([
+        { headerKey: 'Cache-Control', headerValue: 'no-store' },
+        { headerKey: 'Access-Control-Allow-Origin', headerValue: '*' },
+      ]);
+      return response;
+    } catch (error) {
+      hilog.warn(0x0000, 'HumanAgent', 'Missing rawfile asset web/%{public}s: %{public}s', relPath, String(error));
+      const errResp = new WebResourceResponse();
+      errResp.setResponseCode(404);
+      errResp.setReasonMessage('Not Found');
+      errResp.setResponseData('');
+      return errResp;
     }
   }
 
@@ -189,18 +340,7 @@ struct Index {
     return false;
   }
 
-  private createSession(endpoints: string[]): WebSession {
-    let address: url.URL;
-    try {
-      address = url.URL.parseURL(endpoints[0]);
-    } catch (error) {
-      hilog.warn(0, 'HumanAgent', 'Invalid node URL: %{public}s', String(error));
-      throw new Error('节点地址无效');
-    }
-    if ((address.protocol !== 'http:' && address.protocol !== 'https:') ||
-      !address.hostname || address.username || address.password) {
-      throw new Error('节点地址无效');
-    }
+  private createSession(endpoints: string[], relayConfig: RelayConfig | null): WebSession {
     const id = ++this.nextSessionId;
     const ensureCurrentSession = (): void => {
       if (this.sessions[0]?.id !== id) {
@@ -266,10 +406,22 @@ struct Index {
         ensureCurrentSession();
         this.applyAutoFloatOnExit(enabled);
       },
+      (cfg: Object) => {
+        ensureCurrentSession();
+        void this.store?.saveRelayConfig(cfg as RelayConfig).catch((error: Object) => {
+          hilog.warn(0x0000, 'HumanAgent', 'saveRelayConfig failed: %{public}s', String(error));
+        });
+      },
+      () => {
+        ensureCurrentSession();
+        void this.store?.clearRelayConfig().catch((error: Object) => {
+          hilog.warn(0x0000, 'HumanAgent', 'clearRelayConfig failed: %{public}s', String(error));
+        });
+      },
     );
-    this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0]);
+    this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0] ?? '');
     this.floatingController?.update(this.latestFloatingSnapshot);
-    return new WebSession(id, address, endpoints, bridge, this.autoFloatEnabled);
+    return new WebSession(id, endpoints, bridge, this.autoFloatEnabled, relayConfig);
   }
 
   private applyAutoFloatOnExit(enabled: boolean): void {
@@ -311,71 +463,6 @@ struct Index {
     }
   }
 
-  private async raceCandidates(
-    candidates: string[],
-    excludeUrl: string | null,
-    timeoutMs: number,
-  ): Promise<CandidateRaceHit | null> {
-    const filtered = candidates.filter((item: string) => item.trim().length > 0 && item !== excludeUrl);
-    if (filtered.length === 0) {
-      return null;
-    }
-    return new Promise((resolve) => {
-      let settled = false;
-      let remaining = filtered.length;
-      for (let i = 0; i < filtered.length; i++) {
-        const candidate = filtered[i];
-        void this.probeEndpointMeta(candidate, timeoutMs).then((discovered) => {
-          if (settled) {
-            return;
-          }
-          if (discovered !== null) {
-            settled = true;
-            const hit: CandidateRaceHit = { winner: candidate, discovered };
-            resolve(hit);
-            return;
-          }
-          remaining -= 1;
-          if (remaining === 0) {
-            settled = true;
-            resolve(null);
-          }
-        });
-      }
-    });
-  }
-
-  private async bootConnect(candidates: string[]): Promise<void> {
-    if (candidates.length === 0) {
-      this.loading = false;
-      this.pickerError = '未配置任何节点 IP，请填写节点地址';
-      this.pickerVisible = true;
-      return;
-    }
-    this.loading = true;
-    this.pickerVisible = false;
-    const hit = await this.raceCandidates(candidates, null, 2500);
-    if (shouldOpenEndpointPickerOnBoot(hit?.winner ?? null) || !hit) {
-      this.loading = false;
-      this.pickerError = '已配置的节点均无法连接，请检查网络或配置节点 IP';
-      this.pickerVisible = true;
-      return;
-    }
-    const merged = mergeCandidateEndpoints([hit.winner, ...hit.discovered, ...candidates], DEFAULT_PRESET_ENDPOINTS);
-    this.endpoints = merged;
-    this.addressInput = hit.winner;
-    try {
-      await this.store?.save(merged);
-    } catch (error) {
-      hilog.warn(0x0000, 'HumanAgent', 'Persist booted endpoints failed: %{public}s', String(error));
-    }
-    try {
-      this.mount(this.createSession(merged));
-    } catch (error) {
-      this.showPickerError(error);
-    }
-  }
-
   private async refreshCandidateEndpoints(activeEndpoint: string): Promise<void> {
     const discovered = await this.probeEndpointMeta(activeEndpoint, 2500);
     if (!discovered || discovered.length === 0) {
@@ -390,44 +477,10 @@ struct Index {
     }
   }
 
-  private async tryAutoFailover(session: WebSession, message: string): Promise<void> {
-    if (!this.active(session)) {
-      return;
-    }
-    if (this.failoverInFlight) {
-      return;
-    }
-    this.failoverInFlight = true;
-    try {
-      const hit = await this.raceCandidates(this.endpoints, session.endpoint, 2400);
-      if (!this.active(session)) {
-        return;
-      }
-      if (hit) {
-        const merged = mergeCandidateEndpoints([hit.winner, ...hit.discovered, ...this.endpoints], DEFAULT_PRESET_ENDPOINTS);
-        this.endpoints = merged;
-        this.addressInput = hit.winner;
-        try {
-          await this.store?.save(merged);
-        } catch (error) {
-          hilog.warn(0x0000, 'HumanAgent', 'Save failover endpoints failed: %{public}s', String(error));
-        }
-        this.showDropNotice('已自动切换至可用节点');
-        this.mount(this.createSession(merged));
-        return;
-      }
-      this.failPage(session, message);
-      this.pickerError = '所有节点均无法连接，请检查网络或重新配置 IP';
-      this.pickerVisible = true;
-    } finally {
-      this.failoverInFlight = false;
-    }
-  }
-
   private mount(session: WebSession): void {
     this.sessions = [session];
     this.pageError = '';
-    this.loading = true;
+    this.loading = false;
     this.pickerVisible = false;
   }
 
@@ -442,12 +495,23 @@ struct Index {
         throw new Error('无法读取节点设置');
       }
       const endpoint = normalizeEndpoint(raw);
+      const parsed = url.URL.parseURL(endpoint);
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+        throw new Error('节点地址无效');
+      }
       const endpoints = [endpoint, ...this.endpoints.filter((saved: string) => saved !== endpoint)].slice(0, 12);
-      const session = this.createSession(endpoints);
       await this.store.save(endpoints);
       this.endpoints = endpoints;
       this.addressInput = endpoint;
-      this.mount(session);
+      this.pickerVisible = false;
+      const session = this.sessions[0];
+      if (session && session.attached && session.pageLoaded) {
+        session.controller.runJavaScript(
+          `window.__HA_NATIVE_LIFECYCLE__ && window.localStorage.setItem('ha.daemonBaseUrl', ${JSON.stringify(endpoint)}); window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.notifyNetworkChange && window.__HA_NATIVE_LIFECYCLE__.notifyNetworkChange();`,
+        ).catch((error: Object) => {
+          hilog.warn(0x0000, 'HumanAgent', 'Switch endpoint JS failed: %{public}s', String(error));
+        });
+      }
     } catch (error) {
       this.showPickerError(error);
     } finally {
@@ -462,9 +526,22 @@ struct Index {
   }
 
   private openPicker(): void {
-    this.addressInput = this.sessions[0]?.endpoint ?? this.addressInput;
+    this.addressInput = this.endpoints[0] ?? this.addressInput;
     this.pickerError = '';
     this.pickerVisible = true;
+  }
+
+  private openRelaySheetInWeb(): void {
+    const session = this.sessions[0];
+    if (!session || !session.attached || !session.pageLoaded) {
+      return;
+    }
+    this.pickerVisible = false;
+    session.controller.runJavaScript(
+      'window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.openRelaySheet && window.__HA_NATIVE_LIFECYCLE__.openRelaySheet()',
+    ).catch((error: Object) => {
+      hilog.warn(0x0000, 'HumanAgent', 'Open relay sheet JS failed: %{public}s', String(error));
+    });
   }
 
   private openExternal(targetUrl: string): void {
@@ -534,23 +611,18 @@ struct Index {
     return this.sessions[0]?.id === session.id;
   }
 
-  private failPage(session: WebSession, message: string): void {
-    if (this.active(session)) {
-      this.loading = false;
-      this.pageError = message;
-    }
-  }
-
   private retry(): void {
     const session = this.sessions[0];
-    if (session) {
-      this.mount(this.createSession(this.endpoints));
+    if (session && session.attached) {
+      this.pageError = '';
+      session.controller.runJavaScript(NATIVE_NETWORK_CHANGE_SCRIPT).catch(() => {});
     }
   }
 
   @Builder
   private remotePage(session: WebSession) {
-    Web({ src: session.endpoint, controller: session.controller })
+    Web({ src: `${APP_ORIGIN}index.html`, controller: session.controller })
+      .onInterceptRequest((event) => this.serveLocalAsset(event.request.getRequestUrl())!)
       .javaScriptProxy({
         object: session.bridge,
         name: 'HumanAgentHarmony',
@@ -563,13 +635,20 @@ struct Index {
       .javaScriptAccess(true)
       .domStorageAccess(true)
       .fileAccess(false)
+      .onlineImageAccess(true)
       .zoomAccess(false)
       .cacheMode(CacheMode.Online)
       .mixedMode(MixedMode.None)
-      .onControllerAttached(() => { session.attached = true; })
+      .onControllerAttached(() => {
+        session.attached = true;
+        this.network.start((script: string) => {
+          if (this.active(session) && session.attached && session.pageLoaded) {
+            session.controller.runJavaScript(script).catch((_error: Object) => {});
+          }
+        });
+      })
       .onPageBegin(() => {
         if (this.active(session) && !this.pageError) {
-          this.loading = true;
           session.pageLoaded = false;
         }
       })
@@ -578,20 +657,16 @@ struct Index {
           this.loading = false;
           session.pageLoaded = true;
           this.flushInboundToWeb();
-          void this.refreshCandidateEndpoints(session.endpoint);
+          if (session.endpoint) {
+            void this.refreshCandidateEndpoints(session.endpoint);
+          }
         }
       })
-      .onErrorReceive((event) => {
-        if (event.request.isMainFrame()) {
-          void this.tryAutoFailover(session, `无法连接（${event.error.getErrorCode()}）`);
+      .onRenderExited(() => {
+        if (this.active(session)) {
+          this.pageError = '页面已停止';
         }
       })
-      .onHttpErrorReceive((event) => {
-        if (event.request.isMainFrame()) {
-          void this.tryAutoFailover(session, `页面加载失败（HTTP ${event.response.getResponseCode()}）`);
-        }
-      })
-      .onRenderExited(() => this.failPage(session, '页面已停止'))
       .onConsole((event) => {
         const msg = event.message.getMessage();
         const lvl = event.message.getMessageLevel();
@@ -626,7 +701,7 @@ struct Index {
             }.padding(24).width('100%').height('100%').justifyContent(FlexAlign.Center)
               .backgroundColor($r('app.color.start_window_background'))
           } else if (this.loading) {
-            Text('正在连接…').padding(12).borderRadius(8)
+            Text('正在加载…').padding(12).borderRadius(8)
               .backgroundColor($r('sys.color.ohos_id_color_background'))
           }
         }
@@ -694,6 +769,10 @@ struct Index {
       Column({ space: 16 }) {
         Image($r('app.media.app_icon')).width(64).height(64)
         Text('选择 HumanAgent 节点').fontSize(22).fontWeight(FontWeight.Medium)
+        Button('ZTerm 公网中继登录 / 选节点')
+          .type(ButtonType.Normal)
+          .width('100%')
+          .onClick(() => { this.openRelaySheetInWeb(); })
         TextInput({ text: this.addressInput, placeholder: '节点地址，如 192.168.1.10' })
           .type(InputType.URL).enabled(!this.saving)
           .onChange((value: string) => { this.addressInput = value; })

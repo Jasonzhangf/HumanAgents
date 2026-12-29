@@ -1297,6 +1297,113 @@ pub fn is_zterm_cli_binary_available(path: &std::path::Path) -> bool {
     is_executable_file(path)
 }
 
+/// Parses existing ZTerm CLI Relay credentials from `~/.zterm/config.json` so `humanagent-rs`
+/// can automatically open a public Relay `/ws/host` uplink without asking the user to log in twice.
+pub fn parse_zterm_cli_relay_auth_from_config_json(raw: &str) -> Option<StandaloneZTermAuth> {
+    let val = serde_json::from_str::<Value>(raw).ok()?;
+    let cli = val.get("zterm").and_then(|z| z.get("cli"))?;
+    let auth = cli.get("auth")?;
+    let access_token = auth
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))?
+        .to_string();
+    let user_obj = auth.get("user");
+    let user_id = user_obj
+        .and_then(|u| u.get("id"))
+        .or_else(|| auth.get("userId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("zterm-cli")
+        .to_string();
+    let username = user_obj
+        .and_then(|u| u.get("username"))
+        .or_else(|| auth.get("username"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&user_id)
+        .to_string();
+    let relay_raw = cli
+        .get("server")
+        .and_then(|s| s.get("relayBaseUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ZTERM_DEFAULT_RELAY_URL);
+    let relay_base_url = normalize_zterm_relay_base_url(relay_raw).ok()?;
+    Some(StandaloneZTermAuth {
+        relay_base_url,
+        access_token,
+        user_id,
+        username,
+        device_id: None,
+        device_name: None,
+        ws: None,
+        updated_at: None,
+    })
+}
+
+pub fn load_zterm_cli_relay_auth(home: Option<&str>) -> Option<StandaloneZTermAuth> {
+    let home_dir = home
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
+    let raw = std::fs::read_to_string(home_dir.join(".zterm").join("config.json")).ok()?;
+    parse_zterm_cli_relay_auth_from_config_json(&raw)
+}
+
+fn percent_encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Converts a ZTerm Relay HTTP(S) base URL into a WebSocket endpoint URL (`ws://` / `wss://`).
+pub fn build_zterm_relay_ws_url(
+    relay_base_url: &str,
+    ws_path: &str,
+    query_pairs: &[(&str, &str)],
+) -> Result<String, String> {
+    let norm = normalize_zterm_relay_base_url(relay_base_url)?;
+    let ws_base = if let Some(rest) = norm.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = norm.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return Err(format!("unsupported relay base scheme: {norm}"));
+    };
+    let clean_base = ws_base.trim_end_matches('/');
+    let clean_path = ws_path.trim_start_matches('/');
+    let mut url = format!("{clean_base}/{clean_path}");
+    if !query_pairs.is_empty() {
+        let encoded: Vec<String> = query_pairs
+            .iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.is_empty())
+            .map(|(k, v)| {
+                format!(
+                    "{}={}",
+                    percent_encode_query_component(k),
+                    percent_encode_query_component(v)
+                )
+            })
+            .collect();
+        if !encoded.is_empty() {
+            url.push('?');
+            url.push_str(&encoded.join("&"));
+        }
+    }
+    Ok(url)
+}
+
 // ============================================================================
 // Pure-Rust Standalone ZTerm Relay Client (Android / daemon-less hosts)
 // ============================================================================
@@ -2190,6 +2297,44 @@ mod tests {
         let (full, truncated_full) = truncate_utf8_capped(s, 12);
         assert!(!truncated_full);
         assert_eq!(full, s);
+    }
+
+    #[test]
+    fn parse_zterm_cli_relay_auth_and_build_ws_url_work() {
+        let cfg = r#"{
+            "zterm": {
+                "cli": {
+                    "auth": {
+                        "accessToken": "tok-abc-123",
+                        "user": { "id": "u-1", "username": "jason" }
+                    },
+                    "server": {
+                        "relayBaseUrl": "https://relay.codewhisper.cc:18443/relay/"
+                    }
+                }
+            }
+        }"#;
+        let auth = parse_zterm_cli_relay_auth_from_config_json(cfg).expect("parsed cli auth");
+        assert_eq!(auth.access_token, "tok-abc-123");
+        assert_eq!(auth.user_id, "u-1");
+        assert_eq!(auth.username, "jason");
+        assert_eq!(auth.relay_base_url, "https://relay.codewhisper.cc:18443/relay");
+
+        let ws_url = build_zterm_relay_ws_url(
+            &auth.relay_base_url,
+            "ws/host",
+            &[("token", "a+b"), ("hostId", "ha-mac studio")],
+        )
+        .expect("ws url");
+        assert_eq!(
+            ws_url,
+            "wss://relay.codewhisper.cc:18443/relay/ws/host?token=a%2Bb&hostId=ha-mac%20studio"
+        );
+
+        let local_ws =
+            build_zterm_relay_ws_url("http://127.0.0.1:9000/relay", "/ws/client", &[]).unwrap();
+        assert_eq!(local_ws, "ws://127.0.0.1:9000/relay/ws/client");
+        assert!(parse_zterm_cli_relay_auth_from_config_json("{}").is_none());
     }
 }
 

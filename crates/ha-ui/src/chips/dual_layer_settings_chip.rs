@@ -892,7 +892,7 @@ fn render_routing_row_html(
             },
         )
     }).flatten();
-    if let Some((eff_p, eff_m, lbl)) = tmw_bundle_override {
+    on_some(tmw_bundle_override, |(eff_p, eff_m, lbl)| {
         let model_disp = mux::mux2_owned(
             !eff_m.trim().is_empty(),
             eff_m,
@@ -903,7 +903,7 @@ fn render_routing_row_html(
         route.origin_label = lbl;
         route.is_inherited = true;
         route.has_effective = true;
-    }
+    });
     let inherit_preview = resolve_v2_effective_route(
         store,
         scope_kind,

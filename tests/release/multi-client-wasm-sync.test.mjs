@@ -138,6 +138,9 @@ test('thin iOS Swift shell and offline WASM sync script adhere to PROTOCOL_V1', 
     const iosAsset = path.join(ROOT, 'clients', 'ios', 'Sources', 'HumanAgentIOSApp', 'Resources', 'OfflineUI', rel);
     assert.equal(fs.existsSync(iosAsset), true, `missing iOS OfflineUI asset ${rel}`);
     assert.ok(shipped.equals(fs.readFileSync(iosAsset)), `iOS OfflineUI/${rel} drifted from docs/ui/v2/${rel}`);
+    const harmonyAsset = path.join(ROOT, 'clients', 'harmony', 'entry', 'src', 'main', 'resources', 'rawfile', 'web', rel);
+    assert.equal(fs.existsSync(harmonyAsset), true, `missing HarmonyOS OfflineUI asset ${rel}`);
+    assert.ok(shipped.equals(fs.readFileSync(harmonyAsset)), `HarmonyOS rawfile/web/${rel} drifted from docs/ui/v2/${rel}`);
   }
 
   const report = computeWasmUiBundleReport(ROOT);

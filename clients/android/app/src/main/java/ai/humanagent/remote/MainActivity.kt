@@ -638,6 +638,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                webView.evaluateJavascript(
+                    "window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.notifyForegroundResume && window.__HA_NATIVE_LIFECYCLE__.notifyForegroundResume()",
+                    null,
+                )
+            }
+        }
         if (showingLocalStatusPage && activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
             thread(name = "ha-resume-health-probe", isDaemon = true) {
                 if (probeLocalHealth(1000)) {
@@ -986,7 +994,19 @@ class MainActivity : AppCompatActivity() {
     private fun registerNetworkSwitchWatcher() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
+            private fun notifyWebNetworkChange() {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        webView.evaluateJavascript(
+                            "window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.notifyNetworkChange && window.__HA_NATIVE_LIFECYCLE__.notifyNetworkChange()",
+                            null,
+                        )
+                    }
+                }
+            }
+
             override fun onAvailable(network: Network) {
+                notifyWebNetworkChange()
                 val cur = activeEndpoint
                 if (cur.isEmpty() || cur == EndpointStore.LOCAL_ENDPOINT) return
                 // Whenever WiFi becomes available, silently pre-download the latest APK if newer
@@ -1010,6 +1030,10 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+            }
+
+            override fun onLost(network: Network) {
+                notifyWebNetworkChange()
             }
         }
         runCatching {
@@ -1078,6 +1102,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+
         }
         runCatching { latch.await(timeoutMs.toLong() + 300L, TimeUnit.MILLISECONDS) }
         return winner.get()

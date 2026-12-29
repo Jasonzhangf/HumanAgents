@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="c18452d359d8eb6b" />
+  <meta name="ha-ui-build-id" content="ddd04026399c209a" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -24,6 +24,38 @@
     </div>
   </div>
   <div id="ha-ota-toast" class="ha-v2-confirm-toast" hidden role="status" aria-live="polite"></div>
+  <button type="button" id="ha-conn-pill" class="ha-conn-pill" hidden aria-label="连接通道与中继设置"></button>
+  <div id="ha-conn-sheet" class="ha-v2-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="ha-conn-sheet-title">
+    <div class="ha-v2-confirm-card ha-conn-card" role="document">
+      <div class="ha-conn-head">
+        <span id="ha-conn-sheet-title" class="ha-v2-confirm-title">连接与公网中继</span>
+        <button type="button" id="ha-conn-sheet-close" class="deliv-mini-btn">关闭</button>
+      </div>
+      <div id="ha-conn-status-line" class="ha-conn-status-line">当前通道：探测中…</div>
+      <div class="ha-conn-row">
+        <button type="button" id="ha-conn-reprobe" class="ha-v2-confirm-btn">立即重探</button>
+        <button type="button" id="ha-conn-logout-relay" class="ha-v2-confirm-btn" hidden>退出中继</button>
+      </div>
+      <div class="ha-conn-section">
+        <div class="ha-conn-label">ZTerm 公网中继（无 Tailscale / 无局域网可用）</div>
+        <input id="ha-relay-url" class="ha-conn-input" type="url" placeholder="https://relay.codewhisper.cc:18443/relay" />
+        <input id="ha-relay-user" class="ha-conn-input" type="text" placeholder="ZTerm 账号用户名" autocomplete="username" />
+        <input id="ha-relay-pass" class="ha-conn-input" type="password" placeholder="ZTerm 密码" autocomplete="current-password" />
+        <div class="ha-conn-row">
+          <button type="button" id="ha-relay-login-btn" class="ha-v2-confirm-btn is-primary">登录并连接中继</button>
+        </div>
+        <div id="ha-relay-host-list" class="ha-conn-hosts"></div>
+      </div>
+      <div class="ha-conn-section">
+        <div class="ha-conn-label">直连地址（LAN / Tailscale）</div>
+        <input id="ha-direct-url" class="ha-conn-input" type="url" placeholder="http://100.66.1.82:10086" />
+        <div class="ha-conn-row">
+          <button type="button" id="ha-direct-save-btn" class="ha-v2-confirm-btn">使用直连地址</button>
+        </div>
+      </div>
+      <div id="ha-conn-feedback" class="ha-conn-feedback" hidden></div>
+    </div>
+  </div>
   <div id="ha-client-update-banner" class="ha-client-update-banner" hidden role="status" aria-live="polite">
     <span id="ha-client-update-text">新版本客户端已下载就绪</span>
     <div class="ha-update-actions">
@@ -35,6 +67,11 @@
     const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
     const ENDPOINT_CANDIDATES_KEY = 'ha.daemonCandidates';
+    const RELAY_CONFIG_KEY = 'ha.ztermRelayConfig';
+    const DEFAULT_ZTERM_RELAY_URL = 'https://relay.codewhisper.cc:18443/relay';
+    const STREAM_STALE_TIMEOUT_MS = 22000;
+    const STREAM_RESUME_STALE_MS = 8000;
+    const RELAY_DIRECT_UPGRADE_INTERVAL_MS = 30000;
     const SSE_GET_DEBOUNCE_MS = 300;
     const SSE_SNAPSHOT_DEBOUNCE_MS = 600;
     const SSE_JOURNAL_DEBOUNCE_MS = 320;
@@ -403,7 +440,458 @@
       }
     }
 
+    let activeDirectEndpoint = '';
+    let activeTransportMode = 'unknown'; // 'direct-lan' | 'direct-tailscale' | 'direct' | 'zterm-relay' | 'offline' | 'unknown'
+    let networkGeneration = 0;
+    let lastStreamActivityAt = 0;
+    let sseRetryAttempt = 0;
+    let relayUpgradeTimer = 0;
+    let lastRelayUpgradeProbeAt = 0;
+
+    function isBundledOfflineOrigin() {
+      try {
+        const host = String(window.location.hostname || '').toLowerCase();
+        const proto = String(window.location.protocol || '').toLowerCase();
+        return host === 'humanagent.localhost'
+          || proto === 'file:'
+          || proto === 'app:'
+          || Boolean(window.__HA_CLIENT_BOOTSTRAP__?.offlineOrigin);
+      } catch {
+        return false;
+      }
+    }
+
+    function classifyDirectTransportKind(baseUrl) {
+      const n = normalizeBaseUrl(baseUrl);
+      if (!n) return 'direct';
+      try {
+        const host = new URL(n).hostname.toLowerCase();
+        if (host.endsWith('.ts.net')) return 'direct-tailscale';
+        const parts = host.split('.').map(Number);
+        if (parts.length === 4 && parts.every((x) => Number.isInteger(x) && x >= 0 && x <= 255)) {
+          if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return 'direct-tailscale';
+          if (parts[0] === 192 && parts[1] === 168) return 'direct-lan';
+          if (parts[0] === 10 || (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31)) return 'direct-lan';
+        }
+      } catch {}
+      return 'direct';
+    }
+
+    function transportModeLabel(mode) {
+      if (mode === 'direct-lan') return '局域网直连';
+      if (mode === 'direct-tailscale') return 'Tailscale 直连';
+      if (mode === 'direct') return 'HTTP 直连';
+      if (mode === 'zterm-relay') return 'ZTerm 公网中继';
+      if (mode === 'offline') return '离线';
+      return '探测中';
+    }
+
+    function readRelayConfig() {
+      try {
+        const raw = window.localStorage?.getItem(RELAY_CONFIG_KEY) || '';
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && parsed.accessToken) return parsed;
+        }
+      } catch {}
+      try {
+        const bootRelay = window.__HA_CLIENT_BOOTSTRAP__?.ztermRelay;
+        if (bootRelay && typeof bootRelay === 'object' && bootRelay.accessToken) return bootRelay;
+      } catch {}
+      return null;
+    }
+
+    function persistRelayConfig(cfg) {
+      try {
+        if (cfg && cfg.accessToken) {
+          window.localStorage?.setItem(RELAY_CONFIG_KEY, JSON.stringify(cfg));
+        } else {
+          window.localStorage?.removeItem(RELAY_CONFIG_KEY);
+        }
+      } catch {}
+      try {
+        if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+          if (cfg && cfg.accessToken) {
+            window.HumanAgentHarmony.postCommand(JSON.stringify({ action: 'saveRelayConfig', relayConfig: cfg }));
+          } else {
+            window.HumanAgentHarmony.postCommand(JSON.stringify({ action: 'clearRelayConfig' }));
+          }
+        }
+      } catch {}
+    }
+
+    function normalizeRelayBase(raw) {
+      const s = String(raw || '').trim().replace(/\/+$/, '');
+      if (!s) return DEFAULT_ZTERM_RELAY_URL;
+      const withProto = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+      return withProto.endsWith('/relay') ? withProto : `${withProto}/relay`;
+    }
+
+    function buildRelayWsBase(relayUrl) {
+      const clean = normalizeRelayBase(relayUrl);
+      if (clean.startsWith('https://')) return `wss://${clean.slice(8)}`;
+      if (clean.startsWith('http://')) return `ws://${clean.slice(7)}`;
+      return clean;
+    }
+
+    function extractHaHostsFromDirectory(dir) {
+      const devices = Array.isArray(dir?.devices) ? dir.devices : [];
+      const hosts = [];
+      for (const dev of devices) {
+        const daemonHostId = String(dev?.daemon?.hostId || '').trim();
+        const apps = Array.isArray(dev?.daemon?.apps) ? dev.daemon.apps : [];
+        const haApp = apps.find((a) => String(a?.appId || '') === 'humanagent' && String(a?.status || '') !== 'offline');
+        if (!haApp && !daemonHostId.startsWith('ha-')) continue;
+        const meta = haApp?.metadata || {};
+        const hostId = String(meta.relayHostId || daemonHostId || '').trim();
+        if (!hostId) continue;
+        const eps = [
+          ...(Array.isArray(meta.candidateEndpoints) ? meta.candidateEndpoints : []),
+          ...(Array.isArray(dev?.daemon?.endpoints) ? dev.daemon.endpoints : []),
+        ].map(normalizeBaseUrl).filter(Boolean);
+        hosts.push({
+          hostId,
+          hostName: String(dev?.deviceName || dev?.daemon?.deviceName || hostId),
+          online: Boolean(dev?.daemon?.connected !== false),
+          endpoints: [...new Set(eps)],
+        });
+      }
+      return hosts;
+    }
+
+    const ZTermRelayClient = {
+      ws: null,
+      wsKey: '',
+      connected: false,
+      connecting: false,
+      pendingHttp: new Map(),
+      sseHandler: null,
+      pingTimer: 0,
+      reconnectTimer: 0,
+      retryAttempt: 0,
+      reqSeq: 0,
+      lastPongAt: 0,
+      lastDirRefreshAt: 0,
+
+      ensureDeviceId(cfg) {
+        if (cfg.deviceId) return cfg.deviceId;
+        const id = `ha-mobile-${Math.random().toString(36).slice(2, 10)}`;
+        cfg.deviceId = id;
+        persistRelayConfig(cfg);
+        return id;
+      },
+
+      async login(relayUrl, username, password) {
+        const base = normalizeRelayBase(relayUrl);
+        const res = await fetch(`${base}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: String(username || '').trim(),
+            password: String(password || ''),
+            appId: 'humanagent',
+            clientName: 'humanagent-mobile',
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok || !data?.accessToken) {
+          throw new Error(data?.message || data?.error || `中继登录失败（HTTP ${res.status}）`);
+        }
+        const hosts = extractHaHostsFromDirectory(data.directory);
+        const prev = readRelayConfig() || {};
+        const picked = hosts.find((h) => h.hostId === prev.hostId) || hosts.find((h) => h.online) || hosts[0] || null;
+        const cfg = {
+          relayUrl: base,
+          accessToken: data.accessToken,
+          refreshToken: data.refreshToken || '',
+          username: data.user?.username || String(username || '').trim(),
+          deviceId: prev.deviceId || `ha-mobile-${Math.random().toString(36).slice(2, 10)}`,
+          hostId: picked?.hostId || prev.hostId || '',
+          hostName: picked?.hostName || prev.hostName || '',
+        };
+        persistRelayConfig(cfg);
+        for (const h of hosts) rememberEndpointCandidates(h.endpoints);
+        return { cfg, hosts };
+      },
+
+      async refreshToken(cfg) {
+        if (!cfg?.refreshToken && !cfg?.accessToken) return null;
+        const base = normalizeRelayBase(cfg.relayUrl);
+        const res = await fetch(`${base}/api/auth/refresh`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(cfg.accessToken ? { Authorization: `Bearer ${cfg.accessToken}` } : {}),
+          },
+          body: JSON.stringify({ refreshToken: cfg.refreshToken || undefined }),
+        }).catch(() => null);
+        if (!res || !res.ok) return null;
+        const data = await res.json().catch(() => null);
+        if (!data?.accessToken) return null;
+        const next = { ...cfg, accessToken: data.accessToken, refreshToken: data.refreshToken || cfg.refreshToken || '' };
+        persistRelayConfig(next);
+        return next;
+      },
+
+      async refreshDirectory() {
+        let cfg = readRelayConfig();
+        if (!cfg || !cfg.accessToken) return [];
+        if (Date.now() - this.lastDirRefreshAt < 4000) return [];
+        this.lastDirRefreshAt = Date.now();
+        const base = normalizeRelayBase(cfg.relayUrl);
+        let res = await fetch(`${base}/api/directory?appId=humanagent`, {
+          headers: { Authorization: `Bearer ${cfg.accessToken}` },
+          cache: 'no-store',
+        }).catch(() => null);
+        if (res && res.status === 401) {
+          const refreshed = await this.refreshToken(cfg);
+          if (refreshed) {
+            cfg = refreshed;
+            res = await fetch(`${base}/api/directory?appId=humanagent`, {
+              headers: { Authorization: `Bearer ${cfg.accessToken}` },
+              cache: 'no-store',
+            }).catch(() => null);
+          }
+        }
+        if (!res || !res.ok) return [];
+        const data = await res.json().catch(() => ({}));
+        const hosts = extractHaHostsFromDirectory(data.directory || data);
+        for (const h of hosts) rememberEndpointCandidates(h.endpoints);
+        if (!cfg.hostId && hosts.length > 0) {
+          const picked = hosts.find((h) => h.online) || hosts[0];
+          cfg.hostId = picked.hostId;
+          cfg.hostName = picked.hostName;
+          persistRelayConfig(cfg);
+        }
+        return hosts;
+      },
+
+      ensureSocket() {
+        const cfg = readRelayConfig();
+        if (!cfg || !cfg.accessToken || !cfg.hostId || typeof WebSocket === 'undefined') return false;
+        const deviceId = this.ensureDeviceId(cfg);
+        const wsUrl = `${buildRelayWsBase(cfg.relayUrl)}/ws/client?token=${encodeURIComponent(cfg.accessToken)}&hostId=${encodeURIComponent(cfg.hostId)}&deviceId=${encodeURIComponent(deviceId)}`;
+        if (this.ws && this.wsKey === wsUrl && (this.ws.readyState === 0 || this.ws.readyState === 1)) {
+          return true;
+        }
+        this.close();
+        this.wsKey = wsUrl;
+        this.connecting = true;
+        try {
+          const ws = new WebSocket(wsUrl);
+          this.ws = ws;
+          ws.onopen = () => {
+            if (this.ws !== ws) return;
+            this.connecting = false;
+            this.connected = true;
+            this.retryAttempt = 0;
+            this.lastPongAt = Date.now();
+            lastStreamActivityAt = Date.now();
+            endpointHealthFailures = 0;
+            reportLiveConnection(true);
+            updateConnUiStatus();
+            if (this.pingTimer) clearInterval(this.pingTimer);
+            this.pingTimer = setInterval(() => {
+              this.sendSignal({ type: 'ha-ping', ts: Date.now() });
+            }, 15000);
+            this.sendSignal({ type: 'ha-ping', ts: Date.now() });
+            if (this.sseHandler) {
+              this.sendSseSub(true);
+              if (wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
+            }
+          };
+          ws.onmessage = (ev) => {
+            if (this.ws !== ws) return;
+            lastStreamActivityAt = Date.now();
+            let msg = null;
+            try { msg = JSON.parse(String(ev.data || '{}')); } catch { return; }
+            if (!msg || typeof msg !== 'object') return;
+            if (msg.type === 'ha-pong') {
+              this.lastPongAt = Date.now();
+              return;
+            }
+            if (msg.type === 'ha-http-resp' && msg.requestId) {
+              const entry = this.pendingHttp.get(msg.requestId);
+              if (entry) {
+                this.pendingHttp.delete(msg.requestId);
+                clearTimeout(entry.timer);
+                entry.resolve({
+                  status: Number(msg.status || 502),
+                  contentType: String(msg.contentType || 'application/json'),
+                  text: String(msg.body || ''),
+                });
+              }
+              return;
+            }
+            if (msg.type === 'ha-sse-event' && this.sseHandler) {
+              this.sseHandler(String(msg.event || 'update'), msg.seq ?? null, String(msg.data || '{}'));
+              return;
+            }
+            if (msg.type === 'rtc-error') {
+              const errMsg = String(msg.payload?.message || 'relay error');
+              this.failPending(errMsg);
+            }
+          };
+          const handleClose = () => {
+            if (this.ws !== ws) return;
+            this.connected = false;
+            this.connecting = false;
+            this.ws = null;
+            if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = 0; }
+            this.failPending('relay websocket closed');
+            updateConnUiStatus();
+            if (activeTransportMode === 'zterm-relay') {
+              reportLiveConnection(false);
+              this.scheduleReconnect();
+            }
+          };
+          ws.onclose = handleClose;
+          ws.onerror = () => {
+            if (this.ws === ws && !this.connected) handleClose();
+          };
+          return true;
+        } catch {
+          this.connecting = false;
+          return false;
+        }
+      },
+
+      scheduleReconnect() {
+        if (this.reconnectTimer || activeTransportMode !== 'zterm-relay') return;
+        const delays = [500, 1000, 2000, 4000, 8000];
+        const delay = delays[Math.min(this.retryAttempt, delays.length - 1)];
+        this.retryAttempt += 1;
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = 0;
+          if (activeTransportMode === 'zterm-relay') {
+            this.ensureSocket();
+          }
+        }, delay);
+      },
+
+      sendSignal(payload) {
+        if (!this.ws || this.ws.readyState !== 1) return false;
+        try {
+          this.ws.send(JSON.stringify(payload));
+          return true;
+        } catch {
+          return false;
+        }
+      },
+
+      sendSseSub(active) {
+        if (!active) {
+          this.sendSignal({ type: 'ha-sse-sub', streamId: 'main', active: false });
+          return;
+        }
+        this.sendSignal({
+          type: 'ha-sse-sub',
+          streamId: 'main',
+          active: true,
+          ...(lastSseSeq > 0 ? { sinceSeq: lastSseSeq } : {}),
+          ...(activeServerBootId ? { bootId: activeServerBootId } : {}),
+        });
+      },
+
+      request({ method, url, headers, body }) {
+        return new Promise((resolve, reject) => {
+          if (!this.ensureSocket()) {
+            reject(new Error('ZTerm 中继未配置'));
+            return;
+          }
+          let path = '/';
+          let query = '';
+          try {
+            const parsed = new URL(url, 'http://127.0.0.1:10086');
+            path = parsed.pathname;
+            query = parsed.search.replace(/^\?/, '');
+          } catch {
+            path = String(url || '/');
+          }
+          const reqId = `r-${Date.now()}-${++this.reqSeq}`;
+          const timeoutMs = method === 'GET' ? 20000 : 30000;
+          const timer = setTimeout(() => {
+            this.pendingHttp.delete(reqId);
+            reject(new Error(`ZTerm 中继请求超时 (${timeoutMs}ms)`));
+          }, timeoutMs);
+          this.pendingHttp.set(reqId, { resolve, reject, timer });
+          const payload = {
+            type: 'ha-http-req',
+            requestId: reqId,
+            method: String(method || 'GET').toUpperCase(),
+            path,
+            query,
+            headers: headers || {},
+            ...(body ? { body } : {}),
+          };
+          const trySend = (retriesLeft) => {
+            if (this.sendSignal(payload)) return;
+            if (retriesLeft <= 0) {
+              this.pendingHttp.delete(reqId);
+              clearTimeout(timer);
+              reject(new Error('ZTerm 中继连接未就绪'));
+              return;
+            }
+            setTimeout(() => trySend(retriesLeft - 1), 250);
+          };
+          trySend(16);
+        });
+      },
+
+      failPending(reason) {
+        for (const [id, entry] of this.pendingHttp.entries()) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error(reason));
+          this.pendingHttp.delete(id);
+        }
+      },
+
+      close() {
+        if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = 0; }
+        if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = 0; }
+        const old = this.ws;
+        this.ws = null;
+        this.wsKey = '';
+        this.connected = false;
+        this.connecting = false;
+        if (old) {
+          try { old.close(); } catch {}
+        }
+        this.failPending('relay closed');
+      },
+    };
+
+    function updateConnUiStatus() {
+      const pill = document.getElementById('ha-conn-pill');
+      const statusLine = document.getElementById('ha-conn-status-line');
+      const logoutBtn = document.getElementById('ha-conn-logout-relay');
+      const cfg = readRelayConfig();
+      const label = transportModeLabel(activeTransportMode);
+      if (pill) {
+        const showPill = isBundledOfflineOrigin()
+          || activeTransportMode === 'zterm-relay'
+          || activeTransportMode === 'offline';
+        pill.hidden = !showPill;
+        const suffix = activeTransportMode === 'zterm-relay' && cfg?.hostName ? ` · ${cfg.hostName}` : '';
+        pill.textContent = `${label}${suffix}`;
+        pill.className = `ha-conn-pill ${activeTransportMode === 'offline' ? 'is-offline' : (activeTransportMode === 'zterm-relay' ? 'is-relay' : 'is-direct')}`;
+      }
+      if (statusLine) {
+        const ep = activeTransportMode === 'zterm-relay'
+          ? `${cfg?.hostName || cfg?.hostId || '未选节点'} (${cfg?.relayUrl || DEFAULT_ZTERM_RELAY_URL})`
+          : (pageEndpointBase() || '未连接');
+        statusLine.textContent = `当前通道：${label} · ${ep}`;
+      }
+      if (logoutBtn) logoutBtn.hidden = !cfg?.accessToken;
+    }
+
     function pageEndpointBase() {
+      if (isBundledOfflineOrigin()) {
+        if (activeDirectEndpoint) return activeDirectEndpoint;
+        const stored = normalizeBaseUrl(readStored(DAEMON_URL_KEY));
+        if (stored) return stored;
+        return normalizeBaseUrl(window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint || '');
+      }
       const proto = String(window.location.protocol || '');
       if (proto === 'http:' || proto === 'https:') return normalizeBaseUrl(window.location.origin);
       const stored = normalizeBaseUrl(readStored(DAEMON_URL_KEY));
@@ -439,6 +927,10 @@
     }
 
     async function refreshKnownEndpointCandidates() {
+      if (activeTransportMode === 'zterm-relay') {
+        void ZTermRelayClient.refreshDirectory();
+        return;
+      }
       const base = pageEndpointBase();
       if (!base) return;
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -451,6 +943,14 @@
         if (!res.ok) return;
         const meta = await res.json();
         rememberEndpointCandidates([...(Array.isArray(meta?.candidateEndpoints) ? meta.candidateEndpoints : []), base]);
+        // Auto-capture relayHostId advertised by the desktop daemon so Relay fallback knows its target.
+        const advHostId = String(meta?.relayHostId || '').trim();
+        if (advHostId) {
+          const curRelay = readRelayConfig();
+          if (curRelay && curRelay.hostId !== advHostId) {
+            persistRelayConfig({ ...curRelay, hostId: advHostId, hostName: curRelay.hostName || advHostId });
+          }
+        }
       } catch {}
       finally { if (timer) clearTimeout(timer); }
     }
@@ -503,41 +1003,105 @@
       if (wasmExports) dispatchAction({ act: 'note_live_connection', ok: next }, true);
     }
 
-    async function tryAutoFailoverEndpoint() {
-      if (endpointFailoverInFlight) return;
-      const current = pageEndpointBase();
-      if (!current) return;
-      let pool = readKnownEndpointCandidates().filter((u) => u !== current);
-      if (!pool.length) {
-        await refreshKnownEndpointCandidates();
-        pool = readKnownEndpointCandidates().filter((u) => u !== current);
+    function switchToDirectTransport(winner) {
+      const clean = normalizeBaseUrl(winner);
+      if (!clean) return;
+      const wasRelay = activeTransportMode === 'zterm-relay';
+      activeDirectEndpoint = clean;
+      activeTransportMode = classifyDirectTransportKind(clean);
+      saveUrl(clean);
+      ZTermRelayClient.sseHandler = null;
+      if (wasRelay) {
+        ZTermRelayClient.sendSseSub(false);
+        ZTermRelayClient.close();
       }
-      if (!pool.length) return;
-      try {
-        const last = Number(window.localStorage?.getItem('ha.endpointFailoverAt') || 0);
-        if (Date.now() - last < 12000) return;
-      } catch {}
+      endpointHealthFailures = 0;
+      sseRetryAttempt = 0;
+      lastStreamActivityAt = Date.now();
+      reportLiveConnection(true);
+      updateConnUiStatus();
+      if (activeSse) { try { activeSse.close(); } catch {} activeSse = null; }
+      activeSseBaseUrl = `${clean}/api/events`;
+      ensureSseConnected(activeSseBaseUrl);
+      if (wasmExports) {
+        dispatchAction({ act: 'refresh_live_state' }, true);
+      }
+    }
+
+    function switchToRelayTransport() {
+      const cfg = readRelayConfig();
+      if (!cfg || !cfg.accessToken || !cfg.hostId) return false;
+      if (activeSse) { try { activeSse.close(); } catch {} activeSse = null; }
+      activeTransportMode = 'zterm-relay';
+      endpointHealthFailures = 0;
+      sseRetryAttempt = 0;
+      lastStreamActivityAt = Date.now();
+      updateConnUiStatus();
+      ZTermRelayClient.sseHandler = (eventName, seqNum, dataJson) => {
+        dispatchSseFrame(eventName, seqNum, dataJson);
+      };
+      ZTermRelayClient.ensureSocket();
+      return true;
+    }
+
+    async function resolveBestTransport(reason) {
+      if (endpointFailoverInFlight) return;
       endpointFailoverInFlight = true;
       try {
-        const winner = await raceEndpointHealth(pool, 1800);
-        if (!winner) return;
-        try { window.localStorage?.setItem('ha.endpointFailoverAt', String(Date.now())); } catch {}
-        const target = new URL(window.location.href);
-        const next = new URL(winner);
-        target.protocol = next.protocol;
-        target.host = next.host;
-        target.searchParams.set('daemon', winner);
-        window.location.replace(target.toString());
-      } catch {
-        if (pool[0]) window.location.replace(pool[0]);
+        const relayCfg = readRelayConfig();
+        if (relayCfg?.accessToken) {
+          void ZTermRelayClient.refreshDirectory();
+        }
+        const pool = readKnownEndpointCandidates();
+        const winner = pool.length ? await raceEndpointHealth(pool, 1600) : '';
+        if (winner) {
+          if (activeTransportMode !== classifyDirectTransportKind(winner) || activeDirectEndpoint !== winner || !activeSse || activeSse.readyState === 2) {
+            if (!isBundledOfflineOrigin() && winner !== pageEndpointBase()) {
+              try {
+                const last = Number(window.localStorage?.getItem('ha.endpointFailoverAt') || 0);
+                if (Date.now() - last >= 12000) {
+                  window.localStorage?.setItem('ha.endpointFailoverAt', String(Date.now()));
+                  const target = new URL(window.location.href);
+                  const next = new URL(winner);
+                  target.protocol = next.protocol;
+                  target.host = next.host;
+                  target.searchParams.set('daemon', winner);
+                  window.location.replace(target.toString());
+                  return;
+                }
+              } catch {}
+            }
+            switchToDirectTransport(winner);
+          }
+          return;
+        }
+        if (switchToRelayTransport()) return;
+        activeTransportMode = 'offline';
+        reportLiveConnection(false);
+        updateConnUiStatus();
+        if (isBundledOfflineOrigin() && reason === 'boot') {
+          openConnSheet();
+        }
       } finally {
         endpointFailoverInFlight = false;
       }
     }
 
+    async function tryAutoFailoverEndpoint() {
+      await resolveBestTransport('failover');
+    }
+
     async function probeLiveConnectionNow(forceFailover = false) {
       if (!wasmExports || endpointHealthInFlight) return;
-      if (!forceFailover && activeSse && activeSse.readyState === 1 && endpointHealthFailures === 0) {
+      if (activeTransportMode === 'zterm-relay') {
+        if (forceFailover || Date.now() - lastRelayUpgradeProbeAt >= RELAY_DIRECT_UPGRADE_INTERVAL_MS) {
+          lastRelayUpgradeProbeAt = Date.now();
+          const winner = await raceEndpointHealth(readKnownEndpointCandidates(), 1400);
+          if (winner) switchToDirectTransport(winner);
+        }
+        return;
+      }
+      if (!forceFailover && activeSse && activeSse.readyState === 1 && endpointHealthFailures === 0 && (Date.now() - lastStreamActivityAt < STREAM_STALE_TIMEOUT_MS)) {
         return;
       }
       endpointHealthInFlight = true;
@@ -546,6 +1110,7 @@
         const ok = await probeEndpointAlive(pageEndpointBase(), 2600);
         if (ok) {
           endpointHealthFailures = 0;
+          lastStreamActivityAt = Date.now();
           reportLiveConnection(true);
           if (recovered && activeSse && activeSse.readyState !== 1) {
             try { activeSse.close(); } catch {}
@@ -557,31 +1122,189 @@
           if (endpointHealthFailures >= 2 || (sseDisconnectPending && endpointHealthFailures >= 1)) {
             reportLiveConnection(false);
           }
-          if (endpointHealthFailures >= 3 || (forceFailover && endpointHealthFailures >= 1)) void tryAutoFailoverEndpoint();
+          if (endpointHealthFailures >= 2 || forceFailover) void resolveBestTransport('probe_failed');
         }
       } finally {
         endpointHealthInFlight = false;
       }
     }
 
+    function openConnSheet() {
+      const sheet = document.getElementById('ha-conn-sheet');
+      if (!sheet) return;
+      const cfg = readRelayConfig();
+      const urlEl = document.getElementById('ha-relay-url');
+      const userEl = document.getElementById('ha-relay-user');
+      const directEl = document.getElementById('ha-direct-url');
+      if (urlEl) urlEl.value = cfg?.relayUrl || DEFAULT_ZTERM_RELAY_URL;
+      if (userEl && cfg?.username) userEl.value = cfg.username;
+      if (directEl) directEl.value = activeDirectEndpoint || readStored(DAEMON_URL_KEY) || '';
+      updateConnUiStatus();
+      sheet.hidden = false;
+      if (cfg?.accessToken) {
+        void ZTermRelayClient.refreshDirectory().then((hosts) => renderRelayHostButtons(hosts));
+      }
+    }
+
+    function renderRelayHostButtons(hosts) {
+      const box = document.getElementById('ha-relay-host-list');
+      if (!box) return;
+      box.innerHTML = '';
+      const cfg = readRelayConfig();
+      for (const h of hosts || []) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `ha-conn-host-btn ${cfg?.hostId === h.hostId ? 'is-active' : ''}`;
+        btn.textContent = `${h.online ? '● ' : '○ '}${h.hostName} (${h.hostId})`;
+        btn.onclick = () => {
+          const cur = readRelayConfig();
+          if (!cur) return;
+          persistRelayConfig({ ...cur, hostId: h.hostId, hostName: h.hostName });
+          rememberEndpointCandidates(h.endpoints);
+          switchToRelayTransport();
+          renderRelayHostButtons(hosts);
+          const fb = document.getElementById('ha-conn-feedback');
+          if (fb) { fb.hidden = false; fb.textContent = `已切换至中继节点 ${h.hostName}`; }
+        };
+        box.appendChild(btn);
+      }
+    }
+
+    function bindConnSheetControls() {
+      const pill = document.getElementById('ha-conn-pill');
+      const sheet = document.getElementById('ha-conn-sheet');
+      const closeBtn = document.getElementById('ha-conn-sheet-close');
+      const reprobeBtn = document.getElementById('ha-conn-reprobe');
+      const logoutBtn = document.getElementById('ha-conn-logout-relay');
+      const loginBtn = document.getElementById('ha-relay-login-btn');
+      const directBtn = document.getElementById('ha-direct-save-btn');
+      const fb = document.getElementById('ha-conn-feedback');
+      const setFb = (msg) => { if (fb) { fb.hidden = !msg; fb.textContent = msg; } };
+      if (pill) pill.onclick = openConnSheet;
+      if (closeBtn) closeBtn.onclick = () => { if (sheet) sheet.hidden = true; };
+      if (reprobeBtn) reprobeBtn.onclick = () => {
+        setFb('正在探测直连与公网中继…');
+        void resolveBestTransport('manual').then(() => setFb(`当前通道：${transportModeLabel(activeTransportMode)}`));
+      };
+      if (logoutBtn) logoutBtn.onclick = () => {
+        ZTermRelayClient.close();
+        persistRelayConfig(null);
+        setFb('已退出 ZTerm 公网中继');
+        updateConnUiStatus();
+        void resolveBestTransport('logout');
+      };
+      if (loginBtn) loginBtn.onclick = async () => {
+        const relayUrl = document.getElementById('ha-relay-url')?.value || DEFAULT_ZTERM_RELAY_URL;
+        const username = document.getElementById('ha-relay-user')?.value || '';
+        const password = document.getElementById('ha-relay-pass')?.value || '';
+        if (!username || !password) { setFb('请输入 ZTerm 账号与密码'); return; }
+        loginBtn.disabled = true;
+        setFb('正在登录 ZTerm 公网中继…');
+        try {
+          const { cfg, hosts } = await ZTermRelayClient.login(relayUrl, username, password);
+          renderRelayHostButtons(hosts);
+          if (cfg.hostId) {
+            switchToRelayTransport();
+            setFb(`中继已连接：${cfg.hostName || cfg.hostId}`);
+          } else {
+            setFb('登录成功，未发现注册了 HumanAgent 的在线桌面节点');
+          }
+          updateConnUiStatus();
+        } catch (err) {
+          setFb(String(err?.message || err));
+        } finally {
+          loginBtn.disabled = false;
+        }
+      };
+      if (directBtn) directBtn.onclick = () => {
+        const raw = document.getElementById('ha-direct-url')?.value || '';
+        const norm = normalizeBaseUrl(raw);
+        if (!norm) { setFb('请输入有效的 HTTP(S) 地址'); return; }
+        rememberEndpointCandidates([norm]);
+        switchToDirectTransport(norm);
+        setFb(`已切换至 ${norm}`);
+      };
+    }
+
+    function notifyNetworkGenerationChange(reason) {
+      networkGeneration += 1;
+      sseRetryAttempt = 0;
+      endpointHealthFailures = 0;
+      ZTermRelayClient.retryAttempt = 0;
+      void resolveBestTransport(reason || 'network_change');
+    }
+
+    function notifyNativeForegroundResume() {
+      sseRetryAttempt = 0;
+      ZTermRelayClient.retryAttempt = 0;
+      const idleMs = Date.now() - lastStreamActivityAt;
+      if (activeTransportMode === 'zterm-relay') {
+        if (!ZTermRelayClient.connected || idleMs > STREAM_RESUME_STALE_MS) {
+          ZTermRelayClient.ensureSocket();
+          ZTermRelayClient.sendSignal({ type: 'ha-ping', ts: Date.now() });
+          if (wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
+        }
+        void probeLiveConnectionNow(false);
+        return;
+      }
+      if (idleMs > STREAM_RESUME_STALE_MS || !activeSse || activeSse.readyState !== 1) {
+        void resolveBestTransport('foreground_resume');
+      } else {
+        void refreshKnownEndpointCandidates();
+      }
+    }
+
+    window.__HA_NATIVE_LIFECYCLE__ = {
+      notifyForegroundResume: notifyNativeForegroundResume,
+      notifyNetworkChange: () => notifyNetworkGenerationChange('native_network_change'),
+      configureZTermRelay: (cfg) => { persistRelayConfig(cfg); updateConnUiStatus(); },
+      openRelaySheet: openConnSheet,
+      getConnectionDiagnostics: () => ({
+        mode: activeTransportMode,
+        offlineOrigin: isBundledOfflineOrigin(),
+        directEndpoint: activeDirectEndpoint,
+        relayConnected: ZTermRelayClient.connected,
+        networkGeneration,
+        lastStreamActivityAt,
+      }),
+    };
+
     function startLiveConnectionWatchdog() {
       if (window.__haLiveWatchdogStarted) return;
       window.__haLiveWatchdogStarted = true;
+      bindConnSheetControls();
+      updateConnUiStatus();
+      // Half-open dead-socket watchdog: detect silent dropped SSE/WS within 22s.
       window.setInterval(() => {
-        if (document.visibilityState !== 'hidden') void probeLiveConnectionNow(false);
-      }, 20000);
+        if (document.visibilityState === 'hidden') return;
+        const idleMs = Date.now() - lastStreamActivityAt;
+        if (lastStreamActivityAt > 0 && idleMs > STREAM_STALE_TIMEOUT_MS) {
+          if (activeTransportMode === 'zterm-relay') {
+            ZTermRelayClient.close();
+          } else if (activeSse) {
+            try { activeSse.close(); } catch {}
+            activeSse = null;
+          }
+          void resolveBestTransport('heartbeat_timeout');
+          return;
+        }
+        void probeLiveConnectionNow(false);
+      }, 6000);
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-          void refreshKnownEndpointCandidates();
-          void probeLiveConnectionNow(false);
+          notifyNativeForegroundResume();
         }
       });
-      window.addEventListener('online', () => {
-        void refreshKnownEndpointCandidates();
-        void probeLiveConnectionNow(true);
-      });
+      window.addEventListener('online', () => notifyNetworkGenerationChange('window_online'));
+      try {
+        navigator.connection?.addEventListener?.('change', () => notifyNetworkGenerationChange('conn_change'));
+      } catch {}
       void refreshKnownEndpointCandidates();
-      void probeLiveConnectionNow(false);
+      if (isBundledOfflineOrigin()) {
+        void resolveBestTransport('boot');
+      } else {
+        void probeLiveConnectionNow(false);
+      }
     }
 
     const ANDROID_ALLOWED_BRIDGE_ACTIONS = new Set([
@@ -1800,13 +2523,28 @@
           ...(req.bodyJson ? { body: req.bodyJson } : {}),
           ...(controller ? { signal: controller.signal } : {}),
         };
-        let res = await fetch(req.url, fetchOpts);
-        let text = await res.text();
-        if (res.status === 304 && !text) {
-          res = await fetch(req.url, { ...fetchOpts, cache: 'reload' });
+        let res;
+        let text;
+        let ct;
+        if (activeTransportMode === 'zterm-relay') {
+          const r = await ZTermRelayClient.request({
+            method,
+            url: req.url,
+            headers,
+            body: req.bodyJson || undefined,
+          });
+          res = { ok: r.status >= 200 && r.status < 300, status: r.status };
+          text = r.text;
+          ct = r.contentType;
+        } else {
+          res = await fetch(req.url, fetchOpts);
           text = await res.text();
+          if (res.status === 304 && !text) {
+            res = await fetch(req.url, { ...fetchOpts, cache: 'reload' });
+            text = await res.text();
+          }
+          ct = res.headers.get('content-type') || '';
         }
-        const ct = res.headers.get('content-type') || '';
         if (res.ok) {
           if (isChatTag) chatRetryCounts.delete(tag);
         } else if (res.status >= 500 && scheduleChatRetry(`HTTP ${res.status}`)) {
@@ -1926,7 +2664,57 @@
         .replace('?&', '?');
     }
 
+    function dispatchSseFrame(eventName, seqNumRaw, rawData) {
+      lastStreamActivityAt = Date.now();
+      endpointHealthFailures = 0;
+      sseRetryAttempt = 0;
+      reportLiveConnection(true);
+      if (eventName === 'heartbeat') return;
+      const seqNum = seqNumRaw !== null && seqNumRaw !== undefined && seqNumRaw !== '' ? Number(seqNumRaw) : null;
+      let parsed = null;
+      if (rawData) {
+        try { parsed = JSON.parse(rawData); } catch {}
+      }
+      const incomingBootId = typeof parsed?.bootId === 'string' ? parsed.bootId.trim() : '';
+      const bootChanged = Boolean(incomingBootId && activeServerBootId && incomingBootId !== activeServerBootId);
+      const rawFrameSeq = parsed?.latestSeq ?? parsed?.seq;
+      const frameSeq = rawFrameSeq !== undefined && rawFrameSeq !== null ? Number(rawFrameSeq) : NaN;
+      const seqRegressed = (eventName === 'snapshot' || parsed?.kind === 'stream.caught_up')
+        && Number.isFinite(frameSeq)
+        && frameSeq < lastSseSeq;
+      if (incomingBootId) activeServerBootId = incomingBootId;
+      if (bootChanged || seqRegressed || (eventName === 'snapshot' && (parsed?.resync || parsed?.lagged))) {
+        lastSseSeq = Number.isFinite(frameSeq) ? frameSeq : 0;
+        dispatchAction({ act: 'refresh_live_state' }, true);
+        return;
+      }
+      if (seqNum !== null) advanceV2SseSeq(seqNum);
+      if (parsed) {
+        advanceV2SseSeq(parsed.latestSeq ?? parsed.seq);
+        if (parsed.kind === 'stream.caught_up') return;
+      }
+      const effectiveSeq = Number.isFinite(seqNum)
+        ? seqNum
+        : (Number.isFinite(Number(parsed?.seq)) ? Number(parsed.seq) : null);
+      dispatchAction(
+        {
+          act: 'ingest_sse_event',
+          event_name: eventName,
+          ...(effectiveSeq !== null ? { seq: effectiveSeq } : {}),
+          data_json: String(rawData || '{}'),
+        },
+        true,
+      );
+    }
+
     function ensureSseConnected(sseUrl) {
+      if (activeTransportMode === 'zterm-relay') {
+        ZTermRelayClient.sseHandler = (eventName, seqNum, dataJson) => {
+          dispatchSseFrame(eventName, seqNum, dataJson);
+        };
+        ZTermRelayClient.ensureSocket();
+        return;
+      }
       if (!sseUrl || typeof EventSource === 'undefined') return;
       const cleanBase = stripSinceSeqParam(sseUrl);
       const tok = readStored(DAEMON_TOKEN_KEY);
@@ -1961,6 +2749,8 @@
           if (activeSse !== es) return;
           const reconnected = sseDisconnectPending;
           sseDisconnectPending = false;
+          sseRetryAttempt = 0;
+          lastStreamActivityAt = Date.now();
           endpointHealthFailures = 0;
           reportLiveConnection(true);
           if (reconnected && wasmExports) {
@@ -1968,61 +2758,32 @@
           }
         };
         const onFrame = (eventName) => (ev) => {
-          if (activeSse === es) {
-            endpointHealthFailures = 0;
-            reportLiveConnection(true);
-          }
-          const seqNum = ev.lastEventId ? Number(ev.lastEventId) : null;
-          let parsed = null;
-          if (ev && ev.data) {
-            try { parsed = JSON.parse(ev.data); } catch {}
-          }
-          const incomingBootId = typeof parsed?.bootId === 'string' ? parsed.bootId.trim() : '';
-          const bootChanged = Boolean(incomingBootId && activeServerBootId && incomingBootId !== activeServerBootId);
-          const rawFrameSeq = parsed?.latestSeq ?? parsed?.seq;
-          const frameSeq = rawFrameSeq !== undefined && rawFrameSeq !== null ? Number(rawFrameSeq) : NaN;
-          const seqRegressed = (eventName === 'snapshot' || parsed?.kind === 'stream.caught_up')
-            && Number.isFinite(frameSeq)
-            && frameSeq < lastSseSeq;
-          if (incomingBootId) activeServerBootId = incomingBootId;
-          if (bootChanged || seqRegressed || (eventName === 'snapshot' && (parsed?.resync || parsed?.lagged))) {
-            lastSseSeq = Number.isFinite(frameSeq) ? frameSeq : 0;
-            dispatchAction({ act: 'refresh_live_state' }, true);
-            return;
-          }
-          if (seqNum !== null) advanceV2SseSeq(seqNum);
-          if (parsed) {
-            advanceV2SseSeq(parsed.latestSeq ?? parsed.seq);
-            if (parsed.kind === 'stream.caught_up') return;
-          }
-          const effectiveSeq = Number.isFinite(seqNum)
-            ? seqNum
-            : (Number.isFinite(Number(parsed?.seq)) ? Number(parsed.seq) : null);
-          dispatchAction(
-            {
-              act: 'ingest_sse_event',
-              event_name: eventName,
-              ...(effectiveSeq !== null ? { seq: effectiveSeq } : {}),
-              data_json: String(ev.data || '{}'),
-            },
-            true,
-          );
+          if (activeSse !== es) return;
+          dispatchSseFrame(eventName, ev.lastEventId, ev && ev.data ? ev.data : '{}');
         };
         es.addEventListener('snapshot', onFrame('snapshot'));
         es.addEventListener('update', onFrame('update'));
+        es.addEventListener('heartbeat', onFrame('heartbeat'));
         es.onmessage = onFrame('message');
         es.onerror = () => {
           sseDisconnectPending = true;
-          void probeLiveConnectionNow(false);
+          void resolveBestTransport('sse_error');
           if (es.readyState === 2 && activeSse === es) {
             activeSse = null;
-            if (!sseReconnectTimer) {
+            if (!sseReconnectTimer && activeTransportMode !== 'zterm-relay') {
+              const delays = [500, 1000, 2000, 4000, 8000];
+              const delay = delays[Math.min(sseRetryAttempt, delays.length - 1)];
+              sseRetryAttempt += 1;
               sseReconnectTimer = setTimeout(() => {
                 sseReconnectTimer = 0;
                 sseDisconnectPending = true;
-                if (activeSseBaseUrl) ensureSseConnected(activeSseBaseUrl);
+                if (activeTransportMode === 'zterm-relay') {
+                  ZTermRelayClient.ensureSocket();
+                } else if (activeSseBaseUrl) {
+                  ensureSseConnected(activeSseBaseUrl);
+                }
                 dispatchAction({ act: 'refresh_live_state' }, true);
-              }, 1500);
+              }, delay);
             }
           }
         };
@@ -3996,6 +4757,9 @@
       const stored = readStored(DAEMON_URL_KEY).replace(/\/+$/, '');
       if (hasExplicitDaemonParam) return stored;
       const bootEp = bootstrapActiveEndpoint();
+      if (isBundledOfflineOrigin()) {
+        return stored || bootEp || '';
+      }
       if (bootEp) {
         saveUrl(bootEp);
         return bootEp;
