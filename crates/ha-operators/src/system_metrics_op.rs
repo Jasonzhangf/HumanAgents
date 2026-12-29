@@ -413,10 +413,15 @@ pub fn evaluate_power_throttle(
     let mut reasons = Vec::new();
 
     if let Some(m) = metrics {
-        if m.process_rss_mb > power.memory_soft_limit_mb as f64 {
+        let effective_mem_soft_limit_mb = if m.memory_total_mb > 0 {
+            power.memory_soft_limit_mb.max(m.memory_total_mb / 64)
+        } else {
+            power.memory_soft_limit_mb
+        };
+        if m.process_rss_mb > effective_mem_soft_limit_mb as f64 {
             reasons.push(format!(
                 "process_rss_exceeded:{:.1}MB>{}MB",
-                m.process_rss_mb, power.memory_soft_limit_mb
+                m.process_rss_mb, effective_mem_soft_limit_mb
             ));
         }
         if m.cpu_usage_pct > power.cpu_soft_limit_pct {
@@ -947,6 +952,48 @@ mod power_tier_tests {
         let th = evaluate_power_throttle(&cfg, 8, None);
         assert!(th.low_power_enabled);
         assert_eq!(th.effective_max_concurrency, 1);
+    }
+
+    #[test]
+    fn memory_soft_limit_scales_with_host_ram_floor() {
+        let cfg = PowerModeConfig {
+            enabled: true,
+            tier: Some(PowerTier::LowPower),
+            max_concurrent_tasks: 4,
+            memory_soft_limit_mb: 512,
+            cpu_soft_limit_pct: 80.0,
+            gpu_soft_limit_pct: 85.0,
+            ..Default::default()
+        };
+
+        // 16 GB host keeps 512 MB floor and throttles at 600 MB.
+        let small_host = SystemMetricsSnapshot {
+            process_rss_mb: 600.0,
+            memory_total_mb: 16_384,
+            cpu_usage_pct: 10.0,
+            ..Default::default()
+        };
+        let th_small = evaluate_power_throttle(&cfg, 8, Some(&small_host));
+        assert!(th_small.throttled);
+        assert!(
+            th_small
+                .reasons
+                .iter()
+                .any(|r| r == "process_rss_exceeded:600.0MB>512MB"),
+            "unexpected reasons: {:?}",
+            th_small.reasons
+        );
+
+        // 512 GB host scales floor to 8192 MB and does not falsely throttle on 1564.5 MB RSS.
+        let big_host = SystemMetricsSnapshot {
+            process_rss_mb: 1_564.5,
+            memory_total_mb: 524_288,
+            cpu_usage_pct: 40.0,
+            ..Default::default()
+        };
+        let th_big = evaluate_power_throttle(&cfg, 32, Some(&big_host));
+        assert!(!th_big.throttled, "unexpected throttle: {:?}", th_big.reasons);
+        assert_eq!(th_big.effective_max_concurrency, 4);
     }
 }
 

@@ -751,6 +751,9 @@ impl KernelRuntime {
             }),
         );
         self.drain_queue();
+        if !throttle.low_power_enabled || !throttle.throttled {
+            self.provider_recovery_notify.notify_one();
+        }
         Ok((clean, throttle))
     }
 

@@ -56,7 +56,22 @@ impl KernelRuntime {
             );
         };
         let summary: String = text.chars().take(240).collect();
-        let close_actor = match effect {
+        let effective_effect = if effect == DisplayShared
+            && authorized.parent_task_id.is_none()
+            && authorized.pending_approval.is_none()
+            && authorized.pending_ask.is_none()
+            && authorized.waiting_question.is_none()
+            && authorized
+                .creator_id
+                .as_deref()
+                .is_none_or(|c| c == "user" || c == holder)
+            && !self.has_inflight_delegations(id)
+        {
+            CloseAsHolder
+        } else {
+            effect
+        };
+        let close_actor = match effective_effect {
             ReturnToCreator => {
                 if let Err(err) = self.finish_delegated_turn(
                     &authorized,
@@ -94,7 +109,7 @@ impl KernelRuntime {
             })
             .transpose();
         let settlement = ha_operators::fsm::object_coupling_table::output_effect_settlement_policy(
-            effect,
+            effective_effect,
             admission.is_ok(),
         );
         if settlement.skip_checkpoint {
@@ -320,5 +335,103 @@ mod tests {
         );
         let after_record_only = rt.store.rebuild_task_snapshot(&tid).expect("snapshot");
         assert_eq!(after_record_only.checkpoints.len(), 1);
+    }
+
+    #[test]
+    fn display_shared_closes_zero_delegation_root_and_waits_with_live_child() {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from(ha_types::test_tmp_root())
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-display-shared-")
+            .tempdir_in(temp_root)
+            .expect("create tempdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let explicit_key = "proj-demo:explicit";
+
+        // Case 1: root explicit task with 0 inflight delegations settles to Succeeded.
+        let solo = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Direct Answer Root".into(),
+                    directive: "Just answer".into(),
+                    project_id: Some("proj-demo".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.into()),
+                    agent_key: Some(explicit_key.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create solo task");
+        rt.execute_turn_output(
+            &solo.snapshot,
+            explicit_key,
+            ha_operators::fsm::object_coupling_table::OutputEffect::DisplayShared,
+            "直接答复已完成",
+            "直接模型推理并输出结论",
+            &[],
+        );
+        let after_solo = rt
+            .store
+            .rebuild_task_snapshot(&solo.snapshot.task_id)
+            .expect("solo snapshot");
+        assert_eq!(after_solo.status, ha_types::TaskStatus::Succeeded);
+        assert_eq!(after_solo.stage, Some(ha_types::TaskStage::Closed));
+
+        // Case 2: root explicit task with a live child stays Waiting.
+        let parent = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Parent With Live Child".into(),
+                    directive: "Delegate".into(),
+                    project_id: Some("proj-demo".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.into()),
+                    agent_key: Some(explicit_key.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create parent task");
+        let _child = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Live Child".into(),
+                    directive: "Do work".into(),
+                    project_id: Some("proj-demo".into()),
+                    creator_id: Some(explicit_key.into()),
+                    initial_owner: Some("proj-demo:implicit".into()),
+                    agent_key: Some("proj-demo:implicit".into()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create child task");
+        rt.execute_turn_output(
+            &parent.snapshot,
+            explicit_key,
+            ha_operators::fsm::object_coupling_table::OutputEffect::DisplayShared,
+            "已派发，等待子任务完成",
+            "直接模型推理并输出结论",
+            &[],
+        );
+        let after_parent = rt
+            .store
+            .rebuild_task_snapshot(&parent.snapshot.task_id)
+            .expect("parent snapshot");
+        assert_eq!(after_parent.status, ha_types::TaskStatus::Waiting);
+        assert_ne!(after_parent.stage, Some(ha_types::TaskStage::Closed));
     }
 }
