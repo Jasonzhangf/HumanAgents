@@ -95,7 +95,7 @@ pub use tool_permission_policy_op::{
     lookup_tool_capability_policy, lookup_tool_exec_special_kind, parse_cluster_stabilize_action,
     resolve_approval_tool_decision, ClusterStabilizeAction, ClusterStabilizeAuthDecision,
     ToolCapabilityPolicyRow, ToolExecSpecialKind, APPROVAL_TOOL_DECISION_TABLE,
-    BREAKTHROUGH_EXCLUDED_TOOL_GROUPS_TABLE, BREAKTHROUGH_EXCLUDED_TOOL_OVERRIDES_TABLE,
+    BREAKTHROUGH_EXCLUDED_TOOL_GROUPS, BREAKTHROUGH_EXCLUDED_TOOL_OVERRIDES_TABLE,
     CLONE_CONTEXT_TARGET_ROLE_TABLE, CLUSTER_STABILIZE_ACTION_TABLE,
     COMM_SEND_DEFAULT_WAKE_TABLE, GATED_SILENT_EXEC_TOOL_TABLE, TOOL_CAPABILITY_PERMISSION_TABLE,
     TOOL_EXEC_SPECIAL_KIND_TABLE, USER_REPLY_TOOL_TABLE,

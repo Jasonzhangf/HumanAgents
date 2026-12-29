@@ -352,7 +352,10 @@ async fn detect_stalled_active_tasks_emits_deduped_sse_without_mutating_journal(
             }
         }
     }
-    assert_eq!(stalled_count, 1, "task.stalled SSE must be deduplicated per (task_id, owner_epoch)");
+    assert_eq!(
+        stalled_count, 0,
+        "detect_stalled_active_tasks_at must not broadcast task.stalled SSE to user UI"
+    );
 
     let journal = rt.store.replay(&rt.store.journal_path(&tid));
     assert!(
@@ -362,5 +365,101 @@ async fn detect_stalled_active_tasks_emits_deduped_sse_without_mutating_journal(
     assert_eq!(
         rt.store.rebuild_task_snapshot(&tid).expect("persisted snap").status,
         TaskStatus::Running
+    );
+}
+
+#[tokio::test]
+async fn reopened_task_is_not_falsely_stalled_and_stall_never_broadcasts_user_sse() {
+    let tmp = TempRunDir::new("stall_reopen_silence");
+    let (rt, proj_id, explicit_key, implicit_key) = build_runtime(&tmp, "stall-reopen");
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Reopened leader worker".into(),
+                directive: "run daily report".into(),
+                project_id: Some(proj_id),
+                creator_id: Some(explicit_key),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create")
+        .snapshot;
+    let tid = task.task_id;
+    let now = chrono::Utc::now();
+    let old_ts = (now - chrono::Duration::seconds(900)).to_rfc3339();
+    let recent_ts = (now - chrono::Duration::seconds(5)).to_rfc3339();
+    let jpath = rt.store.journal_path(&tid);
+    rt.store
+        .append(
+            &jpath,
+            "tool.result",
+            BTreeMap::from([("ok".into(), json!(true)), ("name".into(), json!("read_file"))]),
+        )
+        .expect("old tool.result");
+    // Rewrite timestamps in journal so the old tool.result is 900s ago and reopen/start is 5s ago.
+    let mut lines: Vec<Value> = std::fs::read_to_string(&jpath)
+        .expect("read journal")
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).expect("json line"))
+        .collect();
+    for entry in &mut lines {
+        entry["ts"] = json!(old_ts);
+    }
+    let next_seq = lines.len() as u64 + 1;
+    lines.push(json!({
+        "seq": next_seq,
+        "ts": recent_ts,
+        "kind": "task.reopened",
+        "data": { "previousStatus": "Failed", "reopenedBy": "user" }
+    }));
+    lines.push(json!({
+        "seq": next_seq + 1,
+        "ts": recent_ts,
+        "kind": "task.started",
+        "data": { "holder": "worker" }
+    }));
+    let rewritten = lines
+        .iter()
+        .map(|v| serde_json::to_string(v).expect("ser"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(&jpath, rewritten).expect("write rewritten journal");
+    let rebuilt = rt.store.rebuild_task_snapshot(&tid).expect("rebuild");
+    rt.cache_task_snapshot(&tid, rebuilt);
+
+    // (a) Reopened/started 5s ago must NOT be falsely flagged as stalled.
+    let fresh_stalled = rt.detect_stalled_active_tasks_at(300, now);
+    assert!(
+        !fresh_stalled.contains(&tid),
+        "reopened/started task 5s ago must not be falsely flagged as stalled: {fresh_stalled:?}"
+    );
+
+    // (b) When genuinely idle for >300s, still detected for Manager supervision but emits 0 user SSE events.
+    let mut rx = rt.subscribe_events();
+    let future = now + chrono::Duration::seconds(900);
+    let genuinely_stalled = rt.detect_stalled_active_tasks_at(300, future);
+    assert!(
+        genuinely_stalled.contains(&tid),
+        "genuinely stalled task must still be returned for Manager supervision"
+    );
+    let mut stalled_sse_count = 0usize;
+    while let Ok(frame) = rx.try_recv() {
+        if frame.kind == "task.stalled" {
+            let payload: Value = serde_json::from_slice(&frame.json_bytes).expect("json");
+            if payload["data"]["taskId"] == tid {
+                stalled_sse_count += 1;
+            }
+        }
+    }
+    assert_eq!(
+        stalled_sse_count, 0,
+        "stall detection must NOT broadcast task.stalled SSE to user UI"
     );
 }

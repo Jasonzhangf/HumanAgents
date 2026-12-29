@@ -190,34 +190,52 @@ fn compact_ws(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+fn patterns_first<'a>(haystack: &str, patterns: &'a [(&str, &'a str)]) -> Option<&'a str> {
+    patterns
+        .iter()
+        .find(|(needle, _)| haystack.contains(needle))
+        .map(|(_, label)| *label)
+}
+
+fn window_contains_any<'a>(
+    lines: &[&str],
+    start_idx: usize,
+    patterns: &'a [(&str, &'a str)],
+) -> Option<&'a str> {
+    let window = collect_statement_window(lines, start_idx, 3);
+    patterns_first(&compact_ws(&window), patterns)
+}
+
 /// G11a: forbids handwritten tool-name literal branches (`call.name == "..."`,
 /// `match call.name.as_str()`, `matches!(tool_name, ...)`) outside declarative tables.
 pub fn contains_handwritten_tool_name_branch(lines: &[&str], start_idx: usize) -> Option<&'static str> {
-    let window = collect_statement_window(lines, start_idx, 3);
-    let compact = compact_ws(&window);
-    for (pat, label) in [
-        ("call.name==\"", "call.name == \"...\""),
-        ("call.name!=\"", "call.name != \"...\""),
-        ("tool_name==\"", "tool_name == \"...\""),
-        ("tool_name!=\"", "tool_name != \"...\""),
-        ("op_name==\"", "op_name == \"...\""),
-        ("op_name!=\"", "op_name != \"...\""),
-        ("row.name==\"", "row.name == \"...\""),
-        ("row.name!=\"", "row.name != \"...\""),
-        ("matchcall.name.as_str()", "match call.name.as_str()"),
-        ("matchctx.call.name.as_str()", "match ctx.call.name.as_str()"),
-        ("matchtool_name.as_str()", "match tool_name.as_str()"),
-        ("matchop_name.as_str()", "match op_name.as_str()"),
-        ("matches!(call.name", "matches!(call.name, ...)"),
-        ("matches!(ctx.call.name", "matches!(ctx.call.name, ...)"),
-        ("matches!(tool_name", "matches!(tool_name, ...)"),
-        ("matches!(op_name", "matches!(op_name, ...)"),
-    ] {
-        if compact.contains(pat) {
-            return Some(label);
-        }
+    if let Some(label) = window_contains_any(
+        lines,
+        start_idx,
+        &[
+            ("call.name==\"", "call.name == \"...\""),
+            ("call.name!=\"", "call.name != \"...\""),
+            ("tool_name==\"", "tool_name == \"...\""),
+            ("tool_name!=\"", "tool_name != \"...\""),
+            ("op_name==\"", "op_name == \"...\""),
+            ("op_name!=\"", "op_name != \"...\""),
+            ("row.name==\"", "row.name == \"...\""),
+            ("row.name!=\"", "row.name != \"...\""),
+            ("matchcall.name.as_str()", "match call.name.as_str()"),
+            ("matchctx.call.name.as_str()", "match ctx.call.name.as_str()"),
+            ("matchtool_name.as_str()", "match tool_name.as_str()"),
+            ("matchop_name.as_str()", "match op_name.as_str()"),
+            ("matches!(call.name", "matches!(call.name, ...)"),
+            ("matches!(ctx.call.name", "matches!(ctx.call.name, ...)"),
+            ("matches!(tool_name", "matches!(tool_name, ...)"),
+            ("matches!(op_name", "matches!(op_name, ...)"),
+        ],
+    ) {
+        return Some(label);
     }
     // Check `match call.name.as_str()` with spaces (since `compact_ws` collapses `match call`).
+    let window = collect_statement_window(lines, start_idx, 3);
+    let compact = compact_ws(&window);
     if window.contains("match ")
         && (compact.contains("matchcall.name.as_str()")
             || compact.contains("matchctx.call.name.as_str()")
@@ -232,22 +250,20 @@ pub fn contains_handwritten_tool_name_branch(lines: &[&str], start_idx: usize) -
 /// G11b: forbids handwritten path/credential allowlists and bypass messages outside
 /// `ha-operators::tool_ops::fs_sandbox::tables`.
 pub fn contains_handwritten_path_permission_bypass(line: &str) -> Option<&'static str> {
-    for (needle, label) in [
-        ("allowed_roots", "allowed_roots"),
-        ("\".ssh\"", "\".ssh\""),
-        ("\".aws\"", "\".aws\""),
-        ("\".gnupg\"", "\".gnupg\""),
-        ("\"~/.ssh\"", "\"~/.ssh\""),
-        ("\"~/.aws\"", "\"~/.aws\""),
-        ("\"~/.gnupg\"", "\"~/.gnupg\""),
-        ("拒绝越界路径", "拒绝越界路径"),
-        ("仅允许工作区", "仅允许工作区"),
-    ] {
-        if line.contains(needle) {
-            return Some(label);
-        }
-    }
-    None
+    patterns_first(
+        line,
+        &[
+            ("allowed_roots", "allowed_roots"),
+            ("\".ssh\"", "\".ssh\""),
+            ("\".aws\"", "\".aws\""),
+            ("\".gnupg\"", "\".gnupg\""),
+            ("\"~/.ssh\"", "\"~/.ssh\""),
+            ("\"~/.aws\"", "\"~/.aws\""),
+            ("\"~/.gnupg\"", "\"~/.gnupg\""),
+            ("拒绝越界路径", "拒绝越界路径"),
+            ("仅允许工作区", "仅允许工作区"),
+        ],
+    )
 }
 
 /// G11c: forbids handwritten role/permission comparisons in dispatch, plugins, and server routes.
@@ -257,20 +273,16 @@ pub fn contains_handwritten_role_permission_branch(
 ) -> Option<&'static str> {
     let line = lines.get(start_idx).copied().unwrap_or("");
     let compact_line = compact_ws(line);
-    for (needle, label) in [
+    if let Some(label) = patterns_first(&compact_line, &[
         ("letis_ceo=", "let is_ceo = ..."),
         ("letis_explicit=", "let is_explicit = ..."),
         ("letis_orchestrator=", "let is_orchestrator = ..."),
         ("is_tech_master_role(", "is_tech_master_role(...)"),
         ("RoleSurfaceMask::", "RoleSurfaceMask::..."),
-    ] {
-        if compact_line.contains(needle) {
-            return Some(label);
-        }
+    ]) {
+        return Some(label);
     }
-    let window = collect_statement_window(lines, start_idx, 3);
-    let compact = compact_ws(&window);
-    for (needle, label) in [
+    if let Some(label) = window_contains_any(lines, start_idx, &[
         ("==ConsoleAgentRole::", "== ConsoleAgentRole::..."),
         ("!=ConsoleAgentRole::", "!= ConsoleAgentRole::..."),
         ("==ha_types::ConsoleAgentRole::", "== ha_types::ConsoleAgentRole::..."),
@@ -279,11 +291,11 @@ pub fn contains_handwritten_role_permission_branch(
         ("!=Some(SubagentRole::", "!= Some(SubagentRole::...)"),
         ("==Some(ha_types::SubagentRole::", "== Some(ha_types::SubagentRole::...)"),
         ("!=Some(ha_types::SubagentRole::", "!= Some(ha_types::SubagentRole::...)"),
-    ] {
-        if compact.contains(needle) {
-            return Some(label);
-        }
+    ]) {
+        return Some(label);
     }
+    let window = collect_statement_window(lines, start_idx, 3);
+    let compact = compact_ws(&window);
     if compact.contains("matches!(")
         && (compact.contains("ConsoleAgentRole::") || compact.contains("SubagentRole::"))
     {

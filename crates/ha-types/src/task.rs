@@ -851,6 +851,8 @@ pub fn normalize_goal_short_tag(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
+    // `get(..5)` only yields a slice when byte 5 is a UTF-8 char boundary, so arbitrary
+    // multi-byte goal labels (e.g. "真机四项…") can never panic on slicing.
     let body = if trimmed
         .get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("goal:"))
@@ -1467,6 +1469,41 @@ mod checkpoint_version_tests {
             None
         );
         assert_eq!(parse_error_recovery_class(&Value::Null), None);
+    }
+}
+
+#[cfg(test)]
+mod goal_short_tag_tests {
+    use super::normalize_goal_short_tag;
+
+    #[test]
+    fn non_ascii_goal_labels_never_panic_on_slice_boundaries() {
+        assert_eq!(
+            normalize_goal_short_tag("真机四项基本功能修复与全界面设计验收"),
+            "goal:真机四项基本功能修复与全界面设计验收"
+        );
+        assert_eq!(normalize_goal_short_tag("前"), "goal:前");
+        assert_eq!(normalize_goal_short_tag("任务A"), "goal:A");
+        assert_eq!(normalize_goal_short_tag("任务真机"), "goal:真机");
+        assert_eq!(normalize_goal_short_tag(" GOAL:abc "), "goal:abc");
+        assert_eq!(normalize_goal_short_tag("#goal:A"), "goal:A");
+        assert_eq!(normalize_goal_short_tag("goal:"), "");
+        assert_eq!(normalize_goal_short_tag("   "), "");
+    }
+
+    #[test]
+    fn every_char_boundary_prefix_is_safe() {
+        for sample in [
+            "真机四项基本功能修复与全界面设计验收",
+            "本机可用性路由续办",
+            "沿原树完成收口",
+            "goal:目标🎯",
+            "任务🚀目标",
+            "汉字",
+            "ASCII",
+        ] {
+            let _ = normalize_goal_short_tag(sample);
+        }
     }
 }
 

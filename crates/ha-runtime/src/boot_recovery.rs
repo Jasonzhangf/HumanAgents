@@ -33,8 +33,8 @@ pub fn should_sweep_stale_live_turn_context_on_boot(
 pub(crate) enum PoisonPillDecision {
     Healthy,
     AlreadyQuarantined,
+    /// Task-attributable consecutive runtime faults reached the configured threshold.
     QuarantineCrashLoop { strikes: usize },
-    QuarantineRetryExhausted { retry_count: u64 },
 }
 
 pub(crate) fn format_wakeup_relay_task_id(event_id: &str) -> String {
@@ -76,23 +76,7 @@ pub(crate) fn format_wakeup_relay_task_id(event_id: &str) -> String {
 pub(crate) fn evaluate_poison_pill_quarantine(
     already_quarantined: bool,
     consecutive_crash_strikes: usize,
-    retry_count: u64,
-) -> PoisonPillDecision {
-    evaluate_poison_pill_quarantine_with_thresholds(
-        already_quarantined,
-        consecutive_crash_strikes,
-        retry_count,
-        ha_types::POISON_PILL_CRASH_THRESHOLD,
-        ha_types::POISON_PILL_RETRY_THRESHOLD,
-    )
-}
-
-pub(crate) fn evaluate_poison_pill_quarantine_with_thresholds(
-    already_quarantined: bool,
-    consecutive_crash_strikes: usize,
-    _retry_count: u64,
     crash_threshold: usize,
-    _retry_threshold: u64,
 ) -> PoisonPillDecision {
     if already_quarantined {
         PoisonPillDecision::AlreadyQuarantined
@@ -469,7 +453,6 @@ impl KernelRuntime {
         };
         let storage_boot_tunables = self.bedrock_tunables().storage_and_boot;
         let poison_pill_crash_threshold = storage_boot_tunables.poison_pill_crash_threshold as usize;
-        let poison_pill_retry_threshold = storage_boot_tunables.poison_pill_retry_threshold as u64;
         let startup_storm_window_secs = storage_boot_tunables.startup_storm_window_secs as i64;
         let startup_storm_threshold = storage_boot_tunables.startup_storm_threshold;
 
@@ -584,22 +567,15 @@ impl KernelRuntime {
                 {
                     let consecutive_strikes =
                         self.store.count_consecutive_task_crash_strikes(&item.tid);
-                    let decision = evaluate_poison_pill_quarantine_with_thresholds(
+                    let decision = evaluate_poison_pill_quarantine(
                         false,
                         consecutive_strikes,
-                        prev_status_snapshot.retry_count,
                         poison_pill_crash_threshold,
-                        poison_pill_retry_threshold,
                     );
                     if let Some(reason) = match decision {
                         PoisonPillDecision::QuarantineCrashLoop { strikes } => Some(format!(
-                            "poison_pill_crash_loop: {strikes} consecutive crash-interrupted boots (threshold {poison_pill_crash_threshold})"
+                            "poison_pill_crash_loop: {strikes} consecutive task-attributed runtime faults (threshold {poison_pill_crash_threshold})"
                         )),
-                        PoisonPillDecision::QuarantineRetryExhausted { retry_count } => {
-                            Some(format!(
-                                "poison_pill_retry_exhausted: retry_count={retry_count} (threshold {poison_pill_retry_threshold})"
-                            ))
-                        }
                         PoisonPillDecision::Healthy | PoisonPillDecision::AlreadyQuarantined => None,
                     } {
                         let record = ha_types::TaskQuarantineRecord {
@@ -643,6 +619,37 @@ impl KernelRuntime {
                                     "quarantine": record,
                                 }),
                             );
+                            // Notify the task's current owner and creator so the project
+                            // coordination chain is never silently stranded by a dead-letter task.
+                            let mut notify_targets: Vec<String> = Vec::new();
+                            if let Some(owner) = item.snap.current_owner.as_deref() {
+                                if !owner.trim().is_empty() {
+                                    notify_targets.push(owner.to_string());
+                                }
+                            }
+                            if let Some(creator) = item.snap.creator_id.as_deref() {
+                                if !creator.trim().is_empty()
+                                    && !notify_targets.iter().any(|t| t == creator)
+                                {
+                                    notify_targets.push(creator.to_string());
+                                }
+                            }
+                            for target in notify_targets {
+                                let notice = format!(
+                                    "[启动自检·任务已隔离] 任务「{}」（{}）因连续 {} 次任务级运行时故障已被隔离为 failed/closed（原因：{}）。请人工复核后决定是否 reopen/resume。",
+                                    item.snap.title, item.tid, consecutive_strikes, reason
+                                );
+                                if let Err(err) = self.send_agent_comm(
+                                    "framework-self-check",
+                                    &target,
+                                    "任务隔离通知",
+                                    &notice,
+                                ) {
+                                    eprintln!(
+                                        "[ha-runtime][boot_recovery] send_agent_comm quarantine notice to {target} failed: {err}"
+                                    );
+                                }
+                            }
                             eprintln!(
                                 "[ha-runtime][boot_recovery] quarantined poison-pill task={} reason={reason}",
                                 item.tid
@@ -1186,19 +1193,19 @@ mod tests {
     #[test]
     fn evaluate_poison_pill_decision_thresholds_and_streak_reset() {
         assert_eq!(
-            evaluate_poison_pill_quarantine(false, 2, 0),
+            evaluate_poison_pill_quarantine(false, 2, 3),
             PoisonPillDecision::Healthy
         );
         assert_eq!(
-            evaluate_poison_pill_quarantine(false, 3, 0),
+            evaluate_poison_pill_quarantine(false, 3, 3),
             PoisonPillDecision::QuarantineCrashLoop { strikes: 3 }
         );
         assert_eq!(
-            evaluate_poison_pill_quarantine(false, 0, 10),
+            evaluate_poison_pill_quarantine(false, 0, 3),
             PoisonPillDecision::Healthy
         );
         assert_eq!(
-            evaluate_poison_pill_quarantine(true, 5, 12),
+            evaluate_poison_pill_quarantine(true, 5, 3),
             PoisonPillDecision::AlreadyQuarantined
         );
     }

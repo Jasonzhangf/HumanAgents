@@ -164,6 +164,7 @@ pub enum Layer {
     Executor,
     Provider,
     SwarmConcurrency,
+    ExecutionScope,
     Inbox,
     Diagnosis,
     IntakeReference,
@@ -385,6 +386,7 @@ pub const TURN_LAYERS: &[LayerRule] = &[
     user(Executor, 8),
     user(Provider, 8),
     user(SwarmConcurrency, 0),
+    user(ExecutionScope, 0),
     user(Diagnosis, 0),
     user(Inbox, 0),
 ];

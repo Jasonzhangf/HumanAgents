@@ -665,16 +665,28 @@ const SWARM_ROLE_DISPLAY_LABEL_TABLE: &[SwarmRoleDisplayLabelRule] = &[
     },
 ];
 
+pub(crate) fn find_required_rule<'a, Row>(
+    table: &'a [Row],
+    conflict: &'static str,
+    cover: &'static str,
+    matches: impl FnMut(&Row) -> bool,
+) -> &'a Row {
+    find_rule(table, matches).expect(conflict).expect(cover)
+}
+
 pub fn resolve_swarm_role_display_label(
     console_role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
 ) -> &'static str {
-    find_rule(SWARM_ROLE_DISPLAY_LABEL_TABLE, |rule| {
-        rule.subagent_role == subagent_role
-            && rule.console_role.is_none_or(|expected| expected == console_role)
-    })
-    .expect("SWARM_ROLE_DISPLAY_LABEL_TABLE must be conflict-free")
-    .expect("SWARM_ROLE_DISPLAY_LABEL_TABLE covers every runtime role combination")
+    find_required_rule(
+        SWARM_ROLE_DISPLAY_LABEL_TABLE,
+        "SWARM_ROLE_DISPLAY_LABEL_TABLE must be conflict-free",
+        "SWARM_ROLE_DISPLAY_LABEL_TABLE covers every runtime role combination",
+        |rule| {
+            rule.subagent_role == subagent_role
+                && rule.console_role.is_none_or(|expected| expected == console_role)
+        },
+    )
     .label
 }
 

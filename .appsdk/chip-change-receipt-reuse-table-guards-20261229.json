@@ -1,0 +1,72 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/refactor-reuse-handwritten-guards-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0210",
+  "root_cause_layer": "permission",
+  "covered_files": [
+    "crates/ha-compile-gate/src/lib.rs",
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/src/fsm/tool_permission_policy_op.rs",
+    "crates/ha-operators/src/mcp_op.rs",
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-runtime/src/dispatch/edge_tools.rs",
+    "crates/ha-runtime/src/dispatch/mod.rs",
+    "crates/ha-runtime/src/dispatch/plugin_rsi.rs",
+    "crates/ha-runtime/src/dispatch/tech_master_evolution.rs",
+    "crates/ha-types/src/atomic_fs.rs",
+    "crates/ha-ui/src/live_sync/wire_dto.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "appsdk verify .",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "` (64 tokens) and `require_tech_master_caller` (68 tokens): 5-gram jaccard=0.82 | remediation: Extract shared logic or reuse an existing operator (`appsdk catalog search require_plugin_rsi_caller`); if splitting a chip, use `chip-change-gate record-split` / `verify-split`. || [REUSE_CODE_DUPLICATE fp=01578292562eb137] crates/ha-types/src/atomic_fs.rs:270 (related: crates/ha-types/src/atomic_fs.rs:278): near-duplicate function skeleton `remove_file_if_exists` (44 tokens) and `remove_dir_all_if_exists` (44 tokens): 5-gram jaccard=1.00 | remediation: Extract shared logic or reuse an existing operator (`appsdk catalog search remove_file_if_exists`); if splitting a chip, use `chip-change-gate record-split` / `verify-split`. || [REUSE_CODE_DUPLICATE fp=795afeb61a654e9f] crates/ha-ui/src/live_sync/wire_dto.rs:2046 (related: crates/ha-ui/src/live_sync/wire_dto.rs:2100): near-duplicate function skeleton `wire_role_routing_map` (102 tokens) and `wire_project_override_map` (95 tokens): 5-gram jaccard=0.86 | remediation: Extract shared logic or reuse an existing operator (`appsdk catalog search wire_role_routing_map`); if splitting a chip, use `chip-change-gate record-split` / `verify-split`.\n",
+    "ran_at": "2026-12-29T13:42:35Z"
+  },
+  "blackbox_repro": {
+    "cmd": "python3 scripts/tools/table_tool.py audit --root . --live --check-code --strict | grep -q '0 errors, 0 warnings'",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T13:43:46Z"
+  },
+  "whitebox_green": {
+    "cmd": "appsdk verify .",
+    "exit_code": 0,
+    "stdout_tail": "st telemetry_inbox_and_sse_hygiene_blackbox --test dsh_high_priority_borrowings_blackbox --test active_turn_timeout_and_conclusion_race_blackbox && cargo test -p ha-runtime --test ontology_gates gate_bug_ && cargo test -p ha-runtime --test kv_cache_multi_agent_blackbox && cargo test -p ha-server --test bug_regression_blackbox && cargo test -p ha-server --test pdp_pep_permission_blackbox && cargo test -p ha-server --test step4_sse_resume_blackbox --test durable_runtime_empirical_blackbox && pnpm run verify:self-proof && pnpm run test:ui:syntax && pnpm run test:ui:behavior && pnpm run test:ui:design && node --test tests/ui/v2-sidebar-role-taxonomy-blackbox.test.mjs tests/ui/v2-transient-retry-error-blackbox.test.mjs\",\"blackbox_test_status\":\"configured\",\"config\":\"crates/ha-config\",\"evidence_scope\":\"project_layout\",\"operators\":\"crates/ha-operators\",\"project_id\":\"humanagent\",\"project_root\":\".\",\"requirements_version\":35,\"reuse_baseline_count\":351,\"reuse_findings_count\":0,\"reuse_status\":\"clean\",\"reuse_waiver_count\":0,\"skeleton\":\"crates/ha-runtime\",\"status\":\"ok\",\"verification_feature_count\":8,\"verification_skill\":\".agents/skills/verify-humanagent\",\"verification_skill_status\":\"configured\"}\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T13:44:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "python3 scripts/tools/table_tool.py audit --root . --live --check-code --strict | grep -q '0 errors, 0 warnings'",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T13:45:12Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T13:45:16Z",
+  "bug_bound_at": "2026-12-29T13:43:51Z",
+  "verified_at": "2026-12-29T13:45:16Z"
+}

@@ -1390,6 +1390,7 @@ impl KernelRuntime {
                     active_failed_provider_children: &active_failed_provider_children,
                     manager_diagnosis: manager_diag.as_ref(),
                     project_swarm_policy,
+                    sandbox_mode: self.current_sandbox_mode(),
                     prefix_plan,
                     saved_tail,
         };

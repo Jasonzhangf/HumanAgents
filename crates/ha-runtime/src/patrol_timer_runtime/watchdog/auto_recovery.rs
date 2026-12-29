@@ -70,9 +70,10 @@ fn is_internal_isolated_role(snap: &TaskSnapshot) -> bool {
 }
 
 fn is_waiting_on_human(snap: &TaskSnapshot) -> bool {
-    snap.pending_approval.is_some()
-        || snap.pending_ask.is_some()
-        || snap.waiting_question.is_some()
+    if let Some(ap) = snap.pending_approval.as_ref() {
+        return ap.requires_human;
+    }
+    snap.pending_ask.is_some() || snap.waiting_question.is_some()
 }
 
 fn parse_rfc3339_epoch_secs(ts: &str) -> Option<i64> {
@@ -1153,15 +1154,22 @@ impl KernelRuntime {
                             child.snap.owner_epoch
                         );
                         let (_, _, hint) = self.trailing_consecutive_retries_and_hint(cid);
+                        let detail = match child.snap.pending_approval.as_ref() {
+                            Some(ap) if !ap.requires_human => format!(
+                                "内部审批/请示（{}）挂起已持续 {child_idle} 秒（非人类审批）；请立即裁决：approval.approve(taskId=\"{cid}\", note=\"...\") / approval.reject(taskId=\"{cid}\", note=\"...\") / swarm.stop(taskId=\"{cid}\")",
+                                ap.approval_id
+                            ),
+                            _ => format!(
+                                "内部受阻等待协调已持续 {child_idle} 秒（非人类审批）；请处理其阻塞或重新安排"
+                            ),
+                        };
                         Some((
                             ManagerSupervisionChildReport {
                                 task_id: cid.clone(),
                                 title: child.snap.title.clone(),
                                 trigger: ManagerSupervisionTrigger::ChildBlockedPendingCoordination,
                                 status_label: "blocked".to_string(),
-                                detail: format!(
-                                    "内部受阻等待协调已持续 {child_idle} 秒（非人类审批）；请处理其阻塞或重新安排"
-                                ),
+                                detail,
                                 recovery_class: None,
                                 journal_tail_hint: hint,
                             },
@@ -1611,5 +1619,90 @@ mod runtime_deadlock_recovery_tests {
         let woken = rt.reconcile_manager_supervision_with_stalled_at(now, &[]);
         assert!(woken.contains(&p_rfr.snapshot.task_id), "RFR parent must be woken: {woken:?}");
         assert!(woken.contains(&p_blk.snapshot.task_id), "Blocked parent must be woken: {woken:?}");
+    }
+
+    #[test]
+    fn blocked_internal_approval_wakes_manager_while_human_approval_does_not() {
+        let rt = test_runtime("ha-approval-wd-");
+        let now = chrono::Utc::now();
+        let old_ts = (now - chrono::Duration::seconds(300)).to_rfc3339();
+
+        let mk_pair = |title: &str, requires_human: bool, approval_id: &str| {
+            let parent = rt
+                .create_task(
+                    ha_operators::task_ops::TaskCreateInput {
+                        title: format!("{title} Parent"),
+                        directive: "Parent".into(),
+                        project_id: Some("proj-aw".into()),
+                        creator_id: Some("user".into()),
+                        initial_owner: Some("proj-aw:explicit".into()),
+                        agent_key: Some("proj-aw:explicit".into()),
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .unwrap();
+            set_waiting_with_updated_at(&rt, &parent.snapshot.task_id, TaskStatus::Waiting, &old_ts, false);
+            let child = rt
+                .create_task(
+                    ha_operators::task_ops::TaskCreateInput {
+                        title: format!("{title} Child"),
+                        directive: "Child".into(),
+                        project_id: Some("proj-aw".into()),
+                        creator_id: Some("proj-aw:explicit".into()),
+                        initial_owner: Some("proj-aw:implicit".into()),
+                        agent_key: Some("proj-aw:implicit".into()),
+                        parent_task_id: Some(parent.snapshot.task_id.clone()),
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .unwrap();
+            let mut st = rt.write_scheduler();
+            let mut snap = st.tasks.get(&child.snapshot.task_id).unwrap().as_ref().clone();
+            snap.status = TaskStatus::Blocked;
+            snap.updated_at = old_ts.clone();
+            snap.pending_approval = Some(ha_types::PendingApproval {
+                approval_id: approval_id.into(),
+                kind: ha_types::ApprovalKind::Feedback,
+                reason: "approval check".into(),
+                requested_by: "proj-aw:implicit".into(),
+                origin_initiator: "proj-aw:explicit".into(),
+                current_approver: if requires_human { "human".into() } else { "proj-aw:explicit".into() },
+                escalation_chain: vec!["proj-aw:explicit".into()],
+                requires_human,
+                blocked_capability: None,
+                created_at: old_ts.clone(),
+            });
+            st.tasks.insert(child.snapshot.task_id.clone(), Arc::new(snap));
+            parent.snapshot.task_id
+        };
+
+        let p_internal = mk_pair("Internal", false, "apr-int-wd");
+        let p_human = mk_pair("Human", true, "apr-hum-wd");
+
+        let woken = rt.reconcile_manager_supervision_with_stalled_at(now, &[]);
+        assert!(
+            woken.contains(&p_internal),
+            "parent with internal blocked pending_approval (requires_human=false) MUST be woken: {woken:?}"
+        );
+        assert!(
+            !woken.contains(&p_human),
+            "parent with human pending_approval (requires_human=true) must NOT be woken: {woken:?}"
+        );
+
+        let parent_inputs = rt.store.replay(&rt.store.journal_path(&p_internal));
+        let last_input = parent_inputs
+            .iter()
+            .rev()
+            .find(|e| e.kind == "task.input")
+            .and_then(|e| e.data.get("text").or_else(|| e.data.get("directive")).and_then(Value::as_str))
+            .unwrap_or("");
+        assert!(
+            last_input.contains("approval.approve"),
+            "watchdog prompt must instruct approval.approve resolution: {last_input}"
+        );
     }
 }

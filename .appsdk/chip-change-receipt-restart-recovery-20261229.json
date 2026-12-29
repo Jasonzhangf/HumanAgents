@@ -1,0 +1,75 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/restart-recovery-state-machine-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0211",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-restart-recovery-20261229.json",
+    "Cargo.toml",
+    "crates/ha-operators/src/fsm/patrol_fsm_op.rs",
+    "crates/ha-operators/tests/patrol_status_tables.rs",
+    "crates/ha-runtime/src/boot_recovery.rs",
+    "crates/ha-runtime/src/dispatch/mod.rs",
+    "crates/ha-runtime/tests/boot_quarantine_and_sweep.rs",
+    "crates/ha-store/src/journal.rs",
+    "crates/ha-types/src/bedrock_tunables.rs",
+    "crates/ha-types/src/task.rs",
+    "crates/ha-types/tests/goal_short_tag_utf8.rs",
+    "docs/audits/2026-12-29-restart-recovery-state-machine-audit.md",
+    "docs/plans/2026-12-29-restart-recovery-fix-plan.md"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-types --test goal_short_tag_utf8",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest multibyte_goal_ids_never_panic_on_prefix_normalization ... FAILED\n\nfailures:\n\n---- multibyte_goal_ids_never_panic_on_prefix_normalization stdout ----\n\nthread 'multibyte_goal_ids_never_panic_on_prefix_normalization' (243285048) panicked at crates/ha-types/src/task.rs:854:48:\nend byte index 5 is not a char boundary; it is inside '机' (bytes 3..6 of string)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    multibyte_goal_ids_never_panic_on_prefix_normalization\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/goal_short_tag_utf8.rs (target/debug/deps/goal_short_tag_utf8-71530ba3131c5287)\nerror: test failed, to rerun pass `-p ha-types --test goal_short_tag_utf8`\n",
+    "ran_at": "2026-12-29T15:07:57Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-operators --test patrol_status_tables",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest ready_for_review_is_non_terminal_and_not_live_active ... FAILED\ntest every_task_status_is_covered_by_patrol_tables_without_panicking ... FAILED\n\nfailures:\n\n---- ready_for_review_is_non_terminal_and_not_live_active stdout ----\n\nthread 'ready_for_review_is_non_terminal_and_not_live_active' (243285147) panicked at crates/ha-operators/src/fsm/patrol_fsm_op.rs:736:6:\nPATROL_TASK_OUTCOME_CLASS_TABLE total\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- every_task_status_is_covered_by_patrol_tables_without_panicking stdout ----\n\nthread 'every_task_status_is_covered_by_patrol_tables_without_panicking' (243285145) panicked at crates/ha-operators/src/fsm/patrol_fsm_op.rs:736:6:\nPATROL_TASK_OUTCOME_CLASS_TABLE total\n\n\nfailures:\n    every_task_status_is_covered_by_patrol_tables_without_panicking\n    ready_for_review_is_non_terminal_and_not_live_active\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": " ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running tests/patrol_status_tables.rs (target/debug/deps/patrol_status_tables-b01f264c02562f05)\nerror: test failed, to rerun pass `-p ha-operators --test patrol_status_tables`\n",
+    "ran_at": "2026-12-29T15:07:57Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-types --test goal_short_tag_utf8",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest multibyte_goal_ids_never_panic_on_prefix_normalization ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/restart-recovery-state-machine-20261229/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.29s\n     Running tests/goal_short_tag_utf8.rs (target/debug/deps/goal_short_tag_utf8-71530ba3131c5287)\n",
+    "ran_at": "2026-12-29T15:08:07Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-operators --test patrol_status_tables",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest ready_for_review_is_non_terminal_and_not_live_active ... ok\ntest every_task_status_is_covered_by_patrol_tables_without_panicking ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "------------ variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.17s\n     Running tests/patrol_status_tables.rs (target/debug/deps/patrol_status_tables-b01f264c02562f05)\n",
+    "ran_at": "2026-12-29T15:08:19Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T15:08:22Z",
+  "bug_bound_at": "2026-12-29T15:08:01Z",
+  "verified_at": "2026-12-29T15:08:22Z"
+}

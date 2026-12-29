@@ -938,19 +938,11 @@ pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 fn ensure_cua_executor_role(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
-    let cap = ha_operators::fsm::lookup_tool_capability_for_key(
-        ctx.holder,
-        ctx.snap.policy_subagent_role(),
-        ctx.snap.is_design_member(),
-        !ctx.snap.write_scope.is_empty(),
-    );
-    if !cap.cua_desktop_exec {
-        return Err(err_text(
-            AgentErrorCode::RoleToolNotAllowed,
-            "内置桌面操作工具（cua.*）仅向执行 Worker 与 TechMaster 开放。",
-        ));
-    }
-    Ok(())
+    super::require_tool_capability(
+        ctx,
+        |cap| cap.cua_desktop_exec,
+        "内置桌面操作工具（cua.*）仅向执行 Worker 与 TechMaster 开放。",
+    )
 }
 
 pub(super) fn op_cua_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {

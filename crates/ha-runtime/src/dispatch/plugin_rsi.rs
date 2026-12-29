@@ -9,7 +9,6 @@ use crate::plugin_host::{
     rehearsal::{compute_p95_ms, RehearsalOutcome, RehearsalSession},
     rehearsal_project_id, PromotePluginOutcome,
 };
-use ha_operators::fsm::lookup_tool_capability_for_key;
 use crate::{CreateTrustLevel, KernelRuntime};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::task_ops::TaskCreateInput;
@@ -142,19 +141,11 @@ impl KernelRuntime {
 }
 
 fn require_plugin_rsi_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
-    let cap = lookup_tool_capability_for_key(
-        ctx.holder,
-        ctx.snap.policy_subagent_role(),
-        ctx.snap.is_design_member(),
-        !ctx.snap.write_scope.is_empty(),
-    );
-    if !cap.plugin_rsi_read {
-        return Err(err_text(
-            AgentErrorCode::RoleToolNotAllowed,
-            "plugin.* RSI tools are restricted to TechMaster, SubTechMaster, and CEO roles",
-        ));
-    }
-    Ok(())
+    super::require_tool_capability(
+        ctx,
+        |cap| cap.plugin_rsi_read,
+        "plugin.* RSI tools are restricted to TechMaster, SubTechMaster, and CEO roles",
+    )
 }
 
 /// Fail-Closed write gate: mutating `plugin.*` calls and `upgrade.triage` / `upgrade.inbox_list`
