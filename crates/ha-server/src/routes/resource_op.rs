@@ -2040,9 +2040,6 @@ struct ProviderDefaultsReq {
     #[serde(default)]
     routing_scope: Option<String>,
     #[serde(default)]
-    #[allow(dead_code)]
-    sync_open_session_agent_key: Option<String>,
-    #[serde(default)]
     clear_project_override: bool,
     default_provider: Option<String>,
     default_model: Option<String>,
