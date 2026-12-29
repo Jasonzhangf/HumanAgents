@@ -714,7 +714,11 @@ model = "claude-sonnet-4-6"
         assert!(!ceo_tools.contains(&"cua.op") && !exp_tools.contains(&"cua.op") && !imp_tools.contains(&"cua.op"));
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         let worker_hot = model_exposed_tools(RoleSurfaceMask::SUB_WORKER);
-        assert!(worker_hot.contains(&"read_file") && worker_hot.contains(&"mcp.call"));
+        assert!(
+            worker_hot.contains(&"read_file")
+                && worker_hot.contains(&"read_image")
+                && worker_hot.contains(&"mcp.call")
+        );
         assert!(!worker_hot.contains(&"edge.op") && !worker_hot.contains(&"vdag.exec"));
         let reviewer_auth = authorized_tools_for_mask(RoleSurfaceMask::SUB_REVIEWER);
         assert!(!reviewer_auth.contains(&"image.generate"));
@@ -1328,14 +1332,14 @@ max_concurrency = 6
     }
 
     #[test]
-    fn model_tools_expose_exact_twenty_primitives_and_implicit_manager_diagnosis() {
+    fn model_tools_expose_exact_twenty_one_primitives_and_implicit_manager_diagnosis() {
         let mut exposed: Vec<&str> = OPERATION_CONTRACT_TABLE
             .iter()
             .filter(|r| r.expose_to_model)
             .map(|r| r.name)
             .collect();
         exposed.sort_unstable();
-        assert_eq!(exposed.len(), 20, "model tool surface must stay at 20 primitives: {exposed:?}");
+        assert_eq!(exposed.len(), 21, "model tool surface must stay at 21 primitives: {exposed:?}");
         for expected in [
             "ask.user",
             "checkpoint.op",
@@ -1347,6 +1351,7 @@ max_concurrency = 6
             "mcp.call",
             "qqbot.send",
             "read_file",
+            "read_image",
             "schedule.op",
             "swarm.send",
             "swarm.spawn",
@@ -1359,6 +1364,26 @@ max_concurrency = 6
             "write_file",
         ] {
             assert!(exposed.contains(&expected), "MODEL_TOOLS must expose {expected}");
+        }
+        for role_mask in [
+            RoleSurfaceMask::CEO,
+            RoleSurfaceMask::EXPLICIT,
+            RoleSurfaceMask::PATROL,
+            RoleSurfaceMask::IMPLICIT,
+            RoleSurfaceMask::MEMORY,
+            RoleSurfaceMask::AUDITOR,
+            RoleSurfaceMask::TECH_MASTER,
+            RoleSurfaceMask::SUB_REVIEWER,
+            RoleSurfaceMask::SUB_AUDITOR,
+            RoleSurfaceMask::SUB_WORKER,
+            RoleSurfaceMask::SUB_TECH_MASTER,
+            RoleSurfaceMask::DESIGN_AUTHOR,
+            RoleSurfaceMask::DESIGN_READONLY,
+        ] {
+            assert!(
+                model_exposed_tools(role_mask).contains(&"read_image"),
+                "role {role_mask:?} must directly expose read_image"
+            );
         }
         for internal in [
             "comm.send",

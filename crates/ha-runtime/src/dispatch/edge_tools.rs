@@ -560,17 +560,33 @@ pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<Str
         .map(String::from);
     if screenshot_data_url.is_none() {
         if let Some(path_str) = ctx.args.trimmed("screenshotPath") {
-            if let Ok(bytes) = std::fs::read(path_str) {
-                if !bytes.is_empty() && bytes.len() <= 5 * 1024 * 1024 {
-                    let ext = std::path::Path::new(path_str)
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("png")
-                        .to_ascii_lowercase();
-                    let mime = pipeline_runtime::operators::parse_gate::image_mime_for_ext(&ext)
-                        .unwrap_or("image/png");
-                    let b64 = ha_operators::vault_op::encode_base64(&bytes);
-                    screenshot_data_url = Some(format!("data:{mime};base64,{b64}"));
+            let ws_root = ctx
+                .snap
+                .workspace_cwd
+                .as_deref()
+                .map(std::path::Path::new)
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            if let Ok(resolved) = ha_operators::tool_ops::check_read_path_boundary(
+                ws_root,
+                path_str,
+                &ha_types::SandboxConfig {
+                    mode: ha_types::SandboxMode::WorkspaceWrite,
+                    ..Default::default()
+                },
+            ) {
+                if let Ok(bytes) = std::fs::read(&resolved) {
+                    if !bytes.is_empty() && bytes.len() <= 5 * 1024 * 1024 {
+                        let ext = resolved
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("png")
+                            .to_ascii_lowercase();
+                        let mime = pipeline_runtime::operators::parse_gate::image_mime_for_ext(&ext)
+                            .unwrap_or("image/png");
+                        let b64 = ha_operators::vault_op::encode_base64(&bytes);
+                        screenshot_data_url = Some(format!("data:{mime};base64,{b64}"));
+                    }
                 }
             }
         }

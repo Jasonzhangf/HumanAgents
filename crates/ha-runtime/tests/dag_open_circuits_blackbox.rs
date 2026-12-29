@@ -1,6 +1,6 @@
 //! Blackbox regression tests for DAG open-circuit fixes:
 //! - BUG-proj-787818a8-0171: Swarm tools stay authorized across Explicit, Implicit, Worker, Reviewer
-//!   while the model-exposed surface stays fixed at 20 primitives.
+//!   while the model-exposed surface stays fixed at 21 primitives.
 //! - BUG-proj-787818a8-0172: managed_exec completion TOCTOU race guard on turn.end
 //! - BUG-proj-787818a8-0173: Implicit manager_diagnosis enabled
 

@@ -522,17 +522,6 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| cwd.to_path_buf());
-        if call.name == "read_image" {
-            return Some(
-                ha_runtime::plugins::exec_read_image_tool(
-                    &ws_root,
-                    &self.config.data_root,
-                    task_id,
-                    call,
-                )
-                .0,
-            );
-        }
         let data_canon = std::fs::canonicalize(&self.config.data_root)
             .unwrap_or_else(|_| self.config.data_root.clone());
         let is_runtime_data_root = std::fs::canonicalize(&ws_root)
@@ -561,6 +550,9 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                 .as_ref()
                 .map(|p| (self.config.data_root.as_path(), p)),
         };
+        if call.name == "read_image" {
+            return Some(ha_runtime::plugins::exec_read_image_tool(&tctx, call).0);
+        }
         Some(ha_operators::tool_ops::run_tool_operator_with_cancel(&tctx, call, None, None).await)
     }
 

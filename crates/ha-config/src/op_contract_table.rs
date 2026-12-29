@@ -765,7 +765,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Call cold tool.",
         &[req("name", Str, ""), opt("arguments", AnyObj, "")])
         .with_group(G::Core).expose(R::ALL)
-        .with_l2("Controlled bridge for authorized Layer-2 cold tools (still enforced by each role's PDP mask). Common names: read_image, image.generate, workspace.create, node.upgrade, plugin.stage, plugin.rehearse, plugin.promote, plugin.rollback, upgrade.inbox_list, upgrade.triage, tech_master.evolution_inspect, mcp.list_servers, mcp.list_tools, cua.op, cua.batch, cua.reset, comm.send, swarm.rewire, user.habits_save, charter.read, charter.update. Example: tool.call(name=\"read_image\", arguments={\"path\":\"shot.png\"})."),
+        .with_l2("Controlled bridge for authorized Layer-2 cold tools (still enforced by each role's PDP mask). Common names: image.generate, workspace.create, node.upgrade, plugin.stage, plugin.rehearse, plugin.promote, plugin.rollback, upgrade.inbox_list, upgrade.triage, tech_master.evolution_inspect, mcp.list_servers, mcp.list_tools, cua.op, cua.batch, cua.reset, comm.send, swarm.rewire, user.habits_save, charter.read, charter.update. Example: tool.call(name=\"image.generate\", arguments={\"prompt\":\"...\"})."),
 
     // 1. Workspace & Code Intelligence Operators (10)
     ws_ro("read_file", R::ALL, perm("all_agents", "sandbox_read", SRC),
@@ -776,7 +776,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     ws_ro("read_image", R::ALL, perm("all_agents", "sandbox_read", SRC),
         "Read local image once.",
         &[req("path", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
-        .with_group(G::Workspace)
+        .with_group(G::Workspace).expose(R::ALL)
         .with_l2("Image bytes are sent ONLY in the next single model request; subsequent turns retain only a text placeholder. Re-call read_image if needed. Example: read_image(path=\"screenshots/home.png\")."),
     ws_mut("write_file", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
         "Write workspace file.",
@@ -1562,7 +1562,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("path", Str, ""), opt("paths", StrArray, ""), req("pattern", Str, ""), req("replacement", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace),
 
-    // 12. Converged Universal Direct Primitives (tool-schema-v2: 20 total model-exposed ops; `vdag.exec` & `edge.op` retired)
+    // 12. Converged Universal Direct Primitives (tool-schema-v2: 21 total model-exposed ops incl. read_image; `vdag.exec` & `edge.op` retired)
     ws_ro("fs.op", R::ALL, perm("all_agents", "sandbox_read", SRC),
         "Compat: file & batch op (retired from model surface in tool-schema-v2).",
         &[

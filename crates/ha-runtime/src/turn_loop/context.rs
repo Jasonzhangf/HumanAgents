@@ -603,42 +603,15 @@ pub(crate) fn stage_task_directive_images(
     Ok(Some(lines.join("\n")))
 }
 
-pub(crate) fn load_local_image_attachment_with_max_bytes(
-    ws_root: &std::path::Path,
-    data_root: &std::path::Path,
-    task_id: &str,
-    raw_path: &str,
+/// Loads a local image that has ALREADY passed the unified `S5ToolSandboxPlan` /
+/// `check_workspace_boundary` gate (zero hardcoded path allowlist).
+pub(crate) fn load_admitted_image_attachment_with_max_bytes(
+    resolved_path: &std::path::Path,
     max_read_image_bytes: u64,
 ) -> Result<(ha_types::ImageAttachment, String, usize), String> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
-        return Err("path is required for read_image".to_string());
-    }
-    let candidate = std::path::Path::new(trimmed);
-    let joined = if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        ws_root.join(candidate)
-    };
-    let canonical = joined
+    let canonical = resolved_path
         .canonicalize()
-        .map_err(|err| format!("无法访问图片文件 {trimmed}: {err}"))?;
-    let allowed_roots = [
-        ws_root.canonicalize().ok(),
-        data_root.join("artifacts").join("chat-images").canonicalize().ok(),
-        data_root.join("artifacts").join("task-images").join(task_id).canonicalize().ok(),
-        data_root.join("artifacts").join("agy-images").join(task_id).canonicalize().ok(),
-    ];
-    let allowed = allowed_roots
-        .iter()
-        .flatten()
-        .any(|root| canonical.starts_with(root));
-    if !allowed {
-        return Err(format!(
-            "read_image 拒绝越界路径：{}（仅允许工作区或本任务图片附件目录）",
-            canonical.display()
-        ));
-    }
+        .map_err(|err| format!("无法访问图片文件 {}: {err}", resolved_path.display()))?;
     let meta = std::fs::metadata(&canonical)
         .map_err(|err| format!("无法读取图片文件元数据 {}: {err}", canonical.display()))?;
     if !meta.is_file() {

@@ -624,23 +624,11 @@ impl KernelRuntime {
                 turn_ended = true;
             } else {
                 let mut set = tokio::task::JoinSet::new();
+                let mut images_by_idx: std::collections::BTreeMap<
+                    usize,
+                    (ha_types::ImageAttachment, String),
+                > = std::collections::BTreeMap::new();
                 for (idx, call) in batch.iter().cloned() {
-                    if call.name == "read_image" {
-                        let t0 = std::time::Instant::now();
-                        let (res, img_opt) = exec_read_image_tool_with_max_bytes(
-                            ws_root,
-                            &self.config.data_root,
-                            task_id,
-                            &call,
-                            max_read_image_bytes,
-                        );
-                        if let Some((img, note)) = img_opt {
-                            transient_images.push(img);
-                            transient_image_notes.push(note);
-                        }
-                        results_by_idx.insert(idx, (res, t0.elapsed().as_millis()));
-                        continue;
-                    }
                     if ha_operators::tool_ops::is_fs_native_batch_tool(&call.name) {
                         let tid_owned = task_id.to_string();
                         let akey_owned = snap.agent_key.clone();
@@ -664,7 +652,7 @@ impl KernelRuntime {
                             };
                             let res =
                                 ha_operators::tool_ops::execute_fs_native_batch_tool(&ctx, &call);
-                            (idx, res, t0.elapsed().as_millis())
+                            (idx, res, None, t0.elapsed().as_millis())
                         });
                         continue;
                     }
@@ -719,14 +707,35 @@ impl KernelRuntime {
                                 .as_ref()
                                 .map(|p| (data_root_owned.as_path(), p)),
                         };
-                        let res = ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(
-                            &ctx,
-                            &call,
-                            admitted,
-                            Some(batch_abort_rx),
-                        )
-                        .await;
-                        (idx, res, t0.elapsed().as_millis())
+                        let (res, img_opt) = match (&call.name, admitted) {
+                            (
+                                name,
+                                ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
+                                    action:
+                                        ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ReadFile {
+                                            resolved_path,
+                                        },
+                                    semantic_meta,
+                                },
+                            ) if name == "read_image" => exec_admitted_read_image_tool(
+                                &ctx,
+                                &call,
+                                &resolved_path,
+                                semantic_meta,
+                                max_read_image_bytes,
+                            ),
+                            (_, admitted) => (
+                                ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(
+                                    &ctx,
+                                    &call,
+                                    admitted,
+                                    Some(batch_abort_rx),
+                                )
+                                .await,
+                                None,
+                            ),
+                        };
+                        (idx, res, img_opt, t0.elapsed().as_millis())
                     });
                 }
                 let mut aborted_mid_batch = false;
@@ -741,7 +750,10 @@ impl KernelRuntime {
                         }
                         joined = set.join_next() => {
                             match joined {
-                                Some(Ok((idx, r, ms))) => {
+                                Some(Ok((idx, r, img_opt, ms))) => {
+                                    if let Some(img) = img_opt {
+                                        images_by_idx.insert(idx, img);
+                                    }
                                     results_by_idx.insert(idx, (r, ms));
                                 }
                                 Some(Err(err)) => eprintln!("readonly tool failed for {task_id}: {err}"),
@@ -755,7 +767,10 @@ impl KernelRuntime {
                         std::time::Duration::from_millis(200),
                         async {
                             while let Some(joined) = set.join_next().await {
-                                if let Ok((idx, r, ms)) = joined {
+                                if let Ok((idx, r, img_opt, ms)) = joined {
+                                    if let Some(img) = img_opt {
+                                        images_by_idx.insert(idx, img);
+                                    }
                                     results_by_idx.insert(idx, (r, ms));
                                 }
                             }
@@ -770,10 +785,17 @@ impl KernelRuntime {
                     }
                 } else {
                     while let Some(joined) = set.join_next().await {
-                        if let Ok((idx, r, ms)) = joined {
+                        if let Ok((idx, r, img_opt, ms)) = joined {
+                            if let Some(img) = img_opt {
+                                images_by_idx.insert(idx, img);
+                            }
                             results_by_idx.insert(idx, (r, ms));
                         }
                     }
+                }
+                for (_idx, (img, note)) in images_by_idx {
+                    transient_images.push(img);
+                    transient_image_notes.push(note);
                 }
                 // Guarantee 1:1 ToolResult for every authorized parallel call even on abort or panic
                 for (idx, call) in batch {
@@ -913,19 +935,6 @@ impl KernelRuntime {
                         output,
                         semantic: None,
                     }
-                } else if call.name == "read_image" {
-                    let (res, img_opt) = exec_read_image_tool_with_max_bytes(
-                        ws_root,
-                        &self.config.data_root,
-                        task_id,
-                        call,
-                        max_read_image_bytes,
-                    );
-                    if let Some((img, note)) = img_opt {
-                        transient_images.push(img);
-                        transient_image_notes.push(note);
-                    }
-                    res
                 } else if let Some(kernel_tr) = {
                     let is_checkpoint_save = call.name == "checkpoint.save"
                         || (call.name == "checkpoint.op"
@@ -1004,6 +1013,32 @@ impl KernelRuntime {
                                     turn_ended = true;
                                 }
                                 res
+                            } else if call.name == "read_image" {
+                                match action {
+                                    ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ReadFile {
+                                        resolved_path,
+                                    } => {
+                                        let (res, img_opt) = exec_admitted_read_image_tool(
+                                            &tctx,
+                                            call,
+                                            &resolved_path,
+                                            semantic_meta,
+                                            max_read_image_bytes,
+                                        );
+                                        if let Some((img, note)) = img_opt {
+                                            transient_images.push(img);
+                                            transient_image_notes.push(note);
+                                        }
+                                        res
+                                    }
+                                    _ => ha_types::ToolResult {
+                                        call_id: call.call_id.clone(),
+                                        name: call.name.clone(),
+                                        ok: false,
+                                        output: "unexpected sandbox admission for read_image".to_string(),
+                                        semantic: None,
+                                    },
+                                }
                             } else {
                                 let admitted =
                                     ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
@@ -1456,23 +1491,26 @@ impl KernelRuntime {
 }
 
 
-pub(crate) fn exec_read_image_tool_with_max_bytes(
-    ws_root: &std::path::Path,
-    data_root: &std::path::Path,
-    task_id: &str,
+pub(crate) fn exec_admitted_read_image_tool(
+    ctx: &ToolContext<'_>,
     call: &ha_types::ToolCall,
+    resolved_path: &std::path::Path,
+    semantic_meta: ha_operators::subjects::s5_tool_sandbox::AdmittedToolSemanticMeta,
     max_read_image_bytes: u64,
 ) -> (ha_types::ToolResult, Option<(ha_types::ImageAttachment, String)>) {
     let raw_path = call
         .arguments
         .get("path")
         .and_then(|v| v.as_str())
-        .unwrap_or("");
-    match super::context::load_local_image_attachment_with_max_bytes(
-        ws_root,
-        data_root,
-        task_id,
-        raw_path,
+        .map(std::path::Path::new)
+        .unwrap_or(resolved_path);
+    if let Err(denied) =
+        ha_operators::tool_ops::check_android_read_access(ctx, call, raw_path, resolved_path)
+    {
+        return (denied, None);
+    }
+    match super::context::load_admitted_image_attachment_with_max_bytes(
+        resolved_path,
         max_read_image_bytes,
     ) {
         Ok((img, display_path, byte_len)) => {
@@ -1482,13 +1520,7 @@ pub(crate) fn exec_read_image_tool_with_max_bytes(
                 "[已读取图片：{note}。图片内容仅在本次请求附带一次，后续轮次以占位文本保留；如需再次查看请重新调用 read_image。]"
             );
             (
-                ha_types::ToolResult {
-                    call_id: call.call_id.clone(),
-                    name: call.name.clone(),
-                    ok: true,
-                    output,
-                    semantic: None,
-                },
+                semantic_meta.into_succeeded_result(call, output, Vec::new()),
                 Some((img, note)),
             )
         }
@@ -1505,20 +1537,54 @@ pub(crate) fn exec_read_image_tool_with_max_bytes(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn exec_read_image_tool(
-    ws_root: &std::path::Path,
-    data_root: &std::path::Path,
-    task_id: &str,
+pub(crate) fn exec_read_image_tool_in_sandbox(
+    ctx: &ToolContext<'_>,
     call: &ha_types::ToolCall,
+    max_read_image_bytes: u64,
 ) -> (ha_types::ToolResult, Option<(ha_types::ImageAttachment, String)>) {
-    exec_read_image_tool_with_max_bytes(
-        ws_root,
-        data_root,
-        task_id,
+    let ws_canon_str = std::fs::canonicalize(ctx.workspace_root)
+        .unwrap_or_else(|_| ctx.workspace_root.to_path_buf())
+        .display()
+        .to_string();
+    match plan_tool_sandbox_execution_with_canonical_repo(
+        ctx.workspace_root,
+        ws_canon_str,
+        ctx.sandbox,
+        None,
         call,
-        ha_types::ContextTunables::default().max_read_image_bytes as u64,
-    )
+        0,
+    ) {
+        Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::ImmediateResult(
+            res,
+        )) => (res, None),
+        Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::Execute {
+            action:
+                ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ReadFile {
+                    resolved_path,
+                },
+            semantic_meta,
+        }) => exec_admitted_read_image_tool(ctx, call, &resolved_path, semantic_meta, max_read_image_bytes),
+        Ok(_) => (
+            ha_types::ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: false,
+                output: "unexpected sandbox admission for read_image".to_string(),
+                semantic: None,
+            },
+            None,
+        ),
+        Err(err) => (
+            ha_types::ToolResult {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                ok: false,
+                output: err,
+                semantic: None,
+            },
+            None,
+        ),
+    }
 }
 
 fn admit_tool_exec_gate(
@@ -1689,5 +1755,178 @@ mod code_intel_telemetry_tests {
         eprintln!("code-intel.jsonl path: {}", log.display());
         eprintln!("tail -1: {last_line}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn make_minimal_png() -> Vec<u8> {
+        vec![
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R',
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+            0xde, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N',
+            b'D', 0xae, 0x42, 0x60, 0x82,
+        ]
+    }
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn read_image_allows_outside_workspace_evidence_dir_via_unified_sandbox() {
+        let base = TempDirGuard(
+            PathBuf::from(ha_types::test_tmp_root())
+                .join(format!("read_img_unified_{}", uuid::Uuid::new_v4().simple())),
+        );
+        let ws = base.0.join("ws");
+        let evidence = base.0.join("evidence");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        std::fs::create_dir_all(&evidence).expect("mkdir evidence");
+        let png_path = evidence.join("resume-1131-isolated.png");
+        std::fs::write(&png_path, make_minimal_png()).expect("write png");
+
+        let sandbox = ha_types::SandboxConfig {
+            mode: ha_types::SandboxMode::WorkspaceWrite,
+            restricted_write_dirs: vec![evidence.display().to_string()],
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "task-bbe80961",
+            agent_key: None,
+            workspace_root: &ws,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: false,
+            android_storage_policy: None,
+        };
+        let call = ha_types::ToolCall {
+            call_id: "c-img-ok".into(),
+            name: "read_image".into(),
+            arguments: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                serde_json::json!(png_path.display().to_string()),
+            )]),
+        };
+        let (res, img_opt) = exec_read_image_tool_in_sandbox(&ctx, &call, 1024 * 1024);
+        assert!(res.ok, "expected unified sandbox to allow evidence PNG, got: {}", res.output);
+        let (img, _note) = img_opt.expect("image attachment returned");
+        assert!(img.data_url.starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn read_image_blocks_sensitive_credential_paths_like_read_file() {
+        let base = TempDirGuard(
+            PathBuf::from(ha_types::test_tmp_root())
+                .join(format!("read_img_cred_{}", uuid::Uuid::new_v4().simple())),
+        );
+        let ws = base.0.join("ws");
+        std::fs::create_dir_all(&ws).expect("mkdir ws");
+        let secret_png = "~/.ssh/secret.png";
+
+        let sandbox = ha_types::SandboxConfig {
+            mode: ha_types::SandboxMode::WorkspaceWrite,
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "task-cred",
+            agent_key: None,
+            workspace_root: &ws,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: false,
+            android_storage_policy: None,
+        };
+        let img_call = ha_types::ToolCall {
+            call_id: "c-img-cred".into(),
+            name: "read_image".into(),
+            arguments: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                serde_json::json!(secret_png),
+            )]),
+        };
+        let (img_res, img_opt) = exec_read_image_tool_in_sandbox(&ctx, &img_call, 1024 * 1024);
+        assert!(!img_res.ok, "read_image must deny sensitive ~/.ssh path");
+        assert!(img_opt.is_none());
+
+        let file_call = ha_types::ToolCall {
+            call_id: "c-file-cred".into(),
+            name: "read_file".into(),
+            arguments: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                serde_json::json!(secret_png),
+            )]),
+        };
+        let file_admission = plan_tool_sandbox_execution_with_canonical_repo(
+            &ws,
+            ws.canonicalize().unwrap_or_else(|_| ws.clone()).display().to_string(),
+            &sandbox,
+            None,
+            &file_call,
+            0,
+        );
+        let file_output = match &file_admission {
+            Ok(ha_operators::subjects::s5_turn_verification::AdmittedToolExecution::ImmediateResult(r)) => {
+                assert!(!r.ok, "read_file must deny sensitive ~/.ssh path");
+                r.output.clone()
+            }
+            Err(e) => e.clone(),
+            Ok(_) => panic!("read_file must deny sensitive ~/.ssh path"),
+        };
+        assert_eq!(img_res.output, file_output, "read_image and read_file must share identical denial");
+    }
+
+    #[test]
+    fn read_image_rejects_oversized_and_unsupported_extensions() {
+        let base = TempDirGuard(
+            PathBuf::from(ha_types::test_tmp_root())
+                .join(format!("read_img_limits_{}", uuid::Uuid::new_v4().simple())),
+        );
+        std::fs::create_dir_all(&base.0).expect("mkdir base");
+        let png_path = base.0.join("big.png");
+        std::fs::write(&png_path, make_minimal_png()).expect("write png");
+        let txt_path = base.0.join("note.txt");
+        std::fs::write(&txt_path, "not an image").expect("write txt");
+
+        let sandbox = ha_types::SandboxConfig {
+            mode: ha_types::SandboxMode::WorkspaceWrite,
+            ..Default::default()
+        };
+        let ctx = ToolContext {
+            task_id: "task-limits",
+            agent_key: None,
+            workspace_root: &base.0,
+            logs_root: None,
+            sandbox: &sandbox,
+            is_runtime_data_root: false,
+            android_storage_policy: None,
+        };
+        let big_call = ha_types::ToolCall {
+            call_id: "c-img-big".into(),
+            name: "read_image".into(),
+            arguments: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                serde_json::json!(png_path.display().to_string()),
+            )]),
+        };
+        let (big_res, big_img) = exec_read_image_tool_in_sandbox(&ctx, &big_call, 8);
+        assert!(!big_res.ok, "expected size cap error");
+        assert!(big_res.output.contains("图片文件过大"), "got: {}", big_res.output);
+        assert!(big_img.is_none());
+
+        let txt_call = ha_types::ToolCall {
+            call_id: "c-img-txt".into(),
+            name: "read_image".into(),
+            arguments: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                serde_json::json!(txt_path.display().to_string()),
+            )]),
+        };
+        let (txt_res, txt_img) = exec_read_image_tool_in_sandbox(&ctx, &txt_call, 1024 * 1024);
+        assert!(!txt_res.ok, "expected unsupported extension error");
+        assert!(txt_res.output.contains("不支持的图片格式"), "got: {}", txt_res.output);
+        assert!(txt_img.is_none());
     }
 }
