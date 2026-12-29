@@ -747,5 +747,68 @@ async fn multi_goal_portfolio_buoy_tagged_checkpoints_and_scope_bounded_stabiliz
         "Small Manager (:explicit) must not mutate global host power mode across workspaces"
     );
 
+    // 4. Close completed task with semantic tags -> slim cold RAM snapshot -> verify search still finds it via onlyCompleted=true & status:completed!
+    let close_call = mk_call(
+        "close-ceo",
+        "task.op",
+        json!({
+            "action": "close",
+            "outcome": "succeeded",
+            "summary": "Alpha 登录与 Beta 压测双任务圆满收口",
+            "userReply": "Alpha 登录重构与 Beta 压测均已完成验收。",
+            "needsUserCorrection": false,
+            "goalId": "goal:B",
+            "tags": ["oauth-login", "perf-flamegraph"],
+            "learned": "火焰图采样窗口设为 30s 最稳定",
+        }),
+    );
+    let lowered_close =
+        ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&close_call)
+            .expect("lower close");
+    let snap_before_close = rt.store.rebuild_task_snapshot(&tid).expect("snap before close");
+    let close_res = rt
+        .handle_kernel_tool(&tid, &snap_before_close, ceo, &lowered_close, &[])
+        .await
+        .expect("close task");
+    assert!(close_res.ok, "task.close failed: {}", close_res.output);
+
+    // Simulate non-main / cold task RAM slimming (`checkpoints` vector cleared, only `checkpoint` retained)
+    {
+        let mut closed_snap = rt.store.rebuild_task_snapshot(&tid).expect("closed snap");
+        closed_snap.checkpoints.clear();
+        rt.cache_task_snapshot(&tid, closed_snap);
+    }
+
+    let search_completed = mk_call(
+        "search-completed",
+        "checkpoint.op",
+        json!({
+            "action": "search",
+            "onlyCompleted": true,
+            "tags": ["oauth-login", "status:completed"],
+            "tagMatch": "all",
+        }),
+    );
+    let lowered_completed =
+        ha_operators::tool_ops::vdag_op::lower_high_density_tool_call(&search_completed)
+            .expect("lower search completed");
+    let latest_closed_snap = rt.get_task(&tid).expect("get closed task").snapshot;
+    assert!(
+        latest_closed_snap.checkpoints.is_empty(),
+        "precondition: cold slimmed task has empty RAM checkpoints vec"
+    );
+    let comp_res = rt
+        .handle_kernel_tool(&tid, &latest_closed_snap, ceo, &lowered_completed, &[])
+        .await
+        .expect("search completed");
+    assert!(comp_res.ok);
+    let comp_json: Value = serde_json::from_str(&comp_res.output).expect("comp search json");
+    assert_eq!(comp_json["count"], 1, "slimmed completed task must remain searchable: {comp_json}");
+    assert_eq!(comp_json["checkpoints"][0]["isTaskCompleted"], true);
+    assert_eq!(
+        comp_json["checkpoints"][0]["learned"],
+        "火焰图采样窗口设为 30s 最稳定"
+    );
+
     drop(std::fs::remove_dir_all(&dir));
 }

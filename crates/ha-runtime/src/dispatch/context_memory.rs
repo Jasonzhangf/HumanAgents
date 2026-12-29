@@ -349,17 +349,25 @@ pub(super) fn op_checkpoint_search(ctx: &KernelToolCtx<'_>) -> Result<String, St
         .trimmed("tagMatch")
         .is_some_and(|m| m.eq_ignore_ascii_case("all"));
     let sort_asc = ctx.args.str("sort") == Some("asc");
-    let results = ctx.rt.search_checkpoints_with_tags(
+    let only_completed = ctx.args.bool_or("onlyCompleted", false);
+    let include_all_milestones = ctx.args.bool_or("includeAllMilestones", false);
+    let results = ctx.rt.search_checkpoints_filtered(
         Some(ctx.holder),
-        ctx.args.str("keyword"),
-        (&tags, match_all),
-        ctx.args.str("before"),
-        ctx.args.str("onDate"),
-        sort_asc,
+        &crate::checkpoint_mgmt::CheckpointSearchOptions {
+            keyword: ctx.args.str("keyword"),
+            tags: &tags,
+            match_all,
+            before: ctx.args.str("before"),
+            on_date: ctx.args.str("onDate"),
+            sort_asc,
+            only_completed,
+            include_all_milestones,
+        },
     );
     ok_payload(json!({
         "count": results.len(),
         "tagsFilter": tags,
+        "onlyCompleted": only_completed,
         "sort": if sort_asc { "asc" } else { "desc" },
         "checkpoints": results,
     }))

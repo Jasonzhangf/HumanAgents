@@ -1006,7 +1006,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Dual-authority SSOT charter & autonomy updater. Syncs autoDiscoverBugs/autoHealBugs directly with runtime auto-audit/auto-dispatch engines."),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Close task.",
-        &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt_for("userReply", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING)])
+        &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt("learned", Str, "Optional reusable lesson to save in checkpoint."), opt("note", Str, "Optional handoff or cleanup note to save in checkpoint."), opt("goalId", Str, "Optional goal tag (e.g. 'goal:A')."), opt("tags", StrArray, "Topic tags saved on checkpoint."), opt("closeoutChecklist", Obj(CLOSEOUT_CHECKLIST_PARAMS), "Boolean closeout checklist ({goalsDone, verified, resourcesCleaned}) for succeeded closeout after write/exec tools."), opt_for("userReply", Str, "", R::USER_FACING), req_for("needsUserCorrection", Bool, "Required on every user-facing response: true (1) if the user expressed anger, dissatisfaction, correction, or praise (wakes Memory Agent); else false (0).", R::USER_FACING)])
         .with_group(G::Task).with_hot(R::NONE)
         .with_l2("Closing your own root Explicit/CEO/TechMaster task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes require userReply. Optional learned/note persist in checkpoint; pass closeoutChecklist: {goalsDone, verified, resourcesCleaned} (booleans) on succeeded closeout after write/exec tools. Synonymous outcomes (completed/done/ok/cancelled/blocked) are normalized automatically. If waiting on a human choice, call ask.user instead."),
 
@@ -1251,8 +1251,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Checkpoint).with_hot(R::NONE)
         .with_l2("Marks abandoned branch nodes with lessonLearned, stops/fences branch children when reclaimChildren=true, cancels own inflight jobs/timers, and injects workspace diff against saved fingerprint."),
     kr_ro("checkpoint.search", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "readonly_query", SRC),
-        "Search checkpoints by task/semantic tags (e.g. ['goal:A','goal:B']), keyword, or date, sorted chronologically.",
-        &[opt("tags", StrArray, "Task/semantic tags filter (e.g. ['goal:A', 'goal:B'] or ['A', 'B'])."), opt("goalId", Str, "Single portfolio goal tag shortcut (e.g. 'A' or 'goal:A')."), opt("tagMatch", StrEnum(&["any", "all"]), "Default 'any' (union across task A & B) or 'all' (intersection)."), opt("keyword", Str, ""), opt("before", Str, "ISO date prefix e.g. 2026-12-02"), opt("onDate", Str, "ISO date prefix e.g. 2026-12-01"), opt("sort", StrEnum(&["desc", "asc"]), "Timeline order: 'asc' (oldest->newest progress) or 'desc' (latest first).")])
+        "Search active/completed checkpoints by tags, keyword, or date.",
+        &[opt("tags", StrArray, "Tag filter (e.g. ['goal:A','status:completed'])."), opt("goalId", Str, "Single portfolio goal tag shortcut (e.g. 'A' or 'goal:A')."), opt("tagMatch", StrEnum(&["any", "all"]), "Default 'any'; 'all' intersects."), opt("onlyCompleted", Bool, "Only completed tasks."), opt("includeAllMilestones", Bool, "Include cold/completed milestones."), opt("keyword", Str, ""), opt("before", Str, "ISO date prefix e.g. 2026-12-02"), opt("onDate", Str, "ISO date prefix e.g. 2026-12-01"), opt("sort", StrEnum(&["desc", "asc"]), "Timeline order: 'asc' (oldest->newest) or 'desc' (latest first).")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_mut("checkpoint.edit", R::MGR, perm("explicit", "active_task_only", SRC),
         "Edit checkpoint title (<=50 chars), summary, detail, or tags.",
@@ -1632,6 +1632,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("goalId", Str, "Optional portfolio goal tag (e.g. 'goal:A', 'goal:B'); keeps sibling goals intact."),
             opt("goalStatus", StrEnum(&["active", "waiting", "blocked", "done", "cancelled"]), "For update_goal: optional status of this goalId."),
             opt("linkedTaskIds", StrArray, "For update_goal: optional child taskIds or ticketIds linked to this goalId."),
+            opt("tags", StrArray, "For close: terminal topic tags."),
             opt("confirmFullGoalPivot", Bool, "Set true for unscoped mode=\"replace\" after reviewing Goal->Steerings path."),
             opt("summary", Str, ""),
             opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
@@ -1671,28 +1672,29 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Structured handoff: save(), lookup history, trace/read inspect detail, rollback/load/tree/search.",
         &[
             req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=handoff; trace=journal"),
-            opt("taskId", Str, "TaskId to trace (defaults to current)"),
+            opt("taskId", Str, ""),
             opt("checkpointId", Str, "Target ID"),
             opt("title", Str, "<=50 chars"),
-            opt("conclusion", Str, "Distilled summary & outcomes"),
-            opt("verifiedFacts", StrArray, "Concrete verified facts & evidence"),
-            opt("artifacts", StrArray, "Key outcomes/files/commits"),
+            opt("conclusion", Str, "Summary/outcomes"),
+            opt("verifiedFacts", StrArray, "Verified facts"),
+            opt("artifacts", StrArray, ""),
             opt("nextGoal", Str, "Next step"),
-            opt("goalId", Str, "Portfolio goal tag (e.g. 'goal:A')"),
-            opt("tags", StrArray, "Task/semantic tags"),
-            opt("tagMatch", StrEnum(&["any", "all"]), "Tag filter mode for search/read (default 'any')"),
-            opt("sort", StrEnum(&["desc", "asc"]), "Chronological sort order for search ('asc' or 'desc')"),
+            opt("goalId", Str, "Goal tag"),
+            opt("tags", StrArray, "Task/topic tags"),
+            opt("tagMatch", StrEnum(&["any", "all"]), ""),
+            opt("onlyCompleted", Bool, "Completed only"),
+            opt("sort", StrEnum(&["desc", "asc"]), ""),
             opt("reason", Str, "Rollback why"),
             opt("lessonLearned", Str, "Lesson"),
             opt("reclaimChildren", Bool, "Stop children"),
             opt("includeTrace", Bool, "Raw trace"),
             opt("keyword", Str, "Search"),
-            opt("seq", Int, "Exact journal seq to inspect in full"),
-            opt("fromSeq", Int, "Trace lower seq bound"),
-            opt("toSeq", Int, "Trace upper seq bound"),
-            opt("kinds", StrArray, "Journal kinds filter (e.g. tool.call, tool.result)"),
-            opt("full", Bool, "Return untruncated checkpoint detail or trace entry"),
-            opt("params", AnyObj, "Extra (offset, limit, charOffset, charLimit, compact)"),
+            opt("seq", Int, ""),
+            opt("fromSeq", Int, ""),
+            opt("toSeq", Int, ""),
+            opt("kinds", StrArray, ""),
+            opt("full", Bool, ""),
+            opt("params", AnyObj, ""),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
         .with_l2("Proactively save a structured handoff with action='save' (title, conclusion, verifiedFacts, optional artifacts/nextGoal) when a work phase settles or footer context >=45%: automatically captures seq-indexed file/code/command lookup history, embeds query-back commands, retains the project goal plus recent completed steps, and compacts noisy earlier traces (skip for trivial 1-2 step replies). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads; pass taskId='task-...' for sibling/prior tasks instead of scraping ~/.humanagent/tasks/). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files)."),

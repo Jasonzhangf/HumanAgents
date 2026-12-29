@@ -997,4 +997,11 @@ fn isomorphic_scope_bounded_managers_and_tagged_checkpoint_buoy_contract() {
         explicit.contains("single workspace") && explicit.contains("Supervision Escalation Boundary"),
         "Explicit prompt must encode single-workspace Small-Manager scope and escalation boundary"
     );
+    let implicit = ha_config::prompt_profile(ConsoleAgentRole::Implicit, None).prompt;
+    for (label, prompt) in [("ceo", ceo), ("explicit", explicit), ("implicit", implicit)] {
+        assert!(
+            prompt.contains("onlyCompleted=true"),
+            "{label} prompt must mention optional completed-task search (`onlyCompleted=true`)"
+        );
+    }
 }

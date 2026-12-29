@@ -401,6 +401,22 @@ impl KernelRuntime {
         input: TerminalSummaryInput<'_>,
         closeout: ha_types::CloseoutMetadata,
     ) -> Result<ha_types::CheckpointData, KernelError> {
+        Self::commit_terminal_summary_with_closeout_and_tags(
+            journal,
+            snap,
+            input,
+            closeout,
+            Vec::new(),
+        )
+    }
+
+    pub(crate) fn commit_terminal_summary_with_closeout_and_tags(
+        journal: &dyn ha_types::JournalSink,
+        snap: &TaskSnapshot,
+        input: TerminalSummaryInput<'_>,
+        closeout: ha_types::CloseoutMetadata,
+        tags: Vec<String>,
+    ) -> Result<ha_types::CheckpointData, KernelError> {
         let effective_detail = if input.detail.trim().is_empty() {
             input.summary
         } else {
@@ -422,6 +438,9 @@ impl KernelRuntime {
             recovery_state: None,
         });
         prepared.set_closeout_metadata(closeout);
+        if !tags.is_empty() {
+            prepared.set_tags(tags);
+        }
         ha_operators::checkpoint_op::enrich_checkpoint_from_spine_and_journal(
             &mut prepared,
             snap,

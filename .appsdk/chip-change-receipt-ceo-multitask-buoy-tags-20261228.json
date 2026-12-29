@@ -7,8 +7,10 @@
   "root_cause_layer": "chip_operator",
   "covered_files": [
     "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/checkpoint_op.rs",
     "crates/ha-operators/src/node_registry_op.rs",
     "crates/ha-operators/src/qqbot_op.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/project_center_op/graph_status.rs",
     "crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/policy.rs",
     "crates/ha-runtime/src/dispatch/mod.rs",
     "crates/ha-store/src/snapshot.rs",
@@ -64,7 +66,7 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2026-12-29T02:05:30Z",
+  "updated_at": "2026-12-29T02:53:00Z",
   "bug_bound_at": "2026-12-29T01:05:00Z",
-  "verified_at": "2026-12-29T02:05:30Z"
+  "verified_at": "2026-12-29T02:53:00Z"
 }

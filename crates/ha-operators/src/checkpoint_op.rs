@@ -45,6 +45,17 @@ pub fn normalize_checkpoint_tag(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+/// Maps terminal checkpoint outcomes to canonical completion status tags so completed tasks
+/// are immediately searchable via `tags=["status:completed"]`.
+pub fn outcome_status_auto_tag(outcome: &str) -> Option<&'static str> {
+    match outcome.trim().to_ascii_lowercase().as_str() {
+        "succeeded" | "completed" | "done" | "ok" => Some("status:completed"),
+        "failed" | "error" => Some("status:failed"),
+        "stopped" | "cancelled" | "canceled" => Some("status:stopped"),
+        _ => None,
+    }
+}
+
 /// Normalizes model-supplied tags + optional `explicit_goal_id`, and automatically appends
 /// kernel-verified fallback tags (`proj:<projectId>`, `ticket:<ticketId>`, `task:<taskId>`,
 /// plus unambiguous sole active portfolio `goal:<id>` when no `goal:*` tag was specified).
@@ -1085,6 +1096,7 @@ fn commit_with_outcomes(
     let turn_count = snapshot.as_ref().map_or(input.turn_count, |s| s.turn_count);
     if let Some(snap) = snapshot.as_ref() {
         use crate::status_projection_op::classify_task_status;
+        #[derive(Clone, Copy)]
         enum Action { Reuse, Edit, Reject, Append }
         struct Facts {
             closed: bool,
@@ -1094,14 +1106,23 @@ fn commit_with_outcomes(
             task_outcome: bool,
         }
         type CommitGuard = fn(&Facts, &str) -> bool;
+        let existing = current_terminal_checkpoint(snap, &input.outcome);
+        let has_new_tags_to_merge = !input.tags.is_empty()
+            && existing.is_some_and(|ex| {
+                input
+                    .tags
+                    .iter()
+                    .filter_map(|t| normalize_checkpoint_tag(t))
+                    .any(|nt| !ex.tags.iter().any(|et| et.eq_ignore_ascii_case(&nt)))
+            });
         const COMMIT: &[(CommitGuard, Action)] = &[
-            (|f, _| f.existing && (f.closed || f.same_summary), Action::Reuse),
+            (|f, _| f.existing && f.closed, Action::Reuse),
+            (|f, _| f.existing && f.same_summary, Action::Reuse),
             (|f, _| f.existing, Action::Edit),
             (|f, outcome| (f.closed || f.terminal.is_some()) && f.task_outcome
                 && f.terminal != Some(outcome), Action::Reject),
             (|_, _| true, Action::Append),
         ];
-        let existing = current_terminal_checkpoint(snap, &input.outcome);
         let facts = Facts {
             closed: snap.stage == Some(TaskStage::Closed),
             terminal: classify_task_status(snap.status).terminal_outcome_str,
@@ -1110,7 +1131,11 @@ fn commit_with_outcomes(
             task_outcome: appsdk_table_engine::find_rule(outcomes, |r| r.0 == input.outcome)
                 .map_err(|code| KernelError::Invalid(code.into()))?.is_some(),
         };
-        match appsdk_table_engine::decide(&(COMMIT).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts, &input.outcome) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("commit policy").1 {
+        let mut chosen_action = appsdk_table_engine::decide(&(COMMIT).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts, &input.outcome) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("commit policy").1;
+        if matches!(chosen_action, Action::Reuse) && !facts.closed && has_new_tags_to_merge {
+            chosen_action = Action::Edit;
+        }
+        match chosen_action {
             Action::Reuse => return Ok(existing.expect("reused checkpoint").clone()),
             Action::Edit => {
                 // Refine the handoff summary without replacing recovery state or evidence.
@@ -1130,6 +1155,9 @@ fn commit_with_outcomes(
                     let prev_tags = existing.map(|c| c.tags.as_slice()).unwrap_or(&[]);
                     let mut combined: Vec<String> = prev_tags.to_vec();
                     combined.extend(input.tags.iter().cloned());
+                    if let Some(st_tag) = outcome_status_auto_tag(&input.outcome) {
+                        combined.push(st_tag.to_string());
+                    }
                     let merged_tags = enrich_checkpoint_tags(&combined, None, Some(snap));
                     edit.insert("tags".into(), serde_json::to_value(merged_tags)?);
                 }
@@ -1144,7 +1172,11 @@ fn commit_with_outcomes(
             Action::Append => {}
         }
     }
-    let enriched_tags = enrich_checkpoint_tags(&input.tags, None, snapshot.as_ref());
+    let mut raw_with_status = input.tags.clone();
+    if let Some(st_tag) = outcome_status_auto_tag(&input.outcome) {
+        raw_with_status.push(st_tag.to_string());
+    }
+    let enriched_tags = enrich_checkpoint_tags(&raw_with_status, None, snapshot.as_ref());
     let ckpt = CheckpointData {
         turn_count,
         tags: enriched_tags,
