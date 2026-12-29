@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
 
-test('model-exposed tool surface converges to 20 universal direct primitives with vdag.exec and edge.op retired', () => {
+test('model-exposed tool surface converges to 21 universal direct primitives with vdag.exec and edge.op retired', () => {
   const schemaPath = path.join(repoRoot, 'tests/fixtures/ui-schema.json');
   const raw = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
   const operations = raw.operationRegistry?.operations ?? raw.operations ?? [];
@@ -19,8 +19,8 @@ test('model-exposed tool surface converges to 20 universal direct primitives wit
     .sort();
 
   assert.ok(
-    exposed.length >= 15 && exposed.length <= 20,
-    `expected exposed count strictly within [15, 20], got (${exposed.length}): ${exposed.join(', ')}`,
+    exposed.length >= 15 && exposed.length <= 21,
+    `expected exposed count strictly within [15, 21], got (${exposed.length}): ${exposed.join(', ')}`,
   );
 
   const expected = [
@@ -34,6 +34,7 @@ test('model-exposed tool surface converges to 20 universal direct primitives wit
     'mcp.call',
     'qqbot.send',
     'read_file',
+    'read_image',
     'schedule.op',
     'swarm.send',
     'swarm.spawn',
@@ -49,7 +50,7 @@ test('model-exposed tool surface converges to 20 universal direct primitives wit
   assert.deepStrictEqual(
     exposed,
     expected,
-    `expected strictly the 20 universal direct primitives exposed to model, got (${exposed.length}): ${exposed.join(', ')}`,
+    `expected strictly the 21 universal direct primitives exposed to model, got (${exposed.length}): ${exposed.join(', ')}`,
   );
 
   for (const retiredId of ['vdag.exec', 'edge.op']) {
