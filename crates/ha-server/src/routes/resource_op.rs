@@ -697,7 +697,7 @@ fn op_agent_session_create((st, id, body): ResourceOpCall) -> ResourceOpOutcome 
         st.runtime
             .create_chat_session(&id, title, kind)
             .map(|rec| {
-                let sessions = st.runtime.list_sessions_json_for_agent(&id, false, Some(20));
+                let sessions = st.runtime.list_sessions_json_for_agent(&id, true, Some(20));
                 json!({
                     "ok": true,
                     "sessionId": rec.session_id,
