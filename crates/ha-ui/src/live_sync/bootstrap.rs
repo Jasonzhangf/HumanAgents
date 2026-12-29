@@ -494,6 +494,10 @@ pub(crate) fn push_op_json(
     body.push('}');
     let enc_res = urlencode_component(resource);
     let enc_id = urlencode_component(target_id);
+    when(tag == "op:provider.set_defaults", || {
+        store.provider_config_writes_in_flight =
+            store.provider_config_writes_in_flight.saturating_add(1);
+    });
     push_post_raw(
         store,
         tag,

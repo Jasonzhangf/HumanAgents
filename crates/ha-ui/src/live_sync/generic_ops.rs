@@ -1736,40 +1736,23 @@ pub fn on_generic_backend_op(
             let is_project_tm = matches!(scope, crate::store::UiV2ProviderScope::ProjectTechMaster);
             let is_ceo = matches!(scope, crate::store::UiV2ProviderScope::Ceo);
             let is_global_tm = matches!(scope, crate::store::UiV2ProviderScope::GlobalTechMaster);
-            when(is_project, || {
-                let proj_id = store.active_project_id.clone();
-                store.project_provider_overrides.remove(&proj_id);
-                store.sync_active_provider_model_from_scope();
-                store.remote_flags.status_notice =
-                    Some(format!("已恢复项目 `{proj_id}` 跟随全局默认"));
-                when(store.live_sync_enabled, || {
-                    on_project_override_cleared(store, &proj_id);
-                });
-            });
-            when(is_project_tm, || {
-                let proj_id = store.active_project_id.clone();
-                let mut now_empty = false;
-                on_some(store.project_provider_overrides.get_mut(&proj_id), |ov| {
-                    ov.subagent_defaults.remove("tech_master");
-                    now_empty = ov.default_provider.trim().is_empty()
-                        && ov.default_model.trim().is_empty()
-                        && ov.default_fallback_provider.trim().is_empty()
-                        && ov.default_fallback_model.trim().is_empty()
-                        && ov.default_failover_strategy.trim().is_empty()
-                        && ov.subagent_defaults.is_empty();
-                });
-                when(now_empty, || {
-                    store.project_provider_overrides.remove(&proj_id);
-                });
-                store.sync_active_provider_model_from_scope();
-                store.remote_flags.status_notice =
-                    Some(format!("已恢复项目 `{proj_id}` 技术大师跟随默认路由"));
-                when(store.live_sync_enabled && now_empty, || {
-                    on_project_override_cleared(store, &proj_id);
-                });
-                when(store.live_sync_enabled && !now_empty, || {
-                    on_project_tech_master_override_synced(store, &proj_id);
-                });
+            when(is_project || is_project_tm, || {
+                on_some(
+                    store.clear_active_project_scope_model_override(),
+                    |(proj_id, now_empty)| {
+                        store.remote_flags.status_notice = Some(mux2_lazy(
+                            is_project_tm,
+                            || format!("已恢复项目 `{proj_id}` 技术大师跟随默认路由"),
+                            || format!("已恢复项目 `{proj_id}` 跟随全局默认"),
+                        ));
+                        when(store.live_sync_enabled && now_empty, || {
+                            on_project_override_cleared(store, &proj_id);
+                        });
+                        when(store.live_sync_enabled && !now_empty, || {
+                            on_project_tech_master_override_synced(store, &proj_id);
+                        });
+                    },
+                );
             });
             when(is_ceo, || {
                 store.role_routing.remove("ceo");

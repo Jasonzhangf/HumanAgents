@@ -1792,6 +1792,7 @@ pub struct UiV2AppStore {
     pub provider_ui_open_cell: Option<(String, String)>,
     pub provider_ui_picker_provider: String,
     pub provider_ui_show_advanced: bool,
+    pub provider_config_writes_in_flight: u32,
     pub mcp_servers: Vec<McpServerRow>,
     pub mcp_candidates: Vec<McpCandidateRow>,
     pub selected_mcp_servers: Vec<String>,
@@ -1989,6 +1990,7 @@ impl UiV2AppStore {
             provider_ui_open_cell: None,
             provider_ui_picker_provider: String::new(),
             provider_ui_show_advanced: false,
+            provider_config_writes_in_flight: 0,
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
@@ -2480,6 +2482,7 @@ impl UiV2AppStore {
             provider_ui_open_cell: None,
             provider_ui_picker_provider: String::new(),
             provider_ui_show_advanced: false,
+            provider_config_writes_in_flight: 0,
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
@@ -2631,10 +2634,81 @@ impl UiV2AppStore {
         .scope
     }
 
+    pub fn is_provider_picker_browsing(&self) -> bool {
+        (self.drawer.drawer_open
+            && matches!(
+                self.drawer.drawer_kind,
+                DrawerKind::ModelPicker | DrawerKind::ComposerInject
+            ))
+            || self
+                .provider_ui_open_cell
+                .as_ref()
+                .is_some_and(|(kind, _)| matches!(kind.as_str(), "model" | "fallback"))
+    }
+
+    /// Clears only the active project scope's provider/model override without wiping unrelated
+    /// roles or effort settings. Returns `(project_id, now_empty)` for project scopes.
+    pub fn clear_active_project_scope_model_override(&mut self) -> Option<(String, bool)> {
+        let scope = self.resolve_active_provider_scope();
+        if !matches!(
+            scope,
+            UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster
+        ) {
+            return None;
+        }
+        let proj_id = self.active_project_id.clone();
+        let mut now_empty = false;
+        if let Some(ov) = self.project_provider_overrides.get_mut(&proj_id) {
+            match scope {
+                UiV2ProviderScope::Project => {
+                    ov.default_provider.clear();
+                    ov.default_model.clear();
+                }
+                UiV2ProviderScope::ProjectTechMaster => {
+                    let mut remove_tm_slot = false;
+                    if let Some(slot) = ov.subagent_defaults.get_mut("tech_master") {
+                        slot.provider.clear();
+                        slot.model.clear();
+                        let strat = slot.failover_strategy.trim();
+                        remove_tm_slot = slot.effort.trim().is_empty()
+                            && slot.fallback_provider.trim().is_empty()
+                            && slot.fallback_model.trim().is_empty()
+                            && (strat.is_empty() || strat.eq_ignore_ascii_case("on_failure"));
+                    }
+                    if remove_tm_slot {
+                        ov.subagent_defaults.remove("tech_master");
+                    }
+                }
+                _ => {}
+            }
+            now_empty = ov.default_provider.trim().is_empty()
+                && ov.default_model.trim().is_empty()
+                && ov.default_fallback_provider.trim().is_empty()
+                && ov.default_fallback_model.trim().is_empty()
+                && ov.default_failover_strategy.trim().is_empty()
+                && ov.subagent_defaults.is_empty();
+        }
+        if now_empty {
+            self.project_provider_overrides.remove(&proj_id);
+        }
+        self.sync_active_provider_model_from_scope();
+        Some((proj_id, now_empty))
+    }
+
     /// Synchronizes `provider_model.{active_provider, active_model, quota_*, project_override_enabled}`
     /// from the current session scope (project override, project/global TechMaster role override,
     /// CEO override, or global default) without ever mutating `default_provider_id` / `default_model_id`.
     pub fn sync_active_provider_model_from_scope(&mut self) {
+        self.sync_active_provider_model_from_scope_inner(true);
+    }
+
+    /// Same as [`Self::sync_active_provider_model_from_scope`], but keeps the user's current
+    /// left-column provider cursor intact while a provider/model picker is open.
+    pub fn sync_active_provider_model_from_scope_preserving_picker(&mut self) {
+        self.sync_active_provider_model_from_scope_inner(false);
+    }
+
+    fn sync_active_provider_model_from_scope_inner(&mut self, reset_picker_cursor: bool) {
         let scope = self.resolve_active_provider_scope();
         let resolve_role_global_base = |role_key: &str| -> (String, String, bool) {
             let slot = self.role_routing.get(role_key);
@@ -2660,9 +2734,8 @@ impl UiV2AppStore {
         let (eff_pid, eff_model, is_proj_override) = match scope {
             UiV2ProviderScope::Project => {
                 if let Some(ov) = self.project_provider_overrides.get(&self.active_project_id) {
-                    let has_any = !ov.default_provider.is_empty()
-                        || !ov.default_model.is_empty()
-                        || !ov.subagent_defaults.is_empty();
+                    let has_model_override = !ov.default_provider.trim().is_empty()
+                        || !ov.default_model.trim().is_empty();
                     let pid = if !ov.default_provider.is_empty() {
                         ov.default_provider.clone()
                     } else {
@@ -2675,7 +2748,7 @@ impl UiV2AppStore {
                     } else {
                         self.default_model_id.clone()
                     };
-                    (pid, model, has_any)
+                    (pid, model, has_model_override)
                 } else {
                     (
                         self.default_provider_id.clone(),
@@ -2688,9 +2761,14 @@ impl UiV2AppStore {
                 let (g_pid, g_model, global_tm_inherits_prov) =
                     resolve_role_global_base("tech_master");
                 if let Some(ov) = self.project_provider_overrides.get(&self.active_project_id) {
-                    let has_any = !ov.default_provider.is_empty()
-                        || !ov.default_model.is_empty()
-                        || !ov.subagent_defaults.is_empty();
+                    let has_model_override = ov
+                        .subagent_defaults
+                        .get("tech_master")
+                        .is_some_and(|s| {
+                            !s.provider.trim().is_empty() || !s.model.trim().is_empty()
+                        })
+                        || !ov.default_provider.trim().is_empty()
+                        || !ov.default_model.trim().is_empty();
                     let (base_pid, base_model) = if !ov.default_provider.is_empty() {
                         (ov.default_provider.clone(), ov.default_model.clone())
                     } else if !ov.default_model.is_empty()
@@ -2704,14 +2782,14 @@ impl UiV2AppStore {
                         let p_prov = p_tm.provider.trim();
                         let p_model = p_tm.model.trim();
                         if !p_prov.is_empty() {
-                            (p_prov.to_string(), p_model.to_string(), has_any)
+                            (p_prov.to_string(), p_model.to_string(), has_model_override)
                         } else if !p_model.is_empty() {
-                            (base_pid, p_model.to_string(), has_any)
+                            (base_pid, p_model.to_string(), has_model_override)
                         } else {
-                            (base_pid, base_model, has_any)
+                            (base_pid, base_model, has_model_override)
                         }
                     } else {
-                        (base_pid, base_model, has_any)
+                        (base_pid, base_model, has_model_override)
                     }
                 } else {
                     (g_pid, g_model, false)
@@ -2795,7 +2873,14 @@ impl UiV2AppStore {
         {
             self.provider_model.active_provider = opt.label.clone();
             self.provider_model.active_protocol = opt.protocol.clone();
-            self.provider_ui_picker_provider = opt.id.clone();
+            let picker_valid = !self.provider_ui_picker_provider.trim().is_empty()
+                && self
+                    .provider_pool
+                    .iter()
+                    .any(|p| p.enabled && p.id == self.provider_ui_picker_provider);
+            if reset_picker_cursor || !self.is_provider_picker_browsing() || !picker_valid {
+                self.provider_ui_picker_provider = opt.id.clone();
+            }
             if !eff_model.is_empty() {
                 self.provider_model.active_model = eff_model;
             } else if let Some(first_m) = opt.models.first() {
@@ -4216,6 +4301,9 @@ impl UiV2AppStore {
                                 | DrawerKind::McpPicker
                                 | DrawerKind::AllowedPaths
                         ) {
+                            if matches!(kind, DrawerKind::ModelPicker | DrawerKind::ComposerInject) {
+                                self.sync_active_provider_model_from_scope();
+                            }
                             live_sync::on_composer_inject_opened(self);
                         }
                         if kind == DrawerKind::ContextLayers {
@@ -5079,37 +5167,27 @@ impl UiV2AppStore {
                     scope,
                     UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster
                 ) {
-                    let proj_id = self.active_project_id.clone();
                     if self.provider_model.project_override_enabled {
-                        self.project_provider_overrides.remove(&proj_id);
-                        self.provider_model.project_override_enabled = false;
-                        self.sync_active_provider_model_from_scope();
-                        live_sync::on_project_override_cleared(self, &proj_id);
-                    } else {
-                        let cur_pid = self
-                            .provider_pool
-                            .iter()
-                            .find(|p| {
-                                p.label == self.provider_model.active_provider
-                                    || p.id == self.provider_model.active_provider
-                            })
-                            .map(|p| p.id.clone())
-                            .unwrap_or_else(|| self.default_provider_id.clone());
-                        let cur_model = self.provider_model.active_model.clone();
-                        let ov = self.project_provider_overrides.entry(proj_id).or_default();
-                        if scope == UiV2ProviderScope::ProjectTechMaster {
-                            let tm = ov
-                                .subagent_defaults
-                                .entry("tech_master".to_string())
-                                .or_default();
-                            tm.provider = cur_pid.clone();
-                            tm.model = cur_model.clone();
-                        } else {
-                            ov.default_provider = cur_pid.clone();
-                            ov.default_model = cur_model.clone();
+                        if let Some((proj_id, now_empty)) =
+                            self.clear_active_project_scope_model_override()
+                        {
+                            self.remote_flags.status_notice = Some(if scope
+                                == UiV2ProviderScope::ProjectTechMaster
+                            {
+                                format!("已恢复项目 `{proj_id}` 技术大师跟随默认路由")
+                            } else {
+                                format!("已恢复项目 `{proj_id}` 跟随全局默认")
+                            });
+                            if now_empty {
+                                live_sync::on_project_override_cleared(self, &proj_id);
+                            } else {
+                                live_sync::on_project_tech_master_override_synced(self, &proj_id);
+                            }
                         }
-                        self.provider_model.project_override_enabled = true;
-                        live_sync::on_session_provider_changed(self, &cur_pid, &cur_model);
+                    } else {
+                        self.remote_flags.status_notice = Some(
+                            "直接点选上方 Provider 与模型即可覆盖并持久化到当前项目".to_string(),
+                        );
                     }
                 } else {
                     self.provider_model.project_override_enabled =

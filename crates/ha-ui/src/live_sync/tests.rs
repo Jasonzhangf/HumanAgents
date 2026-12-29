@@ -1249,3 +1249,344 @@
             "subsequent successful user op must clear status_error_notice"
         );
     }
+
+    fn seed_picker_race_store() -> UiV2AppStore {
+        let mut store = UiV2AppStore::new(1280);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_tm_picker"), None);
+        store.live_hydrating = false;
+        store.projects.push(WorkspaceProjectEntry {
+            id: "proj-tm".into(),
+            name: "humanagent".into(),
+            raw_name: "humanagent".into(),
+            workspace_id: "ws-1".into(),
+            workspace_group: "ws-1".into(),
+            host_id: "local".into(),
+            cwd: "/tmp/proj-tm".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 4,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 10,
+            auto_dispatch_cooldown_secs: 300,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: "proj-tm:explicit".into(),
+            is_self_source: true,
+            agents: Vec::new(),
+        });
+        store.provider_pool = vec![
+            ProviderPoolOption {
+                id: "p1".into(),
+                label: "codex-oauth".into(),
+                kind: "codex-oauth".into(),
+                protocol: "responses".into(),
+                base_url: String::new(),
+                enabled: true,
+                max_tokens: 32768,
+                models: vec!["gpt-5.4".into(), "gpt-6.2-sol".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+            ProviderPoolOption {
+                id: "p_bottom".into(),
+                label: "rcc-responses".into(),
+                kind: "http".into(),
+                protocol: "responses".into(),
+                base_url: String::new(),
+                enabled: true,
+                max_tokens: 32768,
+                models: vec!["auto".into()],
+                effort: String::new(),
+                healthy: true,
+                quota_note: "ok".into(),
+            },
+        ];
+        store.default_provider_id = "p_bottom".into();
+        store.default_model_id = "auto".into();
+        store.role_routing.insert(
+            "tech_master".into(),
+            RoleRoutingSlot {
+                provider: "p_bottom".into(),
+                model: "auto".into(),
+                ..Default::default()
+            },
+        );
+        store.active_project_id = "proj-tm".into();
+        store.active_agent_key = "proj-tm:explicit".into();
+        store.sync_active_provider_model_from_scope();
+        store
+    }
+
+    #[test]
+    fn model_picker_browsing_survives_sse_and_providers_hydration_without_jumping_to_default() {
+        use crate::store::{UiV2Action, UiV2ProviderScope};
+        let mut store = seed_picker_race_store();
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        assert_eq!(
+            store.resolve_active_provider_scope(),
+            UiV2ProviderScope::ProjectTechMaster
+        );
+        assert_eq!(store.provider_ui_picker_provider, "p_bottom");
+
+        // Open ModelPicker drawer -> initializes cursor once to active provider.
+        store
+            .apply_action(UiV2Action::Route {
+                action_key: "nav.drawer.model_picker".into(),
+            })
+            .unwrap();
+        assert!(store.is_provider_picker_browsing());
+        assert_eq!(store.provider_ui_picker_provider, "p_bottom");
+
+        // User clicks `p1` (top provider) in the left column.
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider_ui",
+            "p1",
+            "select_picker_provider",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_ui_picker_provider, "p1");
+
+        // Background GET api/providers and SSE runtime_status arrive while user is browsing.
+        let pool_json = json!([
+            { "id": "p1", "label": "codex-oauth", "kind": "codex-oauth", "protocol": "responses", "enabled": true, "models": ["gpt-5.4", "gpt-6.2-sol"] },
+            { "id": "p_bottom", "label": "rcc-responses", "kind": "http", "protocol": "responses", "enabled": true, "models": ["auto"] }
+        ]);
+        let stale_providers_body = json!({
+            "defaultProvider": "p_bottom",
+            "defaultModel": "auto",
+            "pool": pool_json,
+            "subagentDefaults": {
+                "tech_master": { "provider": "p_bottom", "model": "auto" }
+            },
+            "projectOverrides": {}
+        })
+        .to_string();
+        ingest_http_response(
+            &mut store,
+            "providers_config",
+            200,
+            "application/json",
+            &stale_providers_body,
+        );
+        assert_eq!(
+            store.provider_ui_picker_provider, "p1",
+            "providers_config hydration must not jump picker back to bottom default"
+        );
+
+        let rt_body = json!({
+            "defaultProvider": "p_bottom",
+            "defaultModel": "auto",
+            "providers": pool_json,
+            "activeTasks": []
+        })
+        .to_string();
+        ingest_http_response(
+            &mut store,
+            "runtime_status",
+            200,
+            "application/json",
+            &rt_body,
+        );
+        assert_eq!(
+            store.provider_ui_picker_provider, "p1",
+            "SSE runtime_status hydration must not jump picker back to bottom default"
+        );
+
+        // User selects `p1 / gpt-5.4` for ProjectTechMaster.
+        store.pending_http_effects.clear();
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider",
+            "p1",
+            "set_session_model",
+            "gpt-5.4",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_config_writes_in_flight, 1);
+        assert_eq!(store.provider_model.active_model, "gpt-5.4");
+        assert!(store.provider_model.project_override_enabled);
+        let ov = store.project_provider_overrides.get("proj-tm").unwrap();
+        assert_eq!(ov.subagent_defaults["tech_master"].provider, "p1");
+        assert_eq!(ov.subagent_defaults["tech_master"].model, "gpt-5.4");
+        assert!(
+            store
+                .pending_http_effects
+                .iter()
+                .any(|e| e.tag == "op:provider.set_defaults")
+        );
+
+        // Stale GET api/providers returns BEFORE op:provider.set_defaults ack -> must NOT clobber!
+        ingest_http_response(
+            &mut store,
+            "providers_config",
+            200,
+            "application/json",
+            &stale_providers_body,
+        );
+        assert_eq!(store.provider_config_writes_in_flight, 1);
+        assert_eq!(store.provider_model.active_model, "gpt-5.4");
+        let ov_after_stale = store.project_provider_overrides.get("proj-tm").unwrap();
+        assert_eq!(ov_after_stale.subagent_defaults["tech_master"].provider, "p1");
+        assert_eq!(ov_after_stale.subagent_defaults["tech_master"].model, "gpt-5.4");
+
+        // Final op:provider.set_defaults 200 OK ack arrives with persisted project override.
+        let persisted_body = json!({
+            "defaultProvider": "p_bottom",
+            "defaultModel": "auto",
+            "pool": pool_json,
+            "subagentDefaults": {
+                "tech_master": { "provider": "p_bottom", "model": "auto" }
+            },
+            "projectOverrides": {
+                "proj-tm": {
+                    "subagentDefaults": {
+                        "tech_master": { "provider": "p1", "model": "gpt-5.4" }
+                    }
+                }
+            }
+        })
+        .to_string();
+        ingest_http_response(
+            &mut store,
+            "op:provider.set_defaults",
+            200,
+            "application/json",
+            &persisted_body,
+        );
+        assert_eq!(store.provider_config_writes_in_flight, 0);
+        assert_eq!(store.provider_model.active_model, "gpt-5.4");
+        assert!(store.provider_model.project_override_enabled);
+        assert_eq!(store.provider_ui_picker_provider, "p1");
+    }
+
+    #[test]
+    fn settings_inline_picker_browsing_survives_sse_hydration() {
+        let mut store = seed_picker_race_store();
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider_ui",
+            "model",
+            "open_cell",
+            "tech_master",
+            "p_bottom",
+            "",
+        );
+        assert!(store.is_provider_picker_browsing());
+        assert_eq!(store.provider_ui_picker_provider, "p_bottom");
+
+        super::generic_ops::on_generic_backend_op(
+            &mut store,
+            "provider_ui",
+            "p1",
+            "select_picker_provider",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(store.provider_ui_picker_provider, "p1");
+
+        let rt_body = json!({
+            "defaultProvider": "p_bottom",
+            "defaultModel": "auto",
+            "activeTasks": []
+        })
+        .to_string();
+        ingest_http_response(
+            &mut store,
+            "runtime_status",
+            200,
+            "application/json",
+            &rt_body,
+        );
+        assert_eq!(
+            store.provider_ui_picker_provider, "p1",
+            "Settings inline model picker must not jump back to default on SSE hydration"
+        );
+    }
+
+    #[test]
+    fn toggle_project_override_does_not_bounce_or_wipe_sibling_overrides() {
+        use crate::store::{ProjectProviderOverrideState, UiV2Action};
+        let mut store = seed_picker_race_store();
+        store
+            .apply_action(UiV2Action::SetTechMasterMode { enabled: true })
+            .unwrap();
+        assert!(!store.provider_model.project_override_enabled);
+
+        // Inheriting global default: toggling queues NO HTTP write and shows guidance notice.
+        store.pending_http_effects.clear();
+        store
+            .apply_action(UiV2Action::ToggleProjectOverride)
+            .unwrap();
+        assert!(store.pending_http_effects.is_empty());
+        assert!(
+            store
+                .remote_flags
+                .status_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("直接点选"))
+        );
+
+        // Unrelated effort override alone must NOT light up model override toggle.
+        store.project_provider_overrides.insert(
+            "proj-tm".into(),
+            ProjectProviderOverrideState {
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        effort: "medium".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        store.sync_active_provider_model_from_scope();
+        assert!(!store.provider_model.project_override_enabled);
+
+        // Clearing TechMaster model override preserves `tech_master.effort` AND project `default_provider`.
+        store.project_provider_overrides.insert(
+            "proj-tm".into(),
+            ProjectProviderOverrideState {
+                default_provider: "p1".into(),
+                default_model: "gpt-5.4".into(),
+                subagent_defaults: std::collections::BTreeMap::from([(
+                    "tech_master".into(),
+                    RoleRoutingSlot {
+                        provider: "p1".into(),
+                        model: "gpt-6.2-sol".into(),
+                        effort: "high".into(),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        );
+        store.sync_active_provider_model_from_scope();
+        assert!(store.provider_model.project_override_enabled);
+        store.pending_http_effects.clear();
+        store
+            .apply_action(UiV2Action::ToggleProjectOverride)
+            .unwrap();
+        let ov = store.project_provider_overrides.get("proj-tm").unwrap();
+        assert_eq!(ov.default_provider, "p1");
+        assert_eq!(ov.default_model, "gpt-5.4");
+        assert_eq!(ov.subagent_defaults["tech_master"].provider, "");
+        assert_eq!(ov.subagent_defaults["tech_master"].model, "");
+        assert_eq!(ov.subagent_defaults["tech_master"].effort, "high");
+        assert!(
+            store
+                .pending_http_effects
+                .iter()
+                .any(|e| e.tag == "op:provider.set_defaults")
+        );
+    }
