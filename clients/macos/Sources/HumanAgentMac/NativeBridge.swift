@@ -41,10 +41,14 @@ struct BridgeCommandPayload: Decodable {
     let body: String?
     let baseUrl: String?
     let url: String?
+    let stateId: String?
+    let badgeCount: Int?
 }
 
 final class NativeBridge: NSObject, WKScriptMessageHandler {
     weak var controller: MainWindowController?
+    /// UI V2 channel state (`syncCeoFloatingState`: stateId `running`/`problem`, badgeCount = pending approvals).
+    var onCeoFloatingState: ((String?, Int) -> Void)?
 
     /// Single source of truth for the `window.__HA_CLIENT_BOOTSTRAP__` protocol v1 payload.
     static func bootstrapConfig(activeEndpoint: String) -> [String: Any] {
@@ -109,6 +113,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                 }
             case "restartLocalDaemon":
                 self.controller?.restartLocalDaemon()
+            case "syncCeoFloatingState":
+                self.onCeoFloatingState?(cmd.stateId, cmd.badgeCount ?? 0)
             default:
                 break
             }
@@ -120,6 +126,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        // UI V2 only posts approval alerts through `notify`; clicking jumps to the approvals inbox.
+        content.userInfo = [NotificationCenterBridge.routeUserInfoKey: ["panel": "inbox"]]
         let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         center.add(req, withCompletionHandler: nil)
     }

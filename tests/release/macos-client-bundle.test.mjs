@@ -87,3 +87,67 @@ test('macOS client CI runs swift test in addition to swift build', () => {
   assert.ok(workflow.includes('swift build'), 'CI must still build');
   assert.ok(workflow.includes('swift test'), 'CI must run swift test');
 });
+// ---- Wave 2: system integration (menu bar, notifications, hotkey, login item) ----
+
+const statusItemSwift = read('clients/macos/Sources/HumanAgentMac/StatusItemController.swift');
+const daemonMonitorSwift = read('clients/macos/Sources/HumanAgentMac/DaemonMonitor.swift');
+const notificationSwift = read('clients/macos/Sources/HumanAgentMac/NotificationCenterBridge.swift');
+const hotKeySwift = read('clients/macos/Sources/HumanAgentMac/HotKeyConfig.swift');
+const hotKeyManagerSwift = read('clients/macos/Sources/HumanAgentMac/GlobalHotKeyManager.swift');
+const loginItemSwift = read('clients/macos/Sources/HumanAgentMac/LoginItemManager.swift');
+const shellStatusSwift = read('clients/macos/Sources/HumanAgentMac/ShellStatus.swift');
+
+test('menu bar extra shows status dot, pending approvals and shell actions', () => {
+  assert.ok(statusItemSwift.includes('NSStatusBar.system.statusItem'), 'menu bar item must use NSStatusBar');
+  assert.ok(statusItemSwift.includes('dotImage'), 'menu bar item must render the status dot');
+  assert.ok(statusItemSwift.includes('ShellStatusRules.approvalSummary'), 'menu bar menu must surface pending approval count');
+  for (const action of ['打开 HumanAgent', '切换节点', '重启本机守护进程', '全局快捷键', '登录时自动启动', '退出 HumanAgent']) {
+    assert.ok(statusItemSwift.includes(action), `menu bar menu must include "${action}"`);
+  }
+  assert.ok(shellStatusSwift.includes('待审批'), 'approval summary text must exist');
+  assert.ok(daemonMonitorSwift.includes('/api/approvals/inbox'), 'pending approval count must come from /api/approvals/inbox');
+  assert.ok(shellStatusSwift.includes('/api/approvals/inbox'), 'approval inbox endpoint must be documented in ShellStatus');
+  assert.equal(appMain.includes('supportsNativeNotifications'), false, 'bootstrap capabilities belong to NativeBridge, not AppMain');
+  assert.ok(nativeBridge.includes('supportsNativeNotifications'), 'bootstrap must advertise native notifications');
+});
+
+test('closing the main window hides it instead of quitting', () => {
+  assert.ok(appMain.includes('func windowShouldClose'), 'main window must observe windowShouldClose');
+  assert.ok(appMain.includes('window.orderOut(nil)'), 'windowShouldClose must hide the window');
+  assert.ok(appMain.includes('windowShouldClose') && appMain.includes('return false'), 'windowShouldClose must refuse closing');
+  assert.ok(appMain.includes('applicationShouldTerminateAfterLastWindowClosed'), 'App must override last-window-closed termination');
+  assert.ok(appMain.includes('applicationShouldHandleReopen'), 'Dock click must reopen the main window');
+  assert.ok(appMain.includes('NSApp.activate(ignoringOtherApps: true)'), 'showing the window must bring the App frontmost');
+});
+
+test('native notifications authorize, present in foreground and route clicks', () => {
+  assert.ok(notificationSwift.includes('UNUserNotificationCenter.current()'), 'notifications must use UNUserNotificationCenter');
+  assert.ok(notificationSwift.includes('requestAuthorization'), 'App must request notification authorization');
+  assert.ok(notificationSwift.includes('willPresent'), 'foreground presentation delegate must exist');
+  assert.ok(/\[\.banner,\s*\.list,\s*\.sound\]/.test(notificationSwift), 'foreground notifications must show banners');
+  assert.ok(notificationSwift.includes('didReceive'), 'click routing delegate must exist');
+  assert.ok(notificationSwift.includes('onRoute'), 'clicked notifications must route into the shell');
+  assert.ok(nativeBridge.includes('["panel": "inbox"]'), 'approval notifications must route clicks to the inbox panel');
+  assert.ok(appMain.includes('onCeoFloatingState'), 'UI syncCeoFloatingState must feed menu bar status');
+  assert.ok(appMain.includes('daemonMonitor.onTransition'), 'daemon offline/online transitions must post notifications');
+});
+
+test('global hotkey defaults to option-command-H, is configurable and registered via Carbon', () => {
+  assert.ok(hotKeySwift.includes('kVK_ANSI_H'), 'default hotkey key must be H');
+  assert.ok(hotKeySwift.includes('cmdKey | optionKey'), 'default hotkey modifiers must be option+command');
+  assert.ok(hotKeySwift.includes('ai.humanagent.mac.hotkey.keyCode'), 'hotkey key code must persist in UserDefaults');
+  assert.ok(hotKeySwift.includes('ai.humanagent.mac.hotkey.modifiers'), 'hotkey modifiers must persist in UserDefaults');
+  assert.ok(hotKeySwift.includes('ai.humanagent.mac.hotkey.enabled'), 'hotkey enable flag must persist in UserDefaults');
+  assert.ok(hotKeyManagerSwift.includes('RegisterEventHotKey'), 'global hotkey must register through Carbon');
+  assert.ok(appMain.includes('toggleMainWindow()'), 'hotkey must toggle the main window');
+  const recorder = read('clients/macos/Sources/HumanAgentMac/HotKeyRecorder.swift');
+  assert.ok(recorder.includes('NSEvent.addLocalMonitorForEvents'), 'hotkey recorder must capture the next key combination');
+});
+
+test('login item uses SMAppService and Window menu exposes the main window', () => {
+  assert.ok(loginItemSwift.includes('SMAppService.mainApp'), 'login item must use SMAppService.mainApp');
+  assert.ok(loginItemSwift.includes('.register()'), 'login item must register via SMAppService');
+  assert.ok(loginItemSwift.includes('.unregister()'), 'login item must unregister via SMAppService');
+  assert.ok(appMain.includes('NSMenu(title: "Window")'), 'App must provide a Window menu');
+  assert.ok(appMain.includes('显示 HumanAgent 主窗口'), 'Window menu must reopen the main window');
+});
