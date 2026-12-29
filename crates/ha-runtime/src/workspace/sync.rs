@@ -1418,6 +1418,7 @@ impl KernelRuntime {
                 st.self_source_repo_path = doc.self_source_repo_path;
             }
             st.rsi_auto_evolve_enabled = doc.rsi_auto_evolve_enabled;
+            st.model_context_windows = doc.model_context_windows.clone();
             st.bedrock_tunables = tunables.clone();
         }
         self.sync_bedrock_tunables_handle(&tunables);

@@ -217,6 +217,7 @@ pub(crate) struct RuntimeConfigState {
     pub(crate) stats_timezone: String,
     pub(crate) self_source_repo_path: Option<String>,
     pub(crate) rsi_auto_evolve_enabled: bool,
+    pub(crate) model_context_windows: BTreeMap<String, usize>,
     pub(crate) bedrock_tunables: ha_types::BedrockTunables,
     pub(crate) safety_guard: ha_types::SafetyGuardConfig,
     pub(crate) policy_overrides: ha_operators::fsm::RuntimePolicyTableOverride,
@@ -471,6 +472,7 @@ impl KernelRuntime {
         let saved_memory_audit_trigger_mode = settings_doc.memory_audit_trigger_mode;
         let saved_self_source_repo_path = settings_doc.self_source_repo_path;
         let initial_rsi_auto_evolve_enabled = settings_doc.rsi_auto_evolve_enabled;
+        let initial_model_context_windows = settings_doc.model_context_windows.clone();
         let initial_bedrock_tunables =
             ha_operators::bedrock_tunables_op::clamp_bedrock_tunables(settings_doc.bedrock_tunables);
         let store = JsonlStore::with_capacities(
@@ -587,6 +589,7 @@ impl KernelRuntime {
                 stats_timezone: saved_stats_timezone,
                 self_source_repo_path: saved_self_source_repo_path,
                 rsi_auto_evolve_enabled: initial_rsi_auto_evolve_enabled,
+                model_context_windows: initial_model_context_windows,
                 bedrock_tunables: initial_bedrock_tunables,
                 safety_guard: initial_safety_guard,
                 policy_overrides: initial_policy_overrides,
@@ -900,6 +903,58 @@ impl KernelRuntime {
     }
     pub fn context_window_tokens(&self) -> usize {
         self.config.context_window_tokens
+    }
+
+    /// Resolves the effective context window for a provider/model route from the
+    /// `modelContextWindows` runtime setting, then falls back to the global
+    /// `context_window_tokens` config. Lookup precedence: `provider/model`, `model`, `provider`.
+    pub fn context_window_tokens_for_route(
+        &self,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+    ) -> usize {
+        let windows = self.read_config().model_context_windows.clone();
+        if windows.is_empty() {
+            return self.config.context_window_tokens;
+        }
+        let (default_provider, default_model) = {
+            let provider = self.read_provider();
+            (
+                provider.default_provider_id.clone(),
+                provider.default_model_id.clone(),
+            )
+        };
+        let normalize = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+        };
+        let pid = normalize(provider_id).or_else(|| normalize(default_provider.as_deref()));
+        let mid = normalize(model).or_else(|| normalize(default_model.as_deref()));
+        let mut keys: Vec<String> = Vec::with_capacity(3);
+        if let (Some(pid), Some(mid)) = (pid.as_deref(), mid.as_deref()) {
+            keys.push(format!("{pid}/{mid}"));
+        }
+        if let Some(mid) = mid.as_deref() {
+            keys.push(mid.to_string());
+        }
+        if let Some(pid) = pid.as_deref() {
+            keys.push(pid.to_string());
+        }
+        keys.iter()
+            .find_map(|key| windows.get(key).copied())
+            .unwrap_or(self.config.context_window_tokens)
+    }
+
+    pub fn context_window_tokens_for_task(
+        &self,
+        task: Option<&ha_types::TaskSnapshot>,
+    ) -> usize {
+        let (provider_id, model) = task
+            .map(|t| (t.provider_id.as_deref(), t.model_override.as_deref()))
+            .unwrap_or((None, None));
+        self.context_window_tokens_for_route(provider_id, model)
     }
     pub fn bedrock_tunables(&self) -> ha_types::BedrockTunables {
         self.bedrock_tunables_handle
