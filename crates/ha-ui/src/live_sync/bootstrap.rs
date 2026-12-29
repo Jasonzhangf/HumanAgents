@@ -114,6 +114,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.live_hydrating = true;
     store.ui_state_hydrated = false;
     store.ui_state_user_navigated = false;
+    store.ui_state_url_pinned = false;
+    store.ui_state_user_mutated_prefs = false;
 }
 
 pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {

@@ -328,49 +328,7 @@ fn resolve_v2_project_override<'a>(
     store: &'a UiV2AppStore,
     scope: &str,
 ) -> Option<(&'a str, &'a ProjectProviderOverrideState)> {
-    let s = scope.trim();
-    let blocked = s.is_empty() || s == "global" || s == "ceo";
-    mux::mux2_lazy(
-        blocked,
-        (),
-        |_| None,
-        |_| {
-            let exact = store
-                .project_provider_overrides
-                .get_key_value(s)
-                .map(|(k, v)| (k.as_str(), v));
-            mux::mux_opt_lazy(
-                exact,
-                |pair| Some(pair),
-                || {
-                    let p_name = store
-                        .projects
-                        .iter()
-                        .find(|p| p.id == s || p.name.eq_ignore_ascii_case(s))
-                        .map(|p| p.name.as_str());
-                    let by_name = p_name
-                        .and_then(|name| store.project_provider_overrides.get_key_value(name))
-                        .map(|(k, v)| (k.as_str(), v));
-                    mux::mux_opt_lazy(
-                        by_name,
-                        |pair| Some(pair),
-                        || {
-                            store.project_provider_overrides.iter().find_map(|(k, v)| {
-                                let hit = k.eq_ignore_ascii_case(s)
-                                    || p_name.is_some_and(|n| k.eq_ignore_ascii_case(n.trim()));
-                                mux::mux2_lazy(
-                                    hit,
-                                    (),
-                                    |_| Some((k.as_str(), v)),
-                                    |_| None,
-                                )
-                            })
-                        },
-                    )
-                },
-            )
-        },
-    )
+    crate::provider_routing::lookup_project_override(store, scope)
 }
 
 fn lookup_v2_role_slot<'a>(
