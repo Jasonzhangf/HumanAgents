@@ -975,9 +975,9 @@
     "counts": {
       "acpMethods": 10,
       "events": 86,
-      "httpUiOps": 144,
+      "httpUiOps": 145,
       "modelTools": 144,
-      "operations": 280,
+      "operations": 281,
       "permissions": 226,
       "toolDisplay": 131
     },
@@ -4554,7 +4554,7 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Structured handoff: save(), lookup history, trace/read inspect detail, rollback/load/tree/search.",
+          "description": "Structured handoff with lookup history: save(goalId,tags); search(tags,goalId,tagMatch,onlyCompleted,sort); trace/read inspect detail; rollback/load/tree.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4595,7 +4595,7 @@
                 "type": "boolean"
               },
               "goalId": {
-                "description": "Goal tag",
+                "description": "Goal tag (A or goal:A) for save/search",
                 "type": "string"
               },
               "includeTrace": {
@@ -4621,7 +4621,7 @@
                 "type": "string"
               },
               "onlyCompleted": {
-                "description": "Completed only",
+                "description": "Completed tasks only (incl. cold)",
                 "type": "boolean"
               },
               "params": {
@@ -4639,6 +4639,7 @@
                 "type": "integer"
               },
               "sort": {
+                "description": "Timeline asc|desc",
                 "enum": [
                   "desc",
                   "asc"
@@ -4646,6 +4647,7 @@
                 "type": "string"
               },
               "tagMatch": {
+                "description": "any=OR default; all=AND",
                 "enum": [
                   "any",
                   "all"
@@ -4653,7 +4655,7 @@
                 "type": "string"
               },
               "tags": {
-                "description": "Task/topic tags",
+                "description": "Save/search tags; search default OR union",
                 "items": {
                   "type": "string"
                 },
@@ -4949,7 +4951,7 @@
                 "type": "string"
               },
               "goalId": {
-                "description": "Single portfolio goal tag shortcut (e.g. 'A' or 'goal:A').",
+                "description": "Single portfolio goal shortcut ('A' or 'goal:A').",
                 "type": "string"
               },
               "includeAllMilestones": {
@@ -4964,11 +4966,11 @@
                 "type": "string"
               },
               "onlyCompleted": {
-                "description": "Only completed tasks.",
+                "description": "Only completed tasks (includes cold/slimmed summaries).",
                 "type": "boolean"
               },
               "sort": {
-                "description": "Timeline order: 'asc' (oldest->newest) or 'desc' (latest first).",
+                "description": "Timeline order: asc=oldest first; desc=latest first.",
                 "enum": [
                   "desc",
                   "asc"
@@ -4976,7 +4978,7 @@
                 "type": "string"
               },
               "tagMatch": {
-                "description": "Default 'any'; 'all' intersects.",
+                "description": "any=OR default; all=AND.",
                 "enum": [
                   "any",
                   "all"
@@ -4984,7 +4986,7 @@
                 "type": "string"
               },
               "tags": {
-                "description": "Tag filter (e.g. ['goal:A','status:completed']).",
+                "description": "Tag filter (e.g. ['goal:A','status:completed']); default OR union.",
                 "items": {
                   "type": "string"
                 },
@@ -10580,6 +10582,72 @@
             "guard": "human_ui_only",
             "params": {
               "properties": {
+                "activeAgentKey": {
+                  "type": "string"
+                },
+                "activeCenterTab": {
+                  "type": "string"
+                },
+                "activeProjectId": {
+                  "type": "string"
+                },
+                "activeSessionByAgent": {
+                  "type": "object"
+                },
+                "activeSessionId": {
+                  "type": "string"
+                },
+                "collapsedFolds": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "expandedFolds": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "expandedHistoryProjects": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "leftSidebarCollapsed": {
+                  "type": "boolean"
+                },
+                "state": {
+                  "type": "object"
+                },
+                "techMasterModeAgents": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "route": "runtime.save_ui_state",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "runtime.save_ui_state",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
                 "tunables": {
                   "type": "object"
                 }
@@ -12498,7 +12566,7 @@
                 "type": "string"
               },
               "goalId": {
-                "description": "Optional portfolio goal tag (e.g. 'goal:A', 'goal:B'); keeps sibling goals intact.",
+                "description": "Goal tag (e.g. 'goal:A', 'goal:B'); keeps sibling goals intact.",
                 "type": "string"
               },
               "goalStatus": {
@@ -12580,7 +12648,7 @@
                 "type": "string"
               },
               "tags": {
-                "description": "For close: terminal topic tags.",
+                "description": "For close: terminal tags; kernel adds proj/task/status tags.",
                 "items": {
                   "type": "string"
                 },
@@ -14028,7 +14096,7 @@
                 "type": "string"
               },
               "goalId": {
-                "description": "Optional portfolio goal tag (e.g. 'goal:A') linked to this turn checkpoint.",
+                "description": "Optional goal tag (e.g. 'goal:A') on turn checkpoint.",
                 "type": "string"
               },
               "learned": {
@@ -14068,7 +14136,7 @@
                 "type": "string"
               },
               "tags": {
-                "description": "Optional task/semantic tags.",
+                "description": "Tags saved on turn checkpoint; kernel adds proj/task/goal/status tags.",
                 "items": {
                   "type": "string"
                 },
@@ -18081,6 +18149,12 @@
       "guard": "readonly_query",
       "object": "RuntimeGovernanceState",
       "params": [],
+      "route": "runtime.ui_state"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "RuntimeGovernanceState",
+      "params": [],
       "route": "runtime.bedrock_tunables"
     },
     {
@@ -18407,7 +18481,7 @@
       "transferableSingleIngress": false
     },
     "explicit": {
-      "allowArchiveMain": false,
+      "allowArchiveMain": true,
       "allowCreateNew": false,
       "allowCreateSub": true,
       "defaultEntry": "always_main",
@@ -18451,7 +18525,7 @@
       "transferableSingleIngress": false
     },
     "tech_master": {
-      "allowArchiveMain": false,
+      "allowArchiveMain": true,
       "allowCreateNew": false,
       "allowCreateSub": true,
       "defaultEntry": "always_main",

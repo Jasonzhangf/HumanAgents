@@ -1458,25 +1458,43 @@ fn op_runtime_set_self_source_repo((st, _, body): ResourceOpCall) -> ResourceOpO
     })
 }
 
-fn op_runtime_set_bedrock_tunables((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
+fn resource_body_payload(body: &Value, nested_field: &str) -> Value {
+    if let Some(inner) = body.get(nested_field) {
+        return inner.clone();
+    }
+    let mut stripped = body.clone();
+    if let Some(obj) = stripped.as_object_mut() {
+        obj.remove("op");
+    }
+    stripped
+}
+
+fn apply_resource_body_patch<T, R>(
+    body: &Value,
+    nested_field: &str,
+    label: &str,
+    apply: impl FnOnce(T) -> Result<R, String>,
+    wrap: impl FnOnce(R) -> Value,
+) -> ResourceOpOutcome
+where
+    T: serde::de::DeserializeOwned,
+{
     sync_ok((|| -> Result<Value, String> {
-        let payload = if let Some(inner) = body.get("tunables") {
-            inner.clone()
-        } else {
-            let mut stripped = body.clone();
-            if let Some(obj) = stripped.as_object_mut() {
-                obj.remove("op");
-            }
-            stripped
-        };
-        let next: ha_types::BedrockTunables = serde_json::from_value(payload)
-            .map_err(|e| format!("invalid bedrockTunables payload: {e}"))?;
-        let applied = st.runtime.set_bedrock_tunables(next)?;
-        Ok(json!({
-            "ok": true,
-            "tunables": applied,
-        }))
+        let payload = resource_body_payload(body, nested_field);
+        let parsed: T = serde_json::from_value(payload)
+            .map_err(|e| format!("invalid {label} payload: {e}"))?;
+        Ok(wrap(apply(parsed)?))
     })())
+}
+
+fn op_runtime_set_bedrock_tunables((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
+    apply_resource_body_patch(
+        &body,
+        "tunables",
+        "bedrockTunables",
+        |next: ha_types::BedrockTunables| st.runtime.set_bedrock_tunables(next),
+        |applied| json!({ "ok": true, "tunables": applied }),
+    )
 }
 
 fn op_runtime_reload_settings((st, _, _body): ResourceOpCall) -> ResourceOpOutcome {
@@ -1489,24 +1507,13 @@ fn op_runtime_reload_settings((st, _, _body): ResourceOpCall) -> ResourceOpOutco
 }
 
 fn op_runtime_save_ui_state((st, _, body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok((|| -> Result<Value, String> {
-        let payload = if let Some(inner) = body.get("state") {
-            inner.clone()
-        } else {
-            let mut stripped = body.clone();
-            if let Some(obj) = stripped.as_object_mut() {
-                obj.remove("op");
-            }
-            stripped
-        };
-        let patch: ha_runtime::ui_state::PersistedUiStatePatch = serde_json::from_value(payload)
-            .map_err(|e| format!("invalid ui_state payload: {e}"))?;
-        let saved = st.runtime.save_ui_state(patch)?;
-        Ok(json!({
-            "ok": true,
-            "state": saved,
-        }))
-    })())
+    let parsed = serde_json::from_value::<ha_runtime::ui_state::PersistedUiStatePatch>(
+        resource_body_payload(&body, "state"),
+    )
+    .map_err(|e| format!("invalid ui_state payload: {e}"));
+    sync_ok(parsed
+        .and_then(|patch| st.runtime.save_ui_state(patch))
+        .map(|saved| json!({ "ok": true, "state": saved })))
 }
 
 fn op_runtime_resolve_startup_gate((st, _, body): ResourceOpCall) -> ResourceOpOutcome {

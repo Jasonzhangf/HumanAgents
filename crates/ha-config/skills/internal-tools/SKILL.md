@@ -1,6 +1,6 @@
 ---
 name: internal-tools
-description: "Durable Agent tool catalog: Progressive Disclosure, Sync-to-Async offloading, Context Checkpoints, Structured HITL, and Invalid Action Masking."
+description: "Durable Agent tool catalog: Progressive Disclosure, offloading, Tagged Checkpoints (tags/goalId save; tags/onlyCompleted/tagMatch search), HITL, masking."
 disable-model-invocation: false
 user-invocable: true
 ---
@@ -20,9 +20,9 @@ user-invocable: true
 
 ## 2. 上下文检查点与分支回溯（`Context Checkpointing & Branching`）
 - **水位感知与主动交接 Check-in**：每轮工具返回尾部 `[执行信息 | ... | 上下文=X%(...)]` 会报告实时上下文水位，并在 `>=45%`（提醒）/`>=62%`（紧急）或 Worker 长链多步（`>=15` 步且 `>=30%`）时显式提示主动压缩。每当工作阶段告一段落或达到水位阈值时，主动调用 `checkpoint.op(action="save", title, conclusion, verifiedFacts, artifacts?, nextGoal?)` 提交高质量交接（1–2 步简单问答或只读查询无需额外 save，直接 `turn.end` / `task.op(action="close")` 收口即可）。
-- `checkpoint.op(action="save", title, conclusion, verifiedFacts, artifacts?, nextGoal?)`：生成四段式交接 checkpoint（事实核定总结与 `verifiedFacts`/`artifacts`、系统自动从流水提取的带 `seq` 文件/代码/命令查询历史、回查说明、以及 `trace`/`read` 查询命令），并保留项目/任务目标与最近已完成的几步（默认 3 步，`CheckpointTail` 持久化，跨重启保留），配合 `Context-Pressure Checkpoint Rotation`（默认 `75%` 水位）自动兜底释放窗口。在 `>=5` 次工具调用后禁止空泛保存（`verifiedFacts` 为空且 `conclusion` 过短会被拒绝）。
+- `checkpoint.op(action="save", title, conclusion, verifiedFacts, artifacts?, nextGoal?, goalId?, tags?)`：生成四段式交接 checkpoint（事实核定总结与 `verifiedFacts`/`artifacts`、系统自动从流水提取的带 `seq` 文件/代码/命令查询历史、回查说明、以及 `trace`/`read` 查询命令），并保留项目/任务目标与最近已完成的几步（默认 3 步，`CheckpointTail` 持久化，跨重启保留），配合 `Context-Pressure Checkpoint Rotation`（默认 `75%` 水位）自动兜底释放窗口。在 `>=5` 次工具调用后禁止空泛保存（`verifiedFacts` 为空且 `conclusion` 过短会被拒绝）。
 - `checkpoint.op(action="tree")` / `checkpoint.op(action="rollback", checkpointId, reason, lessonLearned, reclaimChildren?)`（兼容旧别名 `"load"`）：探索受阻时标记旧分支为 `Abandoned` 并从祖先节点分出新分支；仅注入精简 `<abandoned-branches>` 教训（最近 12 条），不自动回滚工作区磁盘文件，需配合 `git diff` 对齐。
-- `checkpoint.op(action="trace", taskId?, checkpointId?, keyword?, seq?, fromSeq?, toSeq?, kinds?, full=true)` / `checkpoint.op(action="read", checkpointId, full=true)` / `checkpoint.op(action="search", keyword)`：压缩后需要搜证或核对精确行号、命令与报错原文时，优先先看交接中的查询历史与已核验事实，再用 `trace` 按 `keyword`/`seq`/`kinds` 回查流水（按 `tool.call` 的 `seq` 回读会自动附带 `pairedResultSeq`，支持 `.pack.jsonl.idx` 冷归档透明回读）；查兄弟/前任任务流水直接传 `taskId="task-..."`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`，禁止盲猜或重复通读/重跑重型命令。
+- `checkpoint.op(action="trace", taskId?, checkpointId?, keyword?, seq?, fromSeq?, toSeq?, kinds?, full=true)` / `checkpoint.op(action="read", checkpointId, full=true)` / `checkpoint.op(action="search", keyword?, tags?, goalId?, tagMatch? any|all, onlyCompleted?, sort? asc|desc)`：压缩后需要搜证或核对精确行号、命令与报错原文时，优先先看交接中的查询历史与已核验事实，再用 `trace` 按 `keyword`/`seq`/`kinds` 回查流水（按 `tool.call` 的 `seq` 回读会自动附带 `pairedResultSeq`，支持 `.pack.jsonl.idx` 冷归档透明回读）；查兄弟/前任任务流水直接传 `taskId="task-..."`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`，禁止盲猜或重复通读/重跑重型命令。
 
 ## 3. 多机集群、排空热升级与桌面感知（`Cluster, Staged Drain OTA & CUA`）
 - `exec.op(action="machines" | "remote_run")`：完整跨机与 `Staged Drain OTA` / `LKG Rollback` 规范按需读取 `multi-machine-ota` Skill。

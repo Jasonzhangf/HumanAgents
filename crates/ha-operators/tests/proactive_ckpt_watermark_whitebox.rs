@@ -172,6 +172,11 @@ fn checkpoint_op_l1_schema_exposes_proactive_compaction_and_param_descriptions()
         "conclusion",
         "verifiedFacts",
         "nextGoal",
+        "goalId",
+        "tags",
+        "tagMatch",
+        "onlyCompleted",
+        "sort",
         "reason",
         "lessonLearned",
         "reclaimChildren",
@@ -186,6 +191,23 @@ fn checkpoint_op_l1_schema_exposes_proactive_compaction_and_param_descriptions()
         assert!(
             !desc.trim().is_empty(),
             "checkpoint.op L1 param `{required_param}` must have a non-empty description"
+        );
+    }
+    for (param, needle) in [
+        ("tags", "OR"),
+        ("tagMatch", "all=AND"),
+        ("onlyCompleted", "cold"),
+        ("sort", "asc|desc"),
+        ("goalId", "goal:A"),
+    ] {
+        let desc = props
+            .get(param)
+            .and_then(|v| v.get("description"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        assert!(
+            desc.contains(needle),
+            "checkpoint.op L1 param `{param}` description must expose `{needle}`, got: {desc}"
         );
     }
 }
