@@ -483,7 +483,7 @@ try {
   await page.locator('#ha-scope-menu').waitFor({ state: 'visible', timeout: 10000 });
   await page.locator('#ha-scope-menu [data-goto-panel="board"]').click();
   await page.waitForSelector('.ha-board-page', { timeout: 10000 });
-  assert.equal(await page.locator('.ha-board-lane').count(), 5, 'Board view must render 5 lanes');
+  assert.equal(await page.locator('.ha-board-lane').count(), 4, 'Board view must render 4 lanes (archived hidden)');
   await page.click('#btn-scope-trigger');
   await page.locator('#ha-scope-menu [data-goto-panel="session"]').click();
   await page.waitForSelector('#ha-composer-input', { timeout: 10000 });

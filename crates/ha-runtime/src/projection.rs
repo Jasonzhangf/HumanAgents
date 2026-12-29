@@ -1021,23 +1021,12 @@ impl KernelRuntime {
         );
     }
 
-    pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
-        let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
-        let entry = stats_map.entry(task_id.to_string()).or_default();
-        if !provider_id.trim().is_empty() {
-            entry.provider_id = Some(provider_id.trim().to_string());
-        }
-        if !model.trim().is_empty() {
-            entry.model = Some(model.trim().to_string());
-            entry.last_step_label = Some(format!("等待模型推理（{}）", model.trim()));
-        }
-    }
-
-    pub(crate) fn refresh_task_live_endpoint_for_routing(
+    fn update_task_live_endpoint(
         &self,
         task_id: &str,
         provider_id: &str,
         model: &str,
+        on_model_update: impl FnOnce(&mut TaskLiveStats),
     ) {
         let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
         let entry = stats_map.entry(task_id.to_string()).or_default();
@@ -1046,7 +1035,23 @@ impl KernelRuntime {
         }
         if !model.trim().is_empty() {
             entry.model = Some(model.trim().to_string());
+            on_model_update(entry);
         }
+    }
+
+    pub(crate) fn note_task_live_endpoint(&self, task_id: &str, provider_id: &str, model: &str) {
+        self.update_task_live_endpoint(task_id, provider_id, model, |entry| {
+            entry.last_step_label = Some(format!("等待模型推理（{}）", model.trim()));
+        });
+    }
+
+    pub(crate) fn refresh_task_live_endpoint_for_routing(
+        &self,
+        task_id: &str,
+        provider_id: &str,
+        model: &str,
+    ) {
+        self.update_task_live_endpoint(task_id, provider_id, model, |_| {});
     }
 
     pub(crate) fn note_task_live_tool_calls(&self, task_id: &str, count: u64) {

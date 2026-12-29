@@ -358,18 +358,17 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     })
 }
 
+fn render_proj_count_badge(enabled: bool, count: usize, render: impl FnOnce(usize) -> String) -> String {
+    mux::mux2_lazy(enabled, count, render, |_| String::new())
+}
+
 fn proj_schedule_badge_html(proj: &ProjectSessionsVm) -> String {
-    mux::mux2_lazy(
-        proj.scheduled_count > 0,
-        proj.scheduled_count,
-        |n| {
-            let ic = render_icon_svg(IconId::ActSchedule, 13, DotSemantic::None);
-            format!(
-                r#"<span class="proj-schedule-badge" title="有 {n} 个定时任务" aria-label="有 {n} 个定时任务">{ic}</span>"#
-            )
-        },
-        |_| String::new(),
-    )
+    render_proj_count_badge(proj.scheduled_count > 0, proj.scheduled_count, |n| {
+        let ic = render_icon_svg(IconId::ActSchedule, 13, DotSemantic::None);
+        format!(
+            r#"<span class="proj-schedule-badge" title="有 {n} 个定时任务" aria-label="有 {n} 个定时任务">{ic}</span>"#
+        )
+    })
 }
 
 fn project_state_html(proj: &ProjectSessionsVm) -> String {
@@ -418,18 +417,13 @@ fn project_state_html(proj: &ProjectSessionsVm) -> String {
 }
 
 fn project_pending_badge_html(proj: &ProjectSessionsVm) -> String {
-    mux::mux2_lazy(
-        proj.pending_count > 0,
-        proj.pending_count,
-        |n| {
-            let esc_id = escape_html(&proj.id);
-            let ic = render_icon_svg(IconId::PanelInbox, 12, DotSemantic::None);
-            format!(
-                r#"<button type="button" class="ws-pending-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="待审批 {n}" aria-label="待审批 {n}">{ic}<span>{n}</span></button>"#
-            )
-        },
-        |_| String::new(),
-    )
+    render_proj_count_badge(proj.pending_count > 0, proj.pending_count, |n| {
+        let esc_id = escape_html(&proj.id);
+        let ic = render_icon_svg(IconId::PanelInbox, 12, DotSemantic::None);
+        format!(
+            r#"<button type="button" class="ws-pending-badge" data-open-drawer="approvals" data-approval-project="{esc_id}" title="待审批 {n}" aria-label="待审批 {n}">{ic}<span>{n}</span></button>"#
+        )
+    })
 }
 
 fn emit_project_menu_html(proj: &ProjectSessionsVm) -> String {

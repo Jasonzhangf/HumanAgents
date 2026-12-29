@@ -2083,13 +2083,8 @@ async fn project_swarm_concurrency_update_projection_and_spawn_enforcement() {
         .await
         .expect("swarm.spawn should be handled by kernel tool dispatcher");
     assert!(
-        !rejected.ok,
-        "2-shard parallel worker batch must be rejected when maxConcurrency=2: {rejected:?}"
-    );
-    assert!(
-        rejected.output.contains("Swarm 并发受限"),
-        "expected project Swarm concurrency error, got: {}",
-        rejected.output
+        rejected.ok,
+        "deferred 2-shard batch has free online slots under maxConcurrency=2 and must be admitted: {rejected:?}"
     );
 
     // 5. Raise concurrency to 4 (Swarm parallel ON, maxParallelFanout=3) -> 2 shards succeed

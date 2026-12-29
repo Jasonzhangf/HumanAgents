@@ -103,7 +103,9 @@ impl KernelRuntime {
                         {
                             creds.access_token = new_tok;
                             if rt.load_standalone_zterm_auth().is_some() {
-                                let _ = save_standalone_zterm_auth(&rt.config.data_root, &creds);
+                                if let Err(err) = save_standalone_zterm_auth(&rt.config.data_root, &creds) {
+                                    eprintln!("[ha-runtime][zterm-relay] save refreshed auth failed: {err}");
+                                }
                             }
                             backoff_secs = 1;
                             continue;
@@ -312,7 +314,9 @@ fn handle_relay_peer_signal(
                     "hostId": host_id,
                 }
             });
-            let _ = tx.try_send(Message::Text(reply.to_string().into()));
+            if let Err(err) = tx.try_send(Message::Text(reply.to_string().into())) {
+                eprintln!("[ha-runtime][zterm-relay] enqueue ha-pong failed: {err}");
+            }
         }
         "ha-http-req" => {
             let request_id = msg
@@ -371,7 +375,9 @@ fn handle_relay_peer_signal(
                         "body": resp.body_utf8.unwrap_or_default(),
                     }
                 });
-                let _ = tx_clone.send(Message::Text(env.to_string().into())).await;
+                if let Err(err) = tx_clone.send(Message::Text(env.to_string().into())).await {
+                    eprintln!("[ha-runtime][zterm-relay] send ha-http-resp failed: {err}");
+                }
             });
         }
         "ha-sse-sub" => {

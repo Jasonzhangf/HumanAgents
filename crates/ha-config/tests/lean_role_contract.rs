@@ -211,6 +211,13 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
             other => panic!("unmapped role_id `{other}` in prompt budget contract test"),
         };
         let prompt = ha_config::prompt_profile(role, sub).prompt;
+        for capability in ["tagMatch", "onlyCompleted", "task.op(action=\"close\""] {
+            assert!(
+                prompt.contains(capability),
+                "compiled prompt `{}` must expose checkpoint tag capability `{capability}`",
+                role_spec.compiled_filename
+            );
+        }
         assert!(
             prompt.len() <= role_spec.max_compiled_bytes,
             "compiled prompt `{}` ({} bytes) exceeds max_compiled_bytes={}",
