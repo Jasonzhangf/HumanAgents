@@ -426,10 +426,9 @@ impl KernelRuntime {
                     self.write_scheduler()
                         .tasks
                         .insert(tid.clone(), Arc::new(rebuilt.clone()));
-                    self.broadcast_update(
-                        "task.model_switched",
+                    self.emit_task_model_switched(
+                        &tid,
                         json!({
-                            "taskId": tid,
                             "providerId": rebuilt.provider_id,
                             "modelOverride": rebuilt.model_override,
                             "reason": "跟随会话路由覆盖更新",
@@ -457,11 +456,11 @@ impl KernelRuntime {
                             &admitted.selected_provider_id,
                             model,
                         );
-                        self.broadcast_update(
-                            "task.updated",
+                        self.emit_task_model_switched(
+                            &tid,
                             json!({
-                                "taskId": tid,
                                 "providerId": admitted.selected_provider_id,
+                                "modelOverride": model,
                                 "model": model,
                                 "reason": "live_routing_epoch_switch",
                             }),
