@@ -104,3 +104,84 @@ async fn provider_routing_epoch_bumps_and_resolves_new_endpoint_for_open_task() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn intake_endpoint_for_tech_master_mode_resolves_project_tech_master_override() {
+    use ha_config::SubagentDefaultConfig;
+    use ha_runtime::provider_router::resolve_live_intake_endpoint_for_mode_via_chip;
+    use ha_types::InteractiveMode;
+
+    let dir = std::path::PathBuf::from(ha_types::test_tmp_root()).join(format!(
+        "intake-tm-routing-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+
+    rt.upsert_provider_pool_entry(pool_entry("prov-exp", "http://127.0.0.1:4444/v1", "model-exp"))
+        .unwrap();
+    rt.upsert_provider_pool_entry(pool_entry("prov-tm", "http://127.0.0.1:10000/v1", "model-tm"))
+        .unwrap();
+    rt.update_provider_defaults(
+        Some("prov-exp".into()),
+        Some("model-exp".into()),
+        None,
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let mut sub_defaults = BTreeMap::new();
+    sub_defaults.insert(
+        "tech_master".into(),
+        SubagentDefaultConfig {
+            provider: Some("prov-tm".into()),
+            model: Some("model-tm".into()),
+            ..Default::default()
+        },
+    );
+    rt.update_project_provider_overrides(
+        "proj-demo",
+        Some("prov-exp".into()),
+        Some("model-exp".into()),
+        None,
+        None,
+        None,
+        sub_defaults,
+        false,
+    )
+    .unwrap();
+
+    let (ep_normal, pid_normal, _) = resolve_live_intake_endpoint_for_mode_via_chip(
+        &rt,
+        "proj-demo:explicit",
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pid_normal, "prov-exp");
+    assert_eq!(ep_normal.model, "model-exp");
+
+    let (ep_tm, pid_tm, _) = resolve_live_intake_endpoint_for_mode_via_chip(
+        &rt,
+        "proj-demo:explicit",
+        Some(InteractiveMode::TechMaster),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pid_tm, "prov-tm");
+    assert_eq!(ep_tm.model, "model-tm");
+    assert_eq!(ep_tm.base_url, "http://127.0.0.1:10000/v1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
