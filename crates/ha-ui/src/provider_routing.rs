@@ -47,14 +47,20 @@ pub fn lookup_project_override<'a>(
 pub struct EffectiveProviderRoute {
     pub scope: UiV2ProviderScope,
     pub role_key: &'static str,
+    pub worker_role_key: &'static str,
     pub provider_id: String,
     pub provider_label: String,
     pub model: String,
     pub protocol: String,
     pub explicit_effort: String,
     pub effective_effort: String,
+    pub worker_follows_manager: bool,
+    pub worker_provider_id: String,
+    pub worker_provider_label: String,
+    pub worker_model: String,
     pub worker_effort: String,
     pub effective_worker_effort: String,
+    pub active_scope_label: &'static str,
     pub is_project_override: bool,
     pub quota_summary: String,
     pub quota_healthy: bool,
@@ -207,6 +213,120 @@ pub fn resolve_active_provider_route(store: &UiV2AppStore) -> EffectiveProviderR
         UiV2ProviderScope::Ceo => "ceo",
         UiV2ProviderScope::Project | UiV2ProviderScope::Global => "explicit",
     };
+    let worker_role_key = match scope {
+        UiV2ProviderScope::ProjectTechMaster | UiV2ProviderScope::GlobalTechMaster => {
+            "tech_master_worker"
+        }
+        UiV2ProviderScope::Project | UiV2ProviderScope::Global | UiV2ProviderScope::Ceo => "worker",
+    };
+    let active_scope_label = match scope {
+        UiV2ProviderScope::ProjectTechMaster | UiV2ProviderScope::GlobalTechMaster => "技术大师",
+        UiV2ProviderScope::Ceo => "CEO",
+        UiV2ProviderScope::Project | UiV2ProviderScope::Global => "交互 Agent",
+    };
+
+    let slot_has_model = |s: &RoleRoutingSlot| {
+        !s.provider.trim().is_empty() || !s.model.trim().is_empty()
+    };
+    let (worker_follows_manager, raw_w_pid, raw_w_model) = match scope {
+        UiV2ProviderScope::ProjectTechMaster => {
+            let p_tmw = proj_ov.and_then(|ov| ov.subagent_defaults.get("tech_master_worker"));
+            let p_tm = proj_ov.and_then(|ov| ov.subagent_defaults.get("tech_master"));
+            let g_tmw = store.role_routing.get("tech_master_worker");
+            if let Some(s) = p_tmw.filter(|s| slot_has_model(s)) {
+                let wp = if !s.provider.trim().is_empty() {
+                    s.provider.clone()
+                } else {
+                    eff_pid.clone()
+                };
+                (false, wp, s.model.clone())
+            } else if p_tm.is_some_and(slot_has_model) {
+                (true, eff_pid.clone(), eff_model.clone())
+            } else if let Some(s) = g_tmw.filter(|s| slot_has_model(s)) {
+                let wp = if !s.provider.trim().is_empty() {
+                    s.provider.clone()
+                } else {
+                    eff_pid.clone()
+                };
+                (false, wp, s.model.clone())
+            } else {
+                (true, eff_pid.clone(), eff_model.clone())
+            }
+        }
+        UiV2ProviderScope::GlobalTechMaster => {
+            if let Some(s) = store
+                .role_routing
+                .get("tech_master_worker")
+                .filter(|s| slot_has_model(s))
+            {
+                let wp = if !s.provider.trim().is_empty() {
+                    s.provider.clone()
+                } else {
+                    eff_pid.clone()
+                };
+                (false, wp, s.model.clone())
+            } else {
+                (true, eff_pid.clone(), eff_model.clone())
+            }
+        }
+        UiV2ProviderScope::Project => {
+            let p_w = proj_ov.and_then(|ov| ov.subagent_defaults.get("worker"));
+            let p_def_prov = proj_ov
+                .map(|ov| ov.default_provider.trim())
+                .is_some_and(|s| !s.is_empty());
+            let g_w = store.role_routing.get("worker");
+            if let Some(s) = p_w.filter(|s| slot_has_model(s)) {
+                let wp = if !s.provider.trim().is_empty() {
+                    s.provider.clone()
+                } else {
+                    eff_pid.clone()
+                };
+                (false, wp, s.model.clone())
+            } else if p_def_prov {
+                (true, eff_pid.clone(), eff_model.clone())
+            } else if let Some(s) = g_w.filter(|s| slot_has_model(s)) {
+                let wp = if !s.provider.trim().is_empty() {
+                    s.provider.clone()
+                } else {
+                    eff_pid.clone()
+                };
+                (false, wp, s.model.clone())
+            } else {
+                (true, eff_pid.clone(), eff_model.clone())
+            }
+        }
+        UiV2ProviderScope::Global | UiV2ProviderScope::Ceo => {
+            if let Some(s) = store
+                .role_routing
+                .get("worker")
+                .filter(|s| slot_has_model(s))
+            {
+                let wp = if !s.provider.trim().is_empty() {
+                    s.provider.clone()
+                } else {
+                    eff_pid.clone()
+                };
+                (false, wp, s.model.clone())
+            } else {
+                (true, eff_pid.clone(), eff_model.clone())
+            }
+        }
+    };
+
+    let (worker_provider_id, worker_provider_label, worker_model) = if let Some(w_opt) = store
+        .provider_pool
+        .iter()
+        .find(|p| p.id == raw_w_pid || p.label == raw_w_pid)
+    {
+        let wm = if !raw_w_model.trim().is_empty() {
+            raw_w_model
+        } else {
+            w_opt.models.first().cloned().unwrap_or_default()
+        };
+        (w_opt.id.clone(), w_opt.label.clone(), wm)
+    } else {
+        (raw_w_pid.clone(), raw_w_pid, raw_w_model)
+    };
 
     let proj_role_effort = proj_ov
         .and_then(|ov| ov.subagent_defaults.get(role_key))
@@ -223,13 +343,32 @@ pub fn resolve_active_provider_route(store: &UiV2AppStore) -> EffectiveProviderR
     };
     let built_in = built_in_role_effort(role_key);
 
-    let proj_worker_effort = proj_ov
-        .and_then(|ov| ov.subagent_defaults.get("worker"))
-        .and_then(|s| clean_effort(&s.effort));
-    let global_worker_effort = store
-        .role_routing
-        .get("worker")
-        .and_then(|s| clean_effort(&s.effort));
+    let proj_tmw_effort = (worker_role_key == "tech_master_worker")
+        .then(|| {
+            proj_ov
+                .and_then(|ov| ov.subagent_defaults.get("tech_master_worker"))
+                .and_then(|s| clean_effort(&s.effort))
+        })
+        .flatten();
+    let global_tmw_effort = (worker_role_key == "tech_master_worker")
+        .then(|| {
+            store
+                .role_routing
+                .get("tech_master_worker")
+                .and_then(|s| clean_effort(&s.effort))
+        })
+        .flatten();
+    let proj_worker_effort = proj_tmw_effort.or_else(|| {
+        proj_ov
+            .and_then(|ov| ov.subagent_defaults.get("worker"))
+            .and_then(|s| clean_effort(&s.effort))
+    });
+    let global_worker_effort = global_tmw_effort.or_else(|| {
+        store
+            .role_routing
+            .get("worker")
+            .and_then(|s| clean_effort(&s.effort))
+    });
     let explicit_worker_opt = match scope {
         UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster => proj_worker_effort,
         UiV2ProviderScope::Ceo
@@ -252,6 +391,21 @@ pub fn resolve_active_provider_route(store: &UiV2AppStore) -> EffectiveProviderR
         } else {
             opt.models.first().cloned().unwrap_or_default()
         };
+        let eff_worker_model = if worker_follows_manager {
+            model.clone()
+        } else {
+            worker_model
+        };
+        let eff_worker_pid = if worker_follows_manager {
+            opt.id.clone()
+        } else {
+            worker_provider_id
+        };
+        let eff_worker_label = if worker_follows_manager {
+            opt.label.clone()
+        } else {
+            worker_provider_label
+        };
         let prov_effort = clean_effort(&opt.effort);
         let effective_effort = explicit_effort_opt
             .clone()
@@ -262,14 +416,20 @@ pub fn resolve_active_provider_route(store: &UiV2AppStore) -> EffectiveProviderR
         EffectiveProviderRoute {
             scope,
             role_key,
+            worker_role_key,
             provider_id: opt.id.clone(),
             provider_label: opt.label.clone(),
             model,
             protocol: opt.protocol.clone(),
             explicit_effort: explicit_effort_opt.unwrap_or_default(),
             effective_effort,
+            worker_follows_manager,
+            worker_provider_id: eff_worker_pid,
+            worker_provider_label: eff_worker_label,
+            worker_model: eff_worker_model,
             worker_effort,
             effective_worker_effort,
+            active_scope_label,
             is_project_override,
             quota_summary: opt.quota_note.clone(),
             quota_healthy: opt.healthy,
@@ -280,14 +440,20 @@ pub fn resolve_active_provider_route(store: &UiV2AppStore) -> EffectiveProviderR
         EffectiveProviderRoute {
             scope,
             role_key,
+            worker_role_key,
             provider_id: String::new(),
             provider_label: "未配置 Provider".to_string(),
             model: String::new(),
             protocol: String::new(),
             explicit_effort: String::new(),
             effective_effort: String::new(),
+            worker_follows_manager: true,
+            worker_provider_id: String::new(),
+            worker_provider_label: String::new(),
+            worker_model: String::new(),
             worker_effort,
             effective_worker_effort,
+            active_scope_label,
             is_project_override,
             quota_summary: "请在设置中添加并启用 Provider".to_string(),
             quota_healthy: false,
@@ -303,14 +469,20 @@ pub fn resolve_active_provider_route(store: &UiV2AppStore) -> EffectiveProviderR
         EffectiveProviderRoute {
             scope,
             role_key,
+            worker_role_key,
             provider_id: eff_pid.clone(),
             provider_label: eff_pid,
             model: eff_model,
             protocol: store.provider_model.active_protocol.clone(),
             explicit_effort: explicit_effort_opt.unwrap_or_default(),
             effective_effort,
+            worker_follows_manager,
+            worker_provider_id,
+            worker_provider_label,
+            worker_model,
             worker_effort,
             effective_worker_effort,
+            active_scope_label,
             is_project_override,
             quota_summary: store.provider_model.quota_summary.clone(),
             quota_healthy: store.provider_model.quota_healthy,
@@ -346,6 +518,11 @@ pub enum ProviderRouteMutation {
     SetWorkerEffort {
         effort: String,
     },
+    SetWorkerModel {
+        provider_id: String,
+        model: String,
+    },
+    FollowManagerWorkerModel,
     SetFallback {
         target: ProviderMutationTarget,
         value: String,
@@ -876,6 +1053,14 @@ pub fn apply_provider_route_mutation(
             let eff = normalize_effort_input(&effort);
             let disp = crate::micro_chips::resolve_v2_effort_display(&eff);
             let scope = store.resolve_active_provider_scope();
+            let w_role = if matches!(
+                scope,
+                UiV2ProviderScope::ProjectTechMaster | UiV2ProviderScope::GlobalTechMaster
+            ) {
+                "tech_master_worker"
+            } else {
+                "worker"
+            };
             outcome.close_effort_popover = true;
             if matches!(
                 scope,
@@ -886,10 +1071,7 @@ pub fn apply_provider_route_mutation(
                     .project_provider_overrides
                     .entry(proj_id.clone())
                     .or_default();
-                let slot = ov
-                    .subagent_defaults
-                    .entry("worker".to_string())
-                    .or_default();
+                let slot = ov.subagent_defaults.entry(w_role.to_string()).or_default();
                 slot.effort = eff;
                 outcome.persist = ProviderPersistPlan::ProjectOverride {
                     project_id: proj_id,
@@ -897,15 +1079,124 @@ pub fn apply_provider_route_mutation(
                     sync_agent_key: None,
                 };
             } else {
-                let slot = store.role_routing.entry("worker".to_string()).or_default();
+                let slot = store.role_routing.entry(w_role.to_string()).or_default();
                 slot.effort = eff;
                 outcome.persist = ProviderPersistPlan::GlobalDefaults {
                     include_global_defaults: false,
-                    role_only: Some("worker".to_string()),
+                    role_only: Some(w_role.to_string()),
                     sync_agent_key: None,
                 };
             }
             outcome.notice = Some(format!("Spawn Worker 思考深度已设为：{}", disp.full_label));
+        }
+        ProviderRouteMutation::SetWorkerModel { provider_id, model } => {
+            let pid = provider_id.trim();
+            let raw_m = model.trim();
+            let effective_model = if !raw_m.is_empty() && raw_m != "加载中..." {
+                raw_m.to_string()
+            } else {
+                store
+                    .provider_pool
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .and_then(|p| p.models.first().cloned())
+                    .unwrap_or_default()
+            };
+            let scope = store.resolve_active_provider_scope();
+            let w_role = if matches!(
+                scope,
+                UiV2ProviderScope::ProjectTechMaster | UiV2ProviderScope::GlobalTechMaster
+            ) {
+                "tech_master_worker"
+            } else {
+                "worker"
+            };
+            if !pid.is_empty() {
+                if matches!(
+                    scope,
+                    UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster
+                ) {
+                    let proj_id = store.active_project_id.clone();
+                    let ov = store
+                        .project_provider_overrides
+                        .entry(proj_id.clone())
+                        .or_default();
+                    let slot = ov.subagent_defaults.entry(w_role.to_string()).or_default();
+                    slot.provider = pid.to_string();
+                    slot.model = effective_model.clone();
+                    outcome.persist = ProviderPersistPlan::ProjectOverride {
+                        project_id: proj_id.clone(),
+                        clear: false,
+                        sync_agent_key: Some(sync_agent_key_for_project(store, &proj_id)),
+                    };
+                } else {
+                    let slot = store.role_routing.entry(w_role.to_string()).or_default();
+                    slot.provider = pid.to_string();
+                    slot.model = effective_model.clone();
+                    outcome.persist = ProviderPersistPlan::GlobalDefaults {
+                        include_global_defaults: false,
+                        role_only: Some(w_role.to_string()),
+                        sync_agent_key: Some(sync_agent_key_for_global_or_ceo(store)),
+                    };
+                }
+                store.provider_ui_picker_provider = pid.to_string();
+                outcome.notice = Some(if effective_model.is_empty() {
+                    format!("已固定 Worker 模型为 {pid}（即时生效）")
+                } else {
+                    format!("已固定 Worker 模型为 {pid} / {effective_model}（即时生效）")
+                });
+            }
+        }
+        ProviderRouteMutation::FollowManagerWorkerModel => {
+            let scope = store.resolve_active_provider_scope();
+            let w_role = if matches!(
+                scope,
+                UiV2ProviderScope::ProjectTechMaster | UiV2ProviderScope::GlobalTechMaster
+            ) {
+                "tech_master_worker"
+            } else {
+                "worker"
+            };
+            if matches!(
+                scope,
+                UiV2ProviderScope::Project | UiV2ProviderScope::ProjectTechMaster
+            ) {
+                let proj_id = store.active_project_id.clone();
+                if let Some(ov) = store.project_provider_overrides.get_mut(&proj_id) {
+                    let mut drop_slot = false;
+                    if let Some(slot) = ov.subagent_defaults.get_mut(w_role) {
+                        slot.provider.clear();
+                        slot.model.clear();
+                        drop_slot = is_role_slot_empty(slot);
+                    }
+                    if drop_slot {
+                        ov.subagent_defaults.remove(w_role);
+                    }
+                }
+                let now_empty = prune_project_override_if_empty(store, &proj_id);
+                outcome.persist = ProviderPersistPlan::ProjectOverride {
+                    project_id: proj_id.clone(),
+                    clear: now_empty,
+                    sync_agent_key: Some(sync_agent_key_for_project(store, &proj_id)),
+                };
+            } else {
+                let mut drop_slot = false;
+                if let Some(slot) = store.role_routing.get_mut(w_role) {
+                    slot.provider.clear();
+                    slot.model.clear();
+                    drop_slot = is_role_slot_empty(slot);
+                }
+                if drop_slot {
+                    store.role_routing.remove(w_role);
+                }
+                outcome.persist = ProviderPersistPlan::GlobalDefaults {
+                    include_global_defaults: false,
+                    role_only: Some(w_role.to_string()),
+                    sync_agent_key: Some(sync_agent_key_for_global_or_ceo(store)),
+                };
+            }
+            outcome.notice =
+                Some("Worker 已设为跟随主模型（切换主模型即同步生效）".to_string());
         }
         ProviderRouteMutation::SetFallback { target, value } => {
             let (sc, rk) = match target {

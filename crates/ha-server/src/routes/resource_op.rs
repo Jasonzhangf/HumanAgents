@@ -2033,6 +2033,7 @@ struct ProviderDefaultsReq {
     #[serde(default)]
     routing_scope: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     sync_open_session_agent_key: Option<String>,
     #[serde(default)]
     clear_project_override: bool,
@@ -2102,12 +2103,6 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
             .as_deref()
             .map(str::trim)
             .is_some_and(|s| s.eq_ignore_ascii_case("ceo"));
-        let sync_ak = req
-            .sync_open_session_agent_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
         let scope = match ha_operators::provider_routing_op::resolve_provider_defaults_scope(
             scoped_pid.is_some(),
             is_ceo_scope,
@@ -2149,12 +2144,12 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                     req.clear_project_override,
                 ) {
                     Ok(mut view) => {
-                        if let Some(ref ak) = sync_ak {
-                            if let Err(e) = st.runtime.sync_open_session_tasks_to_routing(ak) {
-                                return super::json_ok_or_bad_request::<String>(Err(format!(
-                                    "项目路由配置已保存，但同步当前会话未结案任务失败：{e}"
-                                )));
-                            }
+                        if let Err(e) = st.runtime.sync_open_tasks_to_live_routing(
+                            ha_runtime::provider_router::LiveRoutingSyncScope::Project(&pid),
+                        ) {
+                            return super::json_ok_or_bad_request::<String>(Err(format!(
+                                "项目路由配置已保存，但同步未结案任务与 Worker 失败：{e}"
+                            )));
                         }
                         if !warnings.is_empty() {
                             if let Some(obj) = view.as_object_mut() {
@@ -2196,12 +2191,12 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                     ceo_patch,
                 ) {
                     Ok(mut view) => {
-                        if let Some(ref ak) = sync_ak {
-                            if let Err(e) = st.runtime.sync_open_session_tasks_to_routing(ak) {
-                                return super::json_ok_or_bad_request::<String>(Err(format!(
-                                    "CEO 路由配置已保存，但同步当前会话未结案任务失败：{e}"
-                                )));
-                            }
+                        if let Err(e) = st.runtime.sync_open_tasks_to_live_routing(
+                            ha_runtime::provider_router::LiveRoutingSyncScope::Ceo,
+                        ) {
+                            return super::json_ok_or_bad_request::<String>(Err(format!(
+                                "CEO 路由配置已保存，但同步未结案任务与 Worker 失败：{e}"
+                            )));
                         }
                         if !warnings.is_empty() {
                             if let Some(obj) = view.as_object_mut() {
@@ -2239,12 +2234,12 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                     req.subagent_defaults,
                 ) {
                     Ok(mut view) => {
-                        if let Some(ref ak) = sync_ak {
-                            if let Err(e) = st.runtime.sync_open_session_tasks_to_routing(ak) {
-                                return super::json_ok_or_bad_request::<String>(Err(format!(
-                                    "全局路由配置已保存，但同步当前会话未结案任务失败：{e}"
-                                )));
-                            }
+                        if let Err(e) = st.runtime.sync_open_tasks_to_live_routing(
+                            ha_runtime::provider_router::LiveRoutingSyncScope::Global,
+                        ) {
+                            return super::json_ok_or_bad_request::<String>(Err(format!(
+                                "全局路由配置已保存，但同步未结案任务与 Worker 失败：{e}"
+                            )));
                         }
                         if !warnings.is_empty() {
                             if let Some(obj) = view.as_object_mut() {
