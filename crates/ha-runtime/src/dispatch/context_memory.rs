@@ -1029,6 +1029,11 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             &verified_facts,
             &artifacts,
         );
+    let merged_file_changes =
+        ha_operators::checkpoint_op::merge_checkpoint_file_changes_from_spine(
+            &lineage.active_spine,
+            ctx.turn_file_changes,
+        );
     let span_lookups = ha_operators::checkpoint_op::extract_lookup_history_from_journal(
         &entries,
         journal_from_seq,
@@ -1096,7 +1101,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 result: Some(conclusion.to_string()),
                 key_facts: merged_facts,
                 artifacts: merged_artifacts,
-                file_changes: ctx.turn_file_changes.to_vec(),
+                file_changes: merged_file_changes,
             }),
             recovery_state: recovery.clone(),
         },
