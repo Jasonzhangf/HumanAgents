@@ -3,6 +3,7 @@
   "swallow": {},
   "panics": {},
   "allows": {
+    "crates/ha-operators/src/checkpoint_op.rs": 1,
     "crates/ha-types/src/ontology/mod.rs": 1,
     "crates/ha-types/src/ontology/s5_turn_verification.rs": 1
   },

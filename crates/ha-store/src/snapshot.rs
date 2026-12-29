@@ -1832,6 +1832,44 @@ fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     reconcile_snapshot_plan_steps_on_terminal(&mut s.plan_steps, s.status == TaskStatus::Succeeded);
 }
 
+fn reduce_stopped(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    let d = &entry.data;
+    let s = &mut acc.snap;
+    s.status = TaskStatus::Stopped;
+    s.stage = Some(TaskStage::Closed);
+    s.closed_by = str_field(d, "closedBy").or_else(|| s.creator_id.clone());
+    s.closed_at = Some(entry.ts.clone());
+    s.proxy_agent = None;
+    s.error = None;
+    clear_wait_and_approval(s);
+    reconcile_snapshot_plan_steps_on_terminal(&mut s.plan_steps, false);
+}
+
+fn reduce_steered(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
+    let s = &mut acc.snap;
+    when(
+        s.status != TaskStatus::Succeeded && s.stage != Some(TaskStage::Closed),
+        || {
+            s.status = TaskStatus::Queued;
+            s.stage = Some(TaskStage::Executing);
+            s.error = None;
+            s.proxy_agent = None;
+            clear_wait_and_approval(s);
+        },
+    );
+}
+
+fn reduce_metadata_only(_: &mut TaskSnapshotAcc, _: &JournalEntry) {}
+
+/// Returns true when a persisted task journal event kind has an explicit reducer row.
+/// Used by cross-crate contract tests to prevent FSM event kinds from drifting away from
+/// the snapshot fold table (e.g. a stop transition that is written but never folded).
+pub fn has_task_journal_reducer(kind: &str) -> bool {
+    appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |row| row.0 == kind)
+        .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free")
+        .is_some()
+}
+
 fn reduce_review_receipt(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     reduce_review_receipt_from_map(acc, entry.data.clone());
 }
@@ -1956,6 +1994,10 @@ pub(crate) static TASK_JOURNAL_REDUCER_TABLE: &[(&'static str, fn(&mut TaskSnaps
     reducer_row("task.lease_released", reduce_legacy_lease_released),
     reducer_row("task.queued", reduce_queued),
     reducer_row("task.started", reduce_started),
+    reducer_row("task.stopped", reduce_stopped),
+    reducer_row("task.steered", reduce_steered),
+    reducer_row("task.stall_inspection_dispatched", reduce_metadata_only),
+    reducer_row("task.audit_requested", reduce_metadata_only),
     reducer_row("tool.call", reduce_tool_call),
     reducer_row("tool.result", reduce_tool_result),
     reducer_row("model.text", reduce_model_text),
@@ -2078,16 +2120,36 @@ impl JsonlStore {
         Ok(())
     }
 
+    fn record_task_journal_corruption(&self, path: &std::path::Path, message: String) {
+        self.corrupt_journal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.to_path_buf(), message);
+    }
+
+    /// Returns and clears the last corrupt-line marker recorded while folding this task's journal.
+    /// Boot recovery uses this to surface degraded WAL recovery instead of silently skipping lines.
+    pub fn take_task_journal_corruption(&self, task_id: &str) -> Option<String> {
+        self.corrupt_journal_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.journal_path(task_id))
+    }
+
     fn fold_archived_task_snapshot_str(
+        &self,
         task_id: &str,
         raw: &str,
     ) -> Option<(TaskSnapshot, Option<String>, Option<(String, String)>)> {
+        let path = self.journal_path(task_id);
         let mut acc = TaskSnapshotAcc::new(task_id);
         for line in raw.lines() {
             let trimmed = line.trim();
             when(!trimmed.is_empty(), || {
                 on_some(Self::fold_snapshot_line(&mut acc, trimmed).err(), |err| {
-                    eprintln!("[ha-store] skipped malformed archived snapshot line for {task_id}: {err}");
+                    let message = format!("malformed archived snapshot line: {err}");
+                    eprintln!("[ha-store] skipped {message} for {task_id}");
+                    self.record_task_journal_corruption(&path, message);
                 });
             });
         }
@@ -2130,7 +2192,7 @@ impl JsonlStore {
             return is_not_found
                 .then(|| self.read_archived_task_file_text(&path))
                 .flatten()
-                .and_then(|raw| Self::fold_archived_task_snapshot_str(task_id, &raw));
+                .and_then(|raw| self.fold_archived_task_snapshot_str(task_id, &raw));
         };
         let Ok(meta) = file.metadata() else {
             return None;
@@ -2213,10 +2275,9 @@ impl JsonlStore {
                         when(!trimmed.is_empty(), || {
                             let fold_res = Self::fold_snapshot_line(&mut acc, trimmed);
                             on_some(fold_res.err(), |err| {
-                                eprintln!(
-                                    "[ha-store] corrupt mid-file JSONL line in {} skipped: {err}",
-                                    path.display()
-                                );
+                                let message = format!("corrupt mid-file JSONL line skipped: {err}");
+                                eprintln!("[ha-store] {message} in {}", path.display());
+                                self.record_task_journal_corruption(&path, message);
                             });
                         });
                     });

@@ -189,15 +189,25 @@ impl KernelRuntime {
         // Step 3: Short write-lock state commit and error handling
         let mut st = self.write_scheduler();
         let freezing = self.is_restarting_freeze();
-        if *abort.borrow() || !st.abort_txs.contains_key(id) || freezing {
+        if freezing {
+            // Planned OTA freeze must keep the task Running in WAL so the next boot's
+            // planned-restart recovery resumes it; writing task.stopped here would turn it
+            // into a terminal Stopped record and break seamless restart recovery.
+            if let Ok(Some((_, started))) = journal_result {
+                st.tasks.insert(id.into(), Arc::new(started));
+            }
+            drop(st);
+            self.finalize_turn(id, None);
+            return Ok(None);
+        }
+        if *abort.borrow() || !st.abort_txs.contains_key(id) {
             if let Ok(Some((_, started))) = journal_result {
                 st.tasks.insert(id.into(), Arc::new(started.clone()));
                 drop(st);
-                let (reason, msg) = if freezing {
-                    ("restarting_freeze", "Task stopped cleanly due to restarting freeze immediately after start")
-                } else {
-                    ("aborted_after_start", "Task aborted immediately after start before entering turn loop")
-                };
+                let (reason, msg) = (
+                    "aborted_after_start",
+                    "Task aborted immediately after start before entering turn loop",
+                );
                 match self.store.cas_task_transition(id, started.owner_epoch, "task.stopped", |_, _| {
                     BTreeMap::from([
                         ("reason".into(), json!(reason)),
@@ -277,6 +287,56 @@ impl KernelRuntime {
     }
 
     pub(crate) async fn run_task_with_abort(
+        self: &Arc<Self>,
+        task_id: &str,
+        epoch: u64,
+        abort_rx: watch::Receiver<bool>,
+    ) {
+        let guarded = std::panic::AssertUnwindSafe(
+            self.run_task_with_abort_inner(task_id, epoch, abort_rx),
+        );
+        let outcome = futures_util::FutureExt::catch_unwind(guarded).await;
+        if let Err(payload) = outcome {
+            let panic_msg = crate::runtime_fault::format_panic_payload(payload.as_ref());
+            eprintln!(
+                "[ha-runtime][turn_loop] uncaught task panic task={task_id} panic={panic_msg}"
+            );
+            self.record_task_runtime_fault(
+                task_id,
+                "turn_loop",
+                "run_task_with_abort",
+                &panic_msg,
+                None,
+            );
+            if self.store.has_task_quarantine(task_id).is_none() {
+                let needs_failure = self
+                    .store
+                    .rebuild_task_snapshot(task_id)
+                    .map_or(true, |snap| {
+                        !(snap.status.is_terminal() && snap.stage == Some(ha_types::TaskStage::Closed))
+                    });
+                if needs_failure {
+                    let mut failure = BTreeMap::new();
+                    failure.insert("code".into(), json!("runtime_panic"));
+                    failure.insert("message".into(), json!(panic_msg));
+                    failure.insert("retryable".into(), json!(false));
+                    failure.insert("recoveryClass".into(), json!("terminal_logic"));
+                    if let Err(err) = self.store.append(
+                        &self.store.journal_path(task_id),
+                        "task.failed",
+                        failure,
+                    ) {
+                        eprintln!(
+                            "[ha-runtime][turn_loop] failed to persist runtime_panic task.failed for {task_id}: {err}"
+                        );
+                    }
+                }
+            }
+            self.finalize_turn(task_id, None);
+        }
+    }
+
+    async fn run_task_with_abort_inner(
         self: &Arc<Self>,
         task_id: &str,
         epoch: u64,
