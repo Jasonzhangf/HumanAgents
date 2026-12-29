@@ -23,3 +23,6 @@ jobs:
       - name: Swift build
         working-directory: clients/macos
         run: swift build
+      - name: Swift test
+        working-directory: clients/macos
+        run: swift test

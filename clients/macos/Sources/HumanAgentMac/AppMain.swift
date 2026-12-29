@@ -4,19 +4,31 @@ import WebKit
 
 final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigationDelegate {
     private let webView: WKWebView
-    private let bridge = NativeBridge()
+    private let bridge: NativeBridge
+    private let daemon = DaemonManager()
     private var activeEndpoint: String
+    private var offline = false
+    private var retryTimer: Timer?
+    private var restartTimestamps: [Date] = []
+
+    var ownsRunningLocalDaemon: Bool {
+        daemon.ownsRunningDaemon
+    }
 
     init() {
-        self.activeEndpoint = EndpointNormalizer.loadActive()
+        let endpoint = EndpointNormalizer.loadActive()
+        let bridge = NativeBridge()
         let config = WKWebViewConfiguration()
         let ucc = WKUserContentController()
-        ucc.addUserScript(NativeBridge.bootstrapScript(activeEndpoint: self.activeEndpoint))
+        ucc.addUserScript(NativeBridge.bootstrapScript(activeEndpoint: endpoint))
         ucc.add(bridge, name: "humanagent")
         config.userContentController = ucc
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
-
-        self.webView = WKWebView(frame: .zero, configuration: config)
+        config.setURLSchemeHandler(
+            OfflineUISchemeHandler(resourceRoot: OfflineUISchemeHandler.defaultResourceRoot()),
+            forURLScheme: OfflineUISchemeHandler.scheme
+        )
+        let webView = WKWebView(frame: .zero, configuration: config)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -26,12 +38,18 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
         window.title = "HumanAgent"
         window.center()
         window.contentView = webView
+
+        self.activeEndpoint = endpoint
+        self.bridge = bridge
+        self.webView = webView
         super.init(window: window)
 
         bridge.controller = self
         webView.uiDelegate = self
         webView.navigationDelegate = self
-        loadCurrentEndpoint()
+        daemon.onUnexpectedExit = { [weak self] in
+            self?.handleUnexpectedDaemonExit()
+        }
     }
 
     @available(*, unavailable)
@@ -39,12 +57,87 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
         fatalError("init(coder:) has not been implemented")
     }
 
-    func loadCurrentEndpoint() {
-        guard let url = URL(string: activeEndpoint) else { return }
-        window?.title = activeEndpoint == EndpointNormalizer.defaultLocal
+    /// Entry point called once the window is shown: probe/reuse/start the local daemon, then
+    /// load the daemon-served UI or fall back to the bundled offline first screen.
+    func start() {
+        routeToActiveEndpoint()
+    }
+
+    private func routeToActiveEndpoint() {
+        let endpoint = activeEndpoint
+        if DaemonRules.isLocalLoopbackEndpoint(endpoint) {
+            daemon.ensureLocalDaemon { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .reused, .started:
+                    self.restartTimestamps.removeAll()
+                    self.loadOnline(endpoint: endpoint)
+                case .failed(let message):
+                    NSLog("[HumanAgentMac] local daemon unavailable: \(message)")
+                    self.showOfflineFirstScreen()
+                }
+            }
+        } else {
+            DaemonManager.probeHealthAsync(endpoint: endpoint) { [weak self] healthy in
+                guard let self else { return }
+                if healthy {
+                    self.loadOnline(endpoint: endpoint)
+                } else {
+                    self.showOfflineFirstScreen()
+                }
+            }
+        }
+    }
+
+    private func loadOnline(endpoint: String) {
+        stopRetryTimer()
+        offline = false
+        guard let url = URL(string: endpoint) else {
+            showOfflineFirstScreen()
+            return
+        }
+        window?.title = endpoint == EndpointNormalizer.defaultLocal
             ? "HumanAgent"
-            : "HumanAgent — \(activeEndpoint)"
+            : "HumanAgent — \(endpoint)"
         webView.load(URLRequest(url: url))
+    }
+
+    private func showOfflineFirstScreen() {
+        offline = true
+        window?.title = "HumanAgent — 离线引导"
+        webView.load(URLRequest(url: OfflineUISchemeHandler.entryURL))
+        startRetryTimer()
+    }
+
+    private func startRetryTimer() {
+        guard retryTimer == nil else { return }
+        retryTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            guard let self, self.offline else { return }
+            let endpoint = self.activeEndpoint
+            DaemonManager.probeHealthAsync(endpoint: endpoint) { [weak self] healthy in
+                guard let self, healthy, self.offline else { return }
+                self.loadOnline(endpoint: endpoint)
+            }
+        }
+    }
+
+    private func stopRetryTimer() {
+        retryTimer?.invalidate()
+        retryTimer = nil
+    }
+
+    /// Unexpected daemon exit while we owned it: show the offline first screen and retry with a
+    /// small backoff budget so a crash-looping helper cannot spin forever.
+    private func handleUnexpectedDaemonExit() {
+        let now = Date()
+        restartTimestamps = restartTimestamps.filter { now.timeIntervalSince($0) < 120 }
+        showOfflineFirstScreen()
+        guard restartTimestamps.count < 3 else { return }
+        restartTimestamps.append(now)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.offline else { return }
+            self.routeToActiveEndpoint()
+        }
     }
 
     func switchEndpoint(_ normalizedUrl: String) {
@@ -54,7 +147,7 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
         webView.configuration.userContentController.addUserScript(
             NativeBridge.bootstrapScript(activeEndpoint: normalizedUrl)
         )
-        loadCurrentEndpoint()
+        routeToActiveEndpoint()
     }
 
     @objc func reloadPage() {
@@ -80,18 +173,19 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
     }
 
     @objc func restartLocalDaemon() {
-        let homeBin = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/bin/humanagent-rs").path
-        let candidates = ["/opt/homebrew/bin/humanagent-rs", homeBin, "/usr/local/bin/humanagent-rs"]
-        let resolvedPath = candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
-            ?? "/opt/homebrew/bin/humanagent-rs"
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: resolvedPath)
-        task.arguments = ["daemon", "restart"]
-        try? task.run()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            self?.loadCurrentEndpoint()
+        daemon.restartLocalDaemon { [weak self] in
+            guard let self else { return }
+            self.restartTimestamps.removeAll()
+            self.routeToActiveEndpoint()
         }
+    }
+
+    func stopOwnedDaemonForQuit() {
+        daemon.stopOwnedDaemonSynchronously()
+    }
+
+    func detachOwnedDaemonForQuit() {
+        daemon.detachOwnedDaemonForQuit()
     }
 
     func webView(
@@ -117,12 +211,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMenus()
         let wc = MainWindowController()
         wc.showWindow(nil)
+        wc.start()
         self.mainWindow = wc
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let wc = mainWindow, wc.ownsRunningLocalDaemon else {
+            return .terminateNow
+        }
+        let alert = NSAlert()
+        alert.messageText = "退出 HumanAgent"
+        alert.informativeText = "本地守护进程正由本应用托管。退出时是否同时停止它？"
+        alert.addButton(withTitle: "同时停止守护进程并退出")
+        alert.addButton(withTitle: "仅退出应用（守护进程继续运行）")
+        alert.addButton(withTitle: "取消")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            wc.stopOwnedDaemonForQuit()
+            return .terminateNow
+        case .alertSecondButtonReturn:
+            wc.detachOwnedDaemonForQuit()
+            return .terminateNow
+        default:
+            return .terminateCancel
+        }
     }
 
     private func setupMenus() {

@@ -4,8 +4,8 @@ import WebKit
 import UserNotifications
 
 enum EndpointNormalizer {
-    static let defaultLocal = "http://127.0.0.1:10086"
-    static let defaultPort = 10086
+    static let defaultLocal = DaemonRules.defaultLocalEndpoint
+    static let defaultPort = DaemonRules.defaultPort
     static let storageKey = "ai.humanagent.mac.activeEndpoint"
 
     static func normalize(_ raw: String) -> String? {
@@ -46,29 +46,42 @@ struct BridgeCommandPayload: Decodable {
 final class NativeBridge: NSObject, WKScriptMessageHandler {
     weak var controller: MainWindowController?
 
+    /// Single source of truth for the `window.__HA_CLIENT_BOOTSTRAP__` protocol v1 payload.
+    static func bootstrapConfig(activeEndpoint: String) -> [String: Any] {
+        [
+            "protocolVersion": 1,
+            "platform": "macos",
+            "mode": "local-host-and-ui",
+            "capabilities": [
+                "remoteUiOnly": false,
+                "canHostLocalDaemon": true,
+                "supportsNativeNotifications": true,
+                "supportsClipboardImages": true,
+                "supportsEndpointSwitcher": true,
+                "supportsExternalLinks": true,
+            ],
+            "activeEndpoint": activeEndpoint,
+            "endpoints": [
+                [
+                    "id": "local",
+                    "label": "Local Daemon",
+                    "baseUrl": EndpointNormalizer.defaultLocal,
+                    "isDefault": true,
+                ],
+            ],
+        ]
+    }
+
     static func bootstrapScript(activeEndpoint: String) -> WKUserScript {
-        let escaped = activeEndpoint
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let js = """
-        window.__HA_CLIENT_BOOTSTRAP__ = {
-          protocolVersion: 1,
-          platform: "macos",
-          mode: "local-host-and-ui",
-          capabilities: {
-            remoteUiOnly: false,
-            canHostLocalDaemon: true,
-            supportsNativeNotifications: true,
-            supportsClipboardImages: true,
-            supportsEndpointSwitcher: true,
-            supportsExternalLinks: true
-          },
-          activeEndpoint: "\(escaped)",
-          endpoints: [
-            { id: "local", label: "Local Daemon", baseUrl: "\(EndpointNormalizer.defaultLocal)", isDefault: true }
-          ]
-        };
-        """
+        let config = bootstrapConfig(activeEndpoint: activeEndpoint)
+        let data: Data
+        do {
+            data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
+        } catch {
+            fatalError("bootstrap config must stay JSON-serializable: \(error)")
+        }
+        let json = String(data: data, encoding: .utf8) ?? "{}"
+        let js = "window.__HA_CLIENT_BOOTSTRAP__ = \(json);"
         return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
     }
 
