@@ -374,43 +374,96 @@ impl KernelRuntime {
         })
     }
 
-    /// Returns current project swarm worker concurrency slot visibility (observability only).
-    pub(crate) fn compute_project_swarm_slots_json(&self, project_id: &str) -> serde_json::Value {
+    /// Returns live per-project total online concurrency (interactive + lead + worker).
+    /// Strictly counts currently active (`st.active`) non-archived, non-background-maintenance tasks.
+    /// Offline, waiting, queued, and terminal tasks are excluded.
+    pub(crate) fn compute_project_online_concurrency(
+        &self,
+        project_id: &str,
+    ) -> (ha_operators::fsm::ProjectOnlineConcurrencyFacts, Vec<String>) {
         let canon_target = ha_types::canonical_project_id(project_id);
-        let policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
-            &self.get_project_concurrency(Some(project_id)),
-        );
+        // Lock order: L1 config -> L3 scheduler.
+        let max_concurrency = self
+            .get_project_concurrency(Some(project_id))
+            .max_concurrency
+            .max(1);
         let st = self.read_scheduler();
-        let active_workers = st
-            .tasks
-            .values()
-            .filter(|t| {
-                !t.archived
-                    && ha_operators::shared_chips::shared_actor_role_identity(
-                        "",
-                        t.subagent_role,
-                        false,
-                    )
-                    .is_worker
-                    && ha_types::canonical_project_id(
-                        t.project_id
-                            .as_deref()
-                            .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
-                    ) == canon_target
-                    && !crate::KernelRuntime::effective_task_status_in_state(&st, t).is_terminal()
-                    && t.depends_on.iter().all(|dep_id| {
-                        st.tasks.get(dep_id).is_none_or(|dep| {
-                            crate::KernelRuntime::effective_task_status_in_state(&st, dep)
-                                .is_terminal()
-                        })
-                    })
-            })
-            .count();
-        let remaining_slots = policy.max_parallel_fanout.saturating_sub(active_workers);
+        let mut facts = ha_operators::fsm::ProjectOnlineConcurrencyFacts {
+            max_concurrency,
+            interactive_online: 0,
+            lead_online: 0,
+            worker_online: 0,
+        };
+        let mut online_task_ids = Vec::new();
+        for aid in &st.active {
+            let Some(t) = st.tasks.get(aid) else {
+                continue;
+            };
+            if t.archived || !ha_operators::task_ops::is_task_active_or_scheduled(t) {
+                continue;
+            }
+            let t_proj = ha_types::canonical_project_id(
+                t.project_id
+                    .as_deref()
+                    .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
+            );
+            if t_proj != canon_target {
+                continue;
+            }
+            let slot = ha_operators::fsm::effective_runtime_slot(t);
+            let pol = ha_operators::fsm::lookup_role_policy_for_key(
+                slot,
+                t.policy_subagent_role(),
+                t.is_design_member(),
+            );
+            let is_cp_slot = ha_operators::fsm::lookup_role_policy_for_key(slot, None, false)
+                .is_control_plane_slot;
+            let slot_class = ha_operators::fsm::classify_scheduler_slot(
+                pol.is_control_plane_slot || is_cp_slot,
+                pol.base_role,
+                t.is_memory_background(),
+            );
+            if slot_class == ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance {
+                continue;
+            }
+            if slot_class == ha_operators::fsm::SchedulerSlotClass::ControlPlane {
+                facts.interactive_online += 1;
+            } else if ha_operators::shared_chips::shared_actor_role_identity(
+                "",
+                t.subagent_role,
+                false,
+            )
+            .is_worker
+            {
+                facts.worker_online += 1;
+            } else {
+                facts.lead_online += 1;
+            }
+            online_task_ids.push(t.task_id.clone());
+        }
+        online_task_ids.sort();
+        online_task_ids.truncate(16);
+        (facts, online_task_ids)
+    }
+
+    /// Returns current project online concurrency slot visibility (observability & self-inspection).
+    pub(crate) fn compute_project_swarm_slots_json(&self, project_id: &str) -> serde_json::Value {
+        let (facts, online_task_ids) = self.compute_project_online_concurrency(project_id);
+        let available = facts.available_slots();
         serde_json::json!({
-            "activeWorkers": active_workers,
-            "maxParallelFanout": policy.max_parallel_fanout,
-            "remainingSlots": remaining_slots,
+            "activeOnlineCount": facts.total_online(),
+            "maxConcurrency": facts.max_concurrency,
+            "availableSlots": available,
+            "remainingSlots": available,
+            "overCapacityBy": facts.over_capacity_by(),
+            "breakdown": {
+                "interactive": facts.interactive_online,
+                "lead": facts.lead_online,
+                "worker": facts.worker_online,
+            },
+            "onlineTaskIds": online_task_ids,
+            "activeWorkers": facts.worker_online,
+            "maxParallelFanout": facts.max_concurrency,
         })
     }
 

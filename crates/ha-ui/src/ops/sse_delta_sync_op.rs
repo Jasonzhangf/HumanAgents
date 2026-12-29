@@ -87,6 +87,25 @@ impl SseDeltaStore {
         true
     }
 
+    /// Mutates a task's `archived` flag in-place so archived tasks vanish immediately from normal UI lists.
+    pub fn set_task_archived_in_place(&mut self, task_id: &str, archived: bool) -> bool {
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return false;
+        };
+        task.owner_epoch = task.owner_epoch.saturating_add(1);
+        task.turn_count = task.turn_count.saturating_add(1);
+        task.archived = archived;
+        if archived {
+            task.pending_approval = None;
+            task.pending_ask = None;
+            task.waiting_question = None;
+            if !task.status.is_terminal() {
+                task.status = ha_types::TaskStatus::Succeeded;
+            }
+        }
+        true
+    }
+
     /// Updates a task's live execution plan checklist in-place from an SSE `task.updated` patch.
     pub fn update_task_plan_steps(
         &mut self,

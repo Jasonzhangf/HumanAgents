@@ -174,9 +174,10 @@ fn scoped_tasks_for_panel(store: &UiV2AppStore) -> Vec<&TaskSnapshot> {
         .tasks()
         .values()
         .filter(|t| {
-            is_global_scope
-                || store.task_belongs_to_project(t, &store.active_project_id)
-                || t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
+            !t.archived
+                && (is_global_scope
+                    || store.task_belongs_to_project(t, &store.active_project_id)
+                    || t.agent_key.as_deref() == Some(store.active_agent_key.as_str()))
         })
         .collect()
 }
@@ -794,7 +795,6 @@ fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
     let run_tasks = pick(BoardLaneBucket::Running);
     let wait_tasks = pick(BoardLaneBucket::Waiting);
     let done_tasks = pick(BoardLaneBucket::Done);
-    let arch_tasks = pick(BoardLaneBucket::Archived);
     let working_count = scoped_tasks
         .iter()
         .filter(|t| store.is_task_actually_working(t))
@@ -815,7 +815,7 @@ fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
         r#"<div class="ha-board-stats"><span class="ha-board-stat"><span class="dot live" aria-hidden="true"></span>运行中 <b>{}</b></span><span class="ha-board-stat"><span class="dot wait" aria-hidden="true"></span>待处理 <b>{}</b></span><span class="ha-board-stat"><span class="dot done" aria-hidden="true"></span>已完成 <b>{}</b></span><span class="ha-board-stat"><span class="dot" aria-hidden="true"></span>正在工作 <b>{} workers</b></span></div>"#,
         run_tasks.len(),
         attn_tasks.len() + wait_tasks.len(),
-        done_tasks.len() + arch_tasks.len(),
+        done_tasks.len(),
         working_count,
     ));
     out.push_str(r#"<div class="ha-board-grid">"#);
@@ -824,7 +824,6 @@ fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
         (BoardLaneId::Running.label(), "live", &run_tasks),
         (BoardLaneId::Waiting.label(), "wait", &wait_tasks),
         (BoardLaneId::Completed.label(), "done", &done_tasks),
-        (BoardLaneId::Archived.label(), "idle", &arch_tasks),
     ] {
         out.push_str(&render_board_lane(store, label, dot, list, scoped_tasks));
     }
@@ -836,10 +835,7 @@ fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) ->
     let hist_tasks: Vec<&TaskSnapshot> = scoped_tasks
         .iter()
         .copied()
-        .filter(|t| {
-            let bucket = classify_task_timeline_bucket(t);
-            bucket == TaskTimelineBucket::History || bucket == TaskTimelineBucket::Archived
-        })
+        .filter(|t| !t.archived && classify_task_timeline_bucket(t) == TaskTimelineBucket::History)
         .collect();
     let mut out = String::from(
         r#"<div class="ws-panel-top-bar ha-history-panel-bar"><button type="button" class="v2-settings-back-btn" data-center-tab="session" data-goto-panel="session">← 收起并返回对话</button></div>"#,
@@ -876,7 +872,7 @@ fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) ->
                 |_| {
                     let tree = build_task_tree_nodes(&hist_tasks);
                     let mut body = format!(
-                        r#"<div class="hist-group-head"><span>已完成与已归档任务</span><span style="color:var(--text-2);">{}</span></div>"#,
+                        r#"<div class="hist-group-head"><span>已完成任务</span><span style="color:var(--text-2);">{}</span></div>"#,
                         tree.len()
                     );
                     for node in &tree {
@@ -1183,22 +1179,30 @@ fn render_design_panel(store: &UiV2AppStore) -> String {
     out
 }
 
-fn render_swarm_card(proj: &crate::store::WorkspaceProjectEntry) -> String {
+fn render_swarm_card(proj: &crate::store::WorkspaceProjectEntry, online_count: usize) -> String {
     let pid_esc = escape_html(&proj.id);
     let cur_high = mux::mux2(proj.high_concurrency, "true", "false");
     let next_high = mux::mux2(proj.high_concurrency, "false", "true");
     let cur_berserk = mux::mux2(proj.berserk_mode, "true", "false");
     let next_berserk = mux::mux2(proj.berserk_mode, "false", "true");
     let cur_max = proj.max_concurrency.max(1);
+    let available = (cur_max as usize).saturating_sub(online_count);
+    let over = online_count.saturating_sub(cur_max as usize);
+    let over_note = mux::mux2_owned(
+        over > 0,
+        format!(" · 超配 {over} 路（不强杀已有任务）"),
+        String::new(),
+    );
     let mut preset_btns = String::new();
-    for n in [2u32, 4, 6, 8] {
+    for n in [1u32, 2, 4, 6, 8, 12] {
         let st = mux::mux2(
             cur_max == n,
             "background:var(--text);color:var(--bg);font-weight:650;",
             "",
         );
+        let n_high = mux::mux2(n >= 3, "true", "false");
         preset_btns.push_str(&format!(
-            r#"<button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="true" data-bop-arg2="{n}" data-bop-arg3="{cur_berserk}" style="{st}">{n} 并发</button>"#
+            r#"<button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{n_high}" data-bop-arg2="{n}" data-bop-arg3="{cur_berserk}" style="{st}">{n}</button>"#
         ));
     }
     let high_style = mux::mux2(
@@ -1212,7 +1216,7 @@ fn render_swarm_card(proj: &crate::store::WorkspaceProjectEntry) -> String {
         "",
     );
     format!(
-        r#"<div class="settings-sec-label"><span>项目级 Swarm 并发与狂暴模式 (project.update)</span><span>上限 {cur_max}</span></div><div class="group-box" style="padding:11px 14px;"><div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{next_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{cur_berserk}" style="{high_style}">{}</button><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{cur_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{next_berserk}" style="{berserk_style}">{}</button>{preset_btns}<button type="button" class="chip-btn" data-bop="project:{pid_esc}:delete" title="从工作区移除此项目（不删除磁盘文件）">移除项目 ×</button></div></div>"#,
+        r#"<div class="settings-sec-label"><span>项目总在线并发上限 (project.update)</span><span class="tabular">在线 {online_count} / 上限 {cur_max}</span></div><div class="group-box proj-conc-card"><div class="proj-conc-summary tabular">当前在线 {online_count} / 上限 {cur_max}（空余 {available} 路{over_note} · 含交互 Agent + Lead + Worker，下调不强杀已有任务）</div><div class="proj-conc-input-row"><span class="proj-conc-row-label">自定义上限</span><input id="input-proj-concurrency-{pid_esc}" class="proj-conc-num tabular" type="number" min="1" max="32" step="1" value="{cur_max}"><button type="button" class="subtle-btn" data-bop-form="proj-concurrency:{pid_esc}">保存</button><span class="proj-conc-presets">{preset_btns}</span></div><div class="proj-conc-toggles"><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{next_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{cur_berserk}" style="{high_style}">{}</button><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{cur_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{next_berserk}" style="{berserk_style}">{}</button><button type="button" class="chip-btn" data-bop="project:{pid_esc}:delete" title="从工作区移除此项目（不删除磁盘文件）">移除项目 ×</button></div></div>"#,
         mux::mux2(
             proj.high_concurrency,
             "Swarm 高并发：已开启 ✓",
@@ -1318,7 +1322,9 @@ fn render_overview_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -
                         )),
                         highlighted: false,
                     });
-                    render_swarm_card(proj)
+                    let online_count = crate::ops::build_global_workers_distribution(store)
+                        .project_running_count(&proj.id);
+                    render_swarm_card(proj, online_count)
                 },
                 String::new,
             )
@@ -3109,5 +3115,103 @@ mod tests {
         assert_eq!(format_trend_axis_label("2026-12-25"), "12-25");
         assert_eq!(format_trend_axis_label("2026-12-25 14:00"), "14:00");
         assert_eq!(format_trend_axis_label("10:00"), "10:00");
+    }
+
+    #[test]
+    fn archiving_task_hides_from_board_history_graph_approvals_and_stream() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = false;
+        store.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        store.approval_items.clear();
+        store.projects = vec![crate::store::WorkspaceProjectEntry {
+            id: "proj-b".into(),
+            name: "BoardProj".into(),
+            raw_name: "BoardProj".into(),
+            workspace_id: "ws".into(),
+            workspace_group: "ws".into(),
+            host_id: "local".into(),
+            cwd: "/tmp/proj-b".into(),
+            pinned: false,
+            paused: false,
+            high_concurrency: true,
+            max_concurrency: 4,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 0,
+            auto_dispatch_cooldown_secs: 0,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: "proj-b:explicit".into(),
+            is_self_source: false,
+            agents: vec![],
+        }];
+        store.active_project_id = "proj-b".into();
+        store.active_agent_key = "proj-b:explicit".into();
+        store.scene = PrimaryScene::ProjectExplicitSession;
+
+        let t: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-arch-ui",
+            "title": "应该彻底隐藏的归档任务",
+            "directive": "d",
+            "projectId": "proj-b",
+            "agentKey": "proj-b:explicit",
+            "currentOwner": "proj-b:explicit",
+            "sessionId": "main",
+            "ownerEpoch": 1,
+            "status": "waiting",
+            "waitingQuestion": "待确认",
+            "createdAt": "2026-12-28T10:00:00Z",
+            "updatedAt": "2026-12-28T10:01:00Z"
+        }))
+        .unwrap();
+        store.sse_store.upsert_task_snapshot(None, t);
+        store.approval_items.push(crate::store::ApprovalInboxItem {
+            id: "task-arch-ui".into(),
+            ticket_id: "TKT-9".into(),
+            project_id: "proj-b".into(),
+            project_name: "BoardProj".into(),
+            issued_by: "proj-b:explicit".into(),
+            origin_initiator: "proj-b:explicit".into(),
+            is_ceo_initiated: false,
+            kind_tag: "[待审批]".into(),
+            title: "应该彻底隐藏的归档任务".into(),
+            reason: "待确认".into(),
+            options: vec![],
+            reviewer_hint: String::new(),
+        });
+
+        store
+            .apply_action(UiV2Action::TaskOp {
+                task_id: "task-arch-ui".into(),
+                op: "archive".into(),
+            })
+            .unwrap();
+
+        assert!(store.sse_store.get_task("task-arch-ui").unwrap().archived);
+        assert!(store.approvals_for_project("proj-b").is_empty());
+
+        for tab in ["board", "history", "graph"] {
+            store
+                .apply_action(UiV2Action::OpenPanel {
+                    panel_tab: tab.into(),
+                })
+                .unwrap();
+            let panel = render_project_global_panels_chip(&store).unwrap();
+            assert!(
+                !panel.contains("应该彻底隐藏的归档任务"),
+                "archived task must not appear in {tab} panel: {panel}"
+            );
+            if tab == "board" {
+                assert!(
+                    !panel.contains(">已归档<"),
+                    "board panel must not render 已归档 lane: {panel}"
+                );
+            }
+        }
+        let stream = crate::chips::render_borderless_stream_chip(&store).unwrap();
+        assert!(
+            !stream.contains("应该彻底隐藏的归档任务"),
+            "archived task must not appear in stream/workers/completed: {stream}"
+        );
     }
 }

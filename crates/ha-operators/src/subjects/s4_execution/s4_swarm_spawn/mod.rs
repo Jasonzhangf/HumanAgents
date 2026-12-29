@@ -154,6 +154,12 @@ mod q2_two_hop_spawn_circuit_tests {
             load_caller_origin_reference: &load_origin,
             load_reviewer_parent_delivery_version: &load_ver,
             project_swarm_policy: &policy,
+            project_online_concurrency: &|_| crate::fsm::ProjectOnlineConcurrencyFacts {
+                max_concurrency: 4,
+                interactive_online: 1,
+                lead_online: 0,
+                worker_online: 0,
+            },
         };
 
         for (role_arg, expected_role, expected_label) in [
@@ -280,6 +286,12 @@ mod q2_two_hop_spawn_circuit_tests {
             load_caller_origin_reference: &load_origin,
             load_reviewer_parent_delivery_version: &load_ver,
             project_swarm_policy: &policy,
+            project_online_concurrency: &|_| crate::fsm::ProjectOnlineConcurrencyFacts {
+                max_concurrency: 4,
+                interactive_online: 1,
+                lead_online: 0,
+                worker_online: 0,
+            },
         };
 
         // 1. Explicit bugIds: [] clears inherited lineage completely.

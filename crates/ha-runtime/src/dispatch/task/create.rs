@@ -3,8 +3,9 @@ use crate::tickets::StructuredTicketCreateInput;
 use crate::{CreateTrustLevel, ProjectedTask};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::subjects::s4_swarm_spawn::{
-    expand_swarm_spawn_shards_with_policy, format_swarm_spawn_board_brief, s4_swarm_task_spawn,
-    AdmittedSwarmSpawnPlan, SwarmSpawnContext, SwarmTaskSpawnRequest, SwarmTaskSpawnRequestBody,
+    expand_swarm_spawn_shards_with_online_budget, format_swarm_spawn_board_brief,
+    s4_swarm_task_spawn, AdmittedSwarmSpawnPlan, SwarmSpawnContext, SwarmTaskSpawnRequest,
+    SwarmTaskSpawnRequestBody,
 };
 use ha_types::{TaskSnapshot, TicketStatus};
 use pipeline_runtime::ontology::CompositeChip;
@@ -85,11 +86,9 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .opt_str_any(&["projectId", "project_id"])
             .or(ctx.snap.project_id.as_deref())
             .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
-        let shard_policy = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
-            &ctx.rt.get_project_concurrency(Some(target_pid)),
-        );
+        let (online_budget, _) = ctx.rt.compute_project_online_concurrency(target_pid);
         if let Some(mut shard_calls) =
-            expand_swarm_spawn_shards_with_policy(ctx.call, &shard_policy)?
+            expand_swarm_spawn_shards_with_online_budget(ctx.call, online_budget)?
         {
             let parent_explicit_wake = ctx
                 .call
@@ -242,6 +241,9 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
                     &ctx.rt.get_project_concurrency(Some(pid)),
                 )
+            },
+            project_online_concurrency: &|pid: &str| {
+                ctx.rt.compute_project_online_concurrency(pid).0
             },
         };
         let target_project_id = ctx
@@ -730,7 +732,7 @@ fn enrich_swarm_concurrency_cap_error(
     tasks_snap: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
     is_terminal: &dyn Fn(&TaskSnapshot) -> bool,
 ) -> String {
-    if !err.contains("项目 Swarm 并发受限") {
+    if !err.contains("项目 Swarm 并发受限") && !err.contains("项目并发受限") {
         return err;
     }
     let mut own_live_children = 0usize;
@@ -841,6 +843,262 @@ mod tests {
         assert!(msg_live.contains("1 路活跃子任务"));
         assert!(msg_live.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\")"));
         assert!(!msg_live.contains("timer.schedule"));
+    }
+
+    fn make_conc_test_runtime(name: &str) -> (Arc<crate::KernelRuntime>, tempfile::TempDir) {
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("ha-proj-conc-{name}-"))
+            .tempdir_in(ha_types::test_tmp_root())
+            .expect("create conc test tempdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (crate::KernelRuntime::new(cfg, true), tmp)
+    }
+
+    fn seed_active_snap(
+        rt: &crate::KernelRuntime,
+        task_id: &str,
+        project_id: &str,
+        agent_key: &str,
+        subagent_role: Option<SubagentRole>,
+        online: bool,
+    ) -> Arc<TaskSnapshot> {
+        let status = if online {
+            TaskStatus::Running
+        } else {
+            TaskStatus::Waiting
+        };
+        let mut s: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": task_id,
+            "title": task_id,
+            "directive": "test",
+            "projectId": project_id,
+            "agentKey": agent_key,
+            "currentOwner": agent_key,
+            "ownerEpoch": 1,
+            "status": status,
+            "createdAt": "2026-12-28T00:00:00Z",
+            "updatedAt": "2026-12-28T00:00:00Z",
+        }))
+        .expect("deserialize snapshot");
+        s.subagent_role = subagent_role;
+        let arc = Arc::new(s);
+        let mut st = rt.write_scheduler();
+        st.tasks.insert(task_id.to_string(), arc.clone());
+        if online {
+            st.active.insert(task_id.to_string());
+        }
+        arc
+    }
+
+    #[tokio::test]
+    async fn project_online_concurrency_counts_interactive_lead_worker_and_rejects_spawn_without_killing_existing()
+    {
+        let (rt, _tmp) = make_conc_test_runtime("cap-reject");
+        let pid = "proj-conc";
+        {
+            let mut cfg = rt.write_config();
+            cfg.project_overrides.insert(
+                pid.to_string(),
+                ha_types::ProjectConcurrencyConfig {
+                    high_concurrency: true,
+                    max_concurrency: 3,
+                    berserk_mode: false,
+                },
+            );
+        }
+        let exp = seed_active_snap(&rt, "t-exp", pid, "proj-conc:explicit", None, true);
+        let lead = seed_active_snap(&rt, "t-lead", pid, "proj-conc:implicit", None, true);
+        let _w1 = seed_active_snap(
+            &rt,
+            "t-w1",
+            pid,
+            "proj-conc:implicit",
+            Some(SubagentRole::Worker),
+            true,
+        );
+        // Offline / waiting workers MUST NOT count toward online concurrency.
+        let _wait1 = seed_active_snap(
+            &rt,
+            "t-wait-1",
+            pid,
+            "proj-conc:implicit",
+            Some(SubagentRole::Worker),
+            false,
+        );
+        let _wait2 = seed_active_snap(
+            &rt,
+            "t-wait-2",
+            pid,
+            "proj-conc:implicit",
+            Some(SubagentRole::Worker),
+            false,
+        );
+
+        let (facts, ids) = rt.compute_project_online_concurrency(pid);
+        assert_eq!(facts.max_concurrency, 3);
+        assert_eq!(facts.interactive_online, 1);
+        assert_eq!(facts.lead_online, 1);
+        assert_eq!(facts.worker_online, 1);
+        assert_eq!(facts.total_online(), 3);
+        assert_eq!(facts.available_slots(), 0);
+        assert_eq!(facts.over_capacity_by(), 0);
+        assert_eq!(ids, vec!["t-exp", "t-lead", "t-w1"]);
+
+        // Calling swarm.spawn when online is 3/3 MUST fail with full breakdown and wait guidance.
+        let mut args = std::collections::BTreeMap::new();
+        args.insert("role".into(), serde_json::json!("worker"));
+        args.insert("title".into(), serde_json::json!("New worker"));
+        args.insert("directive".into(), serde_json::json!("do work"));
+        let spawn_call = ha_types::ToolCall {
+            call_id: "c-1".into(),
+            name: "swarm.spawn".into(),
+            arguments: args,
+        };
+        let err = execute_single_swarm_spawn(KernelToolCtx {
+            rt: &rt,
+            task_id: &lead.task_id,
+            snap: &lead,
+            holder: "proj-conc:implicit",
+            call: &spawn_call,
+            args: ha_types::JsonOpArgs(&spawn_call.arguments),
+            turn_file_changes: &[],
+            pre_save_messages: None,
+        })
+        .await
+        .err()
+        .expect("spawn at 3/3 must be rejected");
+        assert!(err.contains("3/3"), "err={err}");
+        assert!(err.contains("交互 1 + Lead 1 + Worker 1"), "err={err}");
+        assert!(err.contains("剩余空余槽位 0"), "err={err}");
+        assert!(err.contains("不会强杀已有在线任务"), "err={err}");
+        assert!(err.contains("swarm.list"), "err={err}");
+
+        // Lower max_concurrency to 2 while 3 tasks are already online: none may be killed.
+        {
+            let mut cfg = rt.write_config();
+            cfg.project_overrides.insert(
+                pid.to_string(),
+                ha_types::ProjectConcurrencyConfig {
+                    high_concurrency: false,
+                    max_concurrency: 2,
+                    berserk_mode: false,
+                },
+            );
+        }
+        {
+            let st = rt.read_scheduler();
+            assert!(st.active.contains("t-exp"));
+            assert!(st.active.contains("t-lead"));
+            assert!(st.active.contains("t-w1"));
+        }
+        let (over_facts, _) = rt.compute_project_online_concurrency(pid);
+        assert_eq!(over_facts.over_capacity_by(), 1);
+        assert_eq!(over_facts.available_slots(), 0);
+        let err_over = execute_single_swarm_spawn(KernelToolCtx {
+            rt: &rt,
+            task_id: &lead.task_id,
+            snap: &lead,
+            holder: "proj-conc:implicit",
+            call: &spawn_call,
+            args: ha_types::JsonOpArgs(&spawn_call.arguments),
+            turn_file_changes: &[],
+            pre_save_messages: None,
+        })
+        .await
+        .err()
+        .expect("spawn at 3/2 must be rejected");
+        assert!(err_over.contains("3/2"), "err_over={err_over}");
+        assert!(err_over.contains("已超配 1 路"), "err_over={err_over}");
+        assert!(err_over.contains("不会强杀已有在线任务"), "err_over={err_over}");
+
+        // Restore cap to 3 and release 2 tasks -> 1 online, 2 free slots.
+        {
+            let mut cfg = rt.write_config();
+            cfg.project_overrides.insert(
+                pid.to_string(),
+                ha_types::ProjectConcurrencyConfig {
+                    high_concurrency: true,
+                    max_concurrency: 3,
+                    berserk_mode: false,
+                },
+            );
+            let mut st = rt.write_scheduler();
+            st.active.remove("t-exp");
+            st.active.remove("t-w1");
+        }
+        let mut shard_args = std::collections::BTreeMap::new();
+        shard_args.insert("role".into(), serde_json::json!("worker"));
+        shard_args.insert("title".into(), serde_json::json!("Batch"));
+        shard_args.insert(
+            "shards".into(),
+            serde_json::json!([
+                {"title": "s1", "directive": "d1"},
+                {"title": "s2", "directive": "d2"},
+                {"title": "s3", "directive": "d3"}
+            ]),
+        );
+        let shard_call = ha_types::ToolCall {
+            call_id: "c-shards".into(),
+            name: "swarm.spawn".into(),
+            arguments: shard_args,
+        };
+        let (budget, _) = rt.compute_project_online_concurrency(pid);
+        assert_eq!(budget.available_slots(), 2);
+        let shard_err = expand_swarm_spawn_shards_with_online_budget(&shard_call, budget)
+            .expect_err("3 shards must fail when only 2 slots remain");
+        assert!(shard_err.contains("剩余空余槽位 2"), "shard_err={shard_err}");
+        assert!(shard_err.contains("请求 3 路"), "shard_err={shard_err}");
+        assert!(shard_err.contains("不会强杀已有在线任务"), "shard_err={shard_err}");
+
+        // Agent self-inspection via swarm.list exposes live online breakdown.
+        let list_args = std::collections::BTreeMap::new();
+        let list_call = ha_types::ToolCall {
+            call_id: "c-list".into(),
+            name: "swarm.list".into(),
+            arguments: list_args,
+        };
+        let list_raw = crate::dispatch::context_memory::op_swarm_list(&KernelToolCtx {
+            rt: &rt,
+            task_id: &exp.task_id,
+            snap: &exp,
+            holder: "proj-conc:explicit",
+            call: &list_call,
+            args: ha_types::JsonOpArgs(&list_call.arguments),
+            turn_file_changes: &[],
+            pre_save_messages: None,
+        })
+        .expect("swarm.list must succeed");
+        let list_json: Value = serde_json::from_str(&list_raw).unwrap();
+        let slots = &list_json["swarmSlots"];
+        assert_eq!(slots["activeOnlineCount"], 1);
+        assert_eq!(slots["maxConcurrency"], 3);
+        assert_eq!(slots["availableSlots"], 2);
+        assert_eq!(slots["overCapacityBy"], 0);
+        assert_eq!(slots["breakdown"]["lead"], 1);
+        assert_eq!(slots["breakdown"]["interactive"], 0);
+        assert_eq!(slots["breakdown"]["worker"], 0);
+
+        // And single spawn fits inside 2 remaining slots.
+        let ok_res = execute_single_swarm_spawn(KernelToolCtx {
+            rt: &rt,
+            task_id: &lead.task_id,
+            snap: &lead,
+            holder: "proj-conc:implicit",
+            call: &spawn_call,
+            args: ha_types::JsonOpArgs(&spawn_call.arguments),
+            turn_file_changes: &[],
+            pre_save_messages: None,
+        })
+        .await;
+        assert!(ok_res.is_ok(), "single spawn with 2 free slots must succeed: {:?}", ok_res.err());
+
+        // Scope status also carries projectConcurrency.
+        let scope_val = rt.scope_status("proj-conc:explicit", Some(pid));
+        assert_eq!(scope_val["projectConcurrency"]["maxConcurrency"], 3);
     }
 }
 

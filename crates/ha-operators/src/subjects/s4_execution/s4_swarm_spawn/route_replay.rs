@@ -24,6 +24,7 @@ pub struct SwarmSpawnContext<'a> {
     pub load_caller_origin_reference: &'a dyn Fn() -> Option<String>,
     pub load_reviewer_parent_delivery_version: &'a dyn Fn() -> Option<u64>,
     pub project_swarm_policy: &'a dyn Fn(&str) -> ProjectSwarmConcurrencyPolicy,
+    pub project_online_concurrency: &'a dyn Fn(&str) -> crate::fsm::ProjectOnlineConcurrencyFacts,
 }
 
 #[derive(Debug, Clone)]

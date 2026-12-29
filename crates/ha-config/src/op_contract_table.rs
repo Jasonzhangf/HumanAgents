@@ -837,7 +837,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "List tasks.",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, ""), opt("compact", Bool, "")])
         .with_group(G::Swarm).with_hot(R::NONE)
-        .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
+        .with_l2("Aliases: scope.status, board.read. Also returns live project online concurrency under swarmSlots (activeOnlineCount, maxConcurrency, availableSlots, overCapacityBy, breakdown: {interactive, lead, worker}, onlineTaskIds). Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
         &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, ""), opt("transcriptLimit", Int, ""), opt("compact", Bool, ""), opt("keyword", Str, "Search journal"), opt("kinds", StrArray, "Filter kinds"), opt("seq", Int, "Exact seq full"), opt("fromSeq", Int, ""), opt("toSeq", Int, ""), opt("full", Bool, "Untruncated"), opt("charOffset", Int, ""), opt("charLimit", Int, "")])

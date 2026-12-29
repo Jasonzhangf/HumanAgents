@@ -77,10 +77,7 @@ fn parent_project_crosses_boundary(dispatch_proj: &str, parent_proj: &str) -> bo
 
 struct FanoutOverflowInfo {
     policy_proj: String,
-    live_unblocked_workers: usize,
-    max_parallel_fanout: usize,
-    max_concurrency: usize,
-    allow_multi_worker_fanout: bool,
+    online: crate::fsm::ProjectOnlineConcurrencyFacts,
 }
 
 /// Step 4 (`s4_swarm_task_spawn`): adjudicates `SteerExistingLiveTask`, parent lineage binding,
@@ -274,60 +271,40 @@ pub(super) fn build_admitted_swarm_spawn_plan(
         (),
         |_| {
             let policy_proj = target_proj_id.as_deref().unwrap_or(&dispatch_proj);
-            let policy = (ctx.project_swarm_policy)(policy_proj);
-            let canon_target = canonical_project_id(policy_proj);
-            let live_unblocked_workers = ctx
-                .tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && crate::shared_chips::shared_actor_role_identity(
-                            "",
-                            t.subagent_role,
-                            false,
-                        )
-                        .is_worker
-                        && canonical_project_id(
-                            t.project_id.as_deref().unwrap_or(DEFAULT_GLOBAL_PROJECT_ID),
-                        ) == canon_target
-                        && !(ctx.is_task_effectively_terminal)(t)
-                        && t.depends_on.iter().all(|dep_id| {
-                            ctx.tasks
-                                .get(dep_id)
-                                .is_none_or(|dep| (ctx.is_task_effectively_terminal)(dep))
-                        })
-                })
-                .count();
+            let online = (ctx.project_online_concurrency)(policy_proj);
             cmp::eq(
-                evaluate_swarm_fanout_admission(
-                    true,
-                    false,
-                    live_unblocked_workers >= policy.max_parallel_fanout,
-                ),
+                evaluate_swarm_fanout_admission(true, false, online.available_slots() == 0),
                 SwarmFanoutAdmissionDecision::RejectExceedsProjectSwarmCap,
             )
             .then(|| FanoutOverflowInfo {
                 policy_proj: policy_proj.to_string(),
-                live_unblocked_workers,
-                max_parallel_fanout: policy.max_parallel_fanout,
-                max_concurrency: policy.max_concurrency,
-                allow_multi_worker_fanout: policy.allow_multi_worker_fanout,
+                online,
             })
         },
         |_| None,
     );
     let Some(()) = logic::not(fanout_overflow.is_some()).then_some(()) else {
         let info = fanout_overflow.expect("fanout overflow checked");
-        let fanout_label = mux::mux2(info.allow_multi_worker_fanout, "开", "关");
+        let total = info.online.total_online();
+        let over = info.online.over_capacity_by();
+        let wait_clause = mux::mux2_owned(
+            over > 0,
+            format!(
+                "已超配 {over} 路；不会强杀已有在线任务，请等待至少 {} 路在线任务自然完成释放槽位后再 spawn。",
+                over + 1
+            ),
+            "不会强杀已有在线任务，请等待至少 1 路在线任务自然完成释放槽位后再 spawn。".to_string(),
+        );
         return Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             &format!(
-                "项目 Swarm 并发受限：项目 {} 当前已有 {} 路活跃 Worker，达到并发扇出上限 {}（总并发={}，Swarm 并行={}）。请等待当前活跃 Worker 完成并唤醒后再派发下一路任务，或调高项目 Swarm 并发上限。",
+                "项目并发受限：项目 {} 当前在线 {}/{}（交互 {} + Lead {} + Worker {}），剩余空余槽位 0。{wait_clause}你随时可调用 swarm.list 查看最新并发占用。",
                 info.policy_proj,
-                info.live_unblocked_workers,
-                info.max_parallel_fanout,
-                info.max_concurrency,
-                fanout_label,
+                total,
+                info.online.max_concurrency,
+                info.online.interactive_online,
+                info.online.lead_online,
+                info.online.worker_online,
             ),
         ));
     };

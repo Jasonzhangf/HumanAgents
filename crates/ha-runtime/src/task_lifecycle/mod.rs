@@ -575,7 +575,7 @@ impl KernelRuntime {
                 let mut active_memory_audit_count = 0usize;
                 let mut fg_worker_active_count = 0usize;
                 let mut bg_maintenance_active_count = 0usize;
-                let mut active_workers_by_proj: HashMap<String, usize> = HashMap::new();
+                let mut active_online_by_proj: HashMap<String, usize> = HashMap::new();
                 let mut active_top_implicit_by_proj: HashMap<String, usize> = HashMap::new();
                 for aid in &st.active {
                     if let Some(t) = st.tasks.get(aid) {
@@ -594,23 +594,27 @@ impl KernelRuntime {
                                 pol.base_role,
                                 t.is_memory_background(),
                             );
-                            if slot_class != ha_operators::fsm::SchedulerSlotClass::ControlPlane {
-                                worker_active_count += 1;
-                                if slot_class == ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance {
-                                    bg_maintenance_active_count += 1;
-                                } else {
+                            if slot_class
+                                != ha_operators::fsm::SchedulerSlotClass::BackgroundMaintenance
+                            {
+                                let pkey = ha_types::canonical_project_id(
+                                    t.project_id
+                                        .as_deref()
+                                        .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                                )
+                                .to_string();
+                                *active_online_by_proj.entry(pkey.clone()).or_insert(0) += 1;
+                                if slot_class != ha_operators::fsm::SchedulerSlotClass::ControlPlane
+                                {
+                                    worker_active_count += 1;
                                     fg_worker_active_count += 1;
-                                    let pkey = ha_types::canonical_project_id(
-                                        t.project_id
-                                            .as_deref()
-                                            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
-                                    )
-                                    .to_string();
-                                    *active_workers_by_proj.entry(pkey.clone()).or_insert(0) += 1;
                                     if pol.profile == ha_operators::fsm::RoleProfileId::Implicit {
                                         *active_top_implicit_by_proj.entry(pkey).or_insert(0) += 1;
                                     }
                                 }
+                            } else {
+                                worker_active_count += 1;
+                                bg_maintenance_active_count += 1;
                             }
                         }
                     }
@@ -752,10 +756,9 @@ impl KernelRuntime {
                             &cfg,
                             snap.project_id.as_deref(),
                         );
-                        let proj_cap = ha_operators::fsm::evaluate_project_swarm_concurrency_policy(
-                            &proj_cfg,
-                        )
-                        .effective_worker_queue_cap;
+                        let proj_cap = proj_cfg.max_concurrency.max(1);
+                        let is_global_control_plane = is_control_plane
+                            && ha_types::is_global_project(cand_proj);
                         let is_bg_maintenance = ha_operators::fsm::classify_scheduler_slot(
                             is_control_plane,
                             eff_policy.base_role,
@@ -780,9 +783,11 @@ impl KernelRuntime {
                                 worker_cap_reached: !is_control_plane && at_worker_cap,
                                 background_maintenance_cap_reached: is_bg_maintenance
                                     && bg_maintenance_active_count >= allowed_bg_slots,
-                                project_cap_reached: !is_control_plane
-                                    && !is_bg_maintenance
-                                    && active_workers_by_proj
+                                // Per-project online cap counts interactive + lead + worker total online.
+                                // Existing active tasks are never killed; only new queued tasks wait.
+                                project_cap_reached: !is_bg_maintenance
+                                    && !is_global_control_plane
+                                    && active_online_by_proj
                                         .get(cand_proj)
                                         .copied()
                                         .unwrap_or(0)
@@ -2254,6 +2259,90 @@ mod cas_retry_tests {
             !rt.read_scheduler().queue.iter().any(|q| q == &tid),
             "cross-owner CAS conflict must not enqueue task"
         );
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn scheduler_enforces_total_online_project_cap_including_control_plane_without_killing_existing() {
+        let (dir, rt, _tid, _explicit) = make_test_rt("total_online_cap");
+        let pid = "proj-sched-cap";
+        {
+            let mut cfg = rt.write_config();
+            cfg.project_overrides.insert(
+                pid.to_string(),
+                ha_types::ProjectConcurrencyConfig {
+                    high_concurrency: true,
+                    max_concurrency: 2,
+                    berserk_mode: false,
+                },
+            );
+        }
+        let mk = |task_id: &str, agent_key: &str, role: Option<ha_types::SubagentRole>, status: TaskStatus| {
+            let mut s: TaskSnapshot = serde_json::from_value(json!({
+                "taskId": task_id,
+                "title": task_id,
+                "directive": "d",
+                "projectId": pid,
+                "agentKey": agent_key,
+                "currentOwner": agent_key,
+                "ownerEpoch": 1,
+                "status": status,
+                "createdAt": "2026-12-28T00:00:00Z",
+                "updatedAt": "2026-12-28T00:00:00Z",
+            }))
+            .unwrap();
+            s.subagent_role = role;
+            Arc::new(s)
+        };
+        // 1 ControlPlane (:explicit) + 1 Worker online = 2/2.
+        let exp = mk("t-s-exp", "proj-sched-cap:explicit", None, TaskStatus::Running);
+        let w1 = mk(
+            "t-s-w1",
+            "proj-sched-cap:implicit",
+            Some(ha_types::SubagentRole::Worker),
+            TaskStatus::Running,
+        );
+        // 1 queued worker should wait because total online (interactive + worker) == 2 >= cap 2.
+        let q_w2 = mk(
+            "t-s-w2",
+            "proj-sched-cap:implicit",
+            Some(ha_types::SubagentRole::Worker),
+            TaskStatus::Queued,
+        );
+        {
+            let mut st = rt.write_scheduler();
+            st.tasks.insert(exp.task_id.clone(), exp);
+            st.tasks.insert(w1.task_id.clone(), w1);
+            st.tasks.insert(q_w2.task_id.clone(), q_w2);
+            st.active.insert("t-s-exp".into());
+            st.active.insert("t-s-w1".into());
+            st.queue.push_back("t-s-w2".into());
+        }
+        let (facts, _) = rt.compute_project_online_concurrency(pid);
+        assert_eq!(facts.interactive_online, 1);
+        assert_eq!(facts.worker_online, 1);
+        assert_eq!(facts.total_online(), 2);
+        assert_eq!(facts.available_slots(), 0);
+        let admission_at_cap = ha_operators::fsm::evaluate_queue_admission(
+            ha_operators::fsm::QueueAdmissionFacts {
+                project_cap_reached: facts.total_online() >= facts.max_concurrency,
+                ..Default::default()
+            },
+        );
+        assert_eq!(admission_at_cap, ha_operators::fsm::QueueAdmissionDecision::Wait);
+
+        // Lower cap to 1 while 2 are active: neither active task is evicted.
+        rt.write_config().project_overrides.insert(
+            pid.to_string(),
+            ha_types::ProjectConcurrencyConfig {
+                high_concurrency: false,
+                max_concurrency: 1,
+                berserk_mode: false,
+            },
+        );
+        assert!(rt.read_scheduler().active.contains("t-s-exp"));
+        assert!(rt.read_scheduler().active.contains("t-s-w1"));
+        assert_eq!(rt.compute_project_online_concurrency(pid).0.over_capacity_by(), 1);
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup");
     }
 }

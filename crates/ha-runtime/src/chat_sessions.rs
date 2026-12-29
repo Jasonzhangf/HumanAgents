@@ -840,6 +840,75 @@ impl KernelRuntime {
         if let Err(err) = self.clear_queued_prompts_for_session(agent_key, &sid) {
             eprintln!("[ha-runtime][chat_sessions] clear_queued_prompts_for_session failed: {err}");
         }
+        // Archive all tasks belonging to this session plus their descendant tasks so archived
+        // sessions disappear from every normal UI surface while remaining searchable/restorable.
+        let (session_task_ids, extra_stoppable_ids): (Vec<String>, Vec<String>) = {
+            let target_sid = ha_types::normalize_session_id(Some(&sid));
+            let st = self.read_scheduler();
+            let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+            let mut children_by_parent: std::collections::HashMap<&str, Vec<&str>> =
+                std::collections::HashMap::new();
+            for t in st.tasks.values() {
+                if let Some(pid) = t.parent_task_id.as_deref() {
+                    children_by_parent
+                        .entry(pid)
+                        .or_default()
+                        .push(t.task_id.as_str());
+                }
+                if !t.archived
+                    && (t.agent_key.as_deref() == Some(agent_key)
+                        || t.current_owner.as_deref() == Some(agent_key))
+                    && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
+                    && visited.insert(t.task_id.clone())
+                {
+                    queue.push_back(t.task_id.clone());
+                }
+            }
+            let mut all_ids = Vec::new();
+            let mut stoppable = Vec::new();
+            while let Some(tid) = queue.pop_front() {
+                if let Some(t) = st.tasks.get(&tid) {
+                    if !t.archived {
+                        all_ids.push(tid.clone());
+                        if ha_operators::fsm::evaluate_task_transition(
+                            t,
+                            ha_operators::fsm::TaskOp::Stop,
+                            &ha_operators::fsm::TaskOpContext::default(),
+                        )
+                        .is_ok()
+                        {
+                            stoppable.push(tid.clone());
+                        }
+                    }
+                }
+                if let Some(children) = children_by_parent.get(tid.as_str()) {
+                    for &cid in children {
+                        if visited.insert(cid.to_string()) {
+                            queue.push_back(cid.to_string());
+                        }
+                    }
+                }
+            }
+            (all_ids, stoppable)
+        };
+        if !extra_stoppable_ids.is_empty() {
+            if let Err(err) = self
+                .stop_task_set_internal(&extra_stoppable_ids, "session-archived", true, true)
+                .await
+            {
+                eprintln!("[ha-runtime][chat_sessions] stop extra session descendants failed: {err}");
+            }
+        }
+        let mut archived_task_ids = Vec::new();
+        for tid in &session_task_ids {
+            match self.set_task_archived(tid, true) {
+                Ok(_) => archived_task_ids.push(tid.clone()),
+                Err(err) => {
+                    eprintln!("[ha-runtime][chat_sessions] set_task_archived({tid}) failed: {err}");
+                }
+            }
+        }
         let key = session_ledger_key(agent_key, &sid);
         let next_active_sid = {
             let mut ledger = self.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
@@ -905,6 +974,7 @@ impl KernelRuntime {
             "ok": true,
             "agentKey": agent_key,
             "archivedSessionId": sid,
+            "archivedTaskIds": archived_task_ids,
             "nextSessionId": next_active_sid,
         }))
     }
@@ -1879,6 +1949,81 @@ mod tests {
         assert!(
             slots.contains("sess-active"),
             "running task must mark session as hasLiveTask: {slots:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn archiving_chat_session_also_archives_its_tasks_and_descendants() {
+        let (rt, _tmp) = make_test_runtime("archive-session-tasks");
+        let ak = "proj-arch-t:explicit";
+        let sid = "sess-arch-1";
+        seed_session(&rt, ak, sid, "To Archive", Some("msg"), "2026-12-28T01:00:00Z", false);
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut root_fields = std::collections::BTreeMap::new();
+        root_fields.insert("taskId".into(), json!("task-root-arch"));
+        root_fields.insert("title".into(), json!("根任务"));
+        root_fields.insert("directive".into(), json!("d"));
+        root_fields.insert("projectId".into(), json!("proj-arch-t"));
+        root_fields.insert("agentKey".into(), json!(ak));
+        root_fields.insert("currentOwner".into(), json!(ak));
+        root_fields.insert("sessionId".into(), json!(sid));
+        rt.store
+            .append(&rt.store.journal_path("task-root-arch"), "task.created", root_fields)
+            .unwrap();
+        let mut wait_fields = std::collections::BTreeMap::new();
+        wait_fields.insert("question".into(), json!("pending confirmation"));
+        rt.store
+            .append(&rt.store.journal_path("task-root-arch"), "task.waiting", wait_fields)
+            .unwrap();
+
+        let mut child_fields = std::collections::BTreeMap::new();
+        child_fields.insert("taskId".into(), json!("task-child-arch"));
+        child_fields.insert("title".into(), json!("子任务"));
+        child_fields.insert("directive".into(), json!("d"));
+        child_fields.insert("projectId".into(), json!("proj-arch-t"));
+        child_fields.insert("agentKey".into(), json!("proj-arch-t:implicit"));
+        child_fields.insert("currentOwner".into(), json!("proj-arch-t:implicit"));
+        child_fields.insert("parentTaskId".into(), json!("task-root-arch"));
+        child_fields.insert("sessionId".into(), json!(sid));
+        rt.store
+            .append(&rt.store.journal_path("task-child-arch"), "task.created", child_fields)
+            .unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path("task-child-arch"),
+                "task.succeeded",
+                std::collections::BTreeMap::new(),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &rt.store.journal_path("task-child-arch"),
+                "task.closed",
+                std::collections::BTreeMap::new(),
+            )
+            .unwrap();
+
+        let root_snap = rt.store.rebuild_task_snapshot("task-root-arch").unwrap();
+        let child_snap = rt.store.rebuild_task_snapshot("task-child-arch").unwrap();
+        {
+            let mut st = rt.write_scheduler();
+            st.tasks.insert(root_snap.task_id.clone(), root_snap.into());
+            st.tasks.insert(child_snap.task_id.clone(), child_snap.into());
+        }
+
+        let res = rt.archive_chat_session(ak, sid).await.expect("archive session");
+        let archived_ids = res["archivedTaskIds"].as_array().expect("archivedTaskIds array");
+        assert!(archived_ids.iter().any(|v| v == "task-root-arch"), "res={res}");
+        assert!(archived_ids.iter().any(|v| v == "task-child-arch"), "res={res}");
+
+        let st = rt.read_scheduler();
+        assert!(
+            st.tasks.get("task-root-arch").expect("root stays in store").archived,
+            "archiving session must archive its root task"
+        );
+        assert!(
+            st.tasks.get("task-child-arch").expect("child stays in store").archived,
+            "archiving session must archive descendant tasks"
         );
     }
 }

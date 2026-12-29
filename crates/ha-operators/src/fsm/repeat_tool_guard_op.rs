@@ -398,6 +398,27 @@ pub fn format_swarm_slot_occupancy_tag(
         .unwrap_or_else(|| format!("swarm槽位={active_workers}/{max_parallel_fanout}(余{remaining_slots})"))
 }
 
+/// Formats total per-project online concurrency (interactive + lead + worker) for the round footer.
+pub fn format_project_online_concurrency_tag(
+    facts: crate::fsm::ProjectOnlineConcurrencyFacts,
+) -> String {
+    let total = facts.total_online();
+    let max = facts.max_concurrency;
+    let available = facts.available_slots();
+    let over = facts.over_capacity_by();
+    let status = (available == 0)
+        .then(|| {
+            (over > 0)
+                .then(|| format!("超配{over}不强杀,余0勿再spawn"))
+                .unwrap_or_else(|| "满槽余0勿再spawn".to_string())
+        })
+        .unwrap_or_else(|| format!("余{available}"));
+    format!(
+        "项目在线={total}/{max}(交互{}+编排{}+执行{},{status})",
+        facts.interactive_online, facts.lead_online, facts.worker_online
+    )
+}
+
 pub const LIVE_CHILDREN_DIGEST_MAX_ITEMS: usize = 8;
 
 /// Formats a compact deterministic summary of live child tasks for the Implicit Orchestrator
