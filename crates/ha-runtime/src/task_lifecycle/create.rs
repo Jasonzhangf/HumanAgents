@@ -490,9 +490,16 @@ impl KernelRuntime {
                             .get_structured_ticket(btid)
                             .is_some_and(|t| !t.status.is_terminal())
                 });
-                if !already_has_active_tkt {
+                let actively_running_human_main = is_shared_main
+                    && prev_was_human
+                    && initial_snap.status == TaskStatus::Running;
+                if !already_has_active_tkt && !actively_running_human_main {
                     meta_upd.insert("ticketId".into(), Value::String(incoming_tkt.to_string()));
                 }
+            } else if spec.is_human_origin && is_shared_main {
+                // Human follow-up on the shared main session clears any stale foreign ticketId
+                // so the interactive Agent returns to human-origin routing and auto-rename eligibility.
+                meta_upd.insert("ticketId".into(), Value::Null);
             }
             if was_reopened && spec.is_human_origin && is_shared_main {
                 let clean_title = req.title.trim();

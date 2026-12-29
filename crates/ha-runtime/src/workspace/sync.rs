@@ -581,14 +581,16 @@ impl KernelRuntime {
         None
     }
 
-    /// Only non-Ticket `"main"` session tasks may automatically rename an unlocked project.
-    /// Cross-project Ticket triage tasks and sub-session tasks must never overwrite the target
-    /// project's display name.
+    /// Only human-origin non-Ticket `"main"` session tasks may automatically rename an unlocked
+    /// project. Cross-project Ticket wakeups routed into `"main"` and sub-session tasks must
+    /// never overwrite the target project's display name.
     pub fn can_auto_rename_project_from_task(snap: &ha_types::TaskSnapshot) -> bool {
-        snap.ticket_id
-            .as_deref()
-            .map(str::trim)
-            .is_none_or(str::is_empty)
+        snap.last_input_is_human_origin
+            && snap
+                .ticket_id
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
             && ha_types::is_main_session_id(&ha_types::normalize_session_id(
                 snap.session_id.as_deref(),
             ))

@@ -358,13 +358,19 @@ async fn settled_ticket_auto_archives_sub_session_and_reconcile_cleans_stale_emp
         })
         .expect("create cross-project ticket");
     assert!(created);
-    let sid = ha_types::ticket_session_id(&tkt.ticket_id);
     assert!(
-        rt.list_sessions_for_agent(&exp_b, false, Some(20))
+        rt.list_sessions_for_agent(&exp_b, true, Some(20))
             .iter()
-            .any(|s| s.session_id == sid),
-        "ticket sub-session must exist while open"
+            .all(|s| !s.session_id.starts_with("tkt-")),
+        "cross-project ticket must route to the unique main session without spawning #tkt-* sub-session"
     );
+    let triage_task = rt
+        .list_tasks(Some(&pid_b))
+        .into_iter()
+        .find(|t| t.snapshot.ticket_id.as_deref() == Some(tkt.ticket_id.as_str()))
+        .expect("ticket triage task created on unique main session")
+        .snapshot;
+    assert_eq!(triage_task.session_id.as_deref(), Some("main"));
 
     rt.resolve_or_reject_ticket_with_outcome(
         &tkt.ticket_id,
@@ -376,15 +382,9 @@ async fn settled_ticket_auto_archives_sub_session_and_reconcile_cleans_stale_emp
     .expect("resolve ticket");
 
     assert!(
-        !rt.list_sessions_for_agent(&exp_b, false, Some(20))
-            .iter()
-            .any(|s| s.session_id == sid),
-        "resolved ticket sub-session must be auto-archived"
-    );
-    assert!(
         rt.list_sessions_for_agent(&exp_b, true, Some(20))
             .iter()
-            .any(|s| s.session_id == sid && s.archived),
-        "resolved ticket sub-session must remain readable as archived history"
+            .all(|s| !s.session_id.starts_with("tkt-")),
+        "still zero #tkt-* sub-sessions after ticket resolves"
     );
 }

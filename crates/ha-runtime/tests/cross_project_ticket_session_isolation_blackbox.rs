@@ -71,7 +71,7 @@ fn seed_human_main_session(
 }
 
 #[tokio::test]
-async fn cross_project_ticket_isolates_from_closed_main_session_and_blocks_auto_rename() {
+async fn cross_project_ticket_routes_to_unique_main_session_without_spawning_sub_session_or_auto_renaming() {
     let (rt, dir) = make_temp_runtime("closed-main");
     let ws_fl = rt.create_workspace_with_machine("FlClash", dir.to_str().unwrap(), None, None);
     let ws_zt = rt.create_workspace_with_machine("zterm", dir.to_str().unwrap(), None, None);
@@ -86,105 +86,132 @@ async fn cross_project_ticket_isolates_from_closed_main_session_and_blocks_auto_
     let (main_tid, main_msgs_before) = seed_human_main_session(&rt, &proj_zt, &exp_zt, true);
 
     let (ticket, created) = rt
-        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_zt, kind: "feature", title: "为 FlClash 提供独立 OTA 接口", description: "需要授权和发布回读接口", requested_assignee: Some(&exp_zt), from_agent_key: &exp_fl, from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None })
+        .create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput {
+            target_proj: &proj_zt,
+            kind: "feature",
+            title: "为 FlClash 提供独立 OTA 接口",
+            description: "需要授权和发布回读接口",
+            requested_assignee: Some(&exp_zt),
+            from_agent_key: &exp_fl,
+            from_task_id: None,
+            bug_ids: &[],
+            remote_origin: None,
+            suppress_explicit_wakeup: false,
+            pre_admitted: None,
+        })
         .expect("create cross-project ticket");
     assert!(created);
 
-    let expected_sid = ha_types::ticket_session_id(&ticket.ticket_id);
-    assert_ne!(expected_sid, "main");
-
-    // Main task must NOT be reopened or bound to the foreign ticket.
-    let main_after = rt.get_task(&main_tid).expect("main task exists").snapshot;
-    assert_eq!(main_after.stage, Some(ha_types::TaskStage::Closed));
+    // Zero `#tkt-*` sub-sessions may be created; only the unique `"main"` session exists.
+    let all_sessions = rt.list_sessions_for_agent(&exp_zt, true, Some(20));
     assert!(
-        main_after.ticket_id.is_none(),
-        "main task ticket_id must stay None, got {:?}",
-        main_after.ticket_id
+        all_sessions.iter().all(|s| !s.session_id.starts_with("tkt-")),
+        "cross-project ticket must NOT spawn a #tkt-* sub-session, got {:?}",
+        all_sessions.iter().map(|s| &s.session_id).collect::<Vec<_>>()
     );
+    assert!(all_sessions.iter().any(|s| s.session_id == "main"));
 
-    // Main chat history must be untouched.
+    // The unique main session task itself is reopened/woken with `ticket_wakeup` input.
+    let main_after = rt.get_task(&main_tid).expect("main task exists").snapshot;
+    assert_eq!(main_after.session_id.as_deref(), Some("main"));
+    assert_ne!(main_after.stage, Some(ha_types::TaskStage::Closed));
+    assert!(!main_after.last_input_is_human_origin);
+    assert_eq!(main_after.ticket_id.as_deref(), Some(ticket.ticket_id.as_str()));
+    let main_journal = rt.store.replay(&rt.store.journal_path(&main_tid));
+    let wakeup_entries: Vec<_> = main_journal
+        .iter()
+        .filter(|e| {
+            e.kind == "task.input"
+                && e.data.get("source").and_then(|v| v.as_str()) == Some("ticket_wakeup")
+                && e.data
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| t.contains(&ticket.ticket_id))
+        })
+        .collect();
+    assert_eq!(wakeup_entries.len(), 1, "expected exactly 1 ticket_wakeup input on main");
+
+    // Shared human main chat history must not be polluted with a fake `"user"` mirror of the ticket.
     let main_msgs_after = rt
         .read_chat_history_for_session(Some(&exp_zt), Some("main"))
         .len();
     assert_eq!(main_msgs_after, main_msgs_before, "main chat polluted by cross-project ticket");
 
-    // Ticket triage task must live in the dedicated sub-session.
-    let triage_task = rt
-        .list_tasks(Some(&proj_zt))
+    // Re-creating/re-waking the same ticket is idempotent and spawns zero `#tkt-*` sub-sessions.
+    let _ = rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput {
+        target_proj: &proj_zt,
+        kind: "feature",
+        title: "为 FlClash 提供独立 OTA 接口",
+        description: "需要授权和发布回读接口",
+        requested_assignee: Some(&exp_zt),
+        from_agent_key: &exp_fl,
+        from_task_id: None,
+        bug_ids: &[],
+        remote_origin: None,
+        suppress_explicit_wakeup: false,
+        pre_admitted: None,
+    });
+    assert!(
+        rt.list_sessions_for_agent(&exp_zt, true, Some(20))
+            .iter()
+            .all(|s| !s.session_id.starts_with("tkt-"))
+    );
+    let wakeup_entries_after = rt
+        .store
+        .replay(&rt.store.journal_path(&main_tid))
         .into_iter()
-        .find(|t| {
-            t.snapshot.ticket_id.as_deref() == Some(ticket.ticket_id.as_str())
-                && t.snapshot.agent_key.as_deref() == Some(exp_zt.as_str())
+        .filter(|e| {
+            e.kind == "task.input"
+                && e.data.get("source").and_then(|v| v.as_str()) == Some("ticket_wakeup")
+                && e.data
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| t.contains(&ticket.ticket_id))
         })
-        .expect("triage task created in ticket sub-session")
-        .snapshot;
-    assert_eq!(
-        triage_task.session_id.as_deref(),
-        Some(expected_sid.as_str())
-    );
-
-    // Sub-session metadata and system origin banner must exist.
-    let sessions = rt.list_sessions_for_agent(&exp_zt, false, Some(20));
-    let sub_rec = sessions
-        .iter()
-        .find(|s| s.session_id == expected_sid)
-        .expect("ticket sub-session must be registered");
-    assert!(sub_rec.is_sub_session);
-    assert!(sub_rec.title.contains("FlClash"), "title={}", sub_rec.title);
-    let sub_msgs = rt.read_chat_history_for_session(Some(&exp_zt), Some(&expected_sid));
-    let sub_joined = serde_json::to_string(&sub_msgs).unwrap();
-    assert!(
-        sub_joined.contains(&ticket.ticket_id) && sub_joined.contains("FlClash"),
-        "origin banner missing in ticket sub-session: {sub_joined}"
-    );
-
-    // append_chat for triage task routes to ticket sub-session, never main.
-    rt.append_chat(
-        "assistant",
-        "FlClash 独立接口已开始评估",
-        Some(&exp_zt),
-        Some(&triage_task.task_id),
-        &[],
-    );
-    assert_eq!(
-        rt.read_chat_history_for_session(Some(&exp_zt), Some("main"))
-            .len(),
-        main_msgs_before
-    );
-    let sub_msgs_after = rt.read_chat_history_for_session(Some(&exp_zt), Some(&expected_sid));
-    assert!(
-        serde_json::to_string(&sub_msgs_after)
-            .unwrap()
-            .contains("FlClash 独立接口已开始评估")
-    );
-
-    // Re-creating/re-waking the same ticket via the public entry is idempotent and leaves main untouched.
-    let _ = rt.create_structured_ticket_with_wakeup_status_admitted(StructuredTicketCreateInput { target_proj: &proj_zt, kind: "feature", title: "为 FlClash 提供独立 OTA 接口", description: "需要授权和发布回读接口", requested_assignee: Some(&exp_zt), from_agent_key: &exp_fl, from_task_id: None, bug_ids: &[], remote_origin: None, suppress_explicit_wakeup: false, pre_admitted: None });
-    assert_eq!(
-        rt.read_chat_history_for_session(Some(&exp_zt), Some("main"))
-            .len(),
-        main_msgs_before
-    );
-    let sub_boundary_count = rt
-        .read_chat_history_for_session(Some(&exp_zt), Some(&expected_sid))
-        .iter()
-        .filter(|m| m.data.get("isSessionBoundary").and_then(|v| v.as_bool()) == Some(true))
         .count();
-    assert!(sub_boundary_count <= 1, "duplicate boundary messages: {sub_boundary_count}");
+    assert_eq!(wakeup_entries_after, 1, "duplicate ticket wakeup must be idempotent");
 
-    // Ticket task and sub-session task must NOT auto-rename unlocked project.
-    assert!(!ha_runtime::KernelRuntime::can_auto_rename_project_from_task(&triage_task));
-    let mut sub_no_tkt = triage_task.clone();
-    sub_no_tkt.ticket_id = None;
+    // Ticket wakeup on `"main"` must NOT auto-rename an unlocked project.
+    assert!(!ha_runtime::KernelRuntime::can_auto_rename_project_from_task(&main_after));
+    let mut sub_no_tkt = main_after.clone();
+    sub_no_tkt.session_id = Some("side-1".into());
     assert!(!ha_runtime::KernelRuntime::can_auto_rename_project_from_task(&sub_no_tkt));
     let proj_name_after = rt.find_project_name(&proj_zt);
     assert_eq!(proj_name_after.as_deref(), Some(initial_zt_name.as_str()));
+
+    // A subsequent human message on `"main"` clears the stale foreign `ticket_id` and restores
+    // human-origin routing and auto-rename eligibility.
+    let human_follow_up = rt
+        .create_task(
+            TaskCreateInput {
+                title: "继续讨论本机配置".into(),
+                directive: "回到人类主线继续处理".into(),
+                project_id: Some(proj_zt.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(exp_zt.clone()),
+                agent_key: Some(exp_zt.clone()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            true,
+            CreateTrustLevel::Internal,
+        )
+        .expect("human follow-up on main")
+        .snapshot;
+    assert_eq!(human_follow_up.task_id, main_tid);
+    assert!(
+        human_follow_up.ticket_id.is_none(),
+        "human message on main must clear stale foreign ticket_id, got {:?}",
+        human_follow_up.ticket_id
+    );
+    assert!(human_follow_up.last_input_is_human_origin);
+    assert!(ha_runtime::KernelRuntime::can_auto_rename_project_from_task(&human_follow_up));
 
     let _ = ha_store::remove_dir_all_if_exists(&dir);
 }
 
 #[tokio::test]
-async fn task_create_cross_project_isolates_from_active_main_session_and_propagates_to_implicit() {
+async fn task_create_cross_project_coalesces_into_active_main_session_and_preserves_router_dispatch() {
     let (rt, dir) = make_temp_runtime("active-main-task-create");
     let ws_fl = rt.create_workspace_with_machine("FlClash", dir.to_str().unwrap(), None, None);
     let ws_zt = rt.create_workspace_with_machine("zterm", dir.to_str().unwrap(), None, None);
@@ -219,35 +246,45 @@ async fn task_create_cross_project_isolates_from_active_main_session_and_propaga
         .expect("swarm.spawn should return ToolResult");
     assert!(spawn_out.ok, "swarm.spawn failed: {:?}", spawn_out.output);
 
-    let zt_main_after = rt.get_task(&zt_main_tid).unwrap().snapshot;
+    // Zero `#tkt-*` sub-sessions created; the ticket request coalesced into zterm's sole `"main"` task.
     assert!(
-        zt_main_after.ticket_id.is_none(),
-        "active main task in target project must not receive foreign ticketId"
+        rt.list_sessions_for_agent(&exp_zt, true, Some(20))
+            .iter()
+            .all(|s| !s.session_id.starts_with("tkt-")),
+        "cross-project swarm.spawn must NOT create a #tkt-* sub-session"
     );
+    let tickets = rt.list_structured_tickets(Some(&proj_zt));
+    assert_eq!(tickets.len(), 1);
+    let minted_tkt = tickets[0].ticket_id.clone();
+    assert!(
+        tickets[0].linked_task_id.is_none(),
+        "shared explicit main session must never be bound as 1:1 linked_task_id"
+    );
+    let zt_main_after = rt.get_task(&zt_main_tid).unwrap().snapshot;
+    assert_eq!(zt_main_after.session_id.as_deref(), Some("main"));
     assert_eq!(
         rt.read_chat_history_for_session(Some(&exp_zt), Some("main"))
             .len(),
         zt_main_msgs_before
     );
+    let zt_main_journal = rt.store.replay(&rt.store.journal_path(&zt_main_tid));
+    assert!(
+        zt_main_journal.iter().any(|e| {
+            e.kind == "task.input"
+                && e.data
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|t| t.contains("FlClash 独立更新源"))
+        }),
+        "unique main task must receive the cross-project ticket input"
+    );
 
-    let triage = rt
-        .list_tasks(Some(&proj_zt))
-        .into_iter()
-        .find(|t| {
-            t.snapshot.agent_key.as_deref() == Some(exp_zt.as_str())
-                && t.snapshot.ticket_id.is_some()
-        })
-        .expect("cross-project triage task must exist")
-        .snapshot;
-    let ticket_sid = triage.session_id.clone().expect("ticket session_id must be set");
-    assert_ne!(ticket_sid, "main");
-    assert!(ticket_sid.starts_with("tkt-"));
-
-    // Child :implicit task spawned from triage must inherit the ticket sub-session ID.
+    // Unique interactive Agent routes the ticket to its own `:implicit` worker inside `"main"`,
+    // binding `Ticket.linked_task_id` to that dedicated `:implicit` task.
     let child_out = rt
         .handle_kernel_tool(
-            &triage.task_id,
-            &triage,
+            &zt_main_tid,
+            &zt_main_after,
             &exp_zt,
             &ToolCall {
                 call_id: "child-1".into(),
@@ -255,9 +292,10 @@ async fn task_create_cross_project_isolates_from_active_main_session_and_propaga
                 arguments: to_args(json!({
                     "projectId": proj_zt,
                     "toAgentKey": format!("{proj_zt}:implicit"),
+                    "ticketId": minted_tkt,
                     "taskKind": "feature",
                     "title": "实现 FlClash 授权接口",
-                    "directive": "隔离实现"
+                    "directive": "在主会话统筹下派发实现"
                 })),
             },
             &[],
@@ -271,7 +309,18 @@ async fn task_create_cross_project_isolates_from_active_main_session_and_propaga
         .find(|t| t.snapshot.agent_key.as_deref() == Some(&format!("{proj_zt}:implicit")))
         .expect("implicit child task must exist")
         .snapshot;
-    assert_eq!(child.session_id.as_deref(), Some(ticket_sid.as_str()));
+    assert_eq!(child.session_id.as_deref(), Some("main"));
+    assert_eq!(child.ticket_id.as_deref(), Some(minted_tkt.as_str()));
+    let ticket_after = rt
+        .list_structured_tickets(Some(&proj_zt))
+        .into_iter()
+        .find(|t| t.ticket_id == minted_tkt)
+        .expect("minted ticket exists");
+    assert_eq!(
+        ticket_after.linked_task_id.as_deref(),
+        Some(child.task_id.as_str()),
+        "Ticket.linked_task_id must bind the dedicated :implicit task, never the shared main task"
+    );
 
     let _ = ha_store::remove_dir_all_if_exists(&dir);
 }
