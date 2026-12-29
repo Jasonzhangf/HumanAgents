@@ -75,6 +75,42 @@ pub fn is_task_runtime_actively_working(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskRuntimeOnlineRule {
+    pub is_archived: bool,
+    pub is_status_live: bool,
+    pub is_runtime_offline: bool,
+    pub is_online: bool,
+}
+
+// @table:decisions object=TaskRuntimeOnline module=task_fsm_gate_op
+pub const TASK_RUNTIME_ONLINE_TABLE: &[TaskRuntimeOnlineRule] = &[
+    TaskRuntimeOnlineRule { is_archived: true,  is_status_live: false, is_runtime_offline: false, is_online: false },
+    TaskRuntimeOnlineRule { is_archived: true,  is_status_live: false, is_runtime_offline: true,  is_online: false },
+    TaskRuntimeOnlineRule { is_archived: true,  is_status_live: true,  is_runtime_offline: false, is_online: false },
+    TaskRuntimeOnlineRule { is_archived: true,  is_status_live: true,  is_runtime_offline: true,  is_online: false },
+    TaskRuntimeOnlineRule { is_archived: false, is_status_live: false, is_runtime_offline: false, is_online: false },
+    TaskRuntimeOnlineRule { is_archived: false, is_status_live: false, is_runtime_offline: true,  is_online: false },
+    TaskRuntimeOnlineRule { is_archived: false, is_status_live: true,  is_runtime_offline: true,  is_online: false },
+    TaskRuntimeOnlineRule { is_archived: false, is_status_live: true,  is_runtime_offline: false, is_online: true  },
+];
+
+pub fn is_task_runtime_online(
+    snap: &TaskSnapshot,
+    runtime_status: Option<AgentRuntimeStatus>,
+) -> bool {
+    let is_status_live = snap.status.is_live();
+    let is_runtime_offline = matches!(runtime_status, Some(AgentRuntimeStatus::Offline));
+    appsdk_table_engine::find_rule(TASK_RUNTIME_ONLINE_TABLE, |r| {
+        r.is_archived == snap.archived
+            && r.is_status_live == is_status_live
+            && r.is_runtime_offline == is_runtime_offline
+    })
+    .ok()
+    .flatten()
+    .is_some_and(|r| r.is_online)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpaceProjectBadgeKind {
     Hidden,
     StatusSpan,
@@ -1452,6 +1488,35 @@ mod tests {
                 refresh_snapshot: false,
             }
         );
+    }
+
+    #[test]
+    fn task_runtime_online_table_includes_live_non_offline_and_excludes_offline_archived_terminal() {
+        let mk = |status: TaskStatus, archived: bool| -> TaskSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "taskId": "t-online",
+                "title": "Online check",
+                "directive": "d",
+                "projectId": "p1",
+                "agentKey": "p1:implicit",
+                "ownerEpoch": 1,
+                "status": status,
+                "archived": archived,
+                "createdAt": "2026-12-28T00:00:00Z",
+                "updatedAt": "2026-12-28T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        assert!(is_task_runtime_online(&mk(TaskStatus::Running, false), Some(AgentRuntimeStatus::Busy)));
+        assert!(is_task_runtime_online(&mk(TaskStatus::Queued, false), Some(AgentRuntimeStatus::Idle)));
+        assert!(is_task_runtime_online(&mk(TaskStatus::Waiting, false), Some(AgentRuntimeStatus::Idle)));
+        assert!(is_task_runtime_online(&mk(TaskStatus::Running, false), None));
+        assert!(!is_task_runtime_online(&mk(TaskStatus::Running, false), Some(AgentRuntimeStatus::Offline)));
+        assert!(!is_task_runtime_online(&mk(TaskStatus::Queued, false), Some(AgentRuntimeStatus::Offline)));
+        assert!(!is_task_runtime_online(&mk(TaskStatus::Running, true), Some(AgentRuntimeStatus::Busy)));
+        assert!(!is_task_runtime_online(&mk(TaskStatus::Succeeded, false), Some(AgentRuntimeStatus::Idle)));
+        assert!(!is_task_runtime_online(&mk(TaskStatus::Failed, false), Some(AgentRuntimeStatus::Idle)));
+        assert!(!is_task_runtime_online(&mk(TaskStatus::Stopped, false), None));
     }
 }
 

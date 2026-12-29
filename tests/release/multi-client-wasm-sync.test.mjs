@@ -844,7 +844,7 @@ test('shipped docs/ui/v2/ha_ui.wasm sidebar shows single project status and work
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   assert.ok(c2.includes('ha-sessions-sidebar'), 'sidebar renders in Sessions-only mode');
-  assert.ok(c2.includes('1 workers'), 'project row summarizes the single genuinely working worker');
+  assert.ok(c2.includes('3 workers'), 'project row summarizes all 3 online tasks (excluding offline)');
   assert.ok(c2.includes('data-select-chat-session=') || c2.includes('session-empty'), 'sessions list or its empty state is present');
   assert.ok(!c2.includes('role-label-text') && !c2.includes('ws-peek-name'), 'old role headers and peeks are gone');
 });
@@ -964,4 +964,73 @@ test('shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instea
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_panel', panel_tab: 'history' } });
   const c6 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
   assert.ok(c6.includes('历史失败任务 PR883'), 'History panel c6 must retain closed failed task');
+});
+
+test('shipped docs/ui/v2/ha_ui.wasm left-rail CEO and project online counts conserve global Workers total including patrol and memory while excluding offline', async () => {
+  const wasmBytes = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm'));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+
+  callWasmJson(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true });
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        globalProjects: [{ id: 'global', name: '全局总控', agents: [{ key: 'global:ceo', role: 'ceo', name: 'CEO' }] }],
+        workspaces: [{
+          id: 'ws-fi',
+          name: 'FIClash',
+          machineId: 'local',
+          cwd: '/srv/FIClash',
+          projects: [{
+            id: 'proj-48522357',
+            name: 'FIClash',
+            cwd: '/srv/FIClash',
+            agents: [{ key: 'proj-48522357:explicit', role: 'explicit', name: '交互' }],
+          }],
+        }],
+      }),
+    },
+  });
+  const hydrated = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    include_shell_html: true,
+    action: {
+      act: 'ingest_http_response',
+      tag: 'state_snapshot',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 200,
+        projection: {
+          agents: {
+            'global:ceo': { runtimeStatus: 'idle', liveCount: 1, reasoningCount: 0, waitingCount: 1 },
+            'global:implicit': { runtimeStatus: 'busy', liveCount: 1, reasoningCount: 1, waitingCount: 0 },
+            'proj-48522357:explicit': { runtimeStatus: 'idle', liveCount: 1, reasoningCount: 0, waitingCount: 1 },
+            'proj-48522357:implicit': { runtimeStatus: 'busy', liveCount: 1, reasoningCount: 1, waitingCount: 0 },
+          },
+        },
+        activeTasks: [
+          { taskId: 'fi-exp-wait', title: 'Explicit wait', status: 'waiting', runtimeStatus: 'idle', projectId: 'proj-48522357', agentKey: 'proj-48522357:explicit' },
+          { taskId: 'fi-worker-run', title: 'Worker run', subagentRole: 'worker', status: 'running', runtimeStatus: 'busy', projectId: 'proj-48522357', agentKey: 'proj-48522357:implicit' },
+          { taskId: 'fi-patrol-q', title: 'Patrol queued', status: 'queued', runtimeStatus: 'idle', projectId: 'proj-48522357', agentKey: 'global:patrol' },
+          { taskId: 'fi-memory-q', title: 'Memory queued', status: 'queued', runtimeStatus: 'idle', projectId: 'proj-48522357', agentKey: 'global:memory' },
+          { taskId: 'fi-offline', title: 'Stale offline', subagentRole: 'worker', status: 'running', runtimeStatus: 'offline', projectId: 'proj-48522357', agentKey: 'proj-48522357:implicit' },
+          { taskId: 'gl-ceo-wait', title: 'CEO wait', status: 'waiting', runtimeStatus: 'idle', projectId: 'global', agentKey: 'global:ceo' },
+          { taskId: 'gl-imp-run', title: 'Global worker run', subagentRole: 'worker', status: 'running', runtimeStatus: 'busy', projectId: 'global', agentKey: 'global:implicit' },
+          { taskId: 'gl-offline', title: 'Global offline', subagentRole: 'worker', status: 'running', runtimeStatus: 'offline', projectId: 'global', agentKey: 'global:implicit' },
+        ],
+      }),
+    },
+  });
+
+  const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
+  const shellHtml = hydrated.payload.shellHtml || '';
+  assert.ok(c2.includes('2 workers'), `CEO pin row must display 2 online global tasks (excluding offline): ${c2}`);
+  assert.ok(c2.includes('4 workers'), `Project row must display 4 online tasks including patrol/memory/waiting (excluding offline): ${c2}`);
+  assert.ok(shellHtml.includes('6 Workers'), `Global topbar must conserve CEO (2) + project (4) = 6 Workers: ${shellHtml}`);
 });

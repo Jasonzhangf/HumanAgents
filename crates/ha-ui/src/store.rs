@@ -1895,6 +1895,10 @@ impl UiV2AppStore {
         crate::ops::is_task_runtime_actively_working(snap, self.task_runtime_status_for(&snap.task_id))
     }
 
+    pub fn is_task_online(&self, snap: &TaskSnapshot) -> bool {
+        crate::ops::is_task_runtime_online(snap, self.task_runtime_status_for(&snap.task_id))
+    }
+
     #[cfg(test)]
     pub fn new(viewport_width_px: u32) -> Self {
         Self::demo(viewport_width_px)
@@ -3306,14 +3310,7 @@ impl UiV2AppStore {
             .values()
             .filter(|t| {
                 self.task_belongs_to_session(t, endpoint_agent_key, project_id, session_id)
-                    && self.is_task_actually_working(t)
-                    && (t.parent_task_id.is_some()
-                        || t.subagent_role.is_some()
-                        || t.agent_key
-                            .as_deref()
-                            .is_some_and(|k| {
-                                k != endpoint_agent_key && !self.is_ceo_agent_key(k)
-                            }))
+                    && self.is_task_online(t)
                     && self.resolve_task_session_id(t) == target_sid
             })
             .count()

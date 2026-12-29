@@ -246,14 +246,7 @@ fn step_assemble_slots_opts(
         .sse_store
         .tasks()
         .values()
-        .filter(|t| {
-            t.status.is_live()
-                && !t.archived
-                && !matches!(
-                    store.task_runtime_status.get(&t.task_id).copied(),
-                    Some(ha_types::AgentRuntimeStatus::Offline)
-                )
-        })
+        .filter(|t| store.is_task_online(t))
         .collect();
     let active_worker_cnt = live_tasks.len();
     let live_drill_tid = live_tasks.first().map(|t| t.task_id.as_str());

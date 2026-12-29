@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/sidebar-global-online-worker-parity-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0195",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-online-worker-parity cargo test -p ha-ui --lib left_rail_online_counts_sum_to_global_including_ceo_patrol_memory_excluding_offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest chips::space_index_chip::tests::left_rail_online_counts_sum_to_global_including_ceo_patrol_memory_excluding_offline ... FAILED\n\nfailures:\n\n---- chips::space_index_chip::tests::left_rail_online_counts_sum_to_global_including_ceo_patrol_memory_excluding_offline stdout ----\n\nthread 'chips::space_index_chip::tests::left_rail_online_counts_sum_to_global_including_ceo_patrol_memory_excluding_offline' (222631485) panicked at crates/ha-ui/src/chips/space_index_chip.rs:2271:9:\nassertion `left == right` failed: CEO row must count all 4 online global tasks (excluding offline)\n  left: 0\n right: 4\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    chips::space_index_chip::tests::left_rail_online_counts_sum_to_global_including_ceo_patrol_memory_excluding_offline\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 139 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "t/sidebar-global-online-worker-parity-20261228/crates/ha-ui)\nwarning: function `render_providers_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1513:4\n     |\n1513 | fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `render_server_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:2298:4\n     |\n2298 | fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_mobile_capabilities_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:3077:4\n     |\n3077 | fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 3 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.09s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-online-worker-parity/debug/deps/ha_ui-b73888d58e25537b)\nerror: test failed, to rerun pass `-p ha-ui --lib`\n",
+    "ran_at": "2026-12-29T00:15:17Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test --test-name-pattern \"conserve global Workers total\" tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "en=\"true\"><path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\"/><circle cx=\"12\" cy=\"12\" r=\"3.2\"/></svg></span></button></div></div></aside>'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/sidebar-global-online-worker-parity-20261228/tests/release/multi-client-wasm-sync.test.mjs:1032:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 120.338666\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T00:15:17Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-online-worker-parity cargo test -p ha-ui --lib left_rail_online_counts_sum_to_global_including_ceo_patrol_memory_excluding_offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest chips::space_index_chip::tests::left_rail_online_counts_sum_to_global_including_ceo_patrol_memory_excluding_offline ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 140 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "warning: function `render_providers_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:1513:4\n     |\n1513 | fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^\n     |\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `render_server_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:2298:4\n     |\n2298 | fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_mobile_capabilities_sub_tab` is never used\n    --> crates/ha-ui/src/chips/dual_layer_settings_chip.rs:3077:4\n     |\n3077 | fn render_mobile_capabilities_sub_tab(store: &UiV2AppStore) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 3 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-online-worker-parity/debug/deps/ha_ui-b73888d58e25537b)\n",
+    "ran_at": "2026-12-29T00:17:53Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test --test-name-pattern \"conserve global Workers total\" tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: shipped docs/ui/v2/ha_ui.wasm left-rail CEO and project online counts conserve global Workers total including patrol and memory while excluding offline\nok 1 - shipped docs/ui/v2/ha_ui.wasm left-rail CEO and project online counts conserve global Workers total including patrol and memory while excluding offline\n  ---\n  duration_ms: 24.598542\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 130.657\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T00:17:53Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 612,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 281,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T00:17:57Z",
+  "bug_bound_at": "2026-12-29T00:15:17Z",
+  "verified_at": "2026-12-29T00:17:57Z"
+}
