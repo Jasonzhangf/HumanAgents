@@ -181,6 +181,7 @@ fn prefix_and_tail_circuits_respect_custom_history_recent_inputs_and_abandoned_c
         active_failed_provider_children: &failed_children,
         manager_diagnosis: None,
         project_swarm_policy: None,
+        sandbox_mode: ha_types::SandboxMode::Turbo,
         prefix_plan,
         saved_tail: None,
     };

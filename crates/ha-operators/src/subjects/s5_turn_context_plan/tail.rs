@@ -76,6 +76,97 @@ const PROJECT_SWARM_CONCURRENCY_NOTICE_TABLE: &[ProjectSwarmConcurrencyNoticeRul
     },
 ];
 
+const SANDBOX_MODE_WIRE_NAMES: &[(ha_types::SandboxMode, &str)] = &[
+    (ha_types::SandboxMode::Turbo, "turbo"),
+    (ha_types::SandboxMode::ReAuto, "re-auto"),
+    (ha_types::SandboxMode::WorkspaceWrite, "workspace-write"),
+    (ha_types::SandboxMode::ReadOnly, "read-only"),
+    (ha_types::SandboxMode::Unrestricted, "unrestricted"),
+];
+
+fn format_write_scope_bullets(write_scope: &[String]) -> String {
+    write_scope
+        .iter()
+        .map(|p| format!("- {p}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn sandbox_mode_wire_name(mode: ha_types::SandboxMode) -> &'static str {
+    lut::lookup_unique(SANDBOX_MODE_WIRE_NAMES, |r| cmp::eq(r.0, mode))
+        .map(|r| r.1)
+        .unwrap_or("unknown")
+}
+
+#[derive(Clone, Copy)]
+struct TaskExecutionScopeNoticeRule {
+    is_turbo: bool,
+    has_write_scope: bool,
+    render: fn(ha_types::SandboxMode, &[String]) -> Option<String>,
+}
+
+fn render_turbo_unrestricted_scope_notice(
+    _mode: ha_types::SandboxMode,
+    _write_scope: &[String],
+) -> Option<String> {
+    Some(
+        "<task-execution-scope sandboxMode=\"turbo\" writeScope=\"unrestricted\">\n当前运行在 Turbo 模式：无需任何路径或写权限审批，严禁因写域、路径或权限确认调用 ask.agent。\n</task-execution-scope>"
+            .to_string(),
+    )
+}
+
+fn render_turbo_coordinated_scope_notice(
+    _mode: ha_types::SandboxMode,
+    write_scope: &[String],
+) -> Option<String> {
+    Some(format!(
+        "<task-execution-scope sandboxMode=\"turbo\">\n当前运行在 Turbo 模式：无需任何路径或写权限审批，严禁因权限确认调用 ask.agent。\n以下持久化 writeScope 仅作为多 Worker 共享 worktree 的并发防冲突文件分工边界（避免改到兄弟 Worker 的文件）：\n{}\n</task-execution-scope>",
+        format_write_scope_bullets(write_scope)
+    ))
+}
+
+fn render_non_turbo_write_scope_notice(
+    mode: ha_types::SandboxMode,
+    write_scope: &[String],
+) -> Option<String> {
+    Some(format!(
+        "<task-execution-scope sandboxMode=\"{}\">\n以下持久化 writeScope 为当前任务的允许写域：\n{}\n</task-execution-scope>",
+        sandbox_mode_wire_name(mode),
+        format_write_scope_bullets(write_scope)
+    ))
+}
+
+fn render_no_execution_scope_notice(
+    _mode: ha_types::SandboxMode,
+    _write_scope: &[String],
+) -> Option<String> {
+    None
+}
+
+// @table:decisions object=TaskExecutionScopeNotice module=s5_turn_context_plan
+const TASK_EXECUTION_SCOPE_NOTICE_TABLE: &[TaskExecutionScopeNoticeRule] = &[
+    TaskExecutionScopeNoticeRule {
+        is_turbo: true,
+        has_write_scope: false,
+        render: render_turbo_unrestricted_scope_notice,
+    },
+    TaskExecutionScopeNoticeRule {
+        is_turbo: true,
+        has_write_scope: true,
+        render: render_turbo_coordinated_scope_notice,
+    },
+    TaskExecutionScopeNoticeRule {
+        is_turbo: false,
+        has_write_scope: true,
+        render: render_non_turbo_write_scope_notice,
+    },
+    TaskExecutionScopeNoticeRule {
+        is_turbo: false,
+        has_write_scope: false,
+        render: render_no_execution_scope_notice,
+    },
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TaskInputTailDisposition {
     Skip,
@@ -265,6 +356,7 @@ pub struct TurnContextTailContext<'a> {
     pub active_failed_provider_children: &'a HashSet<String>,
     pub manager_diagnosis: Option<&'a ManagerScopeDiagnosis>,
     pub project_swarm_policy: Option<ProjectSwarmConcurrencyPolicy>,
+    pub sandbox_mode: ha_types::SandboxMode,
     pub prefix_plan: AdmittedTurnContextPrefixPlan,
     pub saved_tail: Option<TurnCheckpointTail>,
 }
@@ -845,6 +937,35 @@ fn compose_tail_layers_and_diagnosis(
             );
             Ok(())
         })?;
+
+    let is_turbo = cmp::eq(ctx.sandbox_mode, ha_types::SandboxMode::Turbo);
+    let has_write_scope = logic::not(ctx.snap.write_scope.is_empty());
+    let scope_rule = lut::lookup_unique(TASK_EXECUTION_SCOPE_NOTICE_TABLE, |r| {
+        logic::and(
+            cmp::eq(r.is_turbo, is_turbo),
+            cmp::eq(r.has_write_scope, has_write_scope),
+        )
+    })
+    .map_err(str::to_string)?;
+    (scope_rule.render)(ctx.sandbox_mode, &ctx.snap.write_scope)
+        .into_iter()
+        .for_each(|scope_notice| {
+            let last_emitted = folded
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.content.starts_with("<task-execution-scope "));
+            let should_emit = logic::or(
+                logic::not(folded.resumed_live),
+                last_emitted.is_none_or(|m| cmp::ne(m.content.as_str(), scope_notice.as_str())),
+            );
+            mux::mux2_lazy(
+                should_emit,
+                (&mut layers, scope_notice),
+                |(ly, notice)| ly.put(Layer::ExecutionScope, notice, vec![]),
+                |_| {},
+            );
+        });
 
     let allow_diagnosis = logic::and(
         logic::not(folded.resumed_live),

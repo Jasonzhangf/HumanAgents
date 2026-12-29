@@ -59,6 +59,7 @@ fn parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout() {
             allow_multi_worker_fanout: true,
             berserk_mode: false,
         }),
+        sandbox_mode: ha_types::SandboxMode::Turbo,
         prefix_plan,
         saved_tail: None,
     };
@@ -85,4 +86,174 @@ fn parallel_single_lead_concurrency_notice_encourages_rational_worker_fanout() {
             "concurrency notice missing `{required}`: {notice}"
         );
     }
+}
+
+#[test]
+fn persisted_write_scope_is_injected_into_tail_context() {
+    let policy = DEFAULT_TURN_CONTEXT_POLICY_TABLE;
+    let snap: TaskSnapshot = serde_json::from_value(json!({
+        "taskId": "task-write-scope-wb",
+        "title": "WriteScope Notice Whitebox",
+        "directive": "edit src/a.rs",
+        "agentKey": "proj-x:implicit",
+        "subagentRole": "worker",
+        "writeScope": ["src/a.rs", "src/b.rs"],
+        "ownerEpoch": 1,
+        "status": "running",
+        "createdAt": "2026-12-29T00:00:00Z",
+        "updatedAt": "2026-12-29T00:00:00Z"
+    }))
+    .expect("construct TaskSnapshot");
+
+    let prefix_ctx = TurnContextPrefixContext {
+        policy: &policy,
+        snap: &snap,
+        holder: "proj-x:implicit",
+        role: ConsoleAgentRole::Implicit,
+        journal_entries: &[],
+        static_system_prompt: "SYS".into(),
+        memory_prompt: None,
+        persona_prompt: None,
+        mail_history: &[],
+        cached_live: None,
+    };
+    let prefix_plan = s5_turn_context_prefix_and_resume_plan()
+        .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })
+        .expect("prefix plan succeeds");
+
+    let failed_children = HashSet::new();
+    let tail_ctx = TurnContextTailContext {
+        policy: &policy,
+        snap: &snap,
+        holder: "proj-x:implicit",
+        journal_entries: &[],
+        mail_history: &[],
+        active_failed_provider_children: &failed_children,
+        manager_diagnosis: None,
+        project_swarm_policy: None,
+        sandbox_mode: ha_types::SandboxMode::Turbo,
+        prefix_plan,
+        saved_tail: None,
+    };
+    let assembled = s5_turn_context_tail_projection_plan()
+        .run(&tail_ctx, TurnContextTailRequest { include_manager_diagnosis: false })
+        .expect("tail plan succeeds");
+
+    let scope_notice = assembled
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .find(|s| s.starts_with("<task-execution-scope "))
+        .expect("persisted writeScope must be injected as <task-execution-scope>");
+
+    assert!(scope_notice.contains("sandboxMode=\"turbo\""), "missing turbo mode: {scope_notice}");
+    assert!(scope_notice.contains("src/a.rs"), "missing src/a.rs: {scope_notice}");
+    assert!(scope_notice.contains("src/b.rs"), "missing src/b.rs: {scope_notice}");
+}
+
+#[test]
+fn execution_scope_notice_covers_turbo_nonturbo_and_dedup_on_warm_resume() {
+    let policy = DEFAULT_TURN_CONTEXT_POLICY_TABLE;
+    let run_case = |mode: ha_types::SandboxMode, write_scope: Vec<&str>, cached_notice: Option<&str>| {
+        let mut snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-scope-matrix",
+            "title": "Scope Matrix",
+            "directive": "run",
+            "agentKey": "proj-x:implicit",
+            "subagentRole": "worker",
+            "writeScope": write_scope,
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-29T00:00:00Z",
+            "updatedAt": "2026-12-29T00:00:00Z"
+        }))
+        .expect("construct TaskSnapshot");
+        if cached_notice.is_some() {
+            snap.turn_count = 1;
+        }
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &policy,
+            snap: &snap,
+            holder: "proj-x:implicit",
+            role: ConsoleAgentRole::Implicit,
+            journal_entries: &[],
+            static_system_prompt: "SYS".into(),
+            memory_prompt: None,
+            persona_prompt: None,
+            mail_history: &[],
+            cached_live: None,
+        };
+        let mut prefix_plan = s5_turn_context_prefix_and_resume_plan()
+            .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })
+            .expect("prefix plan succeeds");
+        if let Some(prev) = cached_notice {
+            prefix_plan.resumed_live = true;
+            prefix_plan.messages.push(ha_types::ModelMessage {
+                role: ha_types::MessageRole::User,
+                content: prev.to_string(),
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+            });
+        }
+        let failed_children = HashSet::new();
+        let tail_ctx = TurnContextTailContext {
+            policy: &policy,
+            snap: &snap,
+            holder: "proj-x:implicit",
+            journal_entries: &[],
+            mail_history: &[],
+            active_failed_provider_children: &failed_children,
+            manager_diagnosis: None,
+            project_swarm_policy: None,
+            sandbox_mode: mode,
+            prefix_plan,
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(&tail_ctx, TurnContextTailRequest { include_manager_diagnosis: false })
+            .expect("tail plan succeeds");
+        assembled
+            .messages
+            .iter()
+            .filter(|m| m.content.starts_with("<task-execution-scope "))
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // 1. Turbo + empty write_scope -> unrestricted notice
+    let turbo_empty = run_case(ha_types::SandboxMode::Turbo, vec![], None);
+    assert_eq!(turbo_empty.len(), 1);
+    assert!(turbo_empty[0].contains("sandboxMode=\"turbo\""));
+    assert!(turbo_empty[0].contains("writeScope=\"unrestricted\""));
+    assert!(turbo_empty[0].contains("严禁因写域、路径或权限确认调用 ask.agent"));
+
+    // 2. Turbo + non-empty write_scope -> sibling coordination notice
+    let turbo_scoped = run_case(ha_types::SandboxMode::Turbo, vec!["src/a.rs"], None);
+    assert_eq!(turbo_scoped.len(), 1);
+    assert!(turbo_scoped[0].contains("并发防冲突文件分工边界"));
+    assert!(turbo_scoped[0].contains("src/a.rs"));
+
+    // 3. Warm resume with identical notice -> deduplicated (no duplicate message)
+    let dedup = run_case(ha_types::SandboxMode::Turbo, vec!["src/a.rs"], Some(&turbo_scoped[0]));
+    assert_eq!(dedup.len(), 1, "identical scope notice must deduplicate on warm resume");
+
+    // 4. Warm resume after grantWriteScope change -> re-emitted with new path
+    let changed = run_case(
+        ha_types::SandboxMode::Turbo,
+        vec!["src/a.rs", "src/b.rs"],
+        Some(&turbo_scoped[0]),
+    );
+    assert_eq!(changed.len(), 2, "changed writeScope must re-emit on warm resume");
+    assert!(changed[1].contains("src/b.rs"));
+
+    // 5. Non-Turbo + non-empty write_scope -> allowed write scope notice
+    let non_turbo_scoped = run_case(ha_types::SandboxMode::WorkspaceWrite, vec!["src/c.rs"], None);
+    assert_eq!(non_turbo_scoped.len(), 1);
+    assert!(non_turbo_scoped[0].contains("sandboxMode=\"workspace-write\""));
+    assert!(non_turbo_scoped[0].contains("src/c.rs"));
+
+    // 6. Non-Turbo + empty write_scope -> no scope notice
+    let non_turbo_empty = run_case(ha_types::SandboxMode::WorkspaceWrite, vec![], None);
+    assert!(non_turbo_empty.is_empty(), "non-turbo empty writeScope must emit none");
 }

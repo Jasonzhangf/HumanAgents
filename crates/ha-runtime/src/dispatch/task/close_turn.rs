@@ -519,6 +519,72 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         admitted.effect,
         CloseTurnEffectKind::Close | CloseTurnEffectKind::Idle | CloseTurnEffectKind::Return
     );
+    if !ctx.call.call_id.is_empty()
+        && admitted.outcome.eq_ignore_ascii_case("succeeded")
+        && matches!(
+            admitted.effect,
+            CloseTurnEffectKind::Wait
+                | CloseTurnEffectKind::Idle
+                | CloseTurnEffectKind::Close
+                | CloseTurnEffectKind::Return
+        )
+        && ctx.snap.subagent_role.is_none()
+    {
+        let unresolved_approvals: Vec<String> = {
+            let st = ctx.rt.read_scheduler();
+            let mut items: Vec<String> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.task_id != ctx.task_id
+                        && crate::KernelRuntime::effective_task_status_in_state(&st, t)
+                            == ha_types::TaskStatus::Blocked
+                })
+                .filter_map(|t| {
+                    let ap = t.pending_approval.as_ref()?;
+                    if ap.requires_human {
+                        return None;
+                    }
+                    let is_direct_child = t.parent_task_id.as_deref() == Some(ctx.task_id);
+                    let handled_by_live_implicit_parent = t
+                        .parent_task_id
+                        .as_deref()
+                        .filter(|pid| *pid != ctx.task_id)
+                        .and_then(|pid| st.tasks.get(pid))
+                        .is_some_and(|p| {
+                            !p.archived
+                                && !p.status.is_terminal()
+                                && crate::KernelRuntime::effective_task_status_in_state(&st, p)
+                                    != ha_types::TaskStatus::Blocked
+                                && p.agent_key
+                                    .as_deref()
+                                    .is_some_and(ha_operators::fsm::is_implicit_agent_key)
+                        });
+                    let matches_approver =
+                        ap.current_approver == ctx.holder && !handled_by_live_implicit_parent;
+                    (is_direct_child || matches_approver).then(|| {
+                        format!(
+                            "- `{}`「{}」（approvalId=`{}`）",
+                            t.task_id, t.title, ap.approval_id
+                        )
+                    })
+                })
+                .collect();
+            items.sort();
+            items.truncate(8);
+            items
+        };
+        if !unresolved_approvals.is_empty() {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "仍有下游内部审批/请示处于阻塞态，禁止静默 turn.end；请先逐项裁决（approval.approve / approval.reject / swarm.stop）后再结束本轮：\n{}",
+                    unresolved_approvals.join("\n")
+                ),
+            ));
+        }
+    }
     maybe_nudge_pre_close_checklist(
         ctx,
         "turn.end",

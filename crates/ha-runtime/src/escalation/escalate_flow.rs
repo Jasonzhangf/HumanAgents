@@ -380,8 +380,21 @@ impl KernelRuntime {
             &admitted.approval.reason,
             &opts_suffix,
         );
+        let has_live_implicit_parent = agent_only
+            && snap.subagent_role.is_some()
+            && snap.parent_task_id.as_deref().is_some_and(|pid| {
+                let st = self.read_scheduler();
+                st.tasks.get(pid).is_some_and(|p| {
+                    !p.archived
+                        && !p.status.is_terminal()
+                        && Self::effective_task_status_in_state(&st, p) != TaskStatus::Blocked
+                        && p.agent_key
+                            .as_deref()
+                            .is_some_and(ha_operators::fsm::is_implicit_agent_key)
+                })
+            });
         let mut outcome_override: Option<Result<ProjectedTask, KernelError>> = None;
-        if admitted.notify_internal_approver {
+        if admitted.notify_internal_approver && !has_live_implicit_parent {
             if let Err(err) = self.send_agent_comm(
                 &admitted.approval.requested_by,
                 &admitted.current_approver,
