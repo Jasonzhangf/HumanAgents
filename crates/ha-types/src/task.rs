@@ -440,6 +440,9 @@ pub struct CheckpointData {
     pub journal_from_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_to_seq: Option<u64>,
+    /// Task-linked & semantic tags (e.g. `goal:A`, `goal:B`, `proj:...`, `ticket:...`, `task:...`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_fingerprint: Option<WorkspaceFingerprint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -841,7 +844,40 @@ impl GoalPatchMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Normalizes a task portfolio short goal identifier (e.g. `"A"`, `"任务A"`, `"goal:A"`)
+/// into canonical `"goal:<id>"` form; returns empty string when blank.
+pub fn normalize_goal_short_tag(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('#').trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let body = if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("goal:") {
+        trimmed[5..].trim()
+    } else if let Some(rest) = trimmed.strip_prefix("任务") {
+        let r = rest.trim();
+        if r.is_empty() { trimmed } else { r }
+    } else {
+        trimmed
+    };
+    if body.is_empty() {
+        String::new()
+    } else {
+        format!("goal:{body}")
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalPortfolioPatchMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_task_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GoalPatchEntry {
     pub patch_seq: u64,
@@ -851,6 +887,15 @@ pub struct GoalPatchEntry {
     pub ts: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_event_id: Option<String>,
+    /// Optional multi-task portfolio short goal tag (e.g. `goal:A`, `goal:B`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<String>,
+    /// Optional portfolio status (`active` | `waiting` | `blocked` | `done` | `cancelled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_status: Option<String>,
+    /// Optional child tasks / cross-workspace Tickets linked to this portfolio goal item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_task_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

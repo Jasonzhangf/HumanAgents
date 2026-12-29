@@ -368,7 +368,14 @@ fn close_task(
         .with_task_journal(tid, |journal| {
             let expected = if tid == ctx.task_id { ctx.snap } else { target_snap };
             let locked = ctx.rt.turn_return_snapshot(tid, expected)?;
-            let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_closeout(
+            let raw_tags = ctx.args.str_vec("tags");
+            let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
+            let close_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
+                &raw_tags,
+                explicit_goal_id,
+                Some(&locked),
+            );
+            let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_closeout_and_tags(
                 journal,
                 &locked,
                 crate::review_gate::TerminalSummaryInput {
@@ -380,6 +387,7 @@ fn close_task(
                     entries: &replay_entries,
                 },
                 closeout,
+                close_tags,
             )?;
             task_close_at_snapshot_op(
                 journal, &locked, ctx.holder, &admitted.close_roles, outcome,
@@ -566,8 +574,18 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         err_text(AgentErrorCode::OperationFailed, &format!("{label} 落盘失败：{e}"))
                     })?;
                 }
+                let raw_tags = ctx.args.str_vec("tags");
+                let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
+                let turn_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
+                    &raw_tags,
+                    explicit_goal_id,
+                    Some(&authorized),
+                );
                 let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(checkpoint_input);
                 prepared.set_closeout_metadata(closeout);
+                if !turn_tags.is_empty() {
+                    prepared.set_tags(turn_tags);
+                }
                 ha_operators::checkpoint_op::enrich_checkpoint_from_spine_and_journal(
                     &mut prepared,
                     &authorized,

@@ -337,27 +337,62 @@ pub(super) fn op_session_list(ctx: &KernelToolCtx<'_>) -> Result<String, String>
 }
 
 pub(super) fn op_checkpoint_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let results = ctx.rt.search_checkpoints(
+    let mut tags = ctx.args.str_vec("tags");
+    if let Some(tag_single) = ctx.args.trimmed("tag").filter(|s| !s.is_empty()) {
+        tags.push(tag_single.to_string());
+    }
+    if let Some(gid) = ctx.args.trimmed("goalId").filter(|s| !s.is_empty()) {
+        tags.push(ha_types::normalize_goal_short_tag(gid));
+    }
+    let match_all = ctx
+        .args
+        .trimmed("tagMatch")
+        .is_some_and(|m| m.eq_ignore_ascii_case("all"));
+    let sort_asc = ctx.args.str("sort") == Some("asc");
+    let only_completed = ctx.args.bool_or("onlyCompleted", false);
+    let include_all_milestones = ctx.args.bool_or("includeAllMilestones", false);
+    let results = ctx.rt.search_checkpoints_filtered(
         Some(ctx.holder),
-        ctx.args.str("keyword"),
-        ctx.args.str("before"),
-        ctx.args.str("onDate"),
-        ctx.args.str("sort") == Some("asc"),
+        &crate::checkpoint_mgmt::CheckpointSearchOptions {
+            keyword: ctx.args.str("keyword"),
+            tags: &tags,
+            match_all,
+            before: ctx.args.str("before"),
+            on_date: ctx.args.str("onDate"),
+            sort_asc,
+            only_completed,
+            include_all_milestones,
+        },
     );
-    ok_payload(json!({ "count": results.len(), "checkpoints": results }))
+    ok_payload(json!({
+        "count": results.len(),
+        "tagsFilter": tags,
+        "onlyCompleted": only_completed,
+        "sort": if sort_asc { "asc" } else { "desc" },
+        "checkpoints": results,
+    }))
 }
 
 pub(super) fn op_checkpoint_edit(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
     let cid = ctx.args.str_or("checkpointId", "");
+    let has_tags_arg = ctx.call.arguments.contains_key("tags")
+        || ctx
+            .call
+            .arguments
+            .get("params")
+            .and_then(Value::as_object)
+            .is_some_and(|p| p.contains_key("tags"));
+    let raw_tags = ctx.args.str_vec("tags");
     let t = ctx
         .rt
-        .edit_checkpoint(
+        .edit_checkpoint_with_tags(
             tid,
             cid,
             ctx.args.str("title"),
             ctx.args.str("summary"),
             ctx.args.str("detail"),
+            has_tags_arg.then_some(raw_tags.as_slice()),
         )
         .map_err(|e| e.to_string())?;
     ok_payload(json!({ "edited": true, "taskId": t.snapshot.task_id }))
@@ -520,9 +555,26 @@ pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .unwrap_or_default();
     let total_ckpts = ckpts.len();
 
+    let mut read_tags = ctx.args.str_vec("tags");
+    if let Some(gid) = ctx.args.trimmed("goalId").filter(|s| !s.is_empty()) {
+        read_tags.push(ha_types::normalize_goal_short_tag(gid));
+    }
+    let read_match_all = ctx
+        .args
+        .trimmed("tagMatch")
+        .is_some_and(|m| m.eq_ignore_ascii_case("all"));
     let filtered_ckpts: Vec<&ha_types::CheckpointData> = match target_cid {
         Some(cid) => ckpts.iter().filter(|c| c.checkpoint_id == cid).collect(),
-        None => ckpts.iter().collect(),
+        None => ckpts
+            .iter()
+            .filter(|c| {
+                ha_operators::checkpoint_op::checkpoint_matches_tag_filter(
+                    &c.tags,
+                    &read_tags,
+                    read_match_all,
+                )
+            })
+            .collect(),
     };
     let selected_ckpts: &[&ha_types::CheckpointData] = if compact && target_cid.is_none() {
         &filtered_ckpts[filtered_ckpts.len().saturating_sub(5)..]
@@ -925,6 +977,7 @@ pub(super) fn op_checkpoint_tree(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                             json!({
                                 "checkpointId": ab.checkpoint_id,
                                 "title": ab.title,
+                                "tags": ab.tags,
                                 "reason": ab.abandoned_reason.as_deref().unwrap_or(&ab.detail),
                                 "lessonLearned": ab.abandoned_lesson.as_deref().unwrap_or(&ab.summary),
                                 "journalFromSeq": ab.journal_from_seq,
@@ -940,6 +993,7 @@ pub(super) fn op_checkpoint_tree(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 "kind": c.kind,
                 "title": c.title,
                 "summary": c.summary,
+                "tags": c.tags,
                 "isCurrentActive": lineage.active_checkpoint_id == Some(c.checkpoint_id.as_str()),
                 "hasWorkspaceFingerprint": c.workspace_fingerprint.is_some(),
                 "journalFromSeq": c.journal_from_seq,
@@ -1115,6 +1169,14 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         fp,
     );
     prepared.set_lookup_history(merged_lookups);
+    let raw_tags = ctx.args.str_vec("tags");
+    let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
+    let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
+        &raw_tags,
+        explicit_goal_id,
+        Some(&snap),
+    );
+    prepared.set_tags(enriched_tags);
     let saved_ckpt = match prepared.commit(&ctx.rt.store, ctx.task_id, None) {
         Ok(ckpt) => ckpt,
         Err(err) => {
@@ -1165,6 +1227,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     ok_payload(json!({
         "saved": true,
         "checkpointId": saved_ckpt.checkpoint_id,
+        "tags": saved_ckpt.tags,
         "parentCheckpointId": saved_ckpt.parent_checkpoint_id,
         "journalFromSeq": journal_from_seq,
         "journalToSeq": journal_to_seq,

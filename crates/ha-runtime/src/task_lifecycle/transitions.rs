@@ -1547,6 +1547,24 @@ impl KernelRuntime {
         images: Vec<ImageAttachment>,
         (delivery_event_id, emit_task_input): (Option<&str>, bool),
     ) -> Result<ProjectedTask, KernelError> {
+        self.amend_task_goal_portfolio(
+            task_id,
+            (mode, patch_text, optional_title),
+            ha_types::GoalPortfolioPatchMeta::default(),
+            images,
+            (delivery_event_id, emit_task_input),
+        )
+        .await
+    }
+
+    pub async fn amend_task_goal_portfolio(
+        self: &Arc<Self>,
+        task_id: &str,
+        (mode, patch_text, optional_title): (ha_types::GoalPatchMode, &str, Option<&str>),
+        portfolio_meta: ha_types::GoalPortfolioPatchMeta,
+        images: Vec<ImageAttachment>,
+        (delivery_event_id, emit_task_input): (Option<&str>, bool),
+    ) -> Result<ProjectedTask, KernelError> {
         let trimmed = patch_text.trim();
         if trimmed.is_empty() {
             return Err(KernelError::Invalid("目标内容不能为空".to_string()));
@@ -1585,10 +1603,37 @@ impl KernelRuntime {
             if already_recorded {
                 None
             } else {
+                let clean_goal_id = portfolio_meta
+                    .goal_id
+                    .as_deref()
+                    .map(ha_types::normalize_goal_short_tag)
+                    .filter(|s| !s.is_empty());
+                let clean_goal_status = portfolio_meta
+                    .goal_status
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let clean_linked_ids: Vec<Value> = portfolio_meta
+                    .linked_task_ids
+                    .iter()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Value::String(s.to_string()))
+                    .collect();
                 let mut amend_data = BTreeMap::new();
                 amend_data.insert("patchSeq".into(), Value::from(next_seq));
                 amend_data.insert("mode".into(), Value::String(mode.as_str().to_string()));
                 amend_data.insert("patchText".into(), Value::String(trimmed.to_string()));
+                if let Some(ref gid) = clean_goal_id {
+                    amend_data.insert("goalId".into(), Value::String(gid.clone()));
+                }
+                if let Some(ref gst) = clean_goal_status {
+                    amend_data.insert("goalStatus".into(), Value::String(gst.clone()));
+                }
+                if !clean_linked_ids.is_empty() {
+                    amend_data.insert("linkedTaskIds".into(), Value::Array(clean_linked_ids));
+                }
                 if emit_task_input {
                     amend_data.insert("rawUserText".into(), Value::String(trimmed.to_string()));
                 }

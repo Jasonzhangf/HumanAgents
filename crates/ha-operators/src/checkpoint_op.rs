@@ -13,6 +13,145 @@ pub const MAX_CHECKPOINT_ARTIFACTS: usize = 32;
 pub const MAX_CHECKPOINT_LOOKUP_HISTORY: usize = 32;
 pub const MAX_DETAIL_DIFF_LINES_PER_FILE: usize = 30;
 pub const MAX_DETAIL_DIFF_TOTAL_LINES: usize = 120;
+pub const MAX_CHECKPOINT_TAGS: usize = 24;
+
+/// Normalizes a checkpoint tag:
+/// - Strips leading `#` and whitespace
+/// - Normalizes `goal:` / `proj:` / `ticket:` / `task:` prefixes to lowercase
+/// - Converts `"任务A"` or short 1-2 char task codes (`"A"`, `"B"`, `"A1"`) into `"goal:<code >"`
+pub fn normalize_checkpoint_tag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('#').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((prefix, suffix)) = trimmed.split_once(':') {
+        let lower = prefix.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "goal" | "proj" | "ticket" | "task") {
+            let suffix = suffix.trim();
+            if !suffix.is_empty() {
+                return Some(format!("{lower}:{suffix}"));
+            }
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("任务") {
+        let suffix = rest.trim();
+        if !suffix.is_empty() {
+            return Some(format!("goal:{suffix}"));
+        }
+    }
+    if trimmed.len() <= 2 && trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Some(format!("goal:{trimmed}"));
+    }
+    Some(trimmed.to_string())
+}
+
+/// Maps terminal checkpoint outcomes to canonical completion status tags so completed tasks
+/// are immediately searchable via `tags=["status:completed"]`.
+pub fn outcome_status_auto_tag(outcome: &str) -> Option<&'static str> {
+    match outcome.trim().to_ascii_lowercase().as_str() {
+        "succeeded" | "completed" | "done" | "ok" => Some("status:completed"),
+        "failed" | "error" => Some("status:failed"),
+        "stopped" | "cancelled" | "canceled" => Some("status:stopped"),
+        _ => None,
+    }
+}
+
+/// Normalizes model-supplied tags + optional `explicit_goal_id`, and automatically appends
+/// kernel-verified fallback tags (`proj:<projectId>`, `ticket:<ticketId>`, `task:<taskId>`,
+/// plus unambiguous sole active portfolio `goal:<id>` when no `goal:*` tag was specified).
+pub fn enrich_checkpoint_tags(
+    raw_tags: &[String],
+    explicit_goal_id: Option<&str>,
+    snap: Option<&TaskSnapshot>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    fn push_unique(out: &mut Vec<String>, candidate: String) {
+        if out.len() >= MAX_CHECKPOINT_TAGS {
+            return;
+        }
+        let clean = candidate.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(clean)) {
+            out.push(clean.to_string());
+        }
+    }
+
+    if let Some(gid) = explicit_goal_id {
+        let norm = ha_types::normalize_goal_short_tag(gid);
+        if !norm.is_empty() {
+            push_unique(&mut out, norm);
+        }
+    }
+    for raw in raw_tags {
+        if let Some(norm) = normalize_checkpoint_tag(raw) {
+            push_unique(&mut out, norm);
+        }
+    }
+
+    if let Some(s) = snap {
+        let has_goal_tag = out
+            .iter()
+            .any(|t| t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("goal:")));
+        if !has_goal_tag {
+            let active_goals = crate::goal_patch_op::active_portfolio_goal_ids(&s.goal_patches);
+            if active_goals.len() == 1 {
+                push_unique(&mut out, active_goals[0].clone());
+            }
+        }
+        if let Some(pid) = s.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            push_unique(&mut out, format!("proj:{pid}"));
+        }
+        if let Some(tk) = s.ticket_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            push_unique(&mut out, format!("ticket:{tk}"));
+        }
+        let tid = s.task_id.trim();
+        if !tid.is_empty() {
+            push_unique(&mut out, format!("task:{tid}"));
+        }
+    }
+    out
+}
+
+fn single_tag_matches(ckpt_tags: &[String], raw_query_tag: &str) -> bool {
+    let q_trim = raw_query_tag.trim().trim_start_matches('#').trim();
+    if q_trim.is_empty() {
+        return true;
+    }
+    let norm_opt = normalize_checkpoint_tag(q_trim);
+    let goal_alt = ha_types::normalize_goal_short_tag(q_trim);
+    ckpt_tags.iter().any(|ct| {
+        ct.eq_ignore_ascii_case(q_trim)
+            || norm_opt
+                .as_deref()
+                .is_some_and(|n| ct.eq_ignore_ascii_case(n))
+            || (!goal_alt.is_empty() && ct.eq_ignore_ascii_case(&goal_alt))
+    })
+}
+
+/// Evaluates whether `ckpt_tags` matches `query_tags` (`match_all = false` => OR union across e.g. `["goal:A", "goal:B"]`;
+/// `match_all = true` => AND intersection). Empty `query_tags` always returns `true`.
+pub fn checkpoint_matches_tag_filter(
+    ckpt_tags: &[String],
+    query_tags: &[String],
+    match_all: bool,
+) -> bool {
+    let clean_queries: Vec<&str> = query_tags
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean_queries.is_empty() {
+        return true;
+    }
+    if match_all {
+        clean_queries.iter().all(|q| single_tag_matches(ckpt_tags, q))
+    } else {
+        clean_queries.iter().any(|q| single_tag_matches(ckpt_tags, q))
+    }
+}
 const STOP_PROCESS_PLACEHOLDER: &str = "停止本轮执行并写入收口 checkpoint";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -731,8 +870,29 @@ pub fn commit_checkpoint_with_task_status_and_closeout(
     task_status: Option<ha_types::TaskStatus>,
     closeout: ha_types::CloseoutMetadata,
 ) -> Result<CheckpointData, KernelError> {
+    commit_checkpoint_with_task_status_closeout_and_tags(
+        store,
+        task_id,
+        input,
+        task_status,
+        closeout,
+        Vec::new(),
+    )
+}
+
+pub fn commit_checkpoint_with_task_status_closeout_and_tags(
+    store: &dyn JournalSink,
+    task_id: &str,
+    input: CommitCheckpointInput,
+    task_status: Option<ha_types::TaskStatus>,
+    closeout: ha_types::CloseoutMetadata,
+    tags: Vec<String>,
+) -> Result<CheckpointData, KernelError> {
     let mut prepared = prepare_checkpoint(input);
     prepared.set_closeout_metadata(closeout);
+    if !tags.is_empty() {
+        prepared.set_tags(tags);
+    }
     prepared.commit(store, task_id, task_status)
 }
 
@@ -791,6 +951,10 @@ impl PreparedCheckpoint {
     pub fn set_lookup_history(&mut self, lookup_history: Vec<String>) {
         self.0.lookup_history = lookup_history;
         self.refresh_detail();
+    }
+
+    pub fn set_tags(&mut self, tags: Vec<String>) {
+        self.0.tags = enrich_checkpoint_tags(&tags, None, None);
     }
 
     pub fn set_closeout_metadata(&mut self, meta: ha_types::CloseoutMetadata) {
@@ -932,6 +1096,7 @@ fn commit_with_outcomes(
     let turn_count = snapshot.as_ref().map_or(input.turn_count, |s| s.turn_count);
     if let Some(snap) = snapshot.as_ref() {
         use crate::status_projection_op::classify_task_status;
+        #[derive(Clone, Copy)]
         enum Action { Reuse, Edit, Reject, Append }
         struct Facts {
             closed: bool,
@@ -941,14 +1106,23 @@ fn commit_with_outcomes(
             task_outcome: bool,
         }
         type CommitGuard = fn(&Facts, &str) -> bool;
+        let existing = current_terminal_checkpoint(snap, &input.outcome);
+        let has_new_tags_to_merge = !input.tags.is_empty()
+            && existing.is_some_and(|ex| {
+                input
+                    .tags
+                    .iter()
+                    .filter_map(|t| normalize_checkpoint_tag(t))
+                    .any(|nt| !ex.tags.iter().any(|et| et.eq_ignore_ascii_case(&nt)))
+            });
         const COMMIT: &[(CommitGuard, Action)] = &[
-            (|f, _| f.existing && (f.closed || f.same_summary), Action::Reuse),
+            (|f, _| f.existing && f.closed, Action::Reuse),
+            (|f, _| f.existing && f.same_summary, Action::Reuse),
             (|f, _| f.existing, Action::Edit),
             (|f, outcome| (f.closed || f.terminal.is_some()) && f.task_outcome
                 && f.terminal != Some(outcome), Action::Reject),
             (|_, _| true, Action::Append),
         ];
-        let existing = current_terminal_checkpoint(snap, &input.outcome);
         let facts = Facts {
             closed: snap.stage == Some(TaskStage::Closed),
             terminal: classify_task_status(snap.status).terminal_outcome_str,
@@ -957,7 +1131,11 @@ fn commit_with_outcomes(
             task_outcome: appsdk_table_engine::find_rule(outcomes, |r| r.0 == input.outcome)
                 .map_err(|code| KernelError::Invalid(code.into()))?.is_some(),
         };
-        match appsdk_table_engine::decide(&(COMMIT).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts, &input.outcome) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("commit policy").1 {
+        let mut chosen_action = appsdk_table_engine::decide(&(COMMIT).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(&facts, &input.outcome) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("commit policy").1;
+        if matches!(chosen_action, Action::Reuse) && !facts.closed && has_new_tags_to_merge {
+            chosen_action = Action::Edit;
+        }
+        match chosen_action {
             Action::Reuse => return Ok(existing.expect("reused checkpoint").clone()),
             Action::Edit => {
                 // Refine the handoff summary without replacing recovery state or evidence.
@@ -969,10 +1147,20 @@ fn commit_with_outcomes(
                         .ok_or_else(|| KernelError::Invalid(format!("missing checkpoint {id} for {task_id}")))
                 };
                 unique(snap)?;
-                let edit = BTreeMap::from([
+                let mut edit = BTreeMap::from([
                     ("checkpointId".into(), Value::String(id.clone())),
                     ("summary".into(), Value::String(input.summary)),
                 ]);
+                if !input.tags.is_empty() {
+                    let prev_tags = existing.map(|c| c.tags.as_slice()).unwrap_or(&[]);
+                    let mut combined: Vec<String> = prev_tags.to_vec();
+                    combined.extend(input.tags.iter().cloned());
+                    if let Some(st_tag) = outcome_status_auto_tag(&input.outcome) {
+                        combined.push(st_tag.to_string());
+                    }
+                    let merged_tags = enrich_checkpoint_tags(&combined, None, Some(snap));
+                    edit.insert("tags".into(), serde_json::to_value(merged_tags)?);
+                }
                 store.append(&store.journal_path(task_id), "checkpoint.edited", edit)?;
                 let updated = store.rebuild_task_snapshot(task_id)
                     .ok_or_else(|| KernelError::UnknownTask(task_id.into()))?;
@@ -984,8 +1172,14 @@ fn commit_with_outcomes(
             Action::Append => {}
         }
     }
+    let mut raw_with_status = input.tags.clone();
+    if let Some(st_tag) = outcome_status_auto_tag(&input.outcome) {
+        raw_with_status.push(st_tag.to_string());
+    }
+    let enriched_tags = enrich_checkpoint_tags(&raw_with_status, None, snapshot.as_ref());
     let ckpt = CheckpointData {
         turn_count,
+        tags: enriched_tags,
         policy_version: Some(
             input
                 .policy_version
@@ -1497,6 +1691,69 @@ mod tests {
         assert!(data.detail.contains("### 文件变更与 Diff"));
         assert!(data.detail.contains("### 文件与代码查询历史"));
         assert!(data.detail.contains("Prev fact"));
+    }
+
+    #[test]
+    fn checkpoint_tags_dual_enrichment_and_multi_tag_filter() {
+        assert_eq!(normalize_checkpoint_tag("A"), Some("goal:A".into()));
+        assert_eq!(normalize_checkpoint_tag("任务B"), Some("goal:B".into()));
+        assert_eq!(normalize_checkpoint_tag("#GOAL:C"), Some("goal:C".into()));
+        assert_eq!(normalize_checkpoint_tag("schema-migration"), Some("schema-migration".into()));
+
+        let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-101",
+            "title": "Multi-Goal Task",
+            "directive": "Run tasks",
+            "currentOwner": "proj:explicit",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-28T00:00:00Z",
+            "updatedAt": "2026-12-28T00:00:00Z"
+        }))
+        .expect("valid test snapshot");
+        snap.project_id = Some("proj-alpha".into());
+        snap.ticket_id = Some("ticket-99".into());
+        snap.goal_patches.push(ha_types::GoalPatchEntry {
+            patch_seq: 1,
+            mode: ha_types::GoalPatchMode::Append,
+            text: "Task A".into(),
+            ts: "2026-12-28T00:01:00Z".into(),
+            delivery_event_id: None,
+            goal_id: Some("goal:A".into()),
+            goal_status: Some("active".into()),
+            linked_task_ids: Vec::new(),
+        });
+
+        // Sole active portfolio goal auto-enriches when model omits goalId/goal:* tag
+        let auto_tags = enrich_checkpoint_tags(&["auth-fix".into()], None, Some(&snap));
+        assert!(auto_tags.contains(&"auth-fix".to_string()));
+        assert!(auto_tags.contains(&"goal:A".to_string()));
+        assert!(auto_tags.contains(&"proj:proj-alpha".to_string()));
+        assert!(auto_tags.contains(&"ticket:ticket-99".to_string()));
+        assert!(auto_tags.contains(&"task:task-101".to_string()));
+
+        // When 2 active goals coexist and model omits goal tag, kernel does NOT guess goal:A vs goal:B
+        snap.goal_patches.push(ha_types::GoalPatchEntry {
+            patch_seq: 2,
+            mode: ha_types::GoalPatchMode::Append,
+            text: "Task B".into(),
+            ts: "2026-12-28T00:02:00Z".into(),
+            delivery_event_id: None,
+            goal_id: Some("goal:B".into()),
+            goal_status: Some("active".into()),
+            linked_task_ids: Vec::new(),
+        });
+        let ambiguous_tags = enrich_checkpoint_tags(&["milestone".into()], None, Some(&snap));
+        assert!(!ambiguous_tags.iter().any(|t| t.starts_with("goal:")));
+
+        let explicit_b = enrich_checkpoint_tags(&["gateway".into()], Some("B"), Some(&snap));
+        assert!(explicit_b.contains(&"goal:B".to_string()));
+
+        // Multi-tag OR union (`tags=["goal:A", "goal:B"]` or `["A", "B"]`) & AND intersection
+        assert!(checkpoint_matches_tag_filter(&auto_tags, &["A".into(), "B".into()], false));
+        assert!(checkpoint_matches_tag_filter(&explicit_b, &["goal:A".into(), "goal:B".into()], false));
+        assert!(!checkpoint_matches_tag_filter(&explicit_b, &["goal:A".into(), "goal:B".into()], true));
+        assert!(checkpoint_matches_tag_filter(&explicit_b, &["B".into(), "gateway".into()], true));
     }
 }
 

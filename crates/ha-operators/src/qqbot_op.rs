@@ -585,22 +585,39 @@ pub const QQ_OUTBOUND_DELIVERY_DECISION_TABLE: &[QqOutboundDeliveryRule] = &[
     },
 ];
 
+
+pub(crate) fn opt_flag_matches(opt: Option<bool>, actual: bool) -> bool {
+    opt.is_none_or(|v| v == actual)
+}
+
+/// Shared checked rule-matcher for exhaustive disjoint decision tables in QQ/routing operators.
+pub(crate) fn find_decision_rule<R, P>(
+    table: &[R],
+    matches: impl Fn(&R) -> bool,
+    choose: impl FnOnce(&R) -> P,
+) -> P {
+    let rule = appsdk_table_engine::find_rule(table, matches)
+        .expect("decision table rules must be disjoint")
+        .expect("decision table must be exhaustive");
+    choose(rule)
+}
+
 pub fn decide_qq_outbound_delivery_plan(
     has_local_creds: bool,
     is_active_ceo_node: bool,
     has_image_path: bool,
     has_file_path: bool,
 ) -> QqOutboundDeliveryPlan {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(QQ_OUTBOUND_DELIVERY_DECISION_TABLE, |r| {
-        m(r.has_local_creds, has_local_creds)
-            && m(r.is_active_ceo_node, is_active_ceo_node)
-            && m(r.has_image_path, has_image_path)
-            && m(r.has_file_path, has_file_path)
-    })
-    .expect("QQ_OUTBOUND_DELIVERY_DECISION_TABLE rules must be disjoint")
-    .expect("QQ_OUTBOUND_DELIVERY_DECISION_TABLE must be exhaustive")
-    .plan
+    find_decision_rule(
+        QQ_OUTBOUND_DELIVERY_DECISION_TABLE,
+        |r| {
+            opt_flag_matches(r.has_local_creds, has_local_creds)
+                && opt_flag_matches(r.is_active_ceo_node, is_active_ceo_node)
+                && opt_flag_matches(r.has_image_path, has_image_path)
+                && opt_flag_matches(r.has_file_path, has_file_path)
+        },
+        |r| r.plan,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -811,16 +828,16 @@ fn evaluate_qq_target_fallback(
     is_explicit_header: bool,
     is_quote_reply: bool,
 ) -> QqTargetFallbackOutcome {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(QQ_TARGET_ROUTE_DECISION_TABLE, |r| {
-        m(r.has_candidate_addr, has_candidate_addr)
-            && m(r.is_ceo_keyword, is_ceo_keyword)
-            && m(r.is_explicit_header, is_explicit_header)
-            && m(r.is_quote_reply, is_quote_reply)
-    })
-    .expect("QQ_TARGET_ROUTE_DECISION_TABLE rules must be disjoint")
-    .expect("QQ_TARGET_ROUTE_DECISION_TABLE must be exhaustive")
-    .outcome
+    find_decision_rule(
+        QQ_TARGET_ROUTE_DECISION_TABLE,
+        |r| {
+            opt_flag_matches(r.has_candidate_addr, has_candidate_addr)
+                && opt_flag_matches(r.is_ceo_keyword, is_ceo_keyword)
+                && opt_flag_matches(r.is_explicit_header, is_explicit_header)
+                && opt_flag_matches(r.is_quote_reply, is_quote_reply)
+        },
+        |r| r.outcome,
+    )
 }
 
 fn select_quoted_candidate_addr(quote: &QqQuoteRouteInput<'_>) -> Option<String> {
@@ -1349,19 +1366,22 @@ pub fn evaluate_qq_batch_coalesce_decision(
     incoming_target_resolved: bool,
     incoming_matches_pending_target: bool,
 ) -> QqBatchCoalesceAction {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::find_rule(QQ_BATCH_COALESCE_DECISION_TABLE, |r| {
-        m(r.has_pending_batch, has_pending_batch)
-            && m(r.incoming_specifies_target, incoming_specifies_target)
-            && m(r.incoming_target_resolved, incoming_target_resolved)
-            && m(
-                r.incoming_matches_pending_target,
-                incoming_matches_pending_target,
-            )
-    })
-    .expect("QQ_BATCH_COALESCE_DECISION_TABLE rules must be disjoint")
-    .expect("QQ_BATCH_COALESCE_DECISION_TABLE must be exhaustive")
-    .action
+    find_decision_rule(
+        QQ_BATCH_COALESCE_DECISION_TABLE,
+        |r| {
+            let checks = (
+                opt_flag_matches(r.has_pending_batch, has_pending_batch),
+                opt_flag_matches(r.incoming_specifies_target, incoming_specifies_target),
+                opt_flag_matches(r.incoming_target_resolved, incoming_target_resolved),
+                opt_flag_matches(
+                    r.incoming_matches_pending_target,
+                    incoming_matches_pending_target,
+                ),
+            );
+            checks.0 && checks.1 && checks.2 && checks.3
+        },
+        |r| r.action,
+    )
 }
 
 #[cfg(test)]

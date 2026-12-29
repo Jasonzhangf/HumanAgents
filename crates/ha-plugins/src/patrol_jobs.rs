@@ -562,21 +562,42 @@ impl DefaultPatrolPlugin {
                 queue_len,
             ),
         };
-        let (local_node_id, total_peers, offline_peers) = rt.snapshot_cluster_peers_for_patrol();
+        let (
+            local_node_id,
+            total_peers,
+            offline_peers,
+            overloaded_peers,
+            disconnected_from_active_ceo,
+        ) = rt.snapshot_cluster_health_for_patrol();
 
+        let mut local_overload = false;
         let mut alerts: Vec<String> = Vec::new();
         if metrics.cpu_usage_pct >= 92.0 {
-            alerts.push(format!("CPU 占用过高 ({:.1}%)", metrics.cpu_usage_pct));
+            local_overload = true;
+            alerts.push(format!("本机 CPU 占用过高 ({:.1}%)", metrics.cpu_usage_pct));
         }
         if metrics.memory_used_pct >= 92.0 {
-            alerts.push(format!("内存占用过高 ({:.1}%)", metrics.memory_used_pct));
+            local_overload = true;
+            alerts.push(format!("本机内存占用过高 ({:.1}%)", metrics.memory_used_pct));
         }
         if metrics.disk.used_pct >= 92.0 {
-            alerts.push(format!("磁盘空间越阈 ({:.1}%)", metrics.disk.used_pct));
+            local_overload = true;
+            alerts.push(format!("本机磁盘空间越阈 ({:.1}%)", metrics.disk.used_pct));
+        }
+        if !overloaded_peers.is_empty() {
+            alerts.push(format!("远端集群机器水位越阈: {}", overloaded_peers.join(" | ")));
         }
         if !offline_peers.is_empty() {
             alerts.push(format!("集群节点离线: {}", offline_peers.join(", ")));
         }
+
+        let local_self_protection = if local_overload && disconnected_from_active_ceo {
+            Some(rt.apply_disconnected_local_self_protection(
+                "local_resource_overload_while_disconnected_from_active_ceo",
+            ))
+        } else {
+            None
+        };
 
         let is_alert = !alerts.is_empty();
         let summary = if is_alert {
@@ -602,6 +623,9 @@ impl DefaultPatrolPlugin {
             "diskUsedPct": metrics.disk.used_pct,
             "peerCount": total_peers,
             "offlinePeers": offline_peers,
+            "overloadedPeers": overloaded_peers,
+            "disconnectedFromActiveCeo": disconnected_from_active_ceo,
+            "localSelfProtection": local_self_protection,
         });
         (if is_alert { 1 } else { 0 }, payload.to_string(), String::new())
     }
@@ -1142,23 +1166,36 @@ impl DefaultPatrolPlugin {
         let playbook_content =
             self.read_patrol_playbook(rt, &job_with_pb.project_id, &job_with_pb.id);
 
-        let executor_agent = job_with_pb
-            .runner_agent_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|rk| {
-                if ha_types::ConsoleAgentRole::from_agent_key(rk)
-                    == ha_types::ConsoleAgentRole::Patrol
-                {
-                    ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
-                } else {
-                    rk.to_string()
-                }
-            })
-            .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string());
+        let is_direct_ceo_resource_crisis = payload.is_some()
+            && matches!(
+                job_with_pb.script_command.as_deref().map(str::trim),
+                Some("builtin:host-cluster-health") | Some("builtin:global-resource-check")
+            );
+        let executor_agent = if is_direct_ceo_resource_crisis {
+            ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+        } else {
+            job_with_pb
+                .runner_agent_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|rk| {
+                    if ha_types::ConsoleAgentRole::from_agent_key(rk)
+                        == ha_types::ConsoleAgentRole::Patrol
+                    {
+                        ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
+                    } else {
+                        rk.to_string()
+                    }
+                })
+                .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string())
+        };
 
-        let (patrol_provider, patrol_model) = rt.patrol_subagent_defaults();
+        let (patrol_provider, patrol_model) = if is_direct_ceo_resource_crisis {
+            (None, None)
+        } else {
+            rt.patrol_subagent_defaults()
+        };
 
         // Determine per-project targets:
         // - Alert payload triggers 1 focused diagnostic task on `job_with_pb.project_id` (or single target project).
@@ -1228,9 +1265,15 @@ impl DefaultPatrolPlugin {
                     .unwrap_or_else(|| "{}".to_string());
                 task_title = format!("[巡检告警 · {sev}] {}", job_with_pb.title);
                 let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY;
-                directive = format!(
-                    "[外部/聚合脚本实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 聚焦当次告警与历史基线差异：核实当前真实状态与根因，明确对比之前是否新增/恶化/变化；系统资源危机在安全护栏内优先可逆止血；\n2. 严禁停留在观察，必须落实 Action Item：更新 `patrol.update(changed=true, checkState, actionItems)` 记录并在需要工程修复时查重 `bug.search` → 登记 Bug 交对应项目交互 Agent（同项目禁建内部合成 Ticket）；\n3. 若为 P0/局势升级或跨项目全局资源危机，立即通过 `comm.send` / `ask.agent` 升级给全局 CEO（`{ceo_key}`）；\n4. 若现场现象、阈值或情况发生变化，必须在本轮自更新 `patrol.update` 软规则/Playbook 并写入增量记忆。\n\n---\n\n{directive}"
-                );
+                directive = if is_direct_ceo_resource_crisis {
+                    format!(
+                        "[单机/多机资源越阈或节点离线 · 直达全局 CEO 紧急处置 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n你作为统管本机与多机集群稳定的全局 CEO（`{ceo_key}`），已被零 Token 探针事件直接唤醒，请立即执行：\n1. 可逆紧急止血先斩后奏：使用 `tool.call(name=\"cluster.stabilize\", arguments={{...}})` 检查态势（`action=\"status\"`），并按瓶颈执行可逆保护（`set_power_mode` 切 `low_power` 限流、`cleanup_runtime_temp` 清理过期内部 `.ha-tmp`、`set_node_drain` 将过载/离线节点标为排水以将新任务导向健康机器、或 `pause_workspace` 软暂停失控高负载工作区）；\n2. 严禁越界破坏：未经 `user.op(action=\"ask\")` 明确授权，严禁杀外部非 HumanAgent 进程，严禁删除用户业务源码或 git worktree；\n3. 主动向用户汇报：通过 `user.op(action=\"reply\")` 或收口回复简明告知资源异常根因、你已执行的可逆止血措施，以及若仍无法缓解需用户决策的下一步选项。"
+                    )
+                } else {
+                    format!(
+                        "[外部/聚合脚本实时告警 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n请立即按以下闭环执行：\n1. 聚焦当次告警与历史基线差异：核实当前真实状态与根因，明确对比之前是否新增/恶化/变化；系统资源危机在安全护栏内优先可逆止血；\n2. 严禁停留在观察，必须落实 Action Item：更新 `patrol.update(changed=true, checkState, actionItems)` 记录并在需要工程修复时查重 `bug.search` → 登记 Bug 交对应项目交互 Agent（同项目禁建内部合成 Ticket）；\n3. 若为 P0/局势升级或跨项目全局资源危机，立即通过 `comm.send` / `ask.agent` 升级给全局 CEO（`{ceo_key}`）；\n4. 若现场现象、阈值或情况发生变化，必须在本轮自更新 `patrol.update` 软规则/Playbook 并写入增量记忆。\n\n---\n\n{directive}"
+                    )
+                };
             }
 
             let created = rt.create_task(
