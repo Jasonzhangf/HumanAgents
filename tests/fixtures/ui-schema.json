@@ -976,8 +976,8 @@
       "acpMethods": 10,
       "events": 86,
       "httpUiOps": 144,
-      "modelTools": 143,
-      "operations": 279,
+      "modelTools": 144,
+      "operations": 280,
       "permissions": 226,
       "toolDisplay": 131
     },
@@ -3397,7 +3397,7 @@
         "id": "ask.agent",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Ask upstream issuer for clarification or decision.",
+          "description": "Ask upstream interaction/orchestrator agent directly when task intent or scope is unclear (never guess user psychology).",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -3410,7 +3410,7 @@
                 "type": "array"
               },
               "question": {
-                "description": "Question text.",
+                "description": "Concise clarification question for upstream issuer.",
                 "type": "string"
               }
             },
@@ -4450,7 +4450,7 @@
         "id": "checkpoint.edit",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Edit checkpoint title (<=50 chars), summary, or detail.",
+          "description": "Edit checkpoint title (<=50 chars), summary, detail, or tags.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -4463,6 +4463,13 @@
               },
               "summary": {
                 "type": "string"
+              },
+              "tags": {
+                "description": "Updated task/semantic tags.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "taskId": {
                 "type": "string"
@@ -4547,7 +4554,7 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Structured handoff & trace: save() writes verified facts, lookup history & query-back guide; trace/read inspect detail; rollback/load/tree/search.",
+          "description": "Structured handoff: save(), lookup history, trace/read inspect detail, rollback/load/tree/search.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4568,7 +4575,6 @@
                 "type": "string"
               },
               "artifacts": {
-                "description": "Key outcomes/files/commits",
                 "items": {
                   "type": "string"
                 },
@@ -4579,16 +4585,18 @@
                 "type": "string"
               },
               "conclusion": {
-                "description": "Distilled summary & outcomes",
+                "description": "Summary/outcomes",
                 "type": "string"
               },
               "fromSeq": {
-                "description": "Trace lower seq bound",
                 "type": "integer"
               },
               "full": {
-                "description": "Return untruncated checkpoint detail or trace entry",
                 "type": "boolean"
+              },
+              "goalId": {
+                "description": "Goal tag",
+                "type": "string"
               },
               "includeTrace": {
                 "description": "Raw trace",
@@ -4599,7 +4607,6 @@
                 "type": "string"
               },
               "kinds": {
-                "description": "Journal kinds filter (e.g. tool.call, tool.result)",
                 "items": {
                   "type": "string"
                 },
@@ -4613,8 +4620,11 @@
                 "description": "Next step",
                 "type": "string"
               },
+              "onlyCompleted": {
+                "description": "Completed only",
+                "type": "boolean"
+              },
               "params": {
-                "description": "Extra (offset, limit, charOffset, charLimit, compact)",
                 "type": "object"
               },
               "reason": {
@@ -4626,11 +4636,30 @@
                 "type": "boolean"
               },
               "seq": {
-                "description": "Exact journal seq to inspect in full",
                 "type": "integer"
               },
+              "sort": {
+                "enum": [
+                  "desc",
+                  "asc"
+                ],
+                "type": "string"
+              },
+              "tagMatch": {
+                "enum": [
+                  "any",
+                  "all"
+                ],
+                "type": "string"
+              },
+              "tags": {
+                "description": "Task/topic tags",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "taskId": {
-                "description": "TaskId to trace (defaults to current)",
                 "type": "string"
               },
               "title": {
@@ -4638,11 +4667,10 @@
                 "type": "string"
               },
               "toSeq": {
-                "description": "Trace upper seq bound",
                 "type": "integer"
               },
               "verifiedFacts": {
-                "description": "Concrete verified facts & evidence",
+                "description": "Verified facts",
                 "items": {
                   "type": "string"
                 },
@@ -4751,6 +4779,10 @@
                 "description": "Default false: when true, omits 600/240-char field truncation for targeted checkpoint/entry reads.",
                 "type": "boolean"
               },
+              "goalId": {
+                "description": "Optional portfolio goal short tag filter (e.g. 'A' or 'goal:A').",
+                "type": "string"
+              },
               "includeTrace": {
                 "description": "Include paginated trace entries.",
                 "type": "boolean"
@@ -4785,6 +4817,21 @@
               "seq": {
                 "description": "Read one journal entry by exact seq in full (supports charOffset/charLimit).",
                 "type": "integer"
+              },
+              "tagMatch": {
+                "description": "Tag match mode (default 'any' for multi-task timeline union).",
+                "enum": [
+                  "any",
+                  "all"
+                ],
+                "type": "string"
+              },
+              "tags": {
+                "description": "Optional task/semantic tag filter (e.g. ['goal:A', 'goal:B']).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "taskId": {
                 "description": "Defaults to current task.",
@@ -4838,9 +4885,20 @@
                 "description": "Distilled verified conclusion and key outcomes for handoff.",
                 "type": "string"
               },
+              "goalId": {
+                "description": "Associated portfolio task short tag (e.g. 'goal:A', 'goal:B') for multi-task progress tracking.",
+                "type": "string"
+              },
               "nextGoal": {
                 "description": "Immediate concrete next step.",
                 "type": "string"
+              },
+              "tags": {
+                "description": "Tags (e.g. ['goal:A', 'auth']); kernel adds proj/ticket/task tags.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "title": {
                 "description": "Concise <= 50-char title.",
@@ -4881,7 +4939,7 @@
         "id": "checkpoint.search",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Search and sort checkpoints by keyword or date.",
+          "description": "Search active/completed checkpoints by tags, keyword, or date.",
           "execClass": "read_query",
           "exposeToModel": false,
           "params": {
@@ -4890,6 +4948,14 @@
                 "description": "ISO date prefix e.g. 2026-12-02",
                 "type": "string"
               },
+              "goalId": {
+                "description": "Single portfolio goal tag shortcut (e.g. 'A' or 'goal:A').",
+                "type": "string"
+              },
+              "includeAllMilestones": {
+                "description": "Include cold/completed milestones.",
+                "type": "boolean"
+              },
               "keyword": {
                 "type": "string"
               },
@@ -4897,12 +4963,32 @@
                 "description": "ISO date prefix e.g. 2026-12-01",
                 "type": "string"
               },
+              "onlyCompleted": {
+                "description": "Only completed tasks.",
+                "type": "boolean"
+              },
               "sort": {
+                "description": "Timeline order: 'asc' (oldest->newest) or 'desc' (latest first).",
                 "enum": [
                   "desc",
                   "asc"
                 ],
                 "type": "string"
+              },
+              "tagMatch": {
+                "description": "Default 'any'; 'all' intersects.",
+                "enum": [
+                  "any",
+                  "all"
+                ],
+                "type": "string"
+              },
+              "tags": {
+                "description": "Tag filter (e.g. ['goal:A','status:completed']).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "type": "object"
@@ -4996,6 +5082,83 @@
         "modelTool": null,
         "surfaces": [
           "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "cluster.stabilize",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Reversible stabilization.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Reversible stabilization action.",
+                "enum": [
+                  "status",
+                  "pause_workspace",
+                  "resume_workspace",
+                  "set_power_mode",
+                  "set_node_drain",
+                  "cleanup_runtime_temp"
+                ],
+                "type": "string"
+              },
+              "draining": {
+                "description": "Drain overloaded/offline node so new placements steer to healthy machines (CEO only).",
+                "type": "boolean"
+              },
+              "maxConcurrentTasks": {
+                "description": "Optional concurrency cap for set_power_mode (CEO only).",
+                "type": "integer"
+              },
+              "minAgeSecs": {
+                "description": "Minimum age in seconds for cleanup_runtime_temp inside internal .ha-tmp/tmp dirs (default 1800, min 60).",
+                "type": "integer"
+              },
+              "nodeId": {
+                "description": "Target cluster nodeId for set_node_drain (CEO only).",
+                "type": "string"
+              },
+              "projectId": {
+                "description": "Target projectId for pause_workspace/resume_workspace (Explicit restricted to own projectId; CEO governs any workspace).",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Concise audit reason for stabilization action.",
+                "type": "string"
+              },
+              "tier": {
+                "description": "Power tier for set_power_mode (CEO only).",
+                "enum": [
+                  "normal",
+                  "low_power",
+                  "ultra_low_power"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "scope_bounded_reversible_stabilization",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 3,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
         ]
       },
       {
@@ -10312,13 +10475,13 @@
         "id": "review.write_report",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Write standalone Reviewer Markdown report and return reportPath.",
+          "description": "Write standalone 4-Dimensional Reviewer Markdown report and return reportPath.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
             "properties": {
               "content": {
-                "description": "Full Markdown report (verified files, Gate 1 correctness, Gate 2 plan conformance, itemized blocking defects vs advisory notes).",
+                "description": "Full 4D Markdown report covering (1) 项目架构, (2) 合规, (3) 完成度, (4) 证据可完成性, plus explicit verdict on whether requirements are met and achievable.",
                 "type": "string"
               },
               "title": {
@@ -12155,6 +12318,10 @@
                 },
                 "type": "object"
               },
+              "goalId": {
+                "description": "Optional goal tag (e.g. 'goal:A').",
+                "type": "string"
+              },
               "learned": {
                 "description": "Optional reusable lesson to save in checkpoint.",
                 "type": "string"
@@ -12177,6 +12344,13 @@
               },
               "summary": {
                 "type": "string"
+              },
+              "tags": {
+                "description": "Topic tags saved on checkpoint.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "taskId": {
                 "type": "string"
@@ -12306,7 +12480,7 @@
                 "type": "string"
               },
               "confirmFullGoalPivot": {
-                "description": "For update_goal mode=\"replace\": true ONLY after reviewing full [Root Goal -> all Steerings] path and confirming user pivots the entire Big Goal.",
+                "description": "Set true for unscoped mode=\"replace\" after reviewing Goal->Steerings path.",
                 "type": "boolean"
               },
               "content": {
@@ -12320,11 +12494,33 @@
                 "type": "string"
               },
               "goal": {
-                "description": "For update_goal: distilled sub-constraint (append) or full new goal (replace). Minor steering fixes need NO update_goal.",
+                "description": "For update_goal: distilled goal/sub-constraint text. Minor steering fixes need NO update_goal.",
                 "type": "string"
               },
+              "goalId": {
+                "description": "Optional portfolio goal tag (e.g. 'goal:A', 'goal:B'); keeps sibling goals intact.",
+                "type": "string"
+              },
+              "goalStatus": {
+                "description": "For update_goal: optional status of this goalId.",
+                "enum": [
+                  "active",
+                  "waiting",
+                  "blocked",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "linkedTaskIds": {
+                "description": "For update_goal: optional child taskIds or ticketIds linked to this goalId.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "mode": {
-                "description": "For update_goal: append=local steering sub-constraint keeping Root Goal; replace=full overarching goal pivot (requires confirmFullGoalPivot=true).",
+                "description": "For update_goal: append=add/supplement goal or portfolio item; replace=replace specific goalId item (when goalId set) or full overarching goal pivot (when goalId omitted, requires confirmFullGoalPivot=true).",
                 "enum": [
                   "append",
                   "replace"
@@ -12382,6 +12578,13 @@
               },
               "summary": {
                 "type": "string"
+              },
+              "tags": {
+                "description": "For close: terminal topic tags.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "taskId": {
                 "type": "string"
@@ -12730,21 +12933,43 @@
         "id": "task.update_goal",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Update or refine task goal (Root Goal stays anchored on minor steering).",
+          "description": "Update goal or multi-goal portfolio item via dynamic buoy.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
             "properties": {
               "confirmFullGoalPivot": {
-                "description": "Required true ONLY for mode=\"replace\" after reviewing [Root Goal -> all prior Steerings -> latest input] and confirming user truly abandons/pivots the overarching Big Goal.",
+                "description": "Set true for unscoped mode=\"replace\" after reviewing full Goal->Steerings path.",
                 "type": "boolean"
               },
               "goal": {
-                "description": "Distilled sub-constraint (append, keeping Root Goal intact) or full new goal (replace), NOT raw user transcript.",
+                "description": "Distilled goal/sub-constraint text, NOT raw user transcript.",
                 "type": "string"
               },
+              "goalId": {
+                "description": "Portfolio goal short tag (e.g. 'goal:A'); keeps sibling goals unchanged.",
+                "type": "string"
+              },
+              "goalStatus": {
+                "description": "Optional status for this portfolio goalId item.",
+                "enum": [
+                  "active",
+                  "waiting",
+                  "blocked",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "linkedTaskIds": {
+                "description": "Optional child taskIds or cross-workspace ticketIds linked to this goalId.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "mode": {
-                "description": "append=add local sub-constraint under unchanged Root Goal; replace=full Root Goal pivot (requires confirmFullGoalPivot=true after reviewing full [Root Goal -> all Steerings] path).",
+                "description": "append=add/supplement goal or portfolio item; replace=replace specific goalId item (when goalId set) or full Root Goal pivot (when goalId omitted, requires confirmFullGoalPivot=true).",
                 "enum": [
                   "append",
                   "replace"
@@ -12755,7 +12980,7 @@
                 "type": "string"
               },
               "title": {
-                "description": "Optional updated task title (8-24 chars; ignored on append once root title is set).",
+                "description": "Optional updated task title (8-24 chars; ignored on append/scoped goalId once root title is set).",
                 "type": "string"
               }
             },
@@ -13802,6 +14027,10 @@
               "detail": {
                 "type": "string"
               },
+              "goalId": {
+                "description": "Optional portfolio goal tag (e.g. 'goal:A') linked to this turn checkpoint.",
+                "type": "string"
+              },
               "learned": {
                 "description": "Optional reusable lesson to save in checkpoint.",
                 "type": "string"
@@ -13837,6 +14066,13 @@
               },
               "summary": {
                 "type": "string"
+              },
+              "tags": {
+                "description": "Optional task/semantic tags.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "title": {
                 "type": "string"
