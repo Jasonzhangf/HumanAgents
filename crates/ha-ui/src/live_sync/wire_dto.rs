@@ -5,8 +5,10 @@
 //! hydration modules only map typed values into UI store models.
 
 use crate::store::{
-    AgentSessionEntry, ChatSessionSummary, ProviderPoolOption, TaskLiveTelemetry,
+    AgentSessionEntry, ChatSessionSummary, ProjectProviderOverrideState, ProviderPoolOption,
+    RoleRoutingSlot, TaskLiveTelemetry, UiV2AppStore,
 };
+use std::collections::BTreeMap;
 use ha_types::{
     ApprovalKind, AskOption, PendingApproval, PendingAsk, PlanStep, PlanStepStatus, ReviewReceipt,
     TaskErrorInfo, TaskSnapshot, TaskStatus,
@@ -919,6 +921,189 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
     ))
 }
 
+/* ---------------- Provider configuration ---------------- */
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RoleRoutingSlotWire {
+    #[serde(deserialize_with = "wire_string")]
+    provider: Option<String>,
+    #[serde(alias = "provider_id", deserialize_with = "wire_string")]
+    provider_id: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    model: Option<String>,
+    #[serde(alias = "model_id", deserialize_with = "wire_string")]
+    model_id: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    effort: Option<String>,
+    #[serde(alias = "reasoning_effort", deserialize_with = "wire_string")]
+    reasoning_effort: Option<String>,
+    #[serde(alias = "failover_strategy", deserialize_with = "wire_string")]
+    failover_strategy: Option<String>,
+    #[serde(alias = "fallback_provider", deserialize_with = "wire_string")]
+    fallback_provider: Option<String>,
+    #[serde(alias = "fallback_model", deserialize_with = "wire_string")]
+    fallback_model: Option<String>,
+}
+
+impl RoleRoutingSlotWire {
+    fn into_slot(self) -> RoleRoutingSlot {
+        RoleRoutingSlot {
+            provider: clean_default(self.provider.or(self.provider_id)),
+            model: clean_default(self.model.or(self.model_id)),
+            effort: clean_default(self.effort.or(self.reasoning_effort)),
+            failover_strategy: clean_or(self.failover_strategy, "on_failure"),
+            fallback_provider: clean_default(self.fallback_provider),
+            fallback_model: clean_default(self.fallback_model),
+        }
+    }
+}
+
+fn wire_role_routing_map<'de, D>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, RoleRoutingSlotWire>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    let Some(obj) = value.as_object() else {
+        return Ok(Some(BTreeMap::new()));
+    };
+    let mut map = BTreeMap::new();
+    for (role, slot) in obj {
+        if let Ok(wire) = serde_json::from_value::<RoleRoutingSlotWire>(slot.clone()) {
+            map.insert(role.clone(), wire);
+        }
+    }
+    Ok(Some(map))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ProjectProviderOverrideWire {
+    #[serde(alias = "default_provider", deserialize_with = "wire_string")]
+    default_provider: Option<String>,
+    #[serde(alias = "default_model", deserialize_with = "wire_string")]
+    default_model: Option<String>,
+    #[serde(alias = "default_fallback_provider", deserialize_with = "wire_string")]
+    default_fallback_provider: Option<String>,
+    #[serde(alias = "default_fallback_model", deserialize_with = "wire_string")]
+    default_fallback_model: Option<String>,
+    #[serde(alias = "default_failover_strategy", deserialize_with = "wire_string")]
+    default_failover_strategy: Option<String>,
+    #[serde(alias = "subagent_defaults", deserialize_with = "wire_role_routing_map")]
+    subagent_defaults: Option<BTreeMap<String, RoleRoutingSlotWire>>,
+}
+
+impl ProjectProviderOverrideWire {
+    fn into_state(self) -> ProjectProviderOverrideState {
+        ProjectProviderOverrideState {
+            default_provider: clean_default(self.default_provider),
+            default_model: clean_default(self.default_model),
+            default_fallback_provider: clean_default(self.default_fallback_provider),
+            default_fallback_model: clean_default(self.default_fallback_model),
+            default_failover_strategy: clean_default(self.default_failover_strategy),
+            subagent_defaults: self
+                .subagent_defaults
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(role, slot)| (role, slot.into_slot()))
+                .collect(),
+        }
+    }
+}
+
+fn wire_project_override_map<'de, D>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, ProjectProviderOverrideWire>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    let Some(obj) = value.as_object() else {
+        return Ok(None);
+    };
+    let mut map = BTreeMap::new();
+    for (pid, pval) in obj {
+        if let Ok(wire) = serde_json::from_value::<ProjectProviderOverrideWire>(pval.clone()) {
+            map.insert(pid.clone(), wire);
+        }
+    }
+    Ok(Some(map))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct ProviderConfigWire {
+    #[serde(deserialize_with = "wire_vec_value")]
+    pool: Option<Vec<Value>>,
+    #[serde(deserialize_with = "wire_vec_value")]
+    providers: Option<Vec<Value>>,
+    #[serde(alias = "default_provider", deserialize_with = "wire_string")]
+    default_provider: Option<String>,
+    #[serde(alias = "default_provider_id", deserialize_with = "wire_string")]
+    default_provider_id: Option<String>,
+    #[serde(alias = "default_model", deserialize_with = "wire_string")]
+    default_model: Option<String>,
+    #[serde(alias = "default_model_id", deserialize_with = "wire_string")]
+    default_model_id: Option<String>,
+    #[serde(alias = "default_fallback_provider", deserialize_with = "wire_string")]
+    default_fallback_provider: Option<String>,
+    #[serde(alias = "default_fallback_model", deserialize_with = "wire_string")]
+    default_fallback_model: Option<String>,
+    #[serde(alias = "subagent_defaults", deserialize_with = "wire_role_routing_map")]
+    subagent_defaults: Option<BTreeMap<String, RoleRoutingSlotWire>>,
+    #[serde(alias = "project_overrides", deserialize_with = "wire_project_override_map")]
+    project_overrides: Option<BTreeMap<String, ProjectProviderOverrideWire>>,
+}
+
+pub(crate) fn hydrate_provider_config_pool(store: &mut UiV2AppStore, val: &Value) {
+    let Ok(config) = serde_json::from_value::<ProviderConfigWire>(val.clone()) else {
+        return;
+    };
+    if let Some(entries) = config.pool.or(config.providers) {
+        let pool = entries
+            .iter()
+            .filter_map(parse_provider_pool_entry)
+            .collect();
+        store.provider_pool = pool;
+    }
+}
+
+pub(crate) fn hydrate_provider_routing_config(store: &mut UiV2AppStore, val: &Value) {
+    let Ok(config) = serde_json::from_value::<ProviderConfigWire>(val.clone()) else {
+        return;
+    };
+    if let Some(default_provider) = clean_opt(config.default_provider)
+        .or_else(|| clean_opt(config.default_provider_id))
+    {
+        store.default_provider_id = default_provider;
+    }
+    if let Some(default_model) =
+        clean_opt(config.default_model).or_else(|| clean_opt(config.default_model_id))
+    {
+        store.default_model_id = default_model;
+    }
+    if let Some(fallback_provider) = clean_opt(config.default_fallback_provider) {
+        store.default_fallback_provider = fallback_provider;
+    }
+    if let Some(fallback_model) = clean_opt(config.default_fallback_model) {
+        store.default_fallback_model = fallback_model;
+    }
+    if let Some(role_routing) = config.subagent_defaults {
+        store.role_routing = role_routing
+            .into_iter()
+            .map(|(role, slot)| (role, slot.into_slot()))
+            .collect();
+    }
+    if let Some(overrides) = config.project_overrides {
+        store.project_provider_overrides = overrides
+            .into_iter()
+            .map(|(pid, wire)| (pid, wire.into_state()))
+            .collect();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1053,5 +1238,40 @@ mod tests {
         assert_eq!(tele.step_count, 5);
         assert_eq!(tele.total_tokens, 125);
         assert_eq!(tele.last_request_latency_ms, 120);
+    }
+
+    #[test]
+    fn hydrates_provider_pool_and_routing_through_typed_dto() {
+        let mut store = UiV2AppStore::new(1280);
+        let payload = json!({
+            "providers": [{ "id": "rcc", "models": ["gpt-5.4"] }],
+            "defaultProviderId": "rcc",
+            "defaultModel": " gpt-5.4 ",
+            "default_fallback_provider": "backup",
+            "subagentDefaults": {
+                "ceo": { "providerId": "rcc", "modelId": "gpt-5.5", "reasoningEffort": "high" }
+            },
+            "projectOverrides": {
+                "p-1": {
+                    "default_provider": "p1p",
+                    "defaultModel": "p1m",
+                    "subagentDefaults": { "worker": { "provider": "wp", "model": "wm" } }
+                }
+            }
+        });
+        hydrate_provider_config_pool(&mut store, &payload);
+        hydrate_provider_routing_config(&mut store, &payload);
+        assert_eq!(store.provider_pool.len(), 1);
+        assert_eq!(store.default_provider_id, "rcc");
+        assert_eq!(store.default_model_id, "gpt-5.4");
+        assert_eq!(store.default_fallback_provider, "backup");
+        assert_eq!(store.role_routing["ceo"].provider, "rcc");
+        assert_eq!(store.role_routing["ceo"].model, "gpt-5.5");
+        assert_eq!(store.role_routing["ceo"].effort, "high");
+        assert_eq!(store.role_routing["ceo"].failover_strategy, "on_failure");
+        let override_state = &store.project_provider_overrides["p-1"];
+        assert_eq!(override_state.default_provider, "p1p");
+        assert_eq!(override_state.default_model, "p1m");
+        assert_eq!(override_state.subagent_defaults["worker"].model, "wm");
     }
 }
