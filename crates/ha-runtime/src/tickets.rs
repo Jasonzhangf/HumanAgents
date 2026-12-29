@@ -819,17 +819,12 @@ impl KernelRuntime {
         let triage_directive = format!(
             "[跨项目 Ticket 挂单 {ticket} · 来自 {from_agent_key}]\n类型：{kind}\n标题：{title}\n详情：{description}{bug_context_block}\n\n请作为项目「{project}」的交互 Agent 评估此 Ticket：\n1. 拆解或派发给本项目内部隐式 Agent 执行时，内核会自动将本 Ticket 推进至处理中（无需手动调用 ticket.update(status=\"in_progress\")）；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket}\", reason=\"...\") 回传结案结果给发起方。"
         );
-        // Route inbound cross-project Ticket triage to a dedicated Ticket sub-session so it
-        // never reopens or writes into the target project's `"main"` human chat session.
+        // Route inbound cross-project Ticket triage directly into the target project's unique
+        // external-ingress interactive session so its single interactive Agent retains full
+        // routing authority across user turns and collaboration traffic.
         // NEVER bind a shared Explicit/CEO control-plane task into `rec.linked_task_id`;
         // `linked_task_id` is reserved exclusively for a dedicated 1:1 execution task.
-        let ticket_sid = self.ensure_ticket_sub_session(
-            &target_explicit,
-            ticket.as_str(),
-            from_agent_key,
-            title,
-            Some(description),
-        )?;
+        let target_sid = self.resolve_external_ingress_session_id(&target_explicit);
         self.create_task(
             TaskCreateInput {
                 title: format!("Ticket [{ticket}] {title}"),
@@ -842,7 +837,7 @@ impl KernelRuntime {
                 creator_id: Some(from_agent_key.to_string()),
                 initial_owner: Some(target_explicit.clone()),
                 agent_key: Some(target_explicit),
-                session_id: Some(ticket_sid),
+                session_id: Some(target_sid),
                 workspace_cwd: self.find_project_cwd(project.as_str()),
                 task_kind: ha_operators::fsm::lookup_ticket_kind_spec(kind).map(|s| s.default_task_kind),
                 delivery_event_id: Some(format!("event:ticket_received:{ticket}")),
@@ -1799,13 +1794,7 @@ pub fn create_ticket_via_chip(
                     existing_tkt.title,
                     plan.dispatch.description
                 );
-                let ticket_sid = rt.ensure_ticket_sub_session(
-                    &target_explicit,
-                    ticket_ref.as_str(),
-                    &plan.dispatch.from_agent_key,
-                    &existing_tkt.title,
-                    Some(&plan.dispatch.description),
-                )?;
+                let target_sid = rt.resolve_external_ingress_session_id(&target_explicit);
                 rt.create_task(
                     TaskCreateInput {
                         title: format!("续办 Ticket [{ticket_ref}] {}", existing_tkt.title),
@@ -1816,7 +1805,7 @@ pub fn create_ticket_via_chip(
                         creator_id: Some(plan.dispatch.from_agent_key.clone()),
                         initial_owner: Some(target_explicit.clone()),
                         agent_key: Some(target_explicit),
-                        session_id: Some(ticket_sid),
+                        session_id: Some(target_sid),
                         workspace_cwd: target_cwd,
                         task_kind: Some(plan.default_task_kind),
                         delivery_event_id: Some(format!("event:ticket_received:{ticket_ref}")),
@@ -2222,6 +2211,7 @@ pub fn settle_ticket_via_chip(
                 "{cb_msg}\n\n请核对上述 Ticket 结案回执，向用户汇报最终结果并完成收口（调用 task.close 或 ask.user）。"
             )
         };
+        let callback_sid = rt.resolve_external_ingress_session_id(&callback_target);
         if let Err(err) = rt.create_task(
             TaskCreateInput {
                 title: format!("Ticket 结案回调 [{ticket_id}] {}", updated.title),
@@ -2231,6 +2221,7 @@ pub fn settle_ticket_via_chip(
                 creator_id: Some(actor.to_string()),
                 initial_owner: Some(callback_target.clone()),
                 agent_key: Some(callback_target),
+                session_id: Some(callback_sid),
                 workspace_cwd: origin_cwd,
                 task_category: Some(TaskCategory::WakeupRelay),
                 delivery_event_id: Some(build_collab_delivery_event_id(

@@ -646,6 +646,9 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         str_field(d, "directive").filter(|x| !x.trim().is_empty()),
         |v| s.directive = v,
     );
+    when(d.get("ticketId").is_some_and(Value::is_null), || {
+        s.ticket_id = None
+    });
     on_some(
         str_field(d, "ticketId").filter(|x| !x.trim().is_empty()),
         |v| s.ticket_id = Some(v),

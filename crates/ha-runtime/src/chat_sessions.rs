@@ -497,80 +497,6 @@ impl KernelRuntime {
         })
     }
 
-    /// Ensures a dedicated sub-session exists for an inbound cross-project Ticket so that
-    /// triage, replies, and spawned workers stay strictly isolated from `"main"`.
-    /// Idempotent: if the session already exists, unarchives it if needed and returns its ID
-    /// without duplicating boundary or origin messages.
-    pub(crate) fn ensure_ticket_sub_session(
-        &self,
-        target_agent_key: &str,
-        ticket_id: &str,
-        from_agent_key: &str,
-        title: &str,
-        description: Option<&str>,
-    ) -> Result<String, KernelError> {
-        let policy = lookup_chat_session_role_policy_by_key(target_agent_key);
-        if !policy.allow_create_sub {
-            return Ok(DEFAULT_MAIN_SESSION_ID.to_string());
-        }
-        let sid = ha_types::ticket_session_id(ticket_id);
-        let key = session_ledger_key(target_agent_key, &sid);
-        let existing = {
-            let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
-            ledger.sessions.get(&key).cloned()
-        };
-        if let Some(rec) = existing {
-            if rec.archived {
-                self.restore_chat_session(target_agent_key, &sid)?;
-            }
-            return Ok(sid);
-        }
-
-        let from_proj = project_id_from_agent_key(from_agent_key);
-        let from_label = self
-            .find_project_name(from_proj)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| from_agent_key.to_string());
-        let clean_title = sanitize_single_line(title, 28);
-        let sess_title = if clean_title.is_empty() {
-            format!("[来自 {from_label}] {ticket_id}")
-        } else {
-            format!("[来自 {from_label}] {clean_title}")
-        };
-
-        let _created = self.create_chat_session_with_id(
-            target_agent_key,
-            Some(&sid),
-            Some(&sess_title),
-            Some(true),
-        )?;
-
-        let desc_snippet = description
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                let clipped: String = s.chars().take(400).collect();
-                format!("\n详情：{clipped}")
-            })
-            .unwrap_or_default();
-        let origin_text = format!(
-            "跨项目委托 [{ticket_id}] · 来自 {from_label}（{from_agent_key}）\n标题：{title}{desc_snippet}"
-        );
-        let mut entry = BTreeMap::new();
-        entry.insert("role".into(), Value::String("system".into()));
-        entry.insert("sessionId".into(), Value::String(sid.clone()));
-        entry.insert("isSubSession".into(), Value::Bool(true));
-        entry.insert("ticketId".into(), Value::String(ticket_id.to_string()));
-        entry.insert("fromAgentKey".into(), Value::String(from_agent_key.to_string()));
-        entry.insert("content".into(), Value::String(origin_text));
-        self.store.append(
-            &self.chat_path_for_session(Some(target_agent_key), Some(&sid)),
-            "chat.message",
-            entry,
-        )?;
-        Ok(sid)
-    }
-
     pub(crate) fn create_chat_session_with_id(
         &self,
         agent_key: &str,
@@ -1802,5 +1728,38 @@ mod tests {
         // CEO main session remains protected
         let ceo_del = rt.delete_chat_session("global:ceo", "main").await;
         assert!(ceo_del.is_err());
+    }
+
+    #[test]
+    fn legacy_ticket_sub_session_still_auto_archives_when_settled() {
+        let (rt, _tmp) = make_test_runtime("legacy-tkt-archive");
+        let pid = "proj-legacy";
+        let ak = "proj-legacy:explicit";
+        let ticket_id = "tkt-proj-other-0001";
+        let sid = ha_types::ticket_session_id(ticket_id);
+        seed_session(&rt, ak, "main", "主会话", Some("human"), "2026-12-28T01:00:00Z", false);
+        seed_session(&rt, ak, &sid, "[来自 Other] Legacy", Some("ticket"), "2026-12-28T02:00:00Z", false);
+        {
+            let mut ledger = rt.chat_sessions.write().unwrap_or_else(|e| e.into_inner());
+            ledger.external_ingress_by_agent.insert(ak.to_string(), sid.clone());
+            ledger.last_active_by_agent.insert(ak.to_string(), sid.clone());
+            save_chat_session_ledger(&rt.config.data_root, &ledger).unwrap();
+        }
+
+        rt.archive_ticket_sub_sessions_if_settled(pid, ticket_id);
+
+        assert!(
+            !rt.list_sessions_for_agent(ak, false, Some(20))
+                .iter()
+                .any(|s| s.session_id == sid),
+            "settled legacy ticket sub-session must be auto-archived"
+        );
+        assert!(
+            rt.list_sessions_for_agent(ak, true, Some(20))
+                .iter()
+                .any(|s| s.session_id == sid && s.archived),
+            "settled legacy ticket sub-session must remain readable as archived history"
+        );
+        assert_eq!(rt.resolve_external_ingress_session_id(ak), "main");
     }
 }
