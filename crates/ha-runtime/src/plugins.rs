@@ -523,12 +523,14 @@ pub fn merge_bounded_turn_file_changes(
 }
 
 pub fn exec_read_image_tool(
-    ws_root: &Path,
-    data_root: &Path,
-    task_id: &str,
+    ctx: &ha_operators::tool_ops::ToolContext<'_>,
     call: &ToolCall,
 ) -> (ToolResult, Option<(ImageAttachment, String)>) {
-    crate::turn_loop::tool_exec::exec_read_image_tool(ws_root, data_root, task_id, call)
+    crate::turn_loop::tool_exec::exec_read_image_tool_in_sandbox(
+        ctx,
+        call,
+        ha_types::ContextTunables::default().max_read_image_bytes as u64,
+    )
 }
 
 /// Inputs for committing a rotated checkpoint from a plugin turn.

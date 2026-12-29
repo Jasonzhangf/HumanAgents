@@ -1,4 +1,4 @@
-//! Whitebox regression test asserting `plan.update` stays Layer-2 inside the fixed 20-primitive
+//! Whitebox regression test asserting `plan.update` stays Layer-2 inside the fixed 21-primitive
 //! model surface while remaining reachable through compatible `task.op(action="plan")`, with
 //! clear schema descriptions and positive prompt guidance.
 //! Linked to `BUG-proj-787818a8-0191` and `BUG-proj-787818a8-0180`.
@@ -14,7 +14,7 @@ fn plan_update_is_hot_exposed_to_all_roles_with_focus_and_steps_schema() {
     assert_eq!(
         row.hot_roles,
         RoleSurfaceMask::NONE,
-        "`plan.update` must stay Layer-2 so the model surface remains the fixed 20 primitives"
+        "`plan.update` must stay Layer-2 so the model surface remains the fixed 21 primitives"
     );
     assert!(
         !row.expose_to_model,

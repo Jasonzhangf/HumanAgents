@@ -541,13 +541,28 @@ impl KernelRuntime {
         } else {
             std::path::PathBuf::from(clean)
         };
+        let boundary_base = parse_gate::first_non_empty(&[hint_cwd.as_deref()])
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| self.config.data_root.clone());
+        let sandbox = ha_types::SandboxConfig {
+            mode: ha_types::SandboxMode::WorkspaceWrite,
+            ..Default::default()
+        };
+        let guard_read = |cand: std::path::PathBuf| -> Option<std::path::PathBuf> {
+            ha_operators::tool_ops::check_read_path_boundary(
+                &boundary_base,
+                &cand.to_string_lossy(),
+                &sandbox,
+            )
+            .ok()
+        };
         if expanded.is_absolute() && expanded.is_file() {
-            return Some(expanded);
+            return guard_read(expanded);
         }
         if let Some(cwd) = parse_gate::first_non_empty(&[hint_cwd.as_deref()]) {
             let cand = std::path::PathBuf::from(cwd).join(&expanded);
             if cand.is_file() {
-                return Some(cand);
+                return guard_read(cand);
             }
         }
         let ws_snap = self.list_workspaces();
@@ -555,14 +570,14 @@ impl KernelRuntime {
             if !w.cwd.trim().is_empty() {
                 let cand = std::path::PathBuf::from(&w.cwd).join(&expanded);
                 if cand.is_file() {
-                    return Some(cand);
+                    return guard_read(cand);
                 }
             }
             for p in &w.projects {
                 if !p.cwd.trim().is_empty() {
                     let cand = std::path::PathBuf::from(&p.cwd).join(&expanded);
                     if cand.is_file() {
-                        return Some(cand);
+                        return guard_read(cand);
                     }
                 }
             }
@@ -571,14 +586,14 @@ impl KernelRuntime {
             if !p.cwd.trim().is_empty() {
                 let cand = std::path::PathBuf::from(&p.cwd).join(&expanded);
                 if cand.is_file() {
-                    return Some(cand);
+                    return guard_read(cand);
                 }
             }
         }
         if !expanded.is_absolute() {
             let img_cand = self.effective_image_output_dir().join(&expanded);
             if img_cand.is_file() {
-                return Some(img_cand);
+                return guard_read(img_cand);
             }
         }
         None
@@ -1811,5 +1826,51 @@ impl KernelRuntime {
         out
     }
 
+}
+
+#[cfg(test)]
+mod doc_path_boundary_tests {
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn resolve_doc_path_in_workspaces_blocks_sensitive_credential_path() {
+        let base = std::path::PathBuf::from(ha_types::test_tmp_root())
+            .join(format!("doc_path_cred_{}", uuid::Uuid::new_v4().simple()));
+        let data_root = base.join("data");
+        let evidence_dir = base.join("evidence");
+        std::fs::create_dir_all(&data_root).expect("mkdir data");
+        std::fs::create_dir_all(&evidence_dir).expect("mkdir evidence");
+        let ok_file = evidence_dir.join("report.md");
+        std::fs::write(&ok_file, "ok").expect("write ok_file");
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(data_root),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, true);
+        let allowed = rt.resolve_doc_path_in_workspaces(
+            ok_file.to_str().expect("ok_file str"),
+            Some(evidence_dir.to_str().expect("evidence str")),
+        );
+        assert_eq!(allowed.as_deref(), Some(ok_file.as_path()));
+
+        let denied_boundary = ha_operators::tool_ops::check_read_path_boundary(
+            &evidence_dir,
+            "~/.ssh/nonexistent_probe_id_rsa",
+            &ha_types::SandboxConfig {
+                mode: ha_types::SandboxMode::WorkspaceWrite,
+                ..Default::default()
+            },
+        );
+        assert!(denied_boundary.is_err(), "sensitive ~/.ssh path must be blocked by read boundary");
+
+        let denied = rt.resolve_doc_path_in_workspaces(
+            "~/.ssh/nonexistent_probe_id_rsa",
+            Some(evidence_dir.to_str().expect("evidence str")),
+        );
+        assert!(denied.is_none(), "sensitive ~/.ssh path must be blocked, got: {denied:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 

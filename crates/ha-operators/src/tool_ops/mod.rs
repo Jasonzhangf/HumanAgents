@@ -138,6 +138,32 @@ pub(super) fn check_android_storage_access(
     }
 }
 
+/// Checks Android storage policy read access for an already sandbox-admitted path.
+pub fn check_android_read_access(
+    ctx: &ToolContext<'_>,
+    call: &ToolCall,
+    raw_path: &Path,
+    resolved_path: &Path,
+) -> Result<(), ToolResult> {
+    check_android_storage_access(
+        ctx,
+        call,
+        raw_path,
+        resolved_path,
+        crate::android_storage_policy_op::StorageAccessKind::Read,
+    )
+}
+
+/// Enforces the single-source-of-truth workspace read boundary (blocks sensitive credential
+/// paths such as `~/.ssh`, `~/.aws`, `~/.gnupg` while allowing authorized evidence directories).
+pub fn check_read_path_boundary(
+    workspace_root: &Path,
+    raw_path: &str,
+    sandbox: &SandboxConfig,
+) -> Result<std::path::PathBuf, String> {
+    fs_sandbox::check_workspace_boundary(workspace_root, raw_path, sandbox, false)
+}
+
 #[cfg(any(target_os = "android", test))]
 fn resolve_android_exec_shell_live(
     data_root: Option<&Path>,

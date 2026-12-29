@@ -173,7 +173,7 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
         );
     }
 
-    // Verify L1 token counts stay reported; the model surface is fixed at 20 primitives, so
+    // Verify L1 token counts stay reported; the model surface is fixed at 21 primitives, so
     // Layer-2 internals such as comm.send must not appear in the model tool definitions.
     let explicit_defs = core_tool_definitions_for_mask(RoleSurfaceMask::EXPLICIT);
     let prop_keys = |name: &str| -> Vec<String> {

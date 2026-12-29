@@ -7,10 +7,10 @@ user-invocable: true
 
 # HumanAgent Durable Runtime Tools Guide
 
-已有内置工具时优先直接调用，不改用 `shell` 探测 `~/.humanagent/*.json` 或 `~/.agents/skills/`。动作空间遵循 `tool-schema-v2` 精确 20 个通用直调原语（`read_file`、`write_file`、`edit_file`、`code.op`、`exec.op`、`user.reply`、`user.present`、`ask.user`、`task.op`、`turn.end`、`checkpoint.op`、`swarm.spawn`、`swarm.send`、`swarm.stop`、`escalate.op`、`ledger.op`、`schedule.op`、`mcp.call`、`qqbot.send`、`tool.call`；独立读查直接走原生并行工具调用，受控冷工具统一经 `tool.call(name="...", arguments={...})` 桥接）与 `Invalid Action Masking`（采样前按角色掩码物理屏蔽越权动作）。
+已有内置工具时优先直接调用，不改用 `shell` 探测 `~/.humanagent/*.json` 或 `~/.agents/skills/`。动作空间遵循 `tool-schema-v2` 精确 21 个通用直调原语（`read_file`、`read_image`、`write_file`、`edit_file`、`code.op`、`exec.op`、`user.reply`、`user.present`、`ask.user`、`task.op`、`turn.end`、`checkpoint.op`、`swarm.spawn`、`swarm.send`、`swarm.stop`、`escalate.op`、`ledger.op`、`schedule.op`、`mcp.call`、`qqbot.send`、`tool.call`；独立读查直接走原生并行工具调用，受控冷工具统一经 `tool.call(name="...", arguments={...})` 桥接）与 `Invalid Action Masking`（采样前按角色掩码物理屏蔽越权动作）。
 
 ## 1. 文件、代码检索与异步卸载（`Sync-to-Async Job Offloading`）
-- `read_file` / `write_file` / `edit_file` & `code.op(action="search"|"symbols"|"calls"|"value_flow"|"query")`
+- `read_file` / `read_image` / `write_file` / `edit_file` & `code.op(action="search"|"symbols"|"calls"|"value_flow"|"query")`
 - 统一长耗时托管引擎（覆盖 `exec.op` 与 `mcp.call`）：
   - 单轨卸载引擎：`<= 12s` 内联同步返回；`> 12s`（或显式传 `managed=true`；请勿传 `timeoutSecs=5` 试图脱管，最小总超时 `15s`）自动卸载为持久化 `ManagedExecJob` 返回 `jobId` 与超时上限（默认 `600s`、最大 `3600s`；守护进程重启后未完进程组自动标记 `InterruptedByRestart` 并对账唤醒）。
   - 运行中可通过 `exec.op(action="set_timeout", ...)` 调整超时（或 `exec.op(action="cancel", ...)` 取消）；唤醒后通过 `exec.op(action="status", ...)` 读取状态与 `logTail`。
