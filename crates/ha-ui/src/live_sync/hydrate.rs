@@ -971,126 +971,94 @@ pub(crate) fn hydrate_patrol_jobs(store: &mut UiV2AppStore, val: &Value) {
 fn ingest_single_approval_item(
     store: &mut UiV2AppStore,
     items: &mut Vec<ApprovalInboxItem>,
-    it: &Value,
+    it: &wire_dto::ApprovalItemHydration,
     default_ticket_id: &str,
     default_proj_id: &str,
     default_proj_name: &str,
     default_issued_by: &str,
     default_origin: &str,
 ) {
-    let task_id = str_or(it, "taskId", "task_id").unwrap_or("");
+    let task_id = it.task_id.as_str();
     let snap_needs_human = store
         .sse_store
         .get_task(task_id)
         .map(|snap| !snap.archived && crate::ops::is_human_decision_required(snap));
     // TaskSnapshot (TASK_ATTENTION_CLASS_TABLE) is authoritative whenever it is loaded;
     // only fall back to the inbox item's own `requiresHuman` JSON when no snapshot exists.
-    let needs_human = snap_needs_human.unwrap_or_else(|| {
-        !(it.get("requiresHuman").and_then(Value::as_bool) == Some(false)
-            && str_or(it, "currentApprover", "current_approver").is_some_and(|ca| ca != "human"))
-    });
+    let needs_human = snap_needs_human.unwrap_or(!it.has_human_override);
     let skip = task_id.is_empty()
         || !needs_human
         || items.iter().any(|existing| existing.id == task_id);
     when(!skip, || {
-        let ticket_id = str_or(it, "ticketKey", "ticketId")
-            .unwrap_or(default_ticket_id)
-            .to_string();
-        let proj_id = str_or(it, "projectId", "project_id")
-            .unwrap_or(default_proj_id)
-            .to_string();
-        let proj_name = str_or(it, "projectName", "project_name")
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                mux2_lazy(
-                    !default_proj_name.is_empty() && default_proj_name != default_proj_id,
-                    || default_proj_name.to_string(),
-                    || store.project_display_name(Some(&proj_id), str_or(it, "agentKey", "requestedBy")),
-                )
-            });
-        let issued_by = str_or(it, "issuedBy", "requestedBy")
-            .or_else(|| str_or(it, "agentKey", "agent_key"))
-            .unwrap_or(default_issued_by)
-            .to_string();
-        let origin_initiator = str_or(it, "originInitiator", "origin_initiator")
-            .unwrap_or_else(|| mux2_lazy(!default_origin.is_empty(), || default_origin, || issued_by.as_str()))
-            .to_string();
-        let is_ceo_initiated = ha_types::is_global_project(&proj_id);
-        let raw_kind = str_or(it, "kind", "approvalKind").unwrap_or("");
-        let kind_lbl = str_or(it, "kindLabel", "kind_label").unwrap_or_else(|| {
+        let ticket_id = it
+            .ticket_id
+            .clone()
+            .unwrap_or_else(|| default_ticket_id.to_string());
+        let proj_id = it
+            .project_id
+            .clone()
+            .unwrap_or_else(|| default_proj_id.to_string());
+        let proj_name = it.project_name.clone().unwrap_or_else(|| {
             mux2_lazy(
-                raw_kind.eq_ignore_ascii_case("permission"),
+                !default_proj_name.is_empty() && default_proj_name != default_proj_id,
+                || default_proj_name.to_string(),
+                || {
+                    store.project_display_name(
+                        Some(&proj_id),
+                        it.display_agent_key.as_deref(),
+                    )
+                },
+            )
+        });
+        let issued_by = it
+            .issued_by
+            .clone()
+            .unwrap_or_else(|| default_issued_by.to_string());
+        let origin_initiator = it.origin_initiator.clone().unwrap_or_else(|| {
+            mux2_lazy(!default_origin.is_empty(), || default_origin, || issued_by.as_str())
+                .to_string()
+        });
+        let is_ceo_initiated = ha_types::is_global_project(&proj_id);
+        let kind_lbl = it.kind_label.clone().unwrap_or_else(|| {
+            mux2_lazy(
+                it.raw_kind.eq_ignore_ascii_case("permission"),
                 || "权限审批",
                 || "待审批",
             )
+            .to_string()
         });
-        let reason = str_or(it, "reason", "question")
-            .or_else(|| str_or(it, "title", "directive"))
-            .unwrap_or(task_id)
-            .to_string();
-        let title = str_or(it, "title", "directive")
-            .map(str::to_string)
-            .unwrap_or_else(|| reason.clone());
-        let options: Vec<String> = it
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| {
-                        v.as_str()
-                            .or_else(|| str_or(v, "label", "value"))
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let hint = str_or(it, "requestedByLabel", "requested_by_label")
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                mux2_lazy(
-                    !issued_by.is_empty(),
-                    || store.session_display_label(&issued_by),
-                    || "待人工裁决".to_string(),
-                )
-            });
-        let multi_select = it
-            .get("multiSelect")
-            .or_else(|| it.get("multi_select"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let workspace_cwd = str_or(it, "workspaceCwd", "workspace_cwd")
-            .unwrap_or("")
-            .to_string();
+        let reason = it
+            .reason
+            .clone()
+            .or_else(|| it.title.clone())
+            .unwrap_or_else(|| task_id.to_string());
+        let title = it.title.clone().unwrap_or_else(|| reason.clone());
+        let hint = it.requested_by_label.clone().unwrap_or_else(|| {
+            mux2_lazy(
+                !issued_by.is_empty(),
+                || store.session_display_label(&issued_by),
+                || "待人工裁决".to_string(),
+            )
+        });
         store.approval_extra_meta.insert(
             task_id.to_string(),
             crate::store::ApprovalExtraMeta {
-                multi_select,
-                workspace_cwd,
+                multi_select: it.multi_select,
+                workspace_cwd: it.workspace_cwd.clone(),
             },
         );
-        on_some(
-            it.get("auditAdvice").or_else(|| it.get("audit_advice")),
-            |adv| {
-                let status = str_or(adv, "status", "state").unwrap_or("done").to_string();
-                let verdict = str_or(adv, "verdict", "decision").unwrap_or("").to_string();
-                let advice = str_or(adv, "advice", "summary")
-                    .or_else(|| str_or(adv, "reason", "message"))
-                    .unwrap_or("")
-                    .to_string();
-                when(!advice.is_empty() || status == "running", || {
-                    store.approval_audit_advice.insert(
-                        task_id.to_string(),
-                        crate::store::ApprovalAuditAdvice {
-                            status,
-                            verdict,
-                            advice,
-                        },
-                    );
-                });
-            },
-        );
+        on_some(it.audit_advice.as_ref(), |adv| {
+            when(!adv.advice.is_empty() || adv.status == "running", || {
+                store.approval_audit_advice.insert(
+                    task_id.to_string(),
+                    crate::store::ApprovalAuditAdvice {
+                        status: adv.status.clone(),
+                        verdict: adv.verdict.clone(),
+                        advice: adv.advice.clone(),
+                    },
+                );
+            });
+        });
         items.push(ApprovalInboxItem {
             id: task_id.to_string(),
             ticket_id,
@@ -1102,56 +1070,53 @@ fn ingest_single_approval_item(
             kind_tag: format!("[{kind_lbl}]"),
             title,
             reason,
-            options,
+            options: it.options.clone(),
             reviewer_hint: hint,
         });
     });
 }
 
 pub(crate) fn hydrate_approvals_inbox(store: &mut UiV2AppStore, val: &Value) {
+    let payload = wire_dto::parse_approvals_inbox(val);
     let mut items = Vec::new();
-    on_some(val.get("tickets").and_then(Value::as_array), |tickets| {
+    on_some(payload.tickets, |tickets| {
         for tkt in tickets {
-            let ticket_id = str_or(tkt, "ticketKey", "ticketId").unwrap_or("TKT");
-            let tkt_proj_id = str_or(tkt, "projectId", "project_id").unwrap_or("global");
-            let tkt_proj_name = str_or(tkt, "projectName", "project_name").unwrap_or(tkt_proj_id);
-            let tkt_issued_by = str_or(tkt, "issuedBy", "requestedBy").unwrap_or("");
-            let tkt_origin = str_or(tkt, "originInitiator", "origin_initiator").unwrap_or("");
-            on_some(tkt.get("items").and_then(Value::as_array), |sub_items| {
-                for it in sub_items {
-                    ingest_single_approval_item(
-                        store,
-                        &mut items,
-                        it,
-                        ticket_id,
-                        tkt_proj_id,
-                        tkt_proj_name,
-                        tkt_issued_by,
-                        tkt_origin,
-                    );
-                }
-            });
-        }
-    });
-    on_some(
-        val.get("items")
-            .and_then(Value::as_array)
-            .or_else(|| val.as_array()),
-        |flat_items| {
-            for it in flat_items {
+            let wire_dto::ApprovalTicketHydration {
+                ticket_id,
+                project_id,
+                project_name,
+                issued_by,
+                origin_initiator,
+                items: sub_items,
+            } = tkt;
+            for it in sub_items {
                 ingest_single_approval_item(
                     store,
                     &mut items,
-                    it,
-                    "LIVE",
-                    "global",
-                    "",
-                    "",
-                    "",
+                    &it,
+                    &ticket_id,
+                    &project_id,
+                    &project_name,
+                    &issued_by,
+                    &origin_initiator,
                 );
             }
-        },
-    );
+        }
+    });
+    on_some(payload.flat_items, |flat_items| {
+        for it in flat_items {
+            ingest_single_approval_item(
+                store,
+                &mut items,
+                &it,
+                "LIVE",
+                "global",
+                "",
+                "",
+                "",
+            );
+        }
+    });
     let prev_ids: std::collections::HashSet<String> =
         store.approval_items.iter().map(|it| it.id.clone()).collect();
     let prev_selected: std::collections::HashSet<String> =
