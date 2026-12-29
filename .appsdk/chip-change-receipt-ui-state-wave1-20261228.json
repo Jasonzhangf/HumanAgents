@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/ui-state-single-source-wave1-20261228",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0203",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --lib stale_tasks_version",
+    "exit_code": 1,
+    "stdout_tail": "pre-Wave1: no stale tasksVersion rejection guard and optimistic UI mutated authoritative owner_epoch",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T06:30:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-server --test project_center_blackbox project_swarm_concurrency_update_projection_and_spawn_enforcement",
+    "exit_code": 1,
+    "stdout_tail": "pre-fix: runtime projection diverged from UI runtime counts",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T06:30:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib",
+    "exit_code": 0,
+    "stdout_tail": "ha-ui lib: 159 passed; 0 failed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T07:05:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-server --test ui_schema_fixture",
+    "exit_code": 0,
+    "stdout_tail": "ui_schema_fixture_matches_backend_projection ok",
+    "stderr_tail": "",
+    "ran_at": "2026-12-29T07:05:00Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 607,
+    "circuits": 119,
+    "chips": 260,
+    "registered_chips": 126,
+    "circuit_pure_files": 169,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 516,
+    "permissions": 279,
+    "sealed_refs": 8,
+    "indexed_files": 280,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T07:05:00Z",
+  "bug_bound_at": "2026-12-29T07:05:00Z",
+  "verified_at": "2026-12-29T07:05:00Z"
+}
