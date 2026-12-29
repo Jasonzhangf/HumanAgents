@@ -921,6 +921,166 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
     ))
 }
 
+/* ---------------- Meta / startup gate / UI state ---------------- */
+
+fn wire_string_vec<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_array().map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    }))
+}
+
+fn wire_trimmed_string_map<'de, D>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_object().map(|obj| {
+        obj.iter()
+            .filter_map(|(k, v)| {
+                let val_s = v.as_str()?.trim();
+                let key_s = k.trim();
+                (!key_s.is_empty() && !val_s.is_empty())
+                    .then(|| (key_s.to_string(), val_s.to_string()))
+            })
+            .collect()
+    }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct MetaWire {
+    #[serde(alias = "daemonVersion", alias = "daemon_version", deserialize_with = "wire_string")]
+    version: Option<String>,
+    #[serde(alias = "selfNodeId", alias = "self_node_id", deserialize_with = "wire_string")]
+    node_id: Option<String>,
+    #[serde(alias = "self_source_repo_path", deserialize_with = "wire_string")]
+    self_source_repo_path: Option<String>,
+}
+
+pub(crate) struct MetaHydration {
+    pub(crate) version: Option<String>,
+    pub(crate) node_id: Option<String>,
+    pub(crate) self_source_repo_path: Option<String>,
+}
+
+pub(crate) fn parse_meta(val: &Value) -> MetaHydration {
+    let wire: MetaWire = serde_json::from_value(val.clone()).unwrap_or_default();
+    MetaHydration {
+        version: clean_opt(wire.version),
+        node_id: clean_opt(wire.node_id),
+        self_source_repo_path: clean_opt(wire.self_source_repo_path),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StartupGateWire {
+    #[serde(deserialize_with = "wire_bool")]
+    paused: Option<bool>,
+    #[serde(deserialize_with = "wire_string")]
+    reason: Option<String>,
+    #[serde(deserialize_with = "wire_string")]
+    message: Option<String>,
+}
+
+pub(crate) fn parse_startup_gate(val: &Value) -> Option<String> {
+    let gate = val.get("gate").unwrap_or(val);
+    let wire: StartupGateWire = serde_json::from_value(gate.clone()).unwrap_or_default();
+    if !wire.paused.unwrap_or(false) {
+        return None;
+    }
+    Some(
+        clean_opt(wire.reason)
+            .or_else(|| clean_opt(wire.message))
+            .unwrap_or_else(|| {
+                "检测到频繁重启风暴，守护进程已临时暂停自动推理，请确认是否继续推理。".to_string()
+            }),
+    )
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct UiStateWire {
+    #[serde(alias = "active_project_id", deserialize_with = "wire_string")]
+    active_project_id: Option<String>,
+    #[serde(alias = "active_agent_key", deserialize_with = "wire_string")]
+    active_agent_key: Option<String>,
+    #[serde(alias = "active_session_id", deserialize_with = "wire_string")]
+    active_session_id: Option<String>,
+    #[serde(
+        alias = "active_session_by_agent",
+        deserialize_with = "wire_trimmed_string_map"
+    )]
+    active_session_by_agent: Option<BTreeMap<String, String>>,
+    #[serde(alias = "active_center_tab", deserialize_with = "wire_string")]
+    active_center_tab: Option<String>,
+    #[serde(alias = "tech_master_mode_agents", deserialize_with = "wire_string_vec")]
+    tech_master_mode_agents: Option<Vec<String>>,
+    #[serde(alias = "expanded_history_projects", deserialize_with = "wire_string_vec")]
+    expanded_history_projects: Option<Vec<String>>,
+    #[serde(alias = "expanded_folds", deserialize_with = "wire_string_vec")]
+    expanded_folds: Option<Vec<String>>,
+    #[serde(alias = "collapsed_folds", deserialize_with = "wire_string_vec")]
+    collapsed_folds: Option<Vec<String>>,
+    #[serde(alias = "left_sidebar_collapsed", deserialize_with = "wire_bool")]
+    left_sidebar_collapsed: Option<bool>,
+}
+
+fn clean_fold_keys(keys: Vec<String>) -> Vec<String> {
+    keys.into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "composer_more" && !s.starts_with("proj_menu:"))
+        .collect()
+}
+
+pub(crate) struct UiStateHydration {
+    pub(crate) active_project_id: Option<String>,
+    pub(crate) active_agent_key: Option<String>,
+    pub(crate) active_session_id: Option<String>,
+    pub(crate) active_session_by_agent: Option<BTreeMap<String, String>>,
+    pub(crate) active_center_tab: Option<String>,
+    pub(crate) tech_master_mode_agents: Option<std::collections::BTreeSet<String>>,
+    pub(crate) expanded_history_projects: Option<std::collections::BTreeSet<String>>,
+    pub(crate) expanded_folds: Option<Vec<String>>,
+    pub(crate) collapsed_folds: Option<Vec<String>>,
+    pub(crate) left_sidebar_collapsed: Option<bool>,
+}
+
+pub(crate) fn parse_ui_state(val: &Value) -> UiStateHydration {
+    let state_val = val.get("state").unwrap_or(val);
+    let wire: UiStateWire = serde_json::from_value(state_val.clone()).unwrap_or_default();
+    UiStateHydration {
+        active_project_id: clean_opt(wire.active_project_id),
+        active_agent_key: clean_opt(wire.active_agent_key),
+        active_session_id: clean_opt(wire.active_session_id),
+        active_session_by_agent: wire.active_session_by_agent,
+        active_center_tab: clean_opt(wire.active_center_tab),
+        tech_master_mode_agents: wire.tech_master_mode_agents.map(|arr| {
+            arr.iter()
+                .filter_map(|s| UiV2AppStore::canonical_interactive_mode_key(s))
+                .collect()
+        }),
+        expanded_history_projects: wire.expanded_history_projects.map(|arr| {
+            arr.into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }),
+        expanded_folds: wire.expanded_folds.map(clean_fold_keys),
+        collapsed_folds: wire.collapsed_folds.map(clean_fold_keys),
+        left_sidebar_collapsed: wire.left_sidebar_collapsed,
+    }
+}
+
 /* ---------------- Provider configuration ---------------- */
 
 #[derive(Debug, Default, Deserialize)]
@@ -1273,5 +1433,36 @@ mod tests {
         assert_eq!(override_state.default_provider, "p1p");
         assert_eq!(override_state.default_model, "p1m");
         assert_eq!(override_state.subagent_defaults["worker"].model, "wm");
+    }
+
+    #[test]
+    fn hydrates_meta_startup_gate_and_ui_state_with_aliases() {
+        let meta = parse_meta(&json!({
+            "daemonVersion": " 1.2.3 ",
+            "self_node_id": " n1 ",
+            "selfSourceRepoPath": "/repo"
+        }));
+        assert_eq!(meta.version.as_deref(), Some("1.2.3"));
+        assert_eq!(meta.node_id.as_deref(), Some("n1"));
+        assert_eq!(meta.self_source_repo_path.as_deref(), Some("/repo"));
+
+        assert_eq!(parse_startup_gate(&json!({"gate": {"paused": false, "reason": "x"}})), None);
+        assert_eq!(
+            parse_startup_gate(&json!({"gate": {"paused": true, "message": " paused "}})),
+            Some("paused".to_string())
+        );
+
+        let ui = parse_ui_state(&json!({"state": {
+            "active_project_id": " p1 ",
+            "activeAgentKey": "ceo",
+            "active_session_by_agent": {" ceo ": " s1 ", "": "bad", "w": "  "},
+            "expanded_folds": [" a ", "composer_more", "proj_menu:x", ""],
+            "leftSidebarCollapsed": true
+        }}));
+        assert_eq!(ui.active_project_id.as_deref(), Some("p1"));
+        assert_eq!(ui.active_agent_key.as_deref(), Some("ceo"));
+        assert_eq!(ui.active_session_by_agent.unwrap().get("ceo").map(String::as_str), Some("s1"));
+        assert_eq!(ui.expanded_folds, Some(vec!["a".to_string()]));
+        assert_eq!(ui.left_sidebar_collapsed, Some(true));
     }
 }
