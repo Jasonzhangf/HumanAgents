@@ -1065,19 +1065,9 @@ pub(crate) fn hydrate_chat_history(
             )
         });
     on_some(val.get("sessions").and_then(Value::as_array), |arr| {
-        let mut merged = parse_session_summary_list(arr);
-        let seen: std::collections::HashSet<String> =
-            merged.iter().map(|s| s.session_id.clone()).collect();
-        on_some(store.sessions_by_agent.get(agent_key), |prev| {
-            merged.extend(
-                prev.iter()
-                    .filter(|old| old.archived && !seen.contains(&old.session_id))
-                    .cloned(),
-            );
-        });
         store
             .sessions_by_agent
-            .insert(agent_key.to_string(), merged);
+            .insert(agent_key.to_string(), parse_session_summary_list(arr));
         store.sync_session_completion_watermarks();
     });
     when(agent_key == store.active_agent_key, || {

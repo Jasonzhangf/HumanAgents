@@ -1122,7 +1122,8 @@ pub async fn get_chat_history(
         } else {
             None
         };
-        let sessions_list = rt.list_sessions_json_for_agent(&eff_agent_key, false, Some(20));
+        // Server owns the full session index (including archived rows) so UI never has to keep a stale local merge of archived sessions.
+        let sessions_list = rt.list_sessions_json_for_agent(&eff_agent_key, true, Some(20));
         let external_ingress_session_id = rt.resolve_external_ingress_session_id(&eff_agent_key);
         let current_session = sessions_list
             .iter()
