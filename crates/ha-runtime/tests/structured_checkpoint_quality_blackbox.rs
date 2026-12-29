@@ -444,3 +444,267 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
 
     std::fs::remove_dir_all(&dir).expect("cleanup temp dir");
 }
+
+#[tokio::test]
+async fn agent_save_turn_end_and_task_close_carry_forward_lookups_facts_and_diffs() {
+    let (rt, dir) = make_temp_runtime("terminal-parity");
+    let holder = "proj-ckpt-parity:explicit";
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "terminal parity audit".into(),
+                directive: "Verify spine carry-forward across save, turn.end, and close".into(),
+                project_id: Some("proj-ckpt-parity".into()),
+                creator_id: Some("human".into()),
+                initial_owner: Some(holder.into()),
+                agent_key: Some(holder.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id.clone();
+    let jp = rt.store.journal_path(&tid);
+
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("p-read-1")),
+                ("name".into(), json!("read_file")),
+                ("arguments".into(), json!({ "path": "crates/ha-operators/src/checkpoint_op.rs" })),
+            ]),
+        )
+        .expect("append read call");
+    rt.store
+        .append(
+            &jp,
+            "tool.result",
+            BTreeMap::from([("callId".into(), json!("p-read-1"))]),
+        )
+        .expect("append read result");
+
+    let diff_record = ha_types::FileChangeRecord {
+        path: "crates/ha-operators/src/checkpoint_op.rs".into(),
+        added: 2,
+        removed: 1,
+        diff: Some("--- a/checkpoint_op.rs\n+++ b/checkpoint_op.rs\n@@ -1 +1,2 @@\n-old\n+new\n+more".into()),
+        byte_evidence: None,
+    };
+
+    // 1st agent_save carries turn_file_changes with unified diff.
+    let snap0 = rt.store.rebuild_task_snapshot(&tid).expect("snap0");
+    let save1_call = ToolCall {
+        call_id: "call-save-1".into(),
+        name: "checkpoint.op".into(),
+        arguments: BTreeMap::from([
+            ("action".into(), json!("save")),
+            ("title".into(), json!("Applied edit")),
+            ("conclusion".into(), json!("Patched checkpoint_op.rs with bounded diff rendering.")),
+            ("verifiedFacts".into(), json!(["checkpoint_op.rs updated with diff section"])),
+            ("artifacts".into(), json!(["bounded-diff-patch"])),
+        ]),
+    };
+    let save1 = rt
+        .handle_kernel_tool(&tid, &snap0, holder, &save1_call, &[diff_record])
+        .await
+        .expect("save1 must resolve");
+    assert!(save1.ok, "save1 failed: {}", save1.output);
+    let save1_id = serde_json::from_str::<Value>(&save1.output)
+        .expect("save1 json")["checkpointId"]
+        .as_str()
+        .expect("save1 id")
+        .to_string();
+
+    // 2nd agent_save has NO new file edits; prior fileChanges (with diff) must carry forward.
+    let snap1 = rt.store.rebuild_task_snapshot(&tid).expect("snap1");
+    let save2 = call_ckpt_op(
+        &rt,
+        &tid,
+        &snap1,
+        holder,
+        BTreeMap::from([
+            ("action".into(), json!("save")),
+            ("title".into(), json!("Verified build")),
+            ("conclusion".into(), json!("Checked build with no additional edits.")),
+            ("verifiedFacts".into(), json!(["cargo check clean"])),
+        ]),
+    )
+    .await;
+    assert!(save2.ok, "save2 failed: {}", save2.output);
+    let snap2 = rt.store.rebuild_task_snapshot(&tid).expect("snap2");
+    let save2_ckpt = snap2.checkpoints.last().expect("save2 ckpt");
+    let save2_fc = &save2_ckpt.compressed.as_ref().expect("save2 comp").file_changes;
+    assert_eq!(save2_fc.len(), 1, "agent_save must carry forward fileChanges");
+    assert!(save2_fc[0].diff.as_deref().unwrap_or("").contains("+more"));
+    assert!(save2_ckpt.detail.contains("### 文件变更与 Diff"));
+    assert_eq!(save2_ckpt.parent_checkpoint_id.as_deref(), Some(save1_id.as_str()));
+
+    // Append a new span lookup before turn.end(outcome="succeeded").
+    rt.store
+        .append(
+            &jp,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("p-exec-1")),
+                ("name".into(), json!("exec_command")),
+                ("arguments".into(), json!({ "command": "cargo test -p ha-operators --lib checkpoint_op" })),
+            ]),
+        )
+        .expect("append exec call");
+    rt.store
+        .append(
+            &jp,
+            "tool.result",
+            BTreeMap::from([("callId".into(), json!("p-exec-1"))]),
+        )
+        .expect("append exec result");
+
+    // turn.end(outcome="succeeded") must inherit prior spine + extract current-span lookup.
+    let turn_end_call = ToolCall {
+        call_id: "call-turn-end".into(),
+        name: "turn.end".into(),
+        arguments: BTreeMap::from([
+            ("outcome".into(), json!("succeeded")),
+            ("deliveryOutcome".into(), json!("verified_delivered")),
+            ("summary".into(), json!("All checks passed and diff retained.")),
+            ("userSummary".into(), json!("已验证完成。")),
+            ("closeoutChecklist".into(), json!({"goalsDone": true, "verified": true, "resourcesCleaned": true})),
+        ]),
+    };
+    let te = rt
+        .handle_kernel_tool(&tid, &snap2, holder, &turn_end_call, &[])
+        .await
+        .expect("turn.end must resolve");
+    assert!(te.ok, "turn.end failed: {}", te.output);
+
+    let snap3 = rt.store.rebuild_task_snapshot(&tid).expect("snap3");
+    let te_ckpt = snap3
+        .checkpoints
+        .iter()
+        .rev()
+        .find(|c| c.outcome == "succeeded")
+        .expect("succeeded turn.end checkpoint");
+    assert_eq!(te_ckpt.parent_checkpoint_id.as_deref(), Some(save2_ckpt.checkpoint_id.as_str()));
+    assert!(te_ckpt.journal_from_seq.is_some() && te_ckpt.journal_to_seq.is_some());
+    assert!(te_ckpt.lookup_history.iter().any(|l| l.contains("read_file crates/ha-operators/src/checkpoint_op.rs")));
+    assert!(te_ckpt.lookup_history.iter().any(|l| l.contains("exec_command cargo test -p ha-operators")));
+    let te_comp = te_ckpt.compressed.as_ref().expect("te comp");
+    assert!(te_comp.key_facts.iter().any(|f| f.contains("checkpoint_op.rs updated with diff section")));
+    assert!(te_comp.key_facts.iter().any(|f| f.contains("cargo check clean")));
+    assert!(te_comp.artifacts.iter().any(|a| a == "bounded-diff-patch"));
+    assert_eq!(te_comp.file_changes.len(), 1);
+    assert!(te_comp.file_changes[0].diff.as_deref().unwrap_or("").contains("+more"));
+    assert!(te_ckpt.detail.contains("### 文件变更与 Diff"));
+    assert!(te_ckpt.detail.contains("### 文件与代码查询历史"));
+
+    // Create a second task to test task.op(action="close") path directly.
+    let created2 = rt
+        .create_task(
+            TaskCreateInput {
+                title: "close parity audit".into(),
+                directive: "Verify task.close inherits spine and diffs".into(),
+                project_id: Some("proj-ckpt-parity".into()),
+                creator_id: Some("human".into()),
+                initial_owner: Some(holder.into()),
+                agent_key: Some(holder.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task 2");
+    let tid2 = created2.snapshot.task_id.clone();
+    let jp2 = rt.store.journal_path(&tid2);
+    rt.store
+        .append(
+            &jp2,
+            "tool.call",
+            BTreeMap::from([
+                ("callId".into(), json!("c2-read")),
+                ("name".into(), json!("read_file")),
+                ("arguments".into(), json!({ "path": "crates/ha-runtime/src/review_gate.rs" })),
+            ]),
+        )
+        .expect("append c2 read");
+    rt.store
+        .append(&jp2, "tool.result", BTreeMap::from([("callId".into(), json!("c2-read"))]))
+        .expect("append c2 result");
+    let snap2_0 = rt.store.rebuild_task_snapshot(&tid2).expect("snap2_0");
+    let save_t2 = rt
+        .handle_kernel_tool(
+            &tid2,
+            &snap2_0,
+            holder,
+            &ToolCall {
+                call_id: "call-save-t2".into(),
+                name: "checkpoint.op".into(),
+                arguments: BTreeMap::from([
+                    ("action".into(), json!("save")),
+                    ("title".into(), json!("Edited review_gate")),
+                    ("conclusion".into(), json!("Updated review_gate terminal summary builder.")),
+                    ("verifiedFacts".into(), json!(["review_gate fact kept"])),
+                    ("artifacts".into(), json!(["review-gate-artifact"])),
+                ]),
+            },
+            &[ha_types::FileChangeRecord {
+                path: "crates/ha-runtime/src/review_gate.rs".into(),
+                added: 3,
+                removed: 1,
+                diff: Some("-old_rg\n+new_rg".into()),
+                byte_evidence: None,
+            }],
+        )
+        .await
+        .expect("save_t2");
+    assert!(save_t2.ok, "save_t2 failed: {}", save_t2.output);
+    let snap2_1 = rt.store.rebuild_task_snapshot(&tid2).expect("snap2_1");
+    let save_t2_id = snap2_1.active_checkpoint_id.clone();
+
+    let close_res = rt
+        .handle_kernel_tool(
+            &tid2,
+            &snap2_1,
+            holder,
+            &ToolCall {
+                call_id: "call-close-t2".into(),
+                name: "task.op".into(),
+                arguments: BTreeMap::from([
+                    ("action".into(), json!("close")),
+                    ("outcome".into(), json!("succeeded")),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                    ("summary".into(), json!("Closed cleanly with full checkpoint parity.")),
+                    ("userSummary".into(), json!("已关闭并保留完整交接证据。")),
+                    ("userReply".into(), json!("已完成 review_gate 校验并关闭任务，保留完整查询历史、事实与 diff。")),
+                    ("closeoutChecklist".into(), json!({"goalsDone": true, "verified": true, "resourcesCleaned": true})),
+                ]),
+            },
+            &[],
+        )
+        .await
+        .expect("task.close must resolve");
+    assert!(close_res.ok, "task.close failed: {}", close_res.output);
+
+    let snap2_2 = rt.store.rebuild_task_snapshot(&tid2).expect("snap2_2");
+    let close_ckpt = snap2_2
+        .checkpoints
+        .iter()
+        .rev()
+        .find(|c| c.outcome == "succeeded")
+        .expect("close checkpoint");
+    assert_eq!(close_ckpt.parent_checkpoint_id.as_deref(), save_t2_id.as_deref());
+    assert!(close_ckpt.lookup_history.iter().any(|l| l.contains("review_gate.rs")));
+    let close_comp = close_ckpt.compressed.as_ref().expect("close comp");
+    assert!(close_comp.key_facts.iter().any(|f| f == "review_gate fact kept"));
+    assert!(close_comp.artifacts.iter().any(|a| a == "review-gate-artifact"));
+    assert_eq!(close_comp.file_changes.len(), 1);
+    assert!(close_comp.file_changes[0].diff.as_deref().unwrap_or("").contains("+new_rg"));
+    assert!(close_ckpt.detail.contains("### 文件变更与 Diff"));
+    assert!(close_ckpt.detail.contains("### 文件与代码查询历史"));
+
+    std::fs::remove_dir_all(&dir).expect("cleanup temp dir");
+}

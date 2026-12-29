@@ -914,6 +914,37 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
         );
     }
 
+    // Standard Dispatch Task Sheet (soft, unvalidated) across orchestration roles and worker returns.
+    let explicit_prompt = ha_config::prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
+    let tech_master_prompt = ha_config::prompt_profile(ConsoleAgentRole::TechMaster, None).prompt;
+    for (label, prompt) in [
+        ("explicit", &explicit_prompt),
+        ("implicit", &implicit_prompt),
+        ("tech_master", &tech_master_prompt),
+    ] {
+        for required in [
+            "Standard Dispatch Task Sheet",
+            "标准派单任务单",
+            "Q1",
+            "目标路径与范围",
+            "交付与验收",
+        ] {
+            assert!(
+                prompt.contains(required),
+                "{label} compiled prompt must contain `{required}`"
+            );
+        }
+    }
+    let worker_prompt =
+        ha_config::prompt_profile(ConsoleAgentRole::Implicit, Some(ha_types::SubagentRole::Worker))
+            .prompt;
+    for required in ["Q1..Qn", "file:line", "turn.end(summary=...)"] {
+        assert!(
+            worker_prompt.contains(required),
+            "worker compiled prompt must require item-by-item return marker `{required}`"
+        );
+    }
+
     // Built-in SKILL.md cold-tool hygiene: no bare direct `task.close` or bare `user.habits_save`.
     for (skill_name, body) in ha_config::builtin_skill_entries() {
         for (line_no, line) in body.lines().enumerate() {

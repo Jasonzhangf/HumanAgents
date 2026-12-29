@@ -11,6 +11,8 @@ pub const ACTIVE_GOAL_ANCHOR_TAG: &str = "<active-goal-anchor>";
 pub const MAX_CHECKPOINT_KEY_FACTS: usize = 48;
 pub const MAX_CHECKPOINT_ARTIFACTS: usize = 32;
 pub const MAX_CHECKPOINT_LOOKUP_HISTORY: usize = 32;
+pub const MAX_DETAIL_DIFF_LINES_PER_FILE: usize = 30;
+pub const MAX_DETAIL_DIFF_TOTAL_LINES: usize = 120;
 const STOP_PROCESS_PLACEHOLDER: &str = "停止本轮执行并写入收口 checkpoint";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,6 +625,45 @@ pub fn derive_checkpoint_detail(
         }
         sections.push(format!("### 重要成果与产物\n{}", lines.join("\n")));
     }
+    if let Some(comp) = compressed {
+        let diff_records: Vec<&ha_types::FileChangeRecord> = comp
+            .file_changes
+            .iter()
+            .filter(|fc| fc.diff.as_deref().is_some_and(|d| !d.trim().is_empty()))
+            .collect();
+        if !diff_records.is_empty() {
+            let mut diff_blocks: Vec<String> = Vec::new();
+            let mut used_lines: usize = 0;
+            for fc in diff_records {
+                let raw_diff = fc.diff.as_deref().unwrap_or("").trim_end();
+                let all_lines: Vec<&str> = raw_diff.lines().collect();
+                let total_lines = all_lines.len();
+                let remaining = MAX_DETAIL_DIFF_TOTAL_LINES.saturating_sub(used_lines);
+                if remaining == 0 {
+                    diff_blocks.push(format!(
+                        "- {} (+{}/-{})（共 {total_lines} 行，已达 diff 摘要行数上限，完整 diff 见 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", full=true)`）",
+                        fc.path, fc.added, fc.removed
+                    ));
+                    continue;
+                }
+                let take = total_lines.min(MAX_DETAIL_DIFF_LINES_PER_FILE).min(remaining);
+                used_lines = used_lines.saturating_add(take);
+                let snippet = all_lines[..take].join("\n");
+                let truncation_note = if take < total_lines {
+                    format!(
+                        "\n...（共 {total_lines} 行，完整 diff 见 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", full=true)`）"
+                    )
+                } else {
+                    String::new()
+                };
+                diff_blocks.push(format!(
+                    "- {} (+{}/-{})\n```diff\n{snippet}\n```{truncation_note}",
+                    fc.path, fc.added, fc.removed
+                ));
+            }
+            sections.push(format!("### 文件变更与 Diff\n{}", diff_blocks.join("\n\n")));
+        }
+    }
     if let Some(goal) = next_goal {
         sections.push(format!("### 下一步行动\n{goal}"));
     }
@@ -785,6 +826,94 @@ impl PreparedCheckpoint {
             task_status,
         )
     }
+}
+
+/// Carry forward `lookup_history`, `key_facts`, `artifacts`, and `file_changes`
+/// (with unified diffs) from the active checkpoint spine, extract current-span
+/// lookup history from `entries`, and populate lineage metadata before commit.
+pub fn enrich_checkpoint_from_spine_and_journal(
+    prepared: &mut PreparedCheckpoint,
+    snap: &TaskSnapshot,
+    entries: &[ha_types::JournalEntry],
+    kind: ha_types::CheckpointKind,
+    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+) {
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        &snap.checkpoints,
+        snap.active_checkpoint_id.as_deref(),
+    );
+    let prev_seq = lineage
+        .active_spine
+        .last()
+        .and_then(|c| c.journal_to_seq)
+        .unwrap_or(0)
+        .max(
+            entries
+                .iter()
+                .filter(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
+                .map(|e| e.seq)
+                .max()
+                .unwrap_or(0),
+        );
+    let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
+    let (span_lookups, from_seq, to_seq) = if max_seq > 0 {
+        let f = prev_seq.saturating_add(1).min(max_seq);
+        let t = max_seq.max(f);
+        (
+            extract_lookup_history_from_journal(entries, f, t),
+            Some(f),
+            Some(t),
+        )
+    } else {
+        (Vec::new(), None, None)
+    };
+    let merged_lookups =
+        merge_checkpoint_lookup_history_from_spine(&lineage.active_spine, &span_lookups);
+    let (cur_facts, cur_artifacts, cur_changes) = match prepared.0.compressed.as_ref() {
+        Some(comp) => (
+            comp.key_facts.clone(),
+            comp.artifacts.clone(),
+            comp.file_changes.clone(),
+        ),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let (merged_facts, merged_artifacts) = merge_checkpoint_facts_and_artifacts_from_spine(
+        &lineage.active_spine,
+        &cur_facts,
+        &cur_artifacts,
+    );
+    let merged_changes =
+        merge_checkpoint_file_changes_from_spine(&lineage.active_spine, &cur_changes);
+    match prepared.0.compressed.as_mut() {
+        Some(comp) => {
+            comp.key_facts = merged_facts;
+            comp.artifacts = merged_artifacts;
+            comp.file_changes = merged_changes;
+        }
+        None if !merged_facts.is_empty()
+            || !merged_artifacts.is_empty()
+            || !merged_changes.is_empty() =>
+        {
+            prepared.0.compressed = Some(CompressedCheckpoint {
+                summary: prepared.0.summary.clone(),
+                purpose: Some(snap.title.clone()),
+                process: None,
+                result: Some(prepared.0.summary.clone()),
+                key_facts: merged_facts,
+                artifacts: merged_artifacts,
+                file_changes: merged_changes,
+            });
+        }
+        None => {}
+    }
+    prepared.set_tree_metadata(
+        snap.active_checkpoint_id.clone(),
+        kind,
+        from_seq,
+        to_seq,
+        workspace_fingerprint,
+    );
+    prepared.set_lookup_history(merged_lookups);
 }
 
 fn commit_with_outcomes(
@@ -1230,6 +1359,144 @@ mod tests {
         );
         assert!(detail.contains("checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"<关键词>\")"));
         assert!(detail.contains("禁止用 shell/python 手翻 `~/.humanagent/tasks/`"));
+    }
+
+    #[test]
+    fn derive_checkpoint_detail_renders_bounded_file_change_diffs() {
+        let long_diff = (1..=40)
+            .map(|i| format!("+line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let comp = CompressedCheckpoint {
+            summary: "edited core".into(),
+            purpose: None,
+            process: None,
+            result: Some("Updated two files.".into()),
+            key_facts: Vec::new(),
+            artifacts: Vec::new(),
+            file_changes: vec![
+                ha_types::FileChangeRecord {
+                    path: "src/short.rs".into(),
+                    added: 1,
+                    removed: 1,
+                    diff: Some("-old\n+new".into()),
+                    byte_evidence: None,
+                },
+                ha_types::FileChangeRecord {
+                    path: "src/long.rs".into(),
+                    added: 40,
+                    removed: 0,
+                    diff: Some(long_diff),
+                    byte_evidence: None,
+                },
+            ],
+        };
+        let detail = derive_checkpoint_detail(
+            "edited core",
+            Some(&comp),
+            &[],
+            "ckpt-diff",
+            Some(1),
+            Some(8),
+        );
+        assert!(detail.contains("### 文件变更与 Diff"));
+        assert!(detail.contains("- src/short.rs (+1/-1)\n```diff\n-old\n+new\n```"));
+        assert!(detail.contains("- src/long.rs (+40/-0)\n```diff\n+line 1"));
+        assert!(detail.contains("+line 30"));
+        assert!(!detail.contains("+line 31"));
+        assert!(detail.contains(
+            "共 40 行，完整 diff 见 `checkpoint.op(action=\"read\", checkpointId=\"ckpt-diff\", full=true)`"
+        ));
+    }
+
+    #[test]
+    fn enrich_checkpoint_from_spine_and_journal_merges_lookups_facts_artifacts_and_diffs() {
+        let parent = CheckpointData {
+            checkpoint_id: "ckpt-parent".into(),
+            journal_from_seq: Some(1),
+            journal_to_seq: Some(4),
+            lookup_history: vec!["[seq=1->2] read_file src/prev.rs".into()],
+            compressed: Some(CompressedCheckpoint {
+                summary: "prev save".into(),
+                purpose: None,
+                process: None,
+                result: None,
+                key_facts: vec!["Prev fact".into()],
+                artifacts: vec!["artifact-1".into()],
+                file_changes: vec![ha_types::FileChangeRecord {
+                    path: "src/prev.rs".into(),
+                    added: 3,
+                    removed: 1,
+                    diff: Some("-a\n+b".into()),
+                    byte_evidence: None,
+                }],
+            }),
+            ..Default::default()
+        };
+        let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-enrich",
+            "title": "enrich test",
+            "directive": "verify enrichment",
+            "currentOwner": "proj:explicit",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-28T00:00:00Z",
+            "updatedAt": "2026-12-28T00:00:00Z",
+            "activeCheckpointId": "ckpt-parent"
+        }))
+        .expect("valid test snapshot");
+        snap.checkpoints = vec![parent];
+        let entries = vec![
+            ha_types::JournalEntry {
+                seq: 5,
+                ts: "2026-12-28T00:00:00Z".into(),
+                kind: "tool.call".into(),
+                data: BTreeMap::from([
+                    ("callId".into(), serde_json::json!("c5")),
+                    ("name".into(), serde_json::json!("code.search")),
+                    ("arguments".into(), serde_json::json!({ "query": "enrich_checkpoint" })),
+                ]),
+            },
+            ha_types::JournalEntry {
+                seq: 6,
+                ts: "2026-12-28T00:00:01Z".into(),
+                kind: "tool.result".into(),
+                data: BTreeMap::from([("callId".into(), serde_json::json!("c5"))]),
+            },
+        ];
+        let mut prepared = prepare_checkpoint(CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "terminal done".into(),
+            turn_count: 2,
+            compressed: None,
+            recovery_state: None,
+        });
+        enrich_checkpoint_from_spine_and_journal(
+            &mut prepared,
+            &snap,
+            &entries,
+            ha_types::CheckpointKind::TurnTerminal,
+            None,
+        );
+        let data = prepared.data();
+        assert_eq!(data.parent_checkpoint_id.as_deref(), Some("ckpt-parent"));
+        assert_eq!(data.journal_from_seq, Some(5));
+        assert_eq!(data.journal_to_seq, Some(6));
+        assert_eq!(
+            data.lookup_history,
+            vec![
+                "[seq=1->2] read_file src/prev.rs",
+                "[seq=5->6] code.search enrich_checkpoint",
+            ]
+        );
+        let comp = data.compressed.as_ref().expect("compressed initialized");
+        assert_eq!(comp.key_facts, vec!["Prev fact"]);
+        assert_eq!(comp.artifacts, vec!["artifact-1"]);
+        assert_eq!(comp.file_changes.len(), 1);
+        assert_eq!(comp.file_changes[0].diff.as_deref(), Some("-a\n+b"));
+        assert!(data.detail.contains("### 文件变更与 Diff"));
+        assert!(data.detail.contains("### 文件与代码查询历史"));
+        assert!(data.detail.contains("Prev fact"));
     }
 }
 

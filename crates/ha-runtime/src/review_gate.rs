@@ -109,6 +109,7 @@ pub(crate) struct TerminalSummaryInput<'a> {
     pub detail: &'a str,
     pub process_label: &'a str,
     pub file_changes: &'a [ha_types::FileChangeRecord],
+    pub entries: &'a [ha_types::JournalEntry],
 }
 
 /// Inputs for returning task ownership to the creator with a review report.
@@ -325,18 +326,24 @@ impl KernelRuntime {
         let Some(summary) = summary_opt.filter(|s| !s.trim().is_empty()) else {
             return;
         };
+        let entries = self.store.replay(&self.store.journal_path(task_id));
         let result = self
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.into()))
             .and_then(|snap| {
-                Self::commit_terminal_summary(
+                Self::commit_terminal_summary_with_closeout(
                     &self.store,
                     &snap,
-                    outcome,
-                    summary,
-                    process_label,
-                    file_changes,
+                    TerminalSummaryInput {
+                        outcome,
+                        summary,
+                        detail: summary,
+                        process_label,
+                        file_changes,
+                        entries: &entries,
+                    },
+                    ha_types::CloseoutMetadata::default(),
                 )
             });
         match result {
@@ -382,6 +389,7 @@ impl KernelRuntime {
                 detail,
                 process_label,
                 file_changes,
+                entries: &[],
             },
             ha_types::CloseoutMetadata::default(),
         )
@@ -398,26 +406,30 @@ impl KernelRuntime {
         } else {
             input.detail
         };
-        ha_operators::checkpoint_op::commit_checkpoint_with_closeout(
-            journal,
-            &snap.task_id,
-            CommitCheckpointInput {
-                outcome: input.outcome.into(),
+        let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(CommitCheckpointInput {
+            outcome: input.outcome.into(),
+            summary: input.summary.into(),
+            turn_count: snap.turn_count,
+            compressed: Some(ha_types::CompressedCheckpoint {
                 summary: input.summary.into(),
-                turn_count: snap.turn_count,
-                compressed: Some(ha_types::CompressedCheckpoint {
-                    summary: input.summary.into(),
-                    purpose: Some(snap.title.clone()),
-                    process: Some(input.process_label.into()),
-                    result: Some(effective_detail.into()),
-                    key_facts: Vec::new(),
-                    artifacts: Vec::new(),
-                    file_changes: input.file_changes.to_vec(),
-                }),
-                recovery_state: None,
-            },
-            closeout,
-        )
+                purpose: Some(snap.title.clone()),
+                process: Some(input.process_label.into()),
+                result: Some(effective_detail.into()),
+                key_facts: Vec::new(),
+                artifacts: Vec::new(),
+                file_changes: input.file_changes.to_vec(),
+            }),
+            recovery_state: None,
+        });
+        prepared.set_closeout_metadata(closeout);
+        ha_operators::checkpoint_op::enrich_checkpoint_from_spine_and_journal(
+            &mut prepared,
+            snap,
+            input.entries,
+            ha_types::CheckpointKind::TurnTerminal,
+            None,
+        );
+        prepared.commit(journal, &snap.task_id, None)
     }
 
     pub fn resolve_root_task_id(&self, task_id: &str) -> String {

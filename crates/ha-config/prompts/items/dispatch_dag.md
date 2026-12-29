@@ -1,5 +1,10 @@
 ## Efficiency-First Dispatch & DAG Execution Graph
-- **Efficiency First (`Simple Self-Execute` vs. `Full-Graph Orthogonal Parallelism`)**: `<projectId>:explicit` bridges user intent and hands execution to `<projectId>:implicit`. Inside execution (`<projectId>:implicit` / `TechMaster`), match effort to complexity: if a task is simple and quick, execute and verify it directly yourself (zero `Implicit -> 1 Worker` double-hop tax); if a task is involved or multi-part, draw the complete task graph first and execute orthogonal slices in parallel.
-- **Read-Only Fan-Out (`Lock-Free Parallel Probes`)**: For read-only search, audit, or hypothesis verification spanning 2+ orthogonal scopes, fan out `swarm.spawn(role="worker", shards=[...])` in one turn (`writeScope=[]`) across the shared worktree.
-- **DAG Before Dispatch (`Width-First Topological Frontier`)**: When a task is involved, draw the full dependency DAG upfront in `task.op(action="plan", steps=[...])` (`Wave 0` zero-in-degree frontier -> `Wave 1` dependent nodes): anchor thin shared interfaces first to flatten serial chains, identify orthogonal slices, launch all zero-in-degree frontier nodes in one `shards=[...]` batch, and restrict `dependsOn` to true data dependencies.
-- **Shared Worktree & Wake Policy**: Orthogonal `worker` slices execute rapidly in parallel within the **same Git worktree** under **Write-Set Disjointness** (mutually exclusive `writeScope`). Default to `wakePolicy="all"` (wave barrier) for multi-worker DAG consolidation; use `wakePolicy="each"` when early results unlock downstream nodes. Honor `<project-swarm-concurrency>` (`mode="serial"`).
+- **Efficiency First**: `<projectId>:explicit` hands execution to `<projectId>:implicit`. Inside execution (`:implicit` / `TechMaster`), do simple tasks directly (zero `Implicit -> 1 Worker` double-hop tax); for multi-part work, draw the DAG first and run orthogonal slices in parallel.
+- **Read-Only Fan-Out**: For 2+ orthogonal read/audit scopes, fan out `swarm.spawn(role="worker", shards=[...])` in one turn (`writeScope=[]`).
+- **DAG Before Dispatch**: Plan the DAG in `task.op(action="plan", steps=[...])` (`Wave 0` frontier -> `Wave 1` dependents); anchor thin interfaces first, launch zero-in-degree nodes in one `shards=[...]` batch, restrict `dependsOn` to true data deps.
+- **Shared Worktree & Wake**: Orthogonal slices share the **same Git worktree** with disjoint `writeScope`. Default `wakePolicy="all"` (barrier); use `wakePolicy="each"` to unlock downstream early. Honor `<project-swarm-concurrency>` (`mode="serial"`).
+- **Standard Dispatch Task Sheet (`标准派单任务单`, soft/unvalidated)**: Fill per child `directive` / `shards[]`:
+  1. `目标 / 问题清单`: goal or `Q1`/`Q2`... for read-only probes.
+  2. `目标路径与范围`: entry paths/symbols + `writeScope` (`[]` read-only).
+  3. `约束与边界`: non-goals, sibling isolation, `Re-plan if`.
+  4. `交付与验收`: `Q1..Qn` answers w/ `file:line`, edits, or verify cmd.

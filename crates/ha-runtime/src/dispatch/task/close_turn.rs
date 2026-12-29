@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
 use ha_operators::{
-    checkpoint_op::commit_checkpoint_with_task_status_and_closeout,
     closeout_checklist_op::{
         already_prompted_for_epoch, append_open_resources_handoff_note,
         derive_task_resource_ledger, evaluate_pre_close_checklist_gate, extract_closeout_metadata,
@@ -362,6 +361,7 @@ fn close_task(
             .task_close_process_note_zh
             .to_string(),
     };
+    let replay_entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
     let closed = ctx
         .rt
         .store
@@ -377,6 +377,7 @@ fn close_task(
                     detail: effective_user_delivery,
                     process_label: &process_label,
                     file_changes: fc,
+                    entries: &replay_entries,
                 },
                 closeout,
             )?;
@@ -531,6 +532,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     }
 
     let rollback_uuid = uuid::Uuid::new_v4().simple().to_string();
+    let replay_entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
     let (committed, retain_from_queue, update_in_memory_task) = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
         let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, &effective_snap).map_err(format_close_turn_operation_error_pure)?;
         let mutation_ctx = TurnEndJournalMutationContext {
@@ -564,7 +566,16 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         err_text(AgentErrorCode::OperationFailed, &format!("{label} 落盘失败：{e}"))
                     })?;
                 }
-                commit_checkpoint_with_task_status_and_closeout(journal, ctx.task_id, checkpoint_input, turn_end_task_status, closeout).map_err(|e| {
+                let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(checkpoint_input);
+                prepared.set_closeout_metadata(closeout);
+                ha_operators::checkpoint_op::enrich_checkpoint_from_spine_and_journal(
+                    &mut prepared,
+                    &authorized,
+                    &replay_entries,
+                    ha_types::CheckpointKind::TurnTerminal,
+                    None,
+                );
+                prepared.commit(journal, ctx.task_id, turn_end_task_status).map_err(|e| {
                     err_text(AgentErrorCode::OperationFailed, &format!("checkpoint 落盘失败：{e}"))
                 })?;
                 let committed = journal.rebuild_task_snapshot(ctx.task_id).ok_or_else(|| {
