@@ -279,7 +279,7 @@ async fn boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn(
     std::fs::create_dir_all(term_ltc.parent().unwrap()).unwrap();
     std::fs::write(&term_ltc, "{}").unwrap();
 
-    // (b) Idle checkpoint-settled non-terminal task with no unfinished inbound turn -> swept
+    // (b) Idle checkpoint-settled non-terminal Waiting task -> preserved across planned OTA boot
     let idle = rt_seed
         .create_task(
             TaskCreateInput {
@@ -395,14 +395,80 @@ async fn boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn(
     std::fs::create_dir_all(arch_ltc.parent().unwrap()).unwrap();
     std::fs::write(&arch_ltc, "{}").unwrap();
 
+    // (f) Idle shared_main session (Succeeded, non-closed, non-archived) -> preserved
+    let shared_main = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Shared main idle".into(),
+                directive: "main standby".into(),
+                project_id: Some("proj-sweep".into()),
+                agent_key: Some("proj-sweep:explicit".into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let shared_main_id = shared_main.snapshot.task_id;
+    ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+        &rt_seed.store,
+        &shared_main_id,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "main yielded".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+        Some(TaskStatus::Succeeded),
+    )
+    .unwrap();
+    let shared_main_ltc = rt_seed.live_turn_context_path(&shared_main_id);
+    std::fs::create_dir_all(shared_main_ltc.parent().unwrap()).unwrap();
+    std::fs::write(&shared_main_ltc, "{}").unwrap();
+
+    // (g) Failed shared_main session (non-closed, Failed) -> swept
+    let failed_shared = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Shared main failed".into(),
+                directive: "main failed".into(),
+                project_id: Some("proj-sweep".into()),
+                agent_key: Some("proj-sweep:explicit".into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let failed_shared_id = failed_shared.snapshot.task_id;
+    ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
+        &rt_seed.store,
+        &failed_shared_id,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "failed".into(),
+            summary: "main crashed".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+        Some(TaskStatus::Failed),
+    )
+    .unwrap();
+    let failed_shared_ltc = rt_seed.live_turn_context_path(&failed_shared_id);
+    std::fs::create_dir_all(failed_shared_ltc.parent().unwrap()).unwrap();
+    std::fs::write(&failed_shared_ltc, "{}").unwrap();
+
     let _rt_boot = KernelRuntime::new(cfg, false);
     assert!(
         !term_ltc.is_file(),
         "terminal stale live-turn-context.json must be swept"
     );
     assert!(
-        !idle_ltc.is_file(),
-        "idle checkpoint-settled live-turn-context.json must be swept"
+        idle_ltc.is_file(),
+        "non-terminal waiting task must preserve warm live-turn-context.json across OTA restart"
     );
     assert!(
         !arch_ltc.is_file(),
@@ -411,6 +477,14 @@ async fn boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn(
     assert!(
         mid_ltc.is_file(),
         "interrupted mid-turn live-turn-context.json must be preserved"
+    );
+    assert!(
+        shared_main_ltc.is_file(),
+        "idle non-closed succeeded shared_main must preserve warm live-turn-context.json across OTA restart"
+    );
+    assert!(
+        !failed_shared_ltc.is_file(),
+        "failed shared_main live-turn-context.json must be swept"
     );
     drop(std::fs::remove_dir_all(&dir));
 }

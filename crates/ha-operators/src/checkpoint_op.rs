@@ -1039,6 +1039,33 @@ impl PreparedCheckpoint {
     }
 }
 
+const MAX_FALLBACK_KEY_FACT_CHARS: usize = 240;
+
+fn derive_fallback_key_fact(
+    summary: &str,
+    compressed: Option<&CompressedCheckpoint>,
+) -> Option<String> {
+    let raw = compressed
+        .and_then(|c| c.result.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != STOP_PROCESS_PLACEHOLDER)
+        .or_else(|| {
+            let s = summary.trim();
+            (!s.is_empty() && s != STOP_PROCESS_PLACEHOLDER).then_some(s)
+        })?;
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() || normalized == STOP_PROCESS_PLACEHOLDER {
+        return None;
+    }
+    if normalized.chars().count() > MAX_FALLBACK_KEY_FACT_CHARS {
+        let mut s: String = normalized.chars().take(MAX_FALLBACK_KEY_FACT_CHARS - 1).collect();
+        s.push('…');
+        Some(s)
+    } else {
+        Some(normalized)
+    }
+}
+
 /// Carry forward `lookup_history`, `key_facts`, `artifacts`, and `file_changes`
 /// (with unified diffs) from the active checkpoint spine, extract current-span
 /// lookup history from `entries`, and populate lineage metadata before commit.
@@ -1088,11 +1115,16 @@ pub fn enrich_checkpoint_from_spine_and_journal(
         ),
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
-    let (merged_facts, merged_artifacts) = merge_checkpoint_facts_and_artifacts_from_spine(
+    let (mut merged_facts, merged_artifacts) = merge_checkpoint_facts_and_artifacts_from_spine(
         &lineage.active_spine,
         &cur_facts,
         &cur_artifacts,
     );
+    if merged_facts.is_empty() {
+        if let Some(seed) = derive_fallback_key_fact(&prepared.0.summary, prepared.0.compressed.as_ref()) {
+            merged_facts.push(seed);
+        }
+    }
     let merged_changes =
         merge_checkpoint_file_changes_from_spine(&lineage.active_spine, &cur_changes);
     match prepared.0.compressed.as_mut() {
@@ -1809,6 +1841,139 @@ mod tests {
         assert!(should_reset_live_context_on_agent_save(false, true));
         assert!(should_reset_live_context_on_agent_save(true, false));
         assert!(should_reset_live_context_on_agent_save(true, true));
+    }
+
+    #[test]
+    fn enrich_checkpoint_seeds_fallback_key_fact_only_when_empty() {
+        let make_snap = || -> TaskSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "taskId": "task-seed-kf",
+                "title": "seed key fact test",
+                "directive": "verify fallback seeding",
+                "currentOwner": "proj:explicit",
+                "ownerEpoch": 1,
+                "status": "running",
+                "createdAt": "2026-12-29T00:00:00Z",
+                "updatedAt": "2026-12-29T00:00:00Z"
+            }))
+            .expect("valid test snapshot")
+        };
+
+        // 1. Seeds from compressed.result (preferred over summary), normalized and capped at 240 chars.
+        let long_result = format!("  {}  ", "fact-word ".repeat(35));
+        let mut prepared_res = prepare_checkpoint(CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "short summary".into(),
+            turn_count: 1,
+            compressed: Some(CompressedCheckpoint {
+                summary: "short summary".into(),
+                purpose: Some("purpose".into()),
+                process: None,
+                result: Some(long_result),
+                key_facts: Vec::new(),
+                artifacts: Vec::new(),
+                file_changes: Vec::new(),
+            }),
+            recovery_state: None,
+        });
+        enrich_checkpoint_from_spine_and_journal(
+            &mut prepared_res,
+            &make_snap(),
+            &[],
+            ha_types::CheckpointKind::TurnTerminal,
+            None,
+        );
+        let res_facts = &prepared_res.data().compressed.as_ref().unwrap().key_facts;
+        assert_eq!(res_facts.len(), 1);
+        assert_eq!(res_facts[0].chars().count(), 240);
+        assert!(res_facts[0].ends_with('…'));
+        assert!(res_facts[0].starts_with("fact-word "));
+
+        // 2. Falls back to summary when compressed is None.
+        let mut prepared_sum = prepare_checkpoint(CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "  summary   with\nnewlines  ".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        });
+        enrich_checkpoint_from_spine_and_journal(
+            &mut prepared_sum,
+            &make_snap(),
+            &[],
+            ha_types::CheckpointKind::TurnTerminal,
+            None,
+        );
+        let sum_facts = &prepared_sum.data().compressed.as_ref().unwrap().key_facts;
+        assert_eq!(sum_facts, &vec!["summary with newlines".to_string()]);
+
+        // 3. Does not seed when explicit key_facts or spine key_facts already exist.
+        let mut snap_with_spine = make_snap();
+        snap_with_spine.active_checkpoint_id = Some("ckpt-p".into());
+        snap_with_spine.checkpoints.push(CheckpointData {
+            checkpoint_id: "ckpt-p".into(),
+            compressed: Some(CompressedCheckpoint {
+                summary: "parent".into(),
+                purpose: None,
+                process: None,
+                result: None,
+                key_facts: vec!["Prev fact".into()],
+                artifacts: Vec::new(),
+                file_changes: Vec::new(),
+            }),
+            ..Default::default()
+        });
+        let mut prepared_spine = prepare_checkpoint(CommitCheckpointInput {
+            outcome: "succeeded".into(),
+            summary: "new summary".into(),
+            turn_count: 2,
+            compressed: Some(CompressedCheckpoint {
+                summary: "new summary".into(),
+                purpose: None,
+                process: None,
+                result: Some("new result".into()),
+                key_facts: Vec::new(),
+                artifacts: Vec::new(),
+                file_changes: Vec::new(),
+            }),
+            recovery_state: None,
+        });
+        enrich_checkpoint_from_spine_and_journal(
+            &mut prepared_spine,
+            &snap_with_spine,
+            &[],
+            ha_types::CheckpointKind::TurnTerminal,
+            None,
+        );
+        assert_eq!(
+            prepared_spine.data().compressed.as_ref().unwrap().key_facts,
+            vec!["Prev fact".to_string()]
+        );
+
+        // 4. Blank or STOP_PROCESS_PLACEHOLDER stays empty.
+        let mut prepared_blank = prepare_checkpoint(CommitCheckpointInput {
+            outcome: "stopped".into(),
+            summary: "   ".into(),
+            turn_count: 1,
+            compressed: Some(CompressedCheckpoint {
+                summary: "   ".into(),
+                purpose: None,
+                process: None,
+                result: Some(STOP_PROCESS_PLACEHOLDER.into()),
+                key_facts: Vec::new(),
+                artifacts: Vec::new(),
+                file_changes: Vec::new(),
+            }),
+            recovery_state: None,
+        });
+        enrich_checkpoint_from_spine_and_journal(
+            &mut prepared_blank,
+            &make_snap(),
+            &[],
+            ha_types::CheckpointKind::TurnTerminal,
+            None,
+        );
+        assert!(prepared_blank.data().compressed.as_ref().unwrap().key_facts.is_empty());
     }
 }
 

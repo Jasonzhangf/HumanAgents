@@ -143,19 +143,20 @@ pub const LIVE_TURN_CONTEXT_RETENTION_TABLE: &[LiveTurnContextRetentionRule] = &
     },
 ];
 
+fn all_opt_match<const N: usize>(pairs: [(Option<bool>, bool); N]) -> bool {
+    pairs.into_iter().all(|(expected, actual)| match_opt(expected, actual))
+}
+
 impl LiveTurnContextRetentionRule {
     fn matches(&self, input: &LiveTurnContextRetentionInput) -> bool {
-        let eq = |opt: Option<bool>, val: bool| opt.is_none_or(|v| v == val);
-        [
-            eq(self.stage_is_closed, input.stage_is_closed),
-            eq(self.is_shared_main, input.is_shared_main),
-            eq(self.status_is_terminal, input.status_is_terminal),
-            eq(self.status_is_succeeded, input.status_is_succeeded),
-            eq(self.committed_new_checkpoint, input.committed_new_checkpoint),
-            eq(self.exceeds_context_watermark, input.exceeds_context_watermark),
-        ]
-        .into_iter()
-        .all(|ok| ok)
+        all_opt_match([
+            (self.stage_is_closed, input.stage_is_closed),
+            (self.is_shared_main, input.is_shared_main),
+            (self.status_is_terminal, input.status_is_terminal),
+            (self.status_is_succeeded, input.status_is_succeeded),
+            (self.committed_new_checkpoint, input.committed_new_checkpoint),
+            (self.exceeds_context_watermark, input.exceeds_context_watermark),
+        ])
     }
 }
 
@@ -170,6 +171,87 @@ pub fn should_retain_live_turn_context(input: LiveTurnContextRetentionInput) -> 
         .expect("LIVE_TURN_CONTEXT_RETENTION_TABLE is mutually exclusive and total")
         .expect("LIVE_TURN_CONTEXT_RETENTION_TABLE covers all combinations");
     row.retain
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootLiveTurnContextSweepInput {
+    pub archived: bool,
+    pub has_pending_approval: bool,
+    pub stage_is_closed: bool,
+    pub is_shared_main: bool,
+    pub status_is_terminal: bool,
+    pub status_is_succeeded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootSweepDisposition {
+    Sweep,
+    Preserve,
+    DelegateToRetention,
+}
+
+fn sweep_always(_input: &BootLiveTurnContextSweepInput) -> bool {
+    true
+}
+
+fn preserve_always(_input: &BootLiveTurnContextSweepInput) -> bool {
+    false
+}
+
+fn sweep_by_retention(input: &BootLiveTurnContextSweepInput) -> bool {
+    !should_retain_live_turn_context(LiveTurnContextRetentionInput {
+        is_shared_main: input.is_shared_main,
+        stage_is_closed: input.stage_is_closed,
+        status_is_terminal: input.status_is_terminal,
+        status_is_succeeded: input.status_is_succeeded,
+        committed_new_checkpoint: false,
+        exceeds_context_watermark: false,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BootLiveTurnContextSweepRule {
+    pub archived: Option<bool>,
+    pub has_pending_approval: Option<bool>,
+    pub disposition: BootSweepDisposition,
+    eval: fn(&BootLiveTurnContextSweepInput) -> bool,
+}
+
+// @table:decisions object=BootLiveTurnContextSweep module=s5_turn_settlement
+pub const BOOT_LIVE_TURN_CONTEXT_SWEEP_TABLE: &[BootLiveTurnContextSweepRule] = &[
+    BootLiveTurnContextSweepRule {
+        archived: Some(true),
+        has_pending_approval: None,
+        disposition: BootSweepDisposition::Sweep,
+        eval: sweep_always,
+    },
+    BootLiveTurnContextSweepRule {
+        archived: Some(false),
+        has_pending_approval: Some(true),
+        disposition: BootSweepDisposition::Preserve,
+        eval: preserve_always,
+    },
+    BootLiveTurnContextSweepRule {
+        archived: Some(false),
+        has_pending_approval: Some(false),
+        disposition: BootSweepDisposition::DelegateToRetention,
+        eval: sweep_by_retention,
+    },
+];
+
+/// Determines whether a persisted `live-turn-context.json` should be swept on boot.
+///
+/// Sweeps archived tasks immediately, preserves tasks with pending approvals, and otherwise
+/// delegates lifecycle retention directly to `LIVE_TURN_CONTEXT_RETENTION_TABLE` so OTA boots
+/// and `finalize_turn` share a single source of truth.
+pub fn should_sweep_live_turn_context_on_boot(input: BootLiveTurnContextSweepInput) -> bool {
+    let row = appsdk_table_engine::find_rule(BOOT_LIVE_TURN_CONTEXT_SWEEP_TABLE, |r| {
+        match_opt(r.archived, input.archived)
+            && match_opt(r.has_pending_approval, input.has_pending_approval)
+    })
+    .expect("BOOT_LIVE_TURN_CONTEXT_SWEEP_TABLE is mutually exclusive and total")
+    .expect("BOOT_LIVE_TURN_CONTEXT_SWEEP_TABLE covers all combinations");
+    (row.eval)(&input)
 }
 
 // ---------------------------------------------------------------------------
@@ -1429,6 +1511,44 @@ mod live_turn_context_retention_tests {
                                         && (!is_shared_main || !status_is_succeeded))
                                     && (!committed_new_checkpoint || !exceeds_context_watermark);
                                 assert_eq!(retain, expected, "input={input:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boot_sweep_table_is_exhaustive_mutually_exclusive_and_preserves_warm_tasks() {
+        assert_eq!(BOOT_LIVE_TURN_CONTEXT_SWEEP_TABLE.len(), 3);
+        for archived in [false, true] {
+            for has_pending_approval in [false, true] {
+                for stage_is_closed in [false, true] {
+                    for is_shared_main in [false, true] {
+                        for status_is_terminal in [false, true] {
+                            for status_is_succeeded in [false, true] {
+                                let input = BootLiveTurnContextSweepInput {
+                                    archived,
+                                    has_pending_approval,
+                                    stage_is_closed,
+                                    is_shared_main,
+                                    status_is_terminal,
+                                    status_is_succeeded,
+                                };
+                                let sweep = should_sweep_live_turn_context_on_boot(input);
+                                let expected = if archived {
+                                    true
+                                } else if has_pending_approval {
+                                    false
+                                } else if stage_is_closed {
+                                    true
+                                } else if !status_is_terminal {
+                                    false
+                                } else {
+                                    !is_shared_main || !status_is_succeeded
+                                };
+                                assert_eq!(sweep, expected, "input={input:?}");
                             }
                         }
                     }

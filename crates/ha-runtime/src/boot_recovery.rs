@@ -4,30 +4,28 @@
 use std::sync::Arc;
 use super::*;
 
-/// Returns `true` when a persisted `live-turn-context.json` from a prior daemon run is stale
-/// and safe to sweep on boot (archived task, terminal task, or idle checkpoint-settled task not
-/// waiting on human `ask.user` and with no unfinished inbound turn).
+/// Returns `true` when a persisted `live-turn-context.json` from a prior daemon run should be
+/// swept on boot (archived tasks, closed tasks, terminal dedicated tasks, and failed/stopped
+/// shared main sessions). Active non-terminal tasks (`Waiting`, `ReadyForReview`, `Running`,
+/// `Queued`, `Paused`), pending approvals, and idle non-closed `Succeeded` shared main sessions
+/// preserve their warm `live-turn-context.json` across planned OTA restarts, aligned with
+/// `LIVE_TURN_CONTEXT_RETENTION_TABLE`.
 #[doc(hidden)]
 pub fn should_sweep_stale_live_turn_context_on_boot(
     snap: &TaskSnapshot,
-    has_unfinished_inbound: bool,
+    _has_unfinished_inbound: bool,
 ) -> bool {
-    if snap.archived {
-        return true;
-    }
-    if snap.pending_approval.is_some() {
-        return false;
-    }
-    if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
-        return true;
-    }
-    if has_unfinished_inbound {
-        return false;
-    }
-    if matches!(snap.status, TaskStatus::Running | TaskStatus::Queued) {
-        return false;
-    }
-    !snap.checkpoints.is_empty()
+    let status_row = ha_operators::status_projection_op::classify_task_status(snap.status);
+    ha_operators::subjects::s5_turn_settlement::should_sweep_live_turn_context_on_boot(
+        ha_operators::subjects::s5_turn_settlement::BootLiveTurnContextSweepInput {
+            archived: snap.archived,
+            has_pending_approval: snap.pending_approval.is_some(),
+            stage_is_closed: snap.stage == Some(TaskStage::Closed),
+            is_shared_main: KernelRuntime::is_shared_main_session_task(snap),
+            status_is_terminal: status_row.ended_terminally_by_status,
+            status_is_succeeded: snap.status == TaskStatus::Succeeded,
+        },
+    )
 }
 
 /// Deterministic per-task poison-pill evaluation outcome (ADR §5.2).
