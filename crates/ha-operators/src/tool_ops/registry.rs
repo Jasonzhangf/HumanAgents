@@ -38,12 +38,40 @@ fn override_enum_prop(parameters: &mut Value, prop_name: &str, values: Vec<Value
     field.insert("enum".to_string(), Value::Array(values));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ToolSchemaProjectionRule {
+    tool_name: &'static str,
+    full_l1_desc: bool,
+    inject_swarm_roles: bool,
+}
+
+// @table:decisions object=ToolSchemaProjection module=registry
+const TOOL_SCHEMA_PROJECTION_TABLE: &[ToolSchemaProjectionRule] = &[
+    ToolSchemaProjectionRule {
+        tool_name: "checkpoint.op",
+        full_l1_desc: true,
+        inject_swarm_roles: false,
+    },
+    ToolSchemaProjectionRule {
+        tool_name: "swarm.spawn",
+        full_l1_desc: false,
+        inject_swarm_roles: true,
+    },
+];
+
+fn lookup_schema_projection_rule(tool_name: &str) -> Option<&'static ToolSchemaProjectionRule> {
+    appsdk_table_engine::find_rule(TOOL_SCHEMA_PROJECTION_TABLE, |r| r.tool_name == tool_name)
+        .expect("TOOL_SCHEMA_PROJECTION_TABLE must be conflict-free")
+}
+
 fn project_tool_definition_for_mask(
     row: &ha_config::OpContractRow,
     mask: RoleSurfaceMask,
     is_active_ceo_node: bool,
 ) -> Option<ToolDefinition> {
-    let mut parameters = (row.name == "checkpoint.op")
+    let proj = lookup_schema_projection_rule(row.name);
+    let mut parameters = proj
+        .is_some_and(|r| r.full_l1_desc)
         .then(|| compile_param_schema_for_mask(row.params, mask))
         .unwrap_or_else(|| compile_param_schema_l1_for_mask(row.params, mask));
     let is_mux = is_high_density_mux_operator(row.name);
@@ -52,7 +80,7 @@ fn project_tool_definition_for_mask(
         .iter()
         .filter(|list| !list.is_empty())
         .for_each(|list| override_enum_prop(&mut parameters, "action", list.clone()));
-    let swarm_role_values = (row.name == "swarm.spawn").then(|| {
+    let swarm_role_values = proj.is_some_and(|r| r.inject_swarm_roles).then(|| {
         allowed_swarm_roles_for_mask(mask)
             .iter()
             .map(|r| Value::String((*r).to_string()))

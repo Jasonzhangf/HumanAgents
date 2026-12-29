@@ -1466,6 +1466,78 @@ pub fn resolve_mcp_event_role_manage_policy(
         .1
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpEventScopeAction {
+    Allow,
+    DenyRole,
+    DenyCrossProject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct McpEventManageScopeRow {
+    policy: McpEventRoleManagePolicy,
+    target_is_own_project: Option<bool>,
+    action: McpEventScopeAction,
+}
+
+// @table:permissions object=McpEventScope module=mcp_op
+const MCP_EVENT_MANAGE_SCOPE_TABLE: &[McpEventManageScopeRow] = &[
+    McpEventManageScopeRow {
+        policy: McpEventRoleManagePolicy::AllowAllProjects,
+        target_is_own_project: None,
+        action: McpEventScopeAction::Allow,
+    },
+    McpEventManageScopeRow {
+        policy: McpEventRoleManagePolicy::AllowOwnProject,
+        target_is_own_project: Some(true),
+        action: McpEventScopeAction::Allow,
+    },
+    McpEventManageScopeRow {
+        policy: McpEventRoleManagePolicy::AllowOwnProject,
+        target_is_own_project: Some(false),
+        action: McpEventScopeAction::DenyCrossProject,
+    },
+    McpEventManageScopeRow {
+        policy: McpEventRoleManagePolicy::ReadOnly,
+        target_is_own_project: None,
+        action: McpEventScopeAction::DenyRole,
+    },
+    McpEventManageScopeRow {
+        policy: McpEventRoleManagePolicy::Denied,
+        target_is_own_project: None,
+        action: McpEventScopeAction::DenyRole,
+    },
+];
+
+// @table:decisions object=McpEventListScope module=mcp_op
+const MCP_EVENT_LIST_SCOPE_TABLE: &[(McpEventRoleManagePolicy, Option<bool>)] = &[
+    (McpEventRoleManagePolicy::AllowAllProjects, Some(true)),
+    (McpEventRoleManagePolicy::AllowOwnProject, Some(false)),
+    (McpEventRoleManagePolicy::ReadOnly, Some(false)),
+    (McpEventRoleManagePolicy::Denied, None),
+];
+
+pub fn evaluate_mcp_event_list_scope(policy: McpEventRoleManagePolicy) -> Option<bool> {
+    appsdk_table_engine::find_rule(MCP_EVENT_LIST_SCOPE_TABLE, |r| r.0 == policy)
+        .expect("MCP_EVENT_LIST_SCOPE_TABLE must be conflict-free")
+        .expect("MCP_EVENT_LIST_SCOPE_TABLE must cover every McpEventRoleManagePolicy")
+        .1
+}
+
+pub fn evaluate_mcp_event_manage_scope(
+    policy: McpEventRoleManagePolicy,
+    target_is_own_project: bool,
+) -> McpEventScopeAction {
+    appsdk_table_engine::find_rule(MCP_EVENT_MANAGE_SCOPE_TABLE, |r| {
+        r.policy == policy
+            && r.target_is_own_project
+                .is_none_or(|want| want == target_is_own_project)
+    })
+    .expect("MCP_EVENT_MANAGE_SCOPE_TABLE must be conflict-free")
+    .expect("MCP_EVENT_MANAGE_SCOPE_TABLE must cover every McpEventRoleManagePolicy")
+    .action
+}
+
 // --- Dedup ring & untrusted payload framing ---
 
 /// Records `event_id` into a bounded FIFO dedup ring.

@@ -332,12 +332,35 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MutatingPathExtractKind {
+    SinglePath,
+    MultiEdit,
+    RegexReplace,
+}
+
+// @table:decisions object=MutatingFilePathExtractor module=vdag_op
+const MUTATING_FILE_PATH_EXTRACTOR_TABLE: &[(&'static str, MutatingPathExtractKind)] = &[
+    ("write_file", MutatingPathExtractKind::SinglePath),
+    ("file.write", MutatingPathExtractKind::SinglePath),
+    ("edit_file", MutatingPathExtractKind::SinglePath),
+    ("file.edit", MutatingPathExtractKind::SinglePath),
+    ("apply_patch", MutatingPathExtractKind::SinglePath),
+    ("fs.multi_edit", MutatingPathExtractKind::MultiEdit),
+    ("fs.regex_replace", MutatingPathExtractKind::RegexReplace),
+];
+
 /// Collects every workspace file path targeted by a mutating file tool (including multi-file
 /// `fs.multi_edit` and `fs.regex_replace`) so `DesignWriteScope`, `BusyRouterDenyWrite`,
 /// `HighRiskSurface`, and `max_changed_files` check all touched files without blind spots.
 pub fn collect_mutating_file_paths(call: &ToolCall) -> Vec<&str> {
-    match call.name.as_str() {
-        "write_file" | "file.write" | "edit_file" | "file.edit" | "apply_patch" => call
+    let kind = appsdk_table_engine::find_rule(MUTATING_FILE_PATH_EXTRACTOR_TABLE, |row| {
+        row.0 == call.name.as_str()
+    })
+    .expect("MUTATING_FILE_PATH_EXTRACTOR_TABLE must be conflict-free")
+    .map(|row| row.1);
+    match kind {
+        Some(MutatingPathExtractKind::SinglePath) => call
             .arguments
             .get("path")
             .and_then(Value::as_str)
@@ -345,7 +368,7 @@ pub fn collect_mutating_file_paths(call: &ToolCall) -> Vec<&str> {
             .filter(|s| !s.is_empty())
             .into_iter()
             .collect(),
-        "fs.multi_edit" => {
+        Some(MutatingPathExtractKind::MultiEdit) => {
             let mut out = Vec::new();
             if let Some(p) = call
                 .arguments
@@ -372,7 +395,7 @@ pub fn collect_mutating_file_paths(call: &ToolCall) -> Vec<&str> {
             }
             out
         }
-        "fs.regex_replace" => {
+        Some(MutatingPathExtractKind::RegexReplace) => {
             let mut out = Vec::new();
             if let Some(p) = call
                 .arguments
@@ -394,7 +417,7 @@ pub fn collect_mutating_file_paths(call: &ToolCall) -> Vec<&str> {
             }
             out
         }
-        _ => Vec::new(),
+        None => Vec::new(),
     }
 }
 

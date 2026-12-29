@@ -309,9 +309,8 @@ impl KernelRuntime {
         turn_file_changes: &[FileChangeRecord],
         pre_save_messages: Option<Vec<ha_types::ModelMessage>>,
     ) -> Option<ToolResult> {
-        let effective_call: std::borrow::Cow<'_, ToolCall> = if call.name == "tool.call"
-            || ha_operators::tool_ops::vdag_op::is_high_density_mux_operator(&call.name)
-        {
+        let effective_call: std::borrow::Cow<'_, ToolCall> =
+            if ha_operators::fsm::is_meta_unwrap_tool(&call.name) {
             match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(call) {
                 Ok(unwrapped) => std::borrow::Cow::Owned(unwrapped),
                 Err(denied) => return Some(denied),
@@ -343,7 +342,7 @@ impl KernelRuntime {
             holder: holder.to_string(),
             call: call.clone(),
             turn_file_changes: turn_file_changes.to_vec(),
-            pre_save_messages: (call.name == "checkpoint.save")
+            pre_save_messages: ha_operators::fsm::is_checkpoint_save_tool_call(call)
                 .then_some(pre_save_messages)
                 .flatten(),
         };

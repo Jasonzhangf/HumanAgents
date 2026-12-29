@@ -36,11 +36,14 @@ fn snapshot_role_suffix(snap: &ha_types::TaskSnapshot) -> Option<&str> {
 }
 
 fn snapshot_is_pre_close_exempt(snap: &ha_types::TaskSnapshot) -> bool {
-    let subagent_exempt = match snap.subagent_role {
-        Some(ha_types::SubagentRole::Reviewer) | Some(ha_types::SubagentRole::Auditor) => true,
-        _ => false,
-    };
-    if subagent_exempt {
+    let key = snap.agent_key.as_deref().unwrap_or("");
+    let cap = ha_operators::fsm::lookup_tool_capability_for_key(
+        key,
+        snap.policy_subagent_role(),
+        snap.is_design_member(),
+        !snap.write_scope.is_empty(),
+    );
+    if cap.pre_close_checklist_exempt {
         return true;
     }
     snapshot_role_suffix(snap).is_some_and(is_role_exempt)
@@ -73,11 +76,14 @@ fn maybe_nudge_pre_close_checklist(
         has_side_effect_tool_since_last_checkpoint(&entries, !ctx.turn_file_changes.is_empty());
     if ctx.snap.subagent_role.is_none() {
         for child in ctx.rt.list_tasks(ctx.snap.project_id.as_deref()) {
+            let child_cap = ha_operators::fsm::lookup_tool_capability_for_key(
+                child.snapshot.agent_key.as_deref().unwrap_or(""),
+                child.snapshot.policy_subagent_role(),
+                child.snapshot.is_design_member(),
+                !child.snapshot.write_scope.is_empty(),
+            );
             let is_direct_exec_child = child.snapshot.parent_task_id.as_deref() == Some(ctx.task_id)
-                && !matches!(
-                    child.snapshot.subagent_role,
-                    Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
-                );
+                && !child_cap.is_review_or_audit_subagent;
             if !is_direct_exec_child {
                 continue;
             }
@@ -160,7 +166,13 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     )
     .map_err(|err| {
         let mut msg = format_close_turn_kernel_error_pure(err);
-        if ctx.snap.policy_subagent_role() == Some(ha_types::SubagentRole::Reviewer)
+        let close_cap = ha_operators::fsm::lookup_tool_capability_for_key(
+            ctx.holder,
+            ctx.snap.policy_subagent_role(),
+            ctx.snap.is_design_member(),
+            !ctx.snap.write_scope.is_empty(),
+        );
+        if close_cap.is_reviewer_subagent
             && msg.contains("review.write_report(")
         {
             msg = msg.replace(
@@ -175,6 +187,12 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     })?;
     let is_self_close = tid == ctx.task_id && !ctx.call.call_id.is_empty();
     let outcome_is_succeeded = admitted.outcome.eq_ignore_ascii_case("succeeded");
+    let root_cap = ha_operators::fsm::lookup_tool_capability_for_key(
+        ctx.snap.agent_key.as_deref().unwrap_or(ctx.holder),
+        ctx.snap.policy_subagent_role(),
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
     let is_user_facing_root = ctx.snap.subagent_role.is_none()
         && ctx
             .snap
@@ -187,14 +205,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         && !ctx.snap.is_design_member()
         && !ctx.snap.is_memory_background()
         && !ctx.snap.is_system_diagnostic()
-        && matches!(
-            ha_types::ConsoleAgentRole::from_agent_key(
-                ctx.snap.agent_key.as_deref().unwrap_or(ctx.holder)
-            ),
-            ha_types::ConsoleAgentRole::Explicit
-                | ha_types::ConsoleAgentRole::Ceo
-                | ha_types::ConsoleAgentRole::TechMaster
-        );
+        && root_cap.user_facing_close_root;
     let open_verified_bugs = if is_self_close && outcome_is_succeeded && is_user_facing_root {
         ctx.rt
             .find_open_bugs_with_verified_child_delivery(ctx.task_id, ctx.snap.project_id.as_deref())
@@ -483,7 +494,13 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     )
     .map_err(|err| {
         let mut msg = format_close_turn_kernel_error_pure(err);
-        if ctx.snap.policy_subagent_role() == Some(ha_types::SubagentRole::Reviewer)
+        let close_cap = ha_operators::fsm::lookup_tool_capability_for_key(
+            ctx.holder,
+            ctx.snap.policy_subagent_role(),
+            ctx.snap.is_design_member(),
+            !ctx.snap.write_scope.is_empty(),
+        );
+        if close_cap.is_reviewer_subagent
             && msg.contains("review.write_report(")
         {
             msg = msg.replace(

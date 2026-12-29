@@ -7,15 +7,6 @@ use std::sync::Arc;
 
 pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
-        let is_ceo = caller_role == ha_types::ConsoleAgentRole::Ceo;
-        let is_explicit = caller_role == ha_types::ConsoleAgentRole::Explicit;
-        if !is_ceo && !is_explicit {
-            return err_outcome(
-                AgentErrorCode::RoleToolNotAllowed,
-                "cluster.stabilize 仅允许全局 CEO 或工作区交互 Agent（Explicit）在其各自 Scope 内调用。",
-            );
-        }
         let caller_proj = ctx
             .snap
             .project_id
@@ -24,6 +15,49 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
             .unwrap_or_else(|| ha_types::project_id_from_agent_key(ctx.holder));
         let action = ctx.args.trimmed_or("action", "status");
         let reason = ctx.args.trimmed_or("reason", "manager_reversible_stabilization");
+        let parsed_action = ha_operators::fsm::parse_cluster_stabilize_action(action);
+        let target_pid = ctx
+            .args
+            .trimmed("projectId")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(caller_proj);
+        let perm = ha_operators::fsm::evaluate_cluster_stabilize_permission(
+            parsed_action,
+            ctx.holder,
+            ctx.snap.policy_subagent_role(),
+            ctx.snap.is_design_member(),
+            target_pid == caller_proj,
+        );
+        let scope_label = match perm {
+            ha_operators::fsm::ClusterStabilizeAuthDecision::Allow { scope } => scope,
+            ha_operators::fsm::ClusterStabilizeAuthDecision::DenyRoleNotAllowed => {
+                return err_outcome(
+                    AgentErrorCode::RoleToolNotAllowed,
+                    "cluster.stabilize 仅允许全局 CEO 或工作区交互 Agent（Explicit）在其各自 Scope 内调用。",
+                );
+            }
+            ha_operators::fsm::ClusterStabilizeAuthDecision::DenyCrossProject => {
+                return err_outcome(
+                    AgentErrorCode::CrossProjectAccessDenied,
+                    &format!(
+                        "Scope 边界约束：交互 Agent（{}）仅能暂停/恢复本工作区（{}），跨工作区调度属于全局 CEO（global:ceo）Scope；若因全局资源不足受阻，请向 global:ceo 或用户报告资源瓶颈。",
+                        ctx.holder, caller_proj
+                    ),
+                );
+            }
+            ha_operators::fsm::ClusterStabilizeAuthDecision::DenyGlobalOnly => {
+                let detail = match parsed_action {
+                    Some(ha_operators::fsm::ClusterStabilizeAction::SetNodeDrain) => {
+                        "Scope 边界约束：多机节点排水调度（set_node_drain）属于全局 CEO（global:ceo）Scope。"
+                    }
+                    _ => {
+                        "Scope 边界约束：整机电源与全局并发档位（set_power_mode）属于全局 CEO（global:ceo）Scope；单工作区交互 Agent 请在自身工作区内清理临时产物或将整机资源瓶颈上报 global:ceo。"
+                    }
+                };
+                return err_outcome(AgentErrorCode::RoleToolNotAllowed, detail);
+            }
+        };
+        let is_global_scope = scope_label == "global_cluster";
 
         match action {
             "status" => {
@@ -41,7 +75,7 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     .rt
                     .list_workspace_projects_for_patrol()
                     .into_iter()
-                    .filter(|(pid, _, _)| is_ceo || pid == caller_proj)
+                    .filter(|(pid, _, _)| is_global_scope || pid == caller_proj)
                     .map(|(pid, name, cwd)| {
                         json!({
                             "projectId": pid,
@@ -53,7 +87,7 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     .collect();
                 ok_payload(json!({
                     "ok": true,
-                    "scope": if is_ceo { "global_cluster" } else { "single_workspace" },
+                    "scope": scope_label,
                     "host": host,
                     "clusterPeers": cluster.peers,
                     "nodeOverrides": cluster.node_overrides,
@@ -61,24 +95,10 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                 }))
             }
             "pause_workspace" | "resume_workspace" => {
-                let target_pid = ctx
-                    .args
-                    .trimmed("projectId")
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(caller_proj);
                 if target_pid.is_empty() || ha_types::is_global_project(target_pid) {
                     return err_outcome(
                         AgentErrorCode::InvalidInput,
                         "pause_workspace/resume_workspace 需要具体的业务工作区 projectId（不能是 global）。",
-                    );
-                }
-                if !is_ceo && target_pid != caller_proj {
-                    return err_outcome(
-                        AgentErrorCode::CrossProjectAccessDenied,
-                        &format!(
-                            "Scope 边界约束：交互 Agent（{}）仅能暂停/恢复本工作区（{}），跨工作区调度属于全局 CEO（global:ceo）Scope；若因全局资源不足受阻，请向 global:ceo 或用户报告资源瓶颈。",
-                            ctx.holder, caller_proj
-                        ),
                     );
                 }
                 let res = if action == "pause_workspace" {
@@ -110,12 +130,6 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                 }))
             }
             "set_power_mode" => {
-                if !is_ceo {
-                    return err_outcome(
-                        AgentErrorCode::RoleToolNotAllowed,
-                        "Scope 边界约束：整机电源与全局并发档位（set_power_mode）属于全局 CEO（global:ceo）Scope；单工作区交互 Agent 请在自身工作区内清理临时产物或将整机资源瓶颈上报 global:ceo。",
-                    );
-                }
                 let tier_raw = ctx.args.trimmed_or("tier", "low_power");
                 let tier = ha_operators::system_metrics_op::PowerTier::parse_wire(tier_raw)
                     .ok_or_else(|| {
@@ -144,12 +158,6 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                 }))
             }
             "set_node_drain" => {
-                if !is_ceo {
-                    return err_outcome(
-                        AgentErrorCode::RoleToolNotAllowed,
-                        "Scope 边界约束：多机节点排水调度（set_node_drain）属于全局 CEO（global:ceo）Scope。",
-                    );
-                }
                 let node_id = ctx
                     .args
                     .trimmed("nodeId")
@@ -930,14 +938,13 @@ pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 fn ensure_cua_executor_role(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
-    let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
-    let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
-        role,
+    let cap = ha_operators::fsm::lookup_tool_capability_for_key(
+        ctx.holder,
         ctx.snap.policy_subagent_role(),
         ctx.snap.is_design_member(),
         !ctx.snap.write_scope.is_empty(),
     );
-    if !ha_config::RoleSurfaceMask::CUA_EXECUTORS.contains(mask) {
+    if !cap.cua_desktop_exec {
         return Err(err_text(
             AgentErrorCode::RoleToolNotAllowed,
             "内置桌面操作工具（cua.*）仅向执行 Worker 与 TechMaster 开放。",

@@ -1,3 +1,13 @@
-#!/bin/sh
-set -eu
-exec node "$(git rev-parse --show-toplevel)/scripts/chip-freeze-gate.mjs" --staged --message-file "${1:-/dev/null}" 2>/dev/null || exec node "$(git rev-parse --show-toplevel)/scripts/chip-freeze-gate.mjs" --staged
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+BRANCH="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
+if [ "$ROOT" = "/Volumes/extension/code/humanagent" ] && [ "$BRANCH" = "main" ] && [ "${ALLOW_MAIN_COMMIT:-0}" != "1" ]; then
+  echo "Blocked: direct commit/merge on primary worktree 'main' is forbidden. Use ~/.local/bin/wt-new <slug> and PR flow (override with ALLOW_MAIN_COMMIT=1)." >&2
+  exit 1
+fi
+
+node "$ROOT/scripts/chip-freeze-gate.mjs" --staged --message-file "${1:-/dev/null}" 2>/dev/null || node "$ROOT/scripts/chip-freeze-gate.mjs" --staged
+node "$ROOT/scripts/slow-evolution-gate.mjs" --staged --message-file "${1:-/dev/null}" 2>/dev/null || node "$ROOT/scripts/slow-evolution-gate.mjs" --staged
+node "$ROOT/scripts/permission-tool-gate.mjs" --staged

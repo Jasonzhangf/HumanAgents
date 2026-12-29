@@ -64,11 +64,13 @@ pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                 primary
             }
         };
-        let decision = match ctx.call.name.as_str() {
-            "approval.approve" => "approve",
-            "approval.reject" => "reject",
-            _ => "escalate",
-        };
+        let decision = ha_operators::fsm::resolve_approval_tool_decision(&ctx.call.name)
+            .ok_or_else(|| {
+                err_text(
+                    AgentErrorCode::InvalidInput,
+                    &format!("unsupported approval decision tool `{}`", ctx.call.name),
+                )
+            })?;
         match ctx
             .rt
             .resolve_task_approval_decision_with_scope(
@@ -272,8 +274,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             let target_proj = ha_types::project_id_from_agent_key(to);
             !caller_proj.is_empty()
                 && target_proj == caller_proj
-                && ha_types::ConsoleAgentRole::from_agent_key(to)
-                    == ha_types::ConsoleAgentRole::Implicit
+                && ha_operators::fsm::is_implicit_agent_key(to)
         });
         let route_decision = ha_operators::fsm::evaluate_swarm_send_routing(
             ha_operators::fsm::SwarmSendRoutingFacts {
@@ -615,7 +616,10 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let target_proj_str = ha_types::project_id_from_agent_key(to);
         let is_cross_proj = !target_proj_str.is_empty() && target_proj_str != caller_proj;
         let auto_fix = ctx.args.bool_or("autoFix", false);
-        let wake = ctx.args.bool_or("wake", ctx.call.name == "swarm.send");
+        let wake = ctx.args.bool_or(
+            "wake",
+            ha_operators::fsm::default_wake_for_comm_tool(&ctx.call.name),
+        );
         let target_role = ha_types::ConsoleAgentRole::from_agent_key(to);
         let route_rule = ha_operators::fsm::evaluate_comm_send_route(
             ha_operators::fsm::CommSendRouteFacts {
@@ -1431,10 +1435,9 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 st.tasks.get(parent_tid).is_some_and(|p| {
                     !p.archived
                         && !p.status.is_terminal()
-                        && p.agent_key.as_deref().is_some_and(|ak| {
-                            ha_types::ConsoleAgentRole::from_agent_key(ak)
-                                == ha_types::ConsoleAgentRole::Implicit
-                        })
+                        && p.agent_key
+                            .as_deref()
+                            .is_some_and(ha_operators::fsm::is_implicit_agent_key)
                 })
             };
             if parent_is_live_implicit {

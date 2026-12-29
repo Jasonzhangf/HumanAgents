@@ -399,10 +399,19 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     } else {
         ctx.snap.project_id.as_deref().unwrap_or("")
     };
-    if target_role == ha_types::ConsoleAgentRole::Ceo
-        && !ha_types::is_global_project(caller_proj)
-        && (ctx.snap.policy_subagent_role().is_some()
-            || !ha_operators::fsm::lookup_scope_visibility(caller_role).can_submit_to_ceo)
+    let target_proj_raw = ha_types::project_id_from_agent_key(to);
+    let handoff_route = ha_operators::fsm::evaluate_comm_send_route(
+        ha_operators::fsm::CommSendRouteFacts {
+            is_cross_project: !target_proj_raw.is_empty() && target_proj_raw != caller_proj,
+            caller_role,
+            target_role,
+            auto_fix: false,
+            caller_is_subagent: ctx.snap.policy_subagent_role().is_some(),
+            caller_project_is_global: ha_types::is_global_project(caller_proj),
+        },
+    );
+    if handoff_route.disposition
+        == ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo
     {
         let explicit_key = if !caller_proj.is_empty() {
             ha_types::default_explicit_agent_for_project(caller_proj)

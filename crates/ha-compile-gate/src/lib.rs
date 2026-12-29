@@ -185,3 +185,158 @@ pub fn strip_comments_and_cfg_test(src: &str) -> String {
     }
     prod
 }
+
+fn compact_ws(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// G11a: forbids handwritten tool-name literal branches (`call.name == "..."`,
+/// `match call.name.as_str()`, `matches!(tool_name, ...)`) outside declarative tables.
+pub fn contains_handwritten_tool_name_branch(lines: &[&str], start_idx: usize) -> Option<&'static str> {
+    let window = collect_statement_window(lines, start_idx, 3);
+    let compact = compact_ws(&window);
+    for (pat, label) in [
+        ("call.name==\"", "call.name == \"...\""),
+        ("call.name!=\"", "call.name != \"...\""),
+        ("tool_name==\"", "tool_name == \"...\""),
+        ("tool_name!=\"", "tool_name != \"...\""),
+        ("op_name==\"", "op_name == \"...\""),
+        ("op_name!=\"", "op_name != \"...\""),
+        ("row.name==\"", "row.name == \"...\""),
+        ("row.name!=\"", "row.name != \"...\""),
+        ("matchcall.name.as_str()", "match call.name.as_str()"),
+        ("matchctx.call.name.as_str()", "match ctx.call.name.as_str()"),
+        ("matchtool_name.as_str()", "match tool_name.as_str()"),
+        ("matchop_name.as_str()", "match op_name.as_str()"),
+        ("matches!(call.name", "matches!(call.name, ...)"),
+        ("matches!(ctx.call.name", "matches!(ctx.call.name, ...)"),
+        ("matches!(tool_name", "matches!(tool_name, ...)"),
+        ("matches!(op_name", "matches!(op_name, ...)"),
+    ] {
+        if compact.contains(pat) {
+            return Some(label);
+        }
+    }
+    // Check `match call.name.as_str()` with spaces (since `compact_ws` collapses `match call`).
+    if window.contains("match ")
+        && (compact.contains("matchcall.name.as_str()")
+            || compact.contains("matchctx.call.name.as_str()")
+            || compact.contains("matchtool_name")
+            || compact.contains("matchop_name"))
+    {
+        return Some("match tool name");
+    }
+    None
+}
+
+/// G11b: forbids handwritten path/credential allowlists and bypass messages outside
+/// `ha-operators::tool_ops::fs_sandbox::tables`.
+pub fn contains_handwritten_path_permission_bypass(line: &str) -> Option<&'static str> {
+    for (needle, label) in [
+        ("allowed_roots", "allowed_roots"),
+        ("\".ssh\"", "\".ssh\""),
+        ("\".aws\"", "\".aws\""),
+        ("\".gnupg\"", "\".gnupg\""),
+        ("\"~/.ssh\"", "\"~/.ssh\""),
+        ("\"~/.aws\"", "\"~/.aws\""),
+        ("\"~/.gnupg\"", "\"~/.gnupg\""),
+        ("拒绝越界路径", "拒绝越界路径"),
+        ("仅允许工作区", "仅允许工作区"),
+    ] {
+        if line.contains(needle) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// G11c: forbids handwritten role/permission comparisons in dispatch, plugins, and server routes.
+pub fn contains_handwritten_role_permission_branch(
+    lines: &[&str],
+    start_idx: usize,
+) -> Option<&'static str> {
+    let line = lines.get(start_idx).copied().unwrap_or("");
+    let compact_line = compact_ws(line);
+    for (needle, label) in [
+        ("letis_ceo=", "let is_ceo = ..."),
+        ("letis_explicit=", "let is_explicit = ..."),
+        ("letis_orchestrator=", "let is_orchestrator = ..."),
+        ("is_tech_master_role(", "is_tech_master_role(...)"),
+        ("RoleSurfaceMask::", "RoleSurfaceMask::..."),
+    ] {
+        if compact_line.contains(needle) {
+            return Some(label);
+        }
+    }
+    let window = collect_statement_window(lines, start_idx, 3);
+    let compact = compact_ws(&window);
+    for (needle, label) in [
+        ("==ConsoleAgentRole::", "== ConsoleAgentRole::..."),
+        ("!=ConsoleAgentRole::", "!= ConsoleAgentRole::..."),
+        ("==ha_types::ConsoleAgentRole::", "== ha_types::ConsoleAgentRole::..."),
+        ("!=ha_types::ConsoleAgentRole::", "!= ha_types::ConsoleAgentRole::..."),
+        ("==Some(SubagentRole::", "== Some(SubagentRole::...)"),
+        ("!=Some(SubagentRole::", "!= Some(SubagentRole::...)"),
+        ("==Some(ha_types::SubagentRole::", "== Some(ha_types::SubagentRole::...)"),
+        ("!=Some(ha_types::SubagentRole::", "!= Some(ha_types::SubagentRole::...)"),
+    ] {
+        if compact.contains(needle) {
+            return Some(label);
+        }
+    }
+    if compact.contains("matches!(")
+        && (compact.contains("ConsoleAgentRole::") || compact.contains("SubagentRole::"))
+    {
+        return Some("matches!(..., ConsoleAgentRole/SubagentRole::...)");
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g11a_detects_handwritten_tool_name_branches_without_false_positives() {
+        let bad = ["if call.name == \"read_image\" {"];
+        assert!(contains_handwritten_tool_name_branch(&bad, 0).is_some());
+        let bad_match = ["let d = match ctx.call.name.as_str() {"];
+        assert!(contains_handwritten_tool_name_branch(&bad_match, 0).is_some());
+        let bad_matches = ["let ok = matches!(tool_name, \"swarm.read\" | \"task.inspect\");"];
+        assert!(contains_handwritten_tool_name_branch(&bad_matches, 0).is_some());
+        let bad_row = ["let p = (row.name == \"checkpoint.op\").then(|| 1);"];
+        assert!(contains_handwritten_tool_name_branch(&bad_row, 0).is_some());
+
+        let good_table = ["rule.tool_name == call.name.as_str()"];
+        assert!(contains_handwritten_tool_name_branch(&good_table, 0).is_none());
+        let good_resolve = ["let bound = kernel_tool_catalog().resolve(call.name.as_str())?; "];
+        assert!(contains_handwritten_tool_name_branch(&good_resolve, 0).is_none());
+    }
+
+    #[test]
+    fn g11b_detects_hardcoded_path_allowlists() {
+        assert!(contains_handwritten_path_permission_bypass("let allowed_roots = [ws];").is_some());
+        assert!(contains_handwritten_path_permission_bypass("let bad = [\".ssh\"];").is_some());
+        assert!(contains_handwritten_path_permission_bypass("Err(\"拒绝越界路径\".into())").is_some());
+        assert!(contains_handwritten_path_permission_bypass("check_read_path_boundary(&ws, p, s)").is_none());
+    }
+
+    #[test]
+    fn g11c_detects_handwritten_role_permission_branches() {
+        let bad_eq = ["if target_role == ha_types::ConsoleAgentRole::Ceo {"];
+        assert!(contains_handwritten_role_permission_branch(&bad_eq, 0).is_some());
+        let bad_sub = ["if snap.policy_subagent_role() == Some(ha_types::SubagentRole::Reviewer) {"];
+        assert!(contains_handwritten_role_permission_branch(&bad_sub, 0).is_some());
+        let bad_matches = ["matches!(role, ConsoleAgentRole::Auditor | ConsoleAgentRole::Memory)"];
+        assert!(contains_handwritten_role_permission_branch(&bad_matches, 0).is_some());
+        let bad_tm = ["if !is_tech_master_role(role, sub) {"];
+        assert!(contains_handwritten_role_permission_branch(&bad_tm, 0).is_some());
+        let bad_mask = ["if !ha_config::RoleSurfaceMask::CUA_EXECUTORS.contains(mask) {"];
+        assert!(contains_handwritten_role_permission_branch(&bad_mask, 0).is_some());
+        let bad_is_ceo = ["let is_ceo = cap.charter_is_ceo;"];
+        assert!(contains_handwritten_role_permission_branch(&bad_is_ceo, 0).is_some());
+
+        let good = ["if cap.cua_desktop_exec {"];
+        assert!(contains_handwritten_role_permission_branch(&good, 0).is_none());
+    }
+}

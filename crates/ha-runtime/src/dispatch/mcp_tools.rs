@@ -7,13 +7,13 @@
 
 use super::{err_text, ok_payload, BoxToolFuture, KernelToolCtx};
 use crate::managed_exec::async_tool_exec::{parse_managed_tool_opts, ManagedAsyncToolRequest};
-use ha_operators::fsm::turn_tool_policy_op::{resolve_tool_surface, ToolPolicyProfile};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::mcp_op::{
+    evaluate_mcp_event_list_scope, evaluate_mcp_event_manage_scope,
     evaluate_mcp_role_task_scope_admission, is_mcp_permission_error_message,
     lookup_builtin_mcp_namespace_hint, resolve_effective_mcp_servers_for_role,
     resolve_mcp_event_role_manage_policy, resolve_mcp_role_access_policy,
-    McpEventRoleManagePolicy, McpRoleAccessPolicy,
+    McpEventRoleManagePolicy, McpEventScopeAction, McpRoleAccessPolicy,
 };
 use ha_types::{
     canonical_project_id, project_id_from_agent_key, ConsoleAgentRole, ManagedExecKind,
@@ -23,19 +23,13 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 fn is_readonly_caller(ctx: &KernelToolCtx<'_>) -> bool {
-    let role = ConsoleAgentRole::from_agent_key(ctx.holder);
-    let (profile, _) = resolve_tool_surface(
-        role,
+    ha_operators::fsm::lookup_tool_capability_for_key(
+        ctx.holder,
         ctx.snap.policy_subagent_role(),
         ctx.snap.is_design_member(),
         !ctx.snap.write_scope.is_empty(),
-    );
-    matches!(
-        profile,
-        ToolPolicyProfile::ReviewerSubagent
-            | ToolPolicyProfile::AuditorSubagent
-            | ToolPolicyProfile::DesignReadOnly
-    ) || matches!(role, ConsoleAgentRole::Auditor | ConsoleAgentRole::Memory)
+    )
+    .mcp_readonly_caller
 }
 
 fn caller_mcp_policy(ctx: &KernelToolCtx<'_>) -> McpRoleAccessPolicy {
@@ -351,24 +345,17 @@ pub(super) fn op_mcp_list_events(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 pub(super) fn op_mcp_events_list_subscriptions(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         let policy = caller_mcp_event_policy(&ctx);
-        if policy == McpEventRoleManagePolicy::Denied {
-            return Err(err_text(
+        let all_projects = evaluate_mcp_event_list_scope(policy).ok_or_else(|| {
+            err_text(
                 AgentErrorCode::RoleToolNotAllowed,
                 "当前角色不开放 MCP Events 订阅查询。",
-            ));
-        }
+            )
+        })?;
         let requested_project = ctx.args.trimmed("projectId");
-        let effective_project = match policy {
-            McpEventRoleManagePolicy::AllowAllProjects => requested_project.map(str::to_string),
-            McpEventRoleManagePolicy::AllowOwnProject | McpEventRoleManagePolicy::ReadOnly => {
-                Some(caller_project_id(&ctx))
-            }
-            McpEventRoleManagePolicy::Denied => {
-                return Err(err_text(
-                    AgentErrorCode::RoleToolNotAllowed,
-                    "当前角色不开放 MCP Events 订阅查询。",
-                ));
-            }
+        let effective_project = if all_projects {
+            requested_project.map(str::to_string)
+        } else {
+            Some(caller_project_id(&ctx))
         };
         let server = ctx.args.trimmed("server");
         let subs = ctx
@@ -382,10 +369,7 @@ pub(super) fn op_mcp_events_list_subscriptions(ctx: KernelToolCtx<'_>) -> BoxToo
 pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         let policy = caller_mcp_event_policy(&ctx);
-        if !matches!(
-            policy,
-            McpEventRoleManagePolicy::AllowAllProjects | McpEventRoleManagePolicy::AllowOwnProject
-        ) {
+        if evaluate_mcp_event_manage_scope(policy, true) != McpEventScopeAction::Allow {
             return Err(err_text(
                 AgentErrorCode::RoleToolNotAllowed,
                 "当前角色无权变更 MCP Events 订阅。",
@@ -399,19 +383,23 @@ pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
         };
         let caller_proj = caller_project_id(&ctx);
         let ensure_sub_scope = |sub_id: &str| -> Result<(), String> {
-            if policy == McpEventRoleManagePolicy::AllowAllProjects {
-                return Ok(());
-            }
             let Some(existing) = ctx.rt.mcp_events.get_subscription(sub_id) else {
+                if evaluate_mcp_event_manage_scope(policy, false) == McpEventScopeAction::Allow {
+                    return Ok(());
+                }
                 return Err(format!("MCP event subscription `{sub_id}` not found"));
             };
-            if existing.project_id != caller_proj {
-                return Err(format!(
+            match evaluate_mcp_event_manage_scope(policy, existing.project_id == caller_proj) {
+                McpEventScopeAction::Allow => Ok(()),
+                McpEventScopeAction::DenyCrossProject => Err(format!(
                     "无权操作其他项目 `{}` 的 MCP 事件订阅（当前项目：`{caller_proj}`）",
                     existing.project_id
-                ));
+                )),
+                McpEventScopeAction::DenyRole => Err(err_text(
+                    AgentErrorCode::RoleToolNotAllowed,
+                    "当前角色无权变更 MCP Events 订阅。",
+                )),
             }
-            Ok(())
         };
 
         match action {
@@ -432,22 +420,18 @@ pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     .args
                     .trimmed("projectId")
                     .map(|p| canonical_project_id(p).to_string());
-                let project_id = match policy {
-                    McpEventRoleManagePolicy::AllowAllProjects => {
-                        requested_proj.unwrap_or_else(|| caller_proj.clone())
+                let target_is_own = requested_proj
+                    .as_deref()
+                    .is_none_or(|p| p == caller_proj);
+                let project_id = match evaluate_mcp_event_manage_scope(policy, target_is_own) {
+                    McpEventScopeAction::Allow => requested_proj.unwrap_or_else(|| caller_proj.clone()),
+                    McpEventScopeAction::DenyCrossProject => {
+                        return Err(err_text(
+                            AgentErrorCode::RoleToolNotAllowed,
+                            &format!("当前角色仅允许订阅本项目 `{caller_proj}` 的 MCP 事件"),
+                        ));
                     }
-                    McpEventRoleManagePolicy::AllowOwnProject => {
-                        if let Some(ref p) = requested_proj {
-                            if p != &caller_proj {
-                                return Err(err_text(
-                                    AgentErrorCode::RoleToolNotAllowed,
-                                    &format!("当前角色仅允许订阅本项目 `{caller_proj}` 的 MCP 事件"),
-                                ));
-                            }
-                        }
-                        caller_proj.clone()
-                    }
-                    McpEventRoleManagePolicy::ReadOnly | McpEventRoleManagePolicy::Denied => {
+                    McpEventScopeAction::DenyRole => {
                         return Err(err_text(
                             AgentErrorCode::RoleToolNotAllowed,
                             "当前角色不允许创建 MCP Events 订阅",

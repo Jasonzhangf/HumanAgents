@@ -220,6 +220,32 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     }
                 }
             }
+
+            // G11a: forbid handwritten tool-name literal branches in ha-runtime.
+            if let Some(pat) = contains_handwritten_tool_name_branch(&lines, idx) {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G11]: src/{}:{}: handwritten tool-name branch `{}` is forbidden; route through ha_operators::fsm::tool_permission_policy_op tables.",
+                    rel, line_no, pat
+                ));
+            }
+
+            // G11b: forbid hardcoded path/credential allowlists in ha-runtime.
+            if let Some(pat) = contains_handwritten_path_permission_bypass(line) {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G11]: src/{}:{}: handwritten path/permission bypass `{}` is forbidden; use unified S5ToolSandboxPlan / check_read_path_boundary.",
+                    rel, line_no, pat
+                ));
+            }
+
+            // G11c: forbid handwritten role/permission comparisons in dispatch/.
+            if rel.starts_with("dispatch/") {
+                if let Some(pat) = contains_handwritten_role_permission_branch(&lines, idx) {
+                    violations.push(format!(
+                        "COMPILE_GATE_VIOLATION [G11]: src/{}:{}: handwritten role/permission branch `{}` is forbidden in dispatch/; query TOOL_CAPABILITY_PERMISSION_TABLE or domain PDP table.",
+                        rel, line_no, pat
+                    ));
+                }
+            }
         }
     }
 

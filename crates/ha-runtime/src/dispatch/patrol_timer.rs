@@ -26,18 +26,17 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
                 .to_string()
         })?)
     };
-    let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
-    let is_orchestrator = matches!(
-        role,
-        ha_types::ConsoleAgentRole::Ceo
-            | ha_types::ConsoleAgentRole::Explicit
-            | ha_types::ConsoleAgentRole::Implicit
-            | ha_types::ConsoleAgentRole::Patrol
-    ) && ctx.snap.subagent_role.is_none();
+    let timer_orch = ha_operators::fsm::lookup_tool_capability_for_key(
+        ctx.holder,
+        ctx.snap.policy_subagent_role(),
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    )
+    .timer_orchestrator_scope;
 
     match route.action {
         TimerScheduleAction::List => {
-            let timers = if is_orchestrator {
+            let timers = if timer_orch {
                 let pid = ctx
                     .args
                     .trimmed("projectId")
@@ -55,7 +54,7 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
         TimerScheduleAction::Cancel => {
             let timer_id =
                 required_arg.expect("cancel action table row declares required timerId aliases");
-            let removed = if is_orchestrator {
+            let removed = if timer_orch {
                 ctx.rt.cancel_timer_by_id(timer_id)
             } else {
                 ctx.rt
@@ -78,7 +77,7 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
                 .is_some_and(|tid| tid != ctx.task_id);
             match ha_operators::patrol_op::evaluate_timer_caller_admission(
                 ha_operators::patrol_op::TimerCallerAdmissionFacts {
-                    is_orchestrator,
+                    is_orchestrator: timer_orch,
                     is_recurring,
                     requests_other_task: requested_other_task,
                 },

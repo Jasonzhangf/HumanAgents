@@ -717,13 +717,15 @@ impl KernelRuntime {
                                         },
                                     semantic_meta,
                                 },
-                            ) if name == "read_image" => exec_admitted_read_image_tool(
-                                &ctx,
-                                &call,
-                                &resolved_path,
-                                semantic_meta,
-                                max_read_image_bytes,
-                            ),
+                            ) if ha_operators::fsm::is_read_image_tool(name) => {
+                                exec_admitted_read_image_tool(
+                                    &ctx,
+                                    &call,
+                                    &resolved_path,
+                                    semantic_meta,
+                                    max_read_image_bytes,
+                                )
+                            }
                             (_, admitted) => (
                                 ha_operators::tool_ops::execute_admitted_tool_operator_with_cancel(
                                     &ctx,
@@ -936,13 +938,8 @@ impl KernelRuntime {
                         semantic: None,
                     }
                 } else if let Some(kernel_tr) = {
-                    let is_checkpoint_save = call.name == "checkpoint.save"
-                        || (call.name == "checkpoint.op"
-                            && call
-                                .arguments
-                                .get("action")
-                                .and_then(Value::as_str)
-                                .is_some_and(|a| a.eq_ignore_ascii_case("save")));
+                    let is_checkpoint_save =
+                        ha_operators::fsm::is_checkpoint_save_tool_call(call);
                     let pre_save_messages = is_checkpoint_save.then(|| {
                         let start = state.frozen_len.min(state.messages.len());
                         let mut end = messages_len_before_batch.min(state.messages.len()).max(start);
@@ -1013,7 +1010,7 @@ impl KernelRuntime {
                                     turn_ended = true;
                                 }
                                 res
-                            } else if call.name == "read_image" {
+                            } else if ha_operators::fsm::is_read_image_tool(&call.name) {
                                 match action {
                                     ha_operators::subjects::s5_turn_verification::AdmittedToolAction::ReadFile {
                                         resolved_path,

@@ -286,12 +286,10 @@ fn apply_tool_output_folds(
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("tool");
-        let is_checkpoint_journal_tool = matches!(
-            tool_name,
-            "checkpoint.read" | "checkpoint.search" | "checkpoint.tree" | "checkpoint.op"
-        );
-        let is_swarm_read_tool = matches!(tool_name, "swarm.read" | "task.inspect");
-        let is_swarm_board_tool = matches!(tool_name, "swarm.board" | "board.messages");
+        let is_checkpoint_journal_tool =
+            ha_operators::fsm::is_checkpoint_journal_fold_tool(tool_name);
+        let is_swarm_read_tool = ha_operators::fsm::is_swarm_read_fold_tool(tool_name);
+        let is_swarm_board_tool = ha_operators::fsm::is_swarm_board_fold_tool(tool_name);
         let preview = compact_preview(&messages[idx].content, preview_max_chars);
         let folded = if is_checkpoint_journal_tool {
             format!(

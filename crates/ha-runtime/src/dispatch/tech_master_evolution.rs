@@ -1,7 +1,7 @@
 //! Dispatch handlers for TechMaster-exclusive self-evolution tools.
 
 use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
-use crate::tech_master_evolution::{is_tech_master_role, TechMasterStageInput};
+use crate::tech_master_evolution::TechMasterStageInput;
 use chrono::Utc;
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::tool_action_tables::{
@@ -9,13 +9,17 @@ use ha_operators::tool_action_tables::{
     resolve_tech_master_evolution_transition_action, TechMasterEvolutionInspectAction,
     TechMasterEvolutionTransitionAction,
 };
-use ha_types::ConsoleAgentRole;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn require_tech_master_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
-    let role = ConsoleAgentRole::from_agent_key(ctx.holder);
-    if !is_tech_master_role(role, ctx.snap.policy_subagent_role()) {
+    let cap = ha_operators::fsm::lookup_tool_capability_for_key(
+        ctx.holder,
+        ctx.snap.policy_subagent_role(),
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
+    if !cap.tech_master_evolution {
         return Err(err_text(
             AgentErrorCode::RoleToolNotAllowed,
             "tech_master.evolution_* tools are strictly isolated to TechMaster roles",

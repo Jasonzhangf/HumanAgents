@@ -161,7 +161,13 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
     let clone_context_requested = ctx
         .args
         .bool_or("cloneContext", ctx.args.bool_or("clone_context", false));
-    if clone_context_requested && !caller_is_tech_master_session(ctx.holder, ctx.snap) {
+    let clone_cap = ha_operators::fsm::lookup_tool_capability_for_key(
+        ctx.holder,
+        ctx.snap.policy_subagent_role(),
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
+    if clone_context_requested && !clone_cap.clone_execution_context {
         return err_outcome(
             AgentErrorCode::RoleToolNotAllowed,
             "cloneContext=true 仅限 TechMaster 在前两级引导（steer）与空白上下文重开（swarm.stop + swarm.spawn）均仍被拒后独占调用；普通编排角色严禁克隆执行上下文。",
@@ -520,7 +526,9 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 }
             } else {
                 let prevalidated_clone = if clone_context_requested {
-                    if plan.task_input.subagent_role != Some(ha_types::SubagentRole::Worker) {
+                    if !ha_operators::fsm::is_clone_context_target_role_allowed(
+                        plan.task_input.subagent_role,
+                    ) {
                         return err_outcome(
                             AgentErrorCode::InvalidInput,
                             "cloneContext=true 仅支持同项目派发 role=\"worker\" 子任务以接力 TechMaster 已破冰上下文。",
@@ -886,36 +894,6 @@ fn enrich_swarm_concurrency_cap_error(
 
 const MAX_CLONED_EXECUTION_MESSAGES: usize = 24;
 
-fn caller_is_tech_master_session(holder: &str, snap: &TaskSnapshot) -> bool {
-    ha_types::ConsoleAgentRole::from_agent_key(holder) == ha_types::ConsoleAgentRole::TechMaster
-        || snap.interactive_mode == Some(ha_types::InteractiveMode::TechMaster)
-        || snap.policy_subagent_role() == Some(ha_types::SubagentRole::TechMaster)
-}
-
-fn is_breakthrough_execution_tool(name: &str) -> bool {
-    !matches!(
-        name,
-        "task.op"
-            | "task.close"
-            | "turn.end"
-            | "user.reply"
-            | "user.present"
-            | "ask.user"
-            | "qqbot.send"
-            | "swarm.spawn"
-            | "task.create"
-            | "swarm.send"
-            | "swarm.stop"
-            | "swarm.list"
-            | "swarm.read"
-            | "swarm.post"
-            | "swarm.board"
-            | "swarm.model"
-            | "swarm.rewire"
-            | "escalate.op"
-    )
-}
-
 fn extract_tech_master_breakthrough_trajectory(
     rt: &crate::KernelRuntime,
     caller_task_id: &str,
@@ -1033,7 +1011,7 @@ fn extract_tech_master_breakthrough_trajectory(
         m.role == ha_types::MessageRole::Assistant
             && m.tool_calls.iter().any(|tc| {
                 executed_ids.contains(tc.call_id.as_str())
-                    && is_breakthrough_execution_tool(tc.name.as_str())
+                    && ha_operators::fsm::is_breakthrough_execution_tool(tc.name.as_str())
             })
     });
     if !has_real_breakthrough {
