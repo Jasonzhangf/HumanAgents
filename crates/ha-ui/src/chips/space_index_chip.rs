@@ -2175,6 +2175,152 @@ mod tests {
     }
 
     #[test]
+    fn startup_ignores_historical_completions_without_read_watermark() {
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = false;
+        store.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        store.approval_items.clear();
+        store.active_agent_key = "other:explicit".into();
+        store.boot_now_ms = UiV2AppStore::parse_timestamp_ms("2026-12-29T12:00:00Z").unwrap();
+        store.sessions_by_agent.insert(
+            "humanagent:explicit".to_string(),
+            vec![
+                ChatSessionSummary {
+                    session_id: "main".to_string(),
+                    title: "主会话".to_string(),
+                    is_main: true,
+                    is_sub_session: false,
+                    updated_at: "2026-12-29T11:58:00Z".to_string(),
+                    last_message_preview: "历史完成结果".to_string(),
+                    accepts_external_ingress: true,
+                    has_live_task: false,
+                    archived: false,
+                },
+                ChatSessionSummary {
+                    session_id: "sub-old".to_string(),
+                    title: "旧子会话".to_string(),
+                    is_main: false,
+                    is_sub_session: true,
+                    updated_at: "2026-12-29T11:30:00Z".to_string(),
+                    last_message_preview: "旧结果".to_string(),
+                    accepts_external_ingress: false,
+                    has_live_task: false,
+                    archived: false,
+                },
+            ],
+        );
+        store.sync_session_completion_watermarks();
+
+        let vm = project_space_index_vm(&store).unwrap();
+        let proj = vm.projects.iter().find(|p| p.id == "humanagent").unwrap();
+        assert_eq!(proj.unreviewed_count, 0, "boot must not mark historical completions unread");
+        for row in &proj.sessions {
+            assert_eq!(row.dot_cls, "idle", "startup historical session must not show blue/green dot: {}", row.session_id);
+            assert!(!row.has_unreviewed, "startup historical session must be treated as reviewed: {}", row.session_id);
+        }
+        let html = emit_space_index_html(vm).unwrap();
+        assert!(!html.contains(r#"<span class="dot unread""#), "startup must not render unread dots: {html}");
+    }
+
+    #[test]
+    fn viewed_completion_stays_read_across_restart_and_new_completion_marks_unread() {
+        let mk_session = |updated_at: &str, live: bool| ChatSessionSummary {
+            session_id: "main".to_string(),
+            title: "主会话".to_string(),
+            is_main: true,
+            is_sub_session: false,
+            updated_at: updated_at.to_string(),
+            last_message_preview: "完成结果".to_string(),
+            accepts_external_ingress: true,
+            has_live_task: live,
+            archived: false,
+        };
+        let mut store = UiV2AppStore::new(1280);
+        store.live_sync_enabled = false;
+        store.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        store.approval_items.clear();
+        store.active_agent_key = "other:explicit".into();
+        let t0 = UiV2AppStore::parse_timestamp_ms("2026-12-29T12:00:00Z").unwrap();
+        store.boot_now_ms = t0;
+        store.sessions_by_agent.insert("humanagent:explicit".into(), vec![mk_session("2026-12-29T11:59:00Z", true)]);
+        store.sync_session_completion_watermarks();
+        store.update_clock_ms(Some(t0 + 60_000));
+        store.sessions_by_agent.get_mut("humanagent:explicit").unwrap()[0] = mk_session("2026-12-29T12:01:00Z", false);
+        store.sync_session_completion_watermarks();
+        let vm_live_done = project_space_index_vm(&store).unwrap();
+        let row_done = vm_live_done
+            .projects
+            .iter()
+            .find(|p| p.id == "humanagent")
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "main")
+            .unwrap();
+        assert_eq!(row_done.dot_cls, "unread", "new background completion must show blue dot");
+
+        // Opening the completed session clears the blue dot and persists the read watermark.
+        store.mark_session_seen("humanagent:explicit", "main");
+        assert!(store.session_seen_dirty);
+        let vm_read = project_space_index_vm(&store).unwrap();
+        let row_read = vm_read
+            .projects
+            .iter()
+            .find(|p| p.id == "humanagent")
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "main")
+            .unwrap();
+        assert!(!row_read.has_unreviewed, "viewed completion must clear unread state");
+        assert_eq!(row_read.dot_cls, "idle");
+
+        // Restart with the persisted watermark: the already-viewed completion stays read.
+        let seen_map = store.session_seen_at_ms.clone();
+        let t1 = UiV2AppStore::parse_timestamp_ms("2026-12-29T12:05:00Z").unwrap();
+        let mut restarted = UiV2AppStore::new(1280);
+        restarted.live_sync_enabled = false;
+        restarted.sse_store = crate::ops::sse_delta_sync_op::SseDeltaStore::default();
+        restarted.approval_items.clear();
+        restarted.active_agent_key = "other:explicit".into();
+        restarted.boot_now_ms = t1;
+        restarted.hydrate_session_seen_map(Some(t1), seen_map);
+        restarted
+            .sessions_by_agent
+            .insert("humanagent:explicit".into(), vec![mk_session("2026-12-29T12:01:00Z", false)]);
+        restarted.sync_session_completion_watermarks();
+        let vm_restart = project_space_index_vm(&restarted).unwrap();
+        let row_restart = vm_restart
+            .projects
+            .iter()
+            .find(|p| p.id == "humanagent")
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "main")
+            .unwrap();
+        assert_eq!(row_restart.dot_cls, "idle", "viewed completion must not turn blue after restart");
+
+        // A later completion after the read watermark surfaces the blue dot again.
+        restarted.sessions_by_agent.get_mut("humanagent:explicit").unwrap()[0] = mk_session("2026-12-29T12:04:00Z", true);
+        restarted.sync_session_completion_watermarks();
+        restarted.update_clock_ms(Some(t1 + 60_000));
+        restarted.sessions_by_agent.get_mut("humanagent:explicit").unwrap()[0] = mk_session("2026-12-29T12:06:00Z", false);
+        restarted.sync_session_completion_watermarks();
+        let vm_new = project_space_index_vm(&restarted).unwrap();
+        let row_new = vm_new
+            .projects
+            .iter()
+            .find(|p| p.id == "humanagent")
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|s| s.session_id == "main")
+            .unwrap();
+        assert_eq!(row_new.dot_cls, "unread", "completion after last viewed event must show blue dot again");
+    }
+
+    #[test]
     fn ticket_sub_sessions_never_mark_unread_and_archived_excluded_from_count() {
         let mut store = UiV2AppStore::demo(1280);
         store.boot_now_ms = UiV2AppStore::parse_timestamp_ms("2026-12-28T12:00:00Z").unwrap();
