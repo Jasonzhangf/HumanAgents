@@ -849,14 +849,12 @@ impl KernelRuntime {
             })
     }
 
-    fn count_manager_supervision_stall_waves(
+    fn count_manager_supervision_waves_by_prefix(
         &self,
-        parent_id: &str,
-        child_id: &str,
-        owner_epoch: u64,
+        target_id: &str,
+        prefix: &str,
     ) -> (u32, Option<i64>) {
-        let prefix = format!("mgr-supervision:{parent_id}:stalled:{child_id}:e{owner_epoch}:");
-        let entries = self.store.replay(&self.store.journal_path(parent_id));
+        let entries = self.store.replay(&self.store.journal_path(target_id));
         let mut waves: u32 = 0;
         let mut last_ts: Option<i64> = None;
         for entry in &entries {
@@ -869,13 +867,23 @@ impl KernelRuntime {
                 .data
                 .get("deliveryEventId")
                 .and_then(Value::as_str)
-                .is_some_and(|did| did.split(',').any(|part| part.starts_with(&prefix)));
+                .is_some_and(|did| did.split(',').any(|part| part.starts_with(prefix)));
             if matched {
                 waves = waves.saturating_add(1);
                 last_ts = parse_rfc3339_epoch_secs(&entry.ts);
             }
         }
         (waves, last_ts)
+    }
+
+    fn count_manager_supervision_stall_waves(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+        owner_epoch: u64,
+    ) -> (u32, Option<i64>) {
+        let prefix = format!("mgr-supervision:{parent_id}:stalled:{child_id}:e{owner_epoch}:");
+        self.count_manager_supervision_waves_by_prefix(parent_id, &prefix)
     }
 
     fn trailing_consecutive_retries_and_hint(&self, child_id: &str) -> (u32, u64, Option<String>) {
@@ -951,11 +959,15 @@ impl KernelRuntime {
             return Vec::new();
         }
 
+        const MANAGER_SUPERVISION_RFR_STALE_SECS: i64 = 120;
+        const MANAGER_SUPERVISION_BLOCKED_STALE_SECS: i64 = 180;
+        const ORPHAN_WAIT_SELF_CHECK_SECS: i64 = 300;
         let stalled_set: std::collections::HashSet<&str> =
             stalled_task_ids.iter().map(String::as_str).collect();
         let now_ms = now.timestamp_millis().max(0) as u64;
         let now_epoch = now.timestamp();
         let mut notified_parents = Vec::new();
+        let mut added_woken_keys = false;
 
         for parent in &snapshots {
             let parent_id = &parent.snap.task_id;
@@ -1100,6 +1112,66 @@ impl KernelRuntime {
                     } else {
                         None
                     }
+                } else if child.eff_status == TaskStatus::ReadyForReview && parent_is_waiting {
+                    let child_idle = parse_rfc3339_epoch_secs(&child.snap.updated_at)
+                        .map(|ts| now_epoch.saturating_sub(ts))
+                        .unwrap_or(0);
+                    if child_idle >= MANAGER_SUPERVISION_RFR_STALE_SECS {
+                        let key = format!(
+                            "mgr-supervision:{parent_id}:rfr:{cid}:e{}",
+                            child.snap.owner_epoch
+                        );
+                        let (_, _, hint) = self.trailing_consecutive_retries_and_hint(cid);
+                        Some((
+                            ManagerSupervisionChildReport {
+                                task_id: cid.clone(),
+                                title: child.snap.title.clone(),
+                                trigger: ManagerSupervisionTrigger::ChildReadyForReviewStale,
+                                status_label: "ready_for_review".to_string(),
+                                detail: format!(
+                                    "已交付待验收持续 {child_idle} 秒，父任务仍在等待未唤醒；请核查证据并收口"
+                                ),
+                                recovery_class: None,
+                                journal_tail_hint: hint,
+                            },
+                            key,
+                            true,
+                            true,
+                        ))
+                    } else {
+                        None
+                    }
+                } else if child.eff_status == TaskStatus::Blocked
+                    && !is_waiting_on_human(&child.snap)
+                {
+                    let child_idle = parse_rfc3339_epoch_secs(&child.snap.updated_at)
+                        .map(|ts| now_epoch.saturating_sub(ts))
+                        .unwrap_or(0);
+                    if child_idle >= MANAGER_SUPERVISION_BLOCKED_STALE_SECS {
+                        let key = format!(
+                            "mgr-supervision:{parent_id}:blocked:{cid}:e{}",
+                            child.snap.owner_epoch
+                        );
+                        let (_, _, hint) = self.trailing_consecutive_retries_and_hint(cid);
+                        Some((
+                            ManagerSupervisionChildReport {
+                                task_id: cid.clone(),
+                                title: child.snap.title.clone(),
+                                trigger: ManagerSupervisionTrigger::ChildBlockedPendingCoordination,
+                                status_label: "blocked".to_string(),
+                                detail: format!(
+                                    "内部受阻等待协调已持续 {child_idle} 秒（非人类审批）；请处理其阻塞或重新安排"
+                                ),
+                                recovery_class: None,
+                                journal_tail_hint: hint,
+                            },
+                            key,
+                            true,
+                            true,
+                        ))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -1157,6 +1229,7 @@ impl KernelRuntime {
                 for k in &admitted_keys {
                     patrol.patrol_woken_parents.insert(k.clone(), "notified".to_string());
                 }
+                added_woken_keys = true;
             }
             let child_ids: Vec<String> = admitted_reports.iter().map(|r| r.task_id.clone()).collect();
             let triggers: Vec<&str> = admitted_reports.iter().map(|r| r.trigger.as_str()).collect();
@@ -1181,6 +1254,128 @@ impl KernelRuntime {
             notified_parents.push(parent_id.clone());
         }
 
+        // Second pass: soft self-check reminder for zero-dependency orphaned `Waiting` tasks.
+        // Strictly load ticket ledger before acquiring `scheduler -> mailbox -> exec_pool` locks.
+        let ticket_idx = self.load_ticket_ledger_index();
+        let orphan_candidates: Vec<(Arc<TaskSnapshot>, i64)> = {
+            let st = self.read_scheduler();
+            let mailbox = self.read_mailbox();
+            let exec_pool = self.read_exec_pool();
+            let queued: std::collections::HashSet<&str> =
+                st.queue.iter().map(String::as_str).collect();
+            let mut out = Vec::new();
+            for snap in st.tasks.values() {
+                let tid = &snap.task_id;
+                let eff_status = Self::effective_task_status_in_state(&st, snap);
+                let is_paused = Self::is_task_inference_paused_in_state(&st, snap);
+                let is_active_or_queued = st.active.contains(tid)
+                    || queued.contains(tid.as_str())
+                    || st.pending_requeue.contains(tid)
+                    || mailbox.pending_coalesced_wakes.contains_key(tid)
+                    || mailbox.pending_wave_wake_parents.contains(tid);
+                if eff_status != TaskStatus::Waiting
+                    || snap.archived
+                    || snap.stage == Some(TaskStage::Closed)
+                    || is_paused
+                    || is_active_or_queued
+                    || is_waiting_on_human(snap)
+                    || snap.pending_approval.is_some()
+                    || is_internal_isolated_role(snap)
+                {
+                    continue;
+                }
+                let idle_secs = parse_rfc3339_epoch_secs(&snap.updated_at)
+                    .map(|ts| now_epoch.saturating_sub(ts))
+                    .unwrap_or(0);
+                if idle_secs < ORPHAN_WAIT_SELF_CHECK_SECS {
+                    continue;
+                }
+                let wait_counts =
+                    Self::inflight_wait_counts_in_state(&st, &exec_pool, &ticket_idx, tid);
+                if !wait_counts.has_any() {
+                    out.push((Arc::clone(snap), idle_secs));
+                }
+            }
+            out
+        };
+
+        for (snap, idle_secs) in orphan_candidates {
+            let tid = &snap.task_id;
+            let prefix = format!("mgr-supervision:{tid}:orphan-wait:e{}:", snap.owner_epoch);
+            let (waves, last_wave_ts) = self.count_manager_supervision_waves_by_prefix(tid, &prefix);
+            let cooldown_secs = manager_supervision_cooldown_secs(waves);
+            let cooldown_elapsed = last_wave_ts
+                .is_none_or(|ts| now_epoch.saturating_sub(ts) >= cooldown_secs as i64);
+            let next_wave = waves.saturating_add(1);
+            let dedup_key = format!("{prefix}w{next_wave}");
+            let seen_mem = self
+                .read_patrol()
+                .patrol_woken_parents
+                .contains_key(&dedup_key);
+            let already_notified =
+                seen_mem || self.parent_journal_contains_supervision_key(tid, &dedup_key);
+            let decision = evaluate_manager_supervision_admission(ManagerSupervisionFacts {
+                parent_is_waiting: true,
+                parent_is_running: false,
+                parent_is_human_waiting: false,
+                parent_is_paused_or_archived: false,
+                parent_is_internal_isolated: false,
+                child_is_paused_or_archived: false,
+                branch_epoch_matches: true,
+                within_wave_budget: waves < MAX_MANAGER_SUPERVISION_STALL_WAVES,
+                cooldown_elapsed,
+                already_notified_for_key: already_notified,
+            });
+            if decision != ManagerSupervisionDecision::WakeWaitingManager {
+                continue;
+            }
+            let (_, _, hint) = self.trailing_consecutive_retries_and_hint(tid);
+            let report = ManagerSupervisionChildReport {
+                task_id: tid.clone(),
+                title: snap.title.clone(),
+                trigger: ManagerSupervisionTrigger::OrphanedWaitingSelfCheck,
+                status_label: "waiting".to_string(),
+                detail: format!(
+                    "已空等 {idle_secs} 秒且无在途子任务、协作者、Ticket、定时器或托管命令（框架不强杀）；请自检是否可关闭（task.close）或继续执行"
+                ),
+                recovery_class: None,
+                journal_tail_hint: hint,
+            };
+            let prompt = format_manager_supervision_prompt(&snap.title, &[report]);
+            if let Err(err) = self.append_manager_supervision_input(tid, &prompt, &dedup_key) {
+                eprintln!(
+                    "[ha-runtime][manager_supervision] append orphan-wait task.input failed for {tid}: {err}"
+                );
+                continue;
+            }
+            self.write_patrol()
+                .patrol_woken_parents
+                .insert(dedup_key, "notified".to_string());
+            added_woken_keys = true;
+            self.broadcast_update(
+                "task.manager_supervision",
+                json!({
+                    "taskId": tid,
+                    "childIds": [tid],
+                    "triggers": [ManagerSupervisionTrigger::OrphanedWaitingSelfCheck.as_str()],
+                    "summary": "提醒空等任务自检：当前无在途依赖（框架不强杀）",
+                }),
+            );
+            self.clear_task_error_backoff(tid);
+            if let Err(err) = self.enqueue(tid) {
+                eprintln!(
+                    "[ha-runtime][manager_supervision] enqueue orphan-wait failed for {tid}: {err}"
+                );
+                continue;
+            }
+            if !notified_parents.contains(tid) {
+                notified_parents.push(tid.clone());
+            }
+        }
+
+        if added_woken_keys {
+            self.persist_watchdog_woken_state();
+        }
         notified_parents
     }
 
@@ -1214,4 +1409,207 @@ fn format_direct_child_status_lines(
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod runtime_deadlock_recovery_tests {
+    use super::*;
+
+    fn test_runtime(prefix: &str) -> Arc<KernelRuntime> {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from(ha_types::test_tmp_root())
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(temp_root)
+            .expect("create tempdir");
+        let path = tmp.keep();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(path),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        KernelRuntime::new(cfg, true)
+    }
+
+    fn set_waiting_with_updated_at(
+        rt: &KernelRuntime,
+        task_id: &str,
+        status: TaskStatus,
+        updated_at: &str,
+        requires_human: bool,
+    ) {
+        let mut st = rt.write_scheduler();
+        let mut snap = st.tasks.get(task_id).expect("task exists").as_ref().clone();
+        snap.status = status;
+        snap.updated_at = updated_at.to_string();
+        if requires_human {
+            snap.waiting_question = Some("need human answer".into());
+        }
+        st.tasks.insert(task_id.to_string(), Arc::new(snap));
+    }
+
+    #[test]
+    fn orphan_waiting_wakes_once_and_skips_human_or_child_waiting() {
+        let rt = test_runtime("ha-orphan-wait-");
+        let now = chrono::Utc::now();
+        let old_ts = (now - chrono::Duration::seconds(600)).to_rfc3339();
+
+        let orphan = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Orphan Waiter".into(),
+                    directive: "Idle".into(),
+                    project_id: Some("proj-ow".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-ow:explicit".into()),
+                    agent_key: Some("proj-ow:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        set_waiting_with_updated_at(&rt, &orphan.snapshot.task_id, TaskStatus::Waiting, &old_ts, false);
+
+        let human = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Human Waiter".into(),
+                    directive: "Ask human".into(),
+                    project_id: Some("proj-ow".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-ow:explicit".into()),
+                    agent_key: Some("proj-ow:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        set_waiting_with_updated_at(&rt, &human.snapshot.task_id, TaskStatus::Waiting, &old_ts, true);
+
+        let parent = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Parent With Child".into(),
+                    directive: "Wait child".into(),
+                    project_id: Some("proj-ow".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-ow:explicit".into()),
+                    agent_key: Some("proj-ow:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        set_waiting_with_updated_at(&rt, &parent.snapshot.task_id, TaskStatus::Waiting, &old_ts, false);
+        let _live_child = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Still Running Child".into(),
+                    directive: "Work".into(),
+                    project_id: Some("proj-ow".into()),
+                    creator_id: Some("proj-ow:explicit".into()),
+                    initial_owner: Some("proj-ow:implicit".into()),
+                    agent_key: Some("proj-ow:implicit".into()),
+                    parent_task_id: Some(parent.snapshot.task_id.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+
+        let woken = rt.reconcile_manager_supervision_with_stalled_at(now, &[]);
+        assert!(woken.contains(&orphan.snapshot.task_id), "orphan must be woken: {woken:?}");
+        assert!(!woken.contains(&human.snapshot.task_id), "human wait must NOT be woken: {woken:?}");
+        assert!(!woken.contains(&parent.snapshot.task_id), "parent with live child must NOT be woken as orphan: {woken:?}");
+
+        // Second immediate tick respects cooldown (no storm).
+        let woken_again = rt.reconcile_manager_supervision_with_stalled_at(now, &[]);
+        assert!(!woken_again.contains(&orphan.snapshot.task_id), "cooldown must prevent duplicate wakeup: {woken_again:?}");
+    }
+
+    #[test]
+    fn waiting_parent_wakes_for_stale_ready_for_review_and_internal_blocked_children() {
+        let rt = test_runtime("ha-child-stale-");
+        let now = chrono::Utc::now();
+        let old_ts = (now - chrono::Duration::seconds(240)).to_rfc3339();
+
+        let p_rfr = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "RFR Parent".into(),
+                    directive: "Parent".into(),
+                    project_id: Some("proj-cs".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-cs:explicit".into()),
+                    agent_key: Some("proj-cs:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        set_waiting_with_updated_at(&rt, &p_rfr.snapshot.task_id, TaskStatus::Waiting, &old_ts, false);
+        let c_rfr = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Stale RFR Child".into(),
+                    directive: "Child".into(),
+                    project_id: Some("proj-cs".into()),
+                    creator_id: Some("proj-cs:explicit".into()),
+                    initial_owner: Some("proj-cs:implicit".into()),
+                    agent_key: Some("proj-cs:implicit".into()),
+                    parent_task_id: Some(p_rfr.snapshot.task_id.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        set_waiting_with_updated_at(&rt, &c_rfr.snapshot.task_id, TaskStatus::ReadyForReview, &old_ts, false);
+
+        let p_blk = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Blocked Parent".into(),
+                    directive: "Parent".into(),
+                    project_id: Some("proj-cs".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some("proj-cs:explicit".into()),
+                    agent_key: Some("proj-cs:explicit".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        set_waiting_with_updated_at(&rt, &p_blk.snapshot.task_id, TaskStatus::Waiting, &old_ts, false);
+        let c_blk = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Stale Blocked Child".into(),
+                    directive: "Child".into(),
+                    project_id: Some("proj-cs".into()),
+                    creator_id: Some("proj-cs:explicit".into()),
+                    initial_owner: Some("proj-cs:implicit".into()),
+                    agent_key: Some("proj-cs:implicit".into()),
+                    parent_task_id: Some(p_blk.snapshot.task_id.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap();
+        set_waiting_with_updated_at(&rt, &c_blk.snapshot.task_id, TaskStatus::Blocked, &old_ts, false);
+
+        let woken = rt.reconcile_manager_supervision_with_stalled_at(now, &[]);
+        assert!(woken.contains(&p_rfr.snapshot.task_id), "RFR parent must be woken: {woken:?}");
+        assert!(woken.contains(&p_blk.snapshot.task_id), "Blocked parent must be woken: {woken:?}");
+    }
 }

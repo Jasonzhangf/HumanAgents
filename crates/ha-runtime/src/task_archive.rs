@@ -485,6 +485,7 @@ impl KernelRuntime {
         // Manual user close must run the same post-close hooks as `close_task`.
         self.schedule_post_close_background_hooks(closed_for_notify.clone(), normalized_outcome.to_string());
         self.ensure_ready_for_review_continuation(&closed_for_notify);
+        self.wake_waiting_same_ticket_siblings_on_close(&closed_for_notify, normalized_outcome);
         if let Err(err) = self.wake_dependency_dependents(task_id) {
             eprintln!("[task_archive] wake_dependency_dependents failed for {task_id}: {err}");
         }
@@ -942,5 +943,200 @@ fn dir_size_bytes(path: &std::path::Path) -> u64 {
         }
     }
     total
+}
+
+impl KernelRuntime {
+    /// Wakes non-human-waiting `Waiting` user-facing sibling tasks sharing the same `ticket_id`
+    /// and `project_id` when a top-level peer task (e.g. `:implicit` execution root) closes.
+    pub(crate) fn wake_waiting_same_ticket_siblings_on_close(
+        self: &std::sync::Arc<Self>,
+        closed: &ha_types::TaskSnapshot,
+        outcome: &str,
+    ) {
+        if closed.parent_task_id.is_some() {
+            return;
+        }
+        let Some(ticket_id) = closed
+            .ticket_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let candidates: Vec<(String, String)> = {
+            let st = self.read_scheduler();
+            let queued: std::collections::HashSet<&str> =
+                st.queue.iter().map(String::as_str).collect();
+            st.tasks
+                .values()
+                .filter(|t| {
+                    t.task_id != closed.task_id
+                        && !t.archived
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && t.status == ha_types::TaskStatus::Waiting
+                        && t.ticket_id.as_deref().map(str::trim) == Some(ticket_id)
+                        && t.project_id == closed.project_id
+                        && t.agent_key
+                            .as_deref()
+                            .is_some_and(ha_types::is_user_facing_agent_key)
+                        && t.pending_approval.is_none()
+                        && t.pending_ask.is_none()
+                        && t.waiting_question.is_none()
+                        && !st.active.contains(&t.task_id)
+                        && !queued.contains(t.task_id.as_str())
+                })
+                .map(|t| (t.task_id.clone(), t.title.clone()))
+                .collect()
+        };
+        for (sib_id, sib_title) in candidates {
+            let delivery_id = format!(
+                "ticket-peer-closed:{sib_id}:{}:{}",
+                closed.task_id, closed.owner_epoch
+            );
+            let already_mem = self
+                .read_patrol()
+                .patrol_woken_parents
+                .contains_key(&delivery_id);
+            if already_mem
+                || self
+                    .store
+                    .replay(&self.store.journal_path(&sib_id))
+                    .iter()
+                    .any(|e| {
+                        e.kind == "task.input"
+                            && e.data.get("deliveryEventId").and_then(Value::as_str)
+                                == Some(delivery_id.as_str())
+                    })
+            {
+                continue;
+            }
+            let summary = closed
+                .checkpoint
+                .as_ref()
+                .map(|c| c.summary.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("无额外摘要");
+            let notice = format!(
+                "[同 Ticket 下游任务已关闭 · 请核查并收口]\n你关联的 Ticket `{ticket_id}` 下的并行/下游任务「{}」（{}）已关闭（outcome={outcome}）。\n摘要：{summary}\n\n请核查「{sib_title}」是否已可验收并调用 task.close 收口，或继续推进剩余工作。",
+                closed.title, closed.task_id
+            );
+            let mut m = BTreeMap::new();
+            m.insert("text".into(), Value::String(notice));
+            m.insert("source".into(), Value::String("ticket_peer_closed".into()));
+            m.insert("deliveryEventId".into(), Value::String(delivery_id.clone()));
+            m.insert("ticketId".into(), Value::String(ticket_id.to_string()));
+            m.insert(
+                "closedPeerTaskId".into(),
+                Value::String(closed.task_id.clone()),
+            );
+            if let Err(err) = self
+                .store
+                .append(&self.store.journal_path(&sib_id), "task.input", m)
+            {
+                eprintln!(
+                    "[task_archive] wake_waiting_same_ticket_siblings_on_close append failed for {sib_id}: {err}"
+                );
+                continue;
+            }
+            self.write_patrol()
+                .patrol_woken_parents
+                .insert(delivery_id, "notified".to_string());
+            self.clear_task_error_backoff(&sib_id);
+            if let Err(err) = self.enqueue(&sib_id) {
+                eprintln!(
+                    "[task_archive] wake_waiting_same_ticket_siblings_on_close enqueue failed for {sib_id}: {err}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod ticket_peer_wake_tests {
+    use super::*;
+
+    #[test]
+    fn wake_waiting_same_ticket_sibling_fires_once_on_close() {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            std::path::PathBuf::from(ha_types::test_tmp_root())
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-ticket-wake-")
+            .tempdir_in(temp_root)
+            .expect("create tempdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let explicit = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Explicit Ticket Root".into(),
+                    directive: "Track ticket".into(),
+                    project_id: Some("proj-tkt".into()),
+                    creator_id: Some("global:ceo".into()),
+                    initial_owner: Some("proj-tkt:explicit".into()),
+                    agent_key: Some("proj-tkt:explicit".into()),
+                    ticket_id: Some("tkt-test-1".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create explicit");
+        let mut explicit_waiting = explicit.snapshot.clone();
+        explicit_waiting.status = ha_types::TaskStatus::Waiting;
+        rt.write_scheduler()
+            .tasks
+            .insert(explicit_waiting.task_id.clone(), std::sync::Arc::new(explicit_waiting));
+
+        let peer = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Implicit Ticket Peer".into(),
+                    directive: "Execute ticket".into(),
+                    project_id: Some("proj-tkt".into()),
+                    creator_id: Some("proj-tkt:explicit".into()),
+                    initial_owner: Some("proj-tkt:implicit".into()),
+                    agent_key: Some("proj-tkt:implicit".into()),
+                    ticket_id: Some("tkt-test-1".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create peer");
+
+        rt.wake_waiting_same_ticket_siblings_on_close(&peer.snapshot, "succeeded");
+        let count_after_first = rt
+            .store
+            .replay(&rt.store.journal_path(&explicit.snapshot.task_id))
+            .iter()
+            .filter(|e| {
+                e.kind == "task.input"
+                    && e.data.get("source").and_then(Value::as_str) == Some("ticket_peer_closed")
+            })
+            .count();
+        assert_eq!(count_after_first, 1);
+
+        // Idempotent on repeat call.
+        rt.wake_waiting_same_ticket_siblings_on_close(&peer.snapshot, "succeeded");
+        let count_after_second = rt
+            .store
+            .replay(&rt.store.journal_path(&explicit.snapshot.task_id))
+            .iter()
+            .filter(|e| {
+                e.kind == "task.input"
+                    && e.data.get("source").and_then(Value::as_str) == Some("ticket_peer_closed")
+            })
+            .count();
+        assert_eq!(count_after_second, 1);
+    }
 }
 

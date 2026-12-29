@@ -428,6 +428,7 @@ fn close_task(
                 ));
             }
             ctx.rt.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
+            ctx.rt.wake_waiting_same_ticket_siblings_on_close(&s, outcome);
             ctx.rt.notify_dag_reevaluation(tid, "task_closed");
             ctx.rt.drain_queue();
             ok_payload(s)

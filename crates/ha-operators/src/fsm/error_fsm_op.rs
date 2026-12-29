@@ -536,6 +536,9 @@ pub enum ManagerSupervisionTrigger {
     ChildStalled,
     ChildRepeatedRetry,
     ChildUnresolvedFailed,
+    ChildReadyForReviewStale,
+    ChildBlockedPendingCoordination,
+    OrphanedWaitingSelfCheck,
 }
 
 // @table:protocols object=ManagerSupervisionTriggerMeta module=error_fsm_op dir=label
@@ -543,6 +546,9 @@ pub const MANAGER_SUPERVISION_TRIGGER_META_TABLE: &[(ManagerSupervisionTrigger, 
     (ManagerSupervisionTrigger::ChildStalled, ("stalled", "长时间无新事件（待 Lead 核查）")),
     (ManagerSupervisionTrigger::ChildRepeatedRetry, ("repeated_retry", "连续重试异常")),
     (ManagerSupervisionTrigger::ChildUnresolvedFailed, ("unresolved_failed", "未收口失败")),
+    (ManagerSupervisionTrigger::ChildReadyForReviewStale, ("ready_for_review_stale", "已交付待验收（父任务未唤醒）")),
+    (ManagerSupervisionTrigger::ChildBlockedPendingCoordination, ("blocked_pending_coordination", "内部受阻待协调（长期未消费）")),
+    (ManagerSupervisionTrigger::OrphanedWaitingSelfCheck, ("orphaned_waiting", "无在途依赖的空等任务（待自检收口）")),
 ];
 
 impl ManagerSupervisionTrigger {
