@@ -10,10 +10,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-function gateBin() {
+export function gateBin() {
   if (process.env.CHIP_CHANGE_GATE_BIN) return process.env.CHIP_CHANGE_GATE_BIN;
-  const localBin = `${process.env.HOME}/.local/bin/chip-change-gate`;
-  if (existsSync(localBin)) return localBin;
   return resolve(REPO_ROOT, 'scripts', 'tools', 'chip-change-gate.py');
 }
 
