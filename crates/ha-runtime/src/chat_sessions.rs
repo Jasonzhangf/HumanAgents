@@ -340,12 +340,17 @@ impl KernelRuntime {
         {
             let ledger = self.chat_sessions.read();
             for rec in ledger.sessions.values() {
+                let policy = lookup_chat_session_role_policy_by_key(&rec.agent_key);
+                let stale_single_active = policy.mode
+                    == ha_types::ChatSessionRolePolicyMode::SingleActive
+                    && rec.session_id
+                        != Self::resolve_external_ingress_in_ledger(&ledger, &rec.agent_key);
                 if !rec.archived
                     && (!is_user_facing_session_agent_key(&rec.agent_key)
+                        || stale_single_active
                         || (!is_main_session_id(&rec.session_id)
                             && crate::session_task_tags::is_interactive_role(&rec.agent_key)
-                            && lookup_chat_session_role_policy_by_key(&rec.agent_key).mode
-                                != ha_types::ChatSessionRolePolicyMode::SingleActive))
+                            && policy.mode != ha_types::ChatSessionRolePolicyMode::SingleActive))
                 {
                     stale.push((rec.agent_key.clone(), rec.session_id.clone()));
                 }

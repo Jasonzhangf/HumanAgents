@@ -121,14 +121,15 @@ async fn all_inbound_deliveries_converge_to_sole_explicit_main_session_without_e
     }));
     let rt = KernelRuntime::new(reloaded_cfg, false);
 
-    // 1. Stale UI sessionId + dirty chat-sessions.json self-heal to sole "main".
+    // 1. Dirty chat-sessions.json self-heals to the single active pointer session (sess-0b033bd9).
+    let active_sid = "sess-0b033bd9";
     assert_eq!(
-        rt.resolve_effective_session_id(&exp_a, Some("sess-0b033bd9")),
-        "main"
+        rt.resolve_effective_session_id(&exp_a, Some(active_sid)),
+        active_sid
     );
     let active_exp_sessions = rt.list_sessions_json_for_agent(&exp_a, false, None);
     assert_eq!(active_exp_sessions.len(), 1);
-    assert_eq!(active_exp_sessions[0]["sessionId"], json!("main"));
+    assert_eq!(active_exp_sessions[0]["sessionId"], json!(active_sid));
 
     // 2. Seed ONLY a TechMaster-mode root task in exp_a's sole "main" session, and verify
     //    external CEO ticket.create + peer comm.send reuse it WITHOUT overwriting TechMaster mode
@@ -206,16 +207,24 @@ async fn all_inbound_deliveries_converge_to_sole_explicit_main_session_without_e
         .collect();
     assert_eq!(
         exp_a_root_tasks.len(),
-        1,
-        "CEO ticket delivery must coalesce into exp_a's sole 'main' root task without spawning a second task"
+        2,
+        "CEO ticket delivery must create a fresh tagged root in the active session alongside the existing root"
     );
-    assert_eq!(exp_a_root_tasks[0].snapshot.task_id, root_tid);
+    let ticket_task = exp_a_root_tasks
+        .iter()
+        .find(|t| t.snapshot.task_id != root_tid)
+        .expect("ticket delivery created a new root task");
+    assert_eq!(
+        ticket_task.snapshot.session_id.as_deref(),
+        Some(active_sid),
+        "new ticket root must enter the single active session"
+    );
     assert!(
         rt.store
-            .replay(&rt.store.journal_path(&root_tid))
+            .replay(&rt.store.journal_path(&ticket_task.snapshot.task_id))
             .iter()
             .any(|e| format!("{:?}", e.data).contains(tkt_id)),
-        "sole 'main' root task journal must receive ticket wakeup {tkt_id}"
+        "new ticket root task journal must receive ticket wakeup {tkt_id}"
     );
     assert_eq!(
         rt.get_task(&root_tid).unwrap().snapshot.interactive_mode,
@@ -261,8 +270,19 @@ async fn all_inbound_deliveries_converge_to_sole_explicit_main_session_without_e
         .expect("peer comm.send");
     assert!(comm_out.ok, "comm.send failed: {}", comm_out.output);
     let comm_json: Value = serde_json::from_str(&comm_out.output).unwrap();
-    assert_eq!(comm_json["targetSessionId"], json!("main"));
-    assert_eq!(comm_json["wokenTaskId"], json!(root_tid));
+    assert_eq!(comm_json["targetSessionId"], json!(active_sid));
+    let comm_task_id = comm_json["wokenTaskId"]
+        .as_str()
+        .expect("comm.send wakes a fresh task");
+    assert_ne!(comm_task_id, root_tid, "comm.send must not merge into an existing root");
+    assert_ne!(comm_task_id, ticket_task.snapshot.task_id, "comm.send must create its own tagged root");
+    let comm_task = rt.get_task(comm_task_id).expect("comm task exists").snapshot;
+    assert_eq!(comm_task.session_id.as_deref(), Some(active_sid));
+    assert_eq!(
+        rt.get_task(&root_tid).unwrap().snapshot.interactive_mode,
+        Some(InteractiveMode::TechMaster),
+        "external comm.send must NOT overwrite user's TechMaster mode back to None"
+    );
 
     // 4. Background :implicit task creation & chat emission must NEVER pollute user-facing session lists.
     let _imp_task = rt
@@ -292,9 +312,9 @@ async fn all_inbound_deliveries_converge_to_sole_explicit_main_session_without_e
     assert_eq!(
         exp_active_after.len(),
         1,
-        "proj_a:explicit must still have strictly ONE active session ('main'): {exp_active_after:?}"
+        "proj_a:explicit must still have strictly ONE active session ('{active_sid}'): {exp_active_after:?}"
     );
-    assert_eq!(exp_active_after[0]["sessionId"], json!("main"));
+    assert_eq!(exp_active_after[0]["sessionId"], json!(active_sid));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

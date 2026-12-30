@@ -1110,21 +1110,27 @@ mod tests {
         )
         .await;
         assert_eq!(st_c2, StatusCode::OK, "{c2}");
+        let c2_tid = c2["task"]["snapshot"]["taskId"]
+            .as_str()
+            .or_else(|| c2["task"]["taskId"].as_str())
+            .expect("second taskId")
+            .to_string();
+        assert_ne!(c2_tid, main_tid, "new user request must create a new parallel root task");
         for _ in 0..40 {
-            if rt.get_task(&main_tid).unwrap().snapshot.status == ha_types::TaskStatus::Waiting {
+            if rt.get_task(&c2_tid).unwrap().snapshot.status == ha_types::TaskStatus::Waiting {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
-        let waiting_snap = rt.get_task(&main_tid).unwrap().snapshot;
+        let waiting_snap = rt.get_task(&c2_tid).unwrap().snapshot;
         assert_eq!(waiting_snap.status, ha_types::TaskStatus::Waiting);
-        assert_eq!(waiting_snap.turn_count, 2);
+        assert_eq!(waiting_snap.turn_count, 1);
 
         // User submits custom answer ("JSON 格式") via unified `/api/op/task/{id}` `approve`
         let (st_ap, ap_body) = resp_json(
             routes::api::post_resource_op(
                 State(st.clone()),
-                AxumPath(("task".into(), main_tid.clone())),
+                AxumPath(("task".into(), c2_tid.clone())),
                 Json(json!({
                     "op": "approve",
                     "decision": "approve",
@@ -1137,7 +1143,7 @@ mod tests {
         .await;
         assert_eq!(st_ap, StatusCode::OK, "{ap_body}");
         assert_eq!(ap_body["task"]["status"], "succeeded", "{ap_body}");
-        assert_eq!(ap_body["task"]["taskId"], main_tid);
+        assert_eq!(ap_body["task"]["taskId"], c2_tid);
 
         let (_, hist_after_ap) = resp_json(
             routes::api::get_chat_history(
@@ -1159,8 +1165,8 @@ mod tests {
             "Gate 1: approving [ask] must emit assistant completion conclusion to chat history: {msgs:?}"
         );
 
-        // Follow-up message continues reusing Single Main Session (`turn_count` -> 3)
-        let (st_c3, _) = resp_json(
+        // Another fresh request creates its own parallel root task in the same active session.
+        let (st_c3, c3) = resp_json(
             routes::api::post_chat(
                 State(st.clone()),
                 Json(serde_json::from_value(json!({
@@ -1172,14 +1178,20 @@ mod tests {
         )
         .await;
         assert_eq!(st_c3, StatusCode::OK);
+        let c3_tid = c3["task"]["snapshot"]["taskId"]
+            .as_str()
+            .or_else(|| c3["task"]["taskId"].as_str())
+            .expect("third taskId")
+            .to_string();
+        assert_ne!(c3_tid, c2_tid, "new user request must create a new parallel root task");
         for _ in 0..40 {
-            let snap = rt.get_task(&main_tid).unwrap().snapshot;
-            if snap.status == ha_types::TaskStatus::Succeeded && snap.turn_count >= 3 {
+            let snap = rt.get_task(&c3_tid).unwrap().snapshot;
+            if snap.status == ha_types::TaskStatus::Succeeded && snap.turn_count >= 1 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
-        assert_eq!(rt.get_task(&main_tid).unwrap().snapshot.turn_count, 3);
+        assert_eq!(rt.get_task(&c3_tid).unwrap().snapshot.turn_count, 1);
 
         // Gate 2 & Gate 4: Register two isolated workspaces/projects and verify cwd + scope isolation
         let (_, ws1_res) = resp_json(
@@ -1279,7 +1291,7 @@ mod tests {
 
         let Json(j_body) = routes::api::get_journal(
             State(st.clone()),
-            AxumPath(main_tid),
+            AxumPath(c2_tid),
         )
         .await.unwrap();
         let j_entries = j_body["entries"].as_array().unwrap();

@@ -64,7 +64,8 @@
     "crates/ha-ui/src/live_sync/wire_dto.rs",
     "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
     "crates/ha-ui/src/store.rs",
-    "tests/fixtures/ui-schema.json"
+    "tests/fixtures/ui-schema.json",
+    "crates/ha-server/src/lib.rs"
   ],
   "whitebox_repro": {
     "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-red-single-session cargo test --locked -p ha-operators --test wait_reason_projection_whitebox",
@@ -115,7 +116,7 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2026-12-30T14:37:27Z",
+  "updated_at": "2026-12-30T15:38:57Z",
   "bug_bound_at": "2026-12-30T14:13:42Z",
   "verified_at": "2026-12-30T14:17:14Z"
 }
