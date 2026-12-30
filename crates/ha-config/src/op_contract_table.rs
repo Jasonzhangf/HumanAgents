@@ -1582,7 +1582,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Workspace),
     ws_ro("code.op", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
-        "Code AST & search. search pattern (or query) defaults to literal matching; regex syntax (|, .*, \\., ^) requires params.regex: true.",
+        "Code AST & search. Pattern defaults to literal matching; regex (|, .*, \\., ^) needs params.regex: true.",
         &[
             req("action", StrEnum(&["query", "search", "symbols", "calls", "value_flow"]), ""),
             opt("query", Str, ""),
@@ -1590,7 +1590,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("scope", Str, ""),
             opt("file", Str, ""),
             opt("limit", Num, ""),
-            opt("params", AnyObj, "search: {pattern: string, regex?: boolean}; pattern defaults to literal matching. Regex patterns (|, .*, \\., ^) require regex: true."),
+            opt("params", AnyObj, "search: {pattern, regex?: bool}; pattern defaults to literal matching. Regex (|, .*, \\., ^) needs regex: true."),
         ])
         .with_group(G::Code).expose(R::ALL),
     kr_mut("exec.op", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),

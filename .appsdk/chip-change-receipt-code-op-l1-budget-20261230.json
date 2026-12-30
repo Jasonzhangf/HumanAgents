@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/single-session-task-tags-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0218",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/chip-change-receipt-code-op-l1-budget-20261230.json",
+    "crates/ha-config/src/op_contract_table.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cd /Volumes/extension/playground/humanagent/l1-budget-repro && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-l1-repro cargo test -p ha-operators --test tool_mismatch_recognition_whitebox role_scoped_schemas_filter_mux_actions_and_swarm_roles",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest role_scoped_schemas_filter_mux_actions_and_swarm_roles ... FAILED\n\nfailures:\n\n---- role_scoped_schemas_filter_mux_actions_and_swarm_roles stdout ----\n\nthread 'role_scoped_schemas_filter_mux_actions_and_swarm_roles' (255915018) panicked at crates/ha-operators/tests/tool_mismatch_recognition_whitebox.rs:208:9:\nrole EXPLICIT unexpectedly bloated L1 surface: 2903\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    role_scoped_schemas_filter_mux_actions_and_swarm_roles\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s\n     Running tests/tool_mismatch_recognition_whitebox.rs (/Volumes/extension/tmp/humanagent/target-l1-repro/debug/deps/tool_mismatch_recognition_whitebox-448297271a25ed78)\nerror: test failed, to rerun pass `-p ha-operators --test tool_mismatch_recognition_whitebox`\n",
+    "ran_at": "2026-12-30T03:25:30Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cd /Volumes/extension/playground/humanagent/l1-budget-repro && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-l1-repro cargo test -p ha-operators --test tool_mismatch_recognition_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "de_id ... ok\ntest role_step_responsibility_reminder_triggers_after_step_10_for_orchestrators ... ok\ntest timer_caller_admission_and_managed_exec_kind_labels_cover_all_cases ... ok\ntest tool_round_execution_footer_reports_slot_time_countdown_and_overage ... ok\ntest worker_mcp_tools_masked_when_disabled_and_implicit_footer_shows_swarm_slots ... ok\ntest dependency_requirements_l1_schema_exposes_allowed_enum_values ... ok\ntest denied_and_unknown_tool_hints_exclude_tool_help_and_suggest_exposed_alternatives ... ok\ntest implicit_and_worker_are_authorized_for_checkpoint_search ... ok\ntest role_scoped_schemas_filter_mux_actions_and_swarm_roles ... FAILED\n\nfailures:\n\n---- role_scoped_schemas_filter_mux_actions_and_swarm_roles stdout ----\n\nthread 'role_scoped_schemas_filter_mux_actions_and_swarm_roles' (255915075) panicked at crates/ha-operators/tests/tool_mismatch_recognition_whitebox.rs:208:9:\nrole EXPLICIT unexpectedly bloated L1 surface: 2903\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    role_scoped_schemas_filter_mux_actions_and_swarm_roles\n\ntest result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s\n     Running tests/tool_mismatch_recognition_whitebox.rs (/Volumes/extension/tmp/humanagent/target-l1-repro/debug/deps/tool_mismatch_recognition_whitebox-448297271a25ed78)\nerror: test failed, to rerun pass `-p ha-operators --test tool_mismatch_recognition_whitebox`\n",
+    "ran_at": "2026-12-30T03:25:30Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-single-session cargo test -p ha-operators --test tool_mismatch_recognition_whitebox role_scoped_schemas_filter_mux_actions_and_swarm_roles",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest role_scoped_schemas_filter_mux_actions_and_swarm_roles ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "    ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s\n     Running tests/tool_mismatch_recognition_whitebox.rs (/Volumes/extension/tmp/humanagent/target-single-session/debug/deps/tool_mismatch_recognition_whitebox-448297271a25ed78)\n",
+    "ran_at": "2026-12-30T03:25:30Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-single-session cargo test -p ha-config --lib bug0213_code_search_contract_documents_literal_default_and_regex_opt_in",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest op_contract_table::routecodex_selection_tests::bug0213_code_search_contract_documents_literal_default_and_regex_opt_in ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-single-session/debug/deps/ha_config-8969328632645d72)\n",
+    "ran_at": "2026-12-30T03:25:30Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 620,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T03:25:34Z",
+  "bug_bound_at": "2026-12-30T03:25:30Z",
+  "verified_at": "2026-12-30T03:25:34Z"
+}
