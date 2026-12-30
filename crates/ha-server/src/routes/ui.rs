@@ -168,6 +168,57 @@ pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
 }
 
 
+/// Parses a single RFC 7233 byte range (`bytes=START-`, `bytes=START-END`, `bytes=-SUFFIX`).
+/// Returns `None` when no valid single range syntax applies (serve full 200),
+/// `Some(Ok((start, end_inclusive)))` for a satisfiable range, or `Some(Err(()))` for 416.
+pub fn parse_single_byte_range(header_val: &str, total_len: u64) -> Option<Result<(u64, u64), ()>> {
+    let trimmed = header_val.trim();
+    let spec = trimmed.strip_prefix("bytes=")?.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if total_len == 0 {
+        return Some(Err(()));
+    }
+    if start_s.is_empty() {
+        let suffix = end_s.parse::<u64>().ok()?;
+        if suffix == 0 {
+            return Some(Err(()));
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some(Ok((start, total_len - 1)));
+    }
+    let start = start_s.parse::<u64>().ok()?;
+    if start >= total_len {
+        return Some(Err(()));
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        let parsed = end_s.parse::<u64>().ok()?;
+        if parsed < start {
+            return Some(Err(()));
+        }
+        parsed.min(total_len - 1)
+    };
+    Some(Ok((start, end)))
+}
+
+fn build_range_not_satisfiable(total_len: u64) -> Response {
+    (
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        [
+            (header::ACCEPT_RANGES, "bytes".to_string()),
+            (header::CONTENT_RANGE, format!("bytes */{total_len}")),
+            (header::CONTENT_LENGTH, "0".to_string()),
+        ],
+    )
+        .into_response()
+}
+
 pub fn serve_static_with_cache(
     ui_root: &StdPath,
     file: &str,
@@ -175,18 +226,23 @@ pub fn serve_static_with_cache(
     req_headers: Option<&HeaderMap>,
     allow_etag_cache: bool,
 ) -> Response {
+    use std::io::{Read, Seek, SeekFrom};
     let full = ui_root.join(file);
+    let Ok(meta) = fs::metadata(&full) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    if !meta.is_file() {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    let total_len = meta.len();
     let etag = if allow_etag_cache {
-        fs::metadata(&full).ok().map(|meta| {
-            let len = meta.len();
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            format!("W/\"{len:x}-{mtime:x}\"")
-        })
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Some(format!("W/\"{total_len:x}-{mtime:x}\""))
     } else {
         None
     };
@@ -204,28 +260,58 @@ pub fn serve_static_with_cache(
             }
         }
     }
+    let cache_control = if allow_etag_cache {
+        "no-cache, must-revalidate"
+    } else {
+        "no-cache, no-store, must-revalidate"
+    };
+    if let Some(range_hdr) = req_headers
+        .and_then(|h| h.get(header::RANGE))
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(parsed) = parse_single_byte_range(range_hdr, total_len) {
+            let (start, end) = match parsed {
+                Ok(pair) => pair,
+                Err(()) => return build_range_not_satisfiable(total_len),
+            };
+            let chunk_len = end - start + 1;
+            let Ok(mut f) = fs::File::open(&full) else {
+                return (StatusCode::NOT_FOUND, "not found").into_response();
+            };
+            if f.seek(SeekFrom::Start(start)).is_err() {
+                return build_range_not_satisfiable(total_len);
+            }
+            let mut buf = Vec::with_capacity(chunk_len as usize);
+            if f.take(chunk_len).read_to_end(&mut buf).is_err() {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "range read failed").into_response();
+            }
+            let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+            resp_headers.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+            resp_headers.insert(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}").parse().unwrap());
+            resp_headers.insert(header::CONTENT_LENGTH, buf.len().to_string().parse().unwrap());
+            resp_headers.insert(header::CACHE_CONTROL, cache_control.parse().unwrap());
+            if let Some(tag) = etag {
+                if let Ok(v) = tag.parse() {
+                    resp_headers.insert(header::ETAG, v);
+                }
+            }
+            return (StatusCode::PARTIAL_CONTENT, resp_headers, buf).into_response();
+        }
+    }
     match fs::read(&full) {
         Ok(bytes) => {
+            let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+            resp_headers.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+            resp_headers.insert(header::CONTENT_LENGTH, bytes.len().to_string().parse().unwrap());
+            resp_headers.insert(header::CACHE_CONTROL, cache_control.parse().unwrap());
             if let Some(tag) = etag {
-                (
-                    [
-                        (header::CONTENT_TYPE, content_type.to_string()),
-                        (header::ETAG, tag),
-                        (header::CACHE_CONTROL, "no-cache, must-revalidate".to_string()),
-                    ],
-                    bytes,
-                )
-                    .into_response()
-            } else {
-                (
-                    [
-                        (header::CONTENT_TYPE, content_type),
-                        (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
-                    ],
-                    bytes,
-                )
-                    .into_response()
+                if let Ok(v) = tag.parse() {
+                    resp_headers.insert(header::ETAG, v);
+                }
             }
+            (StatusCode::OK, resp_headers, bytes).into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
@@ -320,12 +406,44 @@ impl UiStaticCache {
                 built
             }
         };
+        let total_len = asset.bytes.len() as u64;
+        let cache_control = if allow_etag_cache {
+            "no-cache, must-revalidate"
+        } else {
+            "no-cache, no-store, must-revalidate"
+        };
+        if let Some(range_hdr) = req_headers
+            .and_then(|h| h.get(header::RANGE))
+            .and_then(|v| v.to_str().ok())
+        {
+            if let Some(parsed) = parse_single_byte_range(range_hdr, total_len) {
+                let (start, end) = match parsed {
+                    Ok(pair) => pair,
+                    Err(()) => return build_range_not_satisfiable(total_len),
+                };
+                let slice = asset.bytes.slice((start as usize)..=(end as usize));
+                let mut resp_headers = HeaderMap::new();
+                resp_headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+                resp_headers.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+                resp_headers.insert(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}").parse().unwrap());
+                resp_headers.insert(header::CONTENT_LENGTH, slice.len().to_string().parse().unwrap());
+                resp_headers.insert(header::CACHE_CONTROL, cache_control.parse().unwrap());
+                if allow_etag_cache {
+                    if let Ok(v) = asset.etag.parse() {
+                        resp_headers.insert(header::ETAG, v);
+                    }
+                }
+                return (StatusCode::PARTIAL_CONTENT, resp_headers, slice).into_response();
+            }
+        }
         if allow_etag_cache {
             (
                 [
                     (header::CONTENT_TYPE, content_type.to_string()),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CONTENT_LENGTH, total_len.to_string()),
                     (header::ETAG, asset.etag),
-                    (header::CACHE_CONTROL, "no-cache, must-revalidate".to_string()),
+                    (header::CACHE_CONTROL, cache_control.to_string()),
                 ],
                 asset.bytes,
             )
@@ -333,8 +451,10 @@ impl UiStaticCache {
         } else {
             (
                 [
-                    (header::CONTENT_TYPE, content_type),
-                    (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
+                    (header::CONTENT_TYPE, content_type.to_string()),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CONTENT_LENGTH, total_len.to_string()),
+                    (header::CACHE_CONTROL, cache_control.to_string()),
                 ],
                 asset.bytes,
             )
@@ -455,6 +575,7 @@ pub async fn serve_ui_fallback(
 /// Serves Android / client OTA update artifacts (`latest.json`, `*.apk`) from `<data_root>/updates/`.
 pub async fn serve_update_artifact(
     State(st): State<AppState>,
+    headers: HeaderMap,
     Path(file): Path<String>,
 ) -> Response {
     if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
@@ -468,7 +589,7 @@ pub async fn serve_update_artifact(
     } else {
         "application/octet-stream"
     };
-    serve_static_with_cache(&updates_dir, &file, content_type, None, false)
+    serve_static_with_cache(&updates_dir, &file, content_type, Some(&headers), false)
 }
 
 
@@ -593,5 +714,56 @@ mod tests {
         );
 
         fs::remove_dir_all(&dir).expect("cleanup temp bundle dir");
+    }
+
+    #[tokio::test]
+    async fn serve_static_supports_rfc7233_single_byte_range_resume() {
+        use axum::body::to_bytes;
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "ha-ui-range-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        fs::write(dir.join("test.apk"), payload).unwrap();
+
+        let full = serve_static_with_cache(&dir, "test.apk", "application/octet-stream", None, false);
+        assert_eq!(full.status(), StatusCode::OK);
+        assert_eq!(full.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert_eq!(full.headers().get(header::CONTENT_LENGTH).unwrap(), "36");
+        let full_body = to_bytes(full.into_body(), 1024).await.unwrap();
+        assert_eq!(&full_body[..], payload);
+
+        let mut h = HeaderMap::new();
+        h.insert(header::RANGE, "bytes=0-9".parse().unwrap());
+        let part = serve_static_with_cache(&dir, "test.apk", "application/octet-stream", Some(&h), false);
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 0-9/36");
+        assert_eq!(part.headers().get(header::CONTENT_LENGTH).unwrap(), "10");
+        assert_eq!(&to_bytes(part.into_body(), 1024).await.unwrap()[..], b"0123456789");
+
+        let mut h2 = HeaderMap::new();
+        h2.insert(header::RANGE, "bytes=10-".parse().unwrap());
+        let tail = serve_static_with_cache(&dir, "test.apk", "application/octet-stream", Some(&h2), false);
+        assert_eq!(tail.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(tail.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 10-35/36");
+        assert_eq!(&to_bytes(tail.into_body(), 1024).await.unwrap()[..], b"ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+
+        let mut h3 = HeaderMap::new();
+        h3.insert(header::RANGE, "bytes=99999-".parse().unwrap());
+        let bad = serve_static_with_cache(&dir, "test.apk", "application/octet-stream", Some(&h3), false);
+        assert_eq!(bad.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(bad.headers().get(header::CONTENT_RANGE).unwrap(), "bytes */36");
+
+        let cache = UiStaticCache::default();
+        let cached_part = cache.serve_static_cached(&dir, "test.apk", "application/octet-stream", Some(&h), true);
+        assert_eq!(cached_part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(cached_part.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 0-9/36");
+        assert_eq!(&to_bytes(cached_part.into_body(), 1024).await.unwrap()[..], b"0123456789");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

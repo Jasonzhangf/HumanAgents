@@ -42,7 +42,9 @@ export function bootstrapScript(
         supportsGlobalFloatingWindow: true,
         supportsInboundShare: true,
         supportsZTermRelay: true,
-        supportsNetworkLifecycle: true
+        supportsNetworkLifecycle: true,
+        supportsUiBundleOta: true,
+        nativeHapOtaSupported: false
       },
       preferences: {
         autoFloatOnExit: ${autoFloatOnExit}

@@ -15,10 +15,14 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import android.util.Base64
 import kotlin.concurrent.thread
 
 data class UpdateManifest(
@@ -26,6 +30,8 @@ data class UpdateManifest(
     val versionName: String,
     val apkUrl: String,
     val notes: String,
+    val sha256: String = "",
+    val size: Long = 0L,
 )
 
 data class CachedApkUpdate(
@@ -106,10 +112,13 @@ object AppUpdater {
             val curName = currentVersionName(activity)
 
             if (manifest == null) {
+                if (webView != null) {
+                    checkAndDownloadViaRelay(activity, webView, silent)
+                }
                 if (!silent) {
                     activity.runOnUiThread {
                         if (!activity.isFinishing && !activity.isDestroyed) {
-                            Toast.makeText(activity, "检查更新失败（未发现更新清单）", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, "直连检查更新失败，已尝试通过中继回退检查", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -237,10 +246,122 @@ object AppUpdater {
             val name = obj.optString("versionName", "")
             val apkUrl = obj.optString("apkUrl", "")
             val notes = obj.optString("notes", "")
-            if (code <= 0L || apkUrl.isBlank()) null else UpdateManifest(code, name, apkUrl, notes)
+            val sha256 = obj.optString("sha256", "").trim().lowercase()
+            val size = obj.optLong("size", 0L)
+            if (code <= 0L || apkUrl.isBlank()) null else UpdateManifest(code, name, apkUrl, notes, sha256, size)
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun computeSha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun verifyAndPromotePart(dir: File, part: File, target: File, expectedSize: Long, expectedSha256: String): Boolean {
+        if (!part.exists() || part.length() < 100_000L) return false
+        if (expectedSize > 0L && part.length() != expectedSize) return false
+        if (expectedSha256.isNotBlank()) {
+            val actual = runCatching { computeSha256Hex(part) }.getOrDefault("")
+            if (!actual.equals(expectedSha256, ignoreCase = true)) return false
+        }
+        if (target.exists()) target.delete()
+        if (!part.renameTo(target)) {
+            part.copyTo(target, overwrite = true)
+            part.delete()
+        }
+        dir.listFiles()?.forEach { f ->
+            if (f.name != target.name) {
+                runCatching { f.delete() }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Checks & downloads APK updates via ZTerm Relay WebSocket chunked Range transfer
+     * when direct HTTP (LAN/Tailscale) is unreachable.
+     */
+    fun checkAndDownloadViaRelay(activity: Activity, webView: WebView?, silent: Boolean) {
+        if (webView == null) return
+        val curCode = currentVersionCode(activity)
+        val onWifi = isOnWifi(activity)
+        webView.post {
+            webView.evaluateJavascript(
+                """
+                (function(){
+                  if (!window.__HA_NATIVE_LIFECYCLE__ || !window.__HA_NATIVE_LIFECYCLE__.fetchRelayOtaManifest) return;
+                  window.__HA_NATIVE_LIFECYCLE__.fetchRelayOtaManifest('/updates/latest.json').then((m) => {
+                    if (!m || !m.versionCode || !m.apkUrl) return;
+                    if (Number(m.versionCode) <= $curCode) return;
+                    if ($silent && !$onWifi) return;
+                    const apkPath = /^https?:\/\//i.test(m.apkUrl)
+                      ? new URL(m.apkUrl).pathname
+                      : '/updates/' + String(m.apkUrl).replace(/^\/+/, '');
+                    window.__HA_NATIVE_LIFECYCLE__.downloadRelayOtaApk(
+                      apkPath, 0, Number(m.size || 0), String(m.sha256 || ''),
+                      Number(m.versionCode), String(m.versionName || ''), String(m.notes || '')
+                    ).catch(() => {});
+                  }).catch(() => {});
+                })();
+                """.trimIndent(),
+                null,
+            )
+        }
+    }
+
+    fun handleRelayChunk(context: Context, obj: JSONObject) {
+        val code = obj.optLong("versionCode", 0L)
+        val name = obj.optString("versionName", "")
+        val offset = obj.optLong("offset", 0L).coerceAtLeast(0L)
+        val b64 = obj.optString("base64", "")
+        if (code <= 0L || name.isBlank() || b64.isEmpty()) return
+        runCatching {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val part = File(dir, "humanagent-$name-$code.apk.part")
+            RandomAccessFile(part, "rw").use { raf ->
+                if (offset == 0L && raf.length() > 0L && bytes.isNotEmpty()) {
+                    raf.setLength(0L)
+                }
+                raf.seek(offset)
+                raf.write(bytes)
+            }
+        }
+    }
+
+    fun handleRelayComplete(activity: Activity, webView: WebView?, obj: JSONObject) {
+        val code = obj.optLong("versionCode", 0L)
+        val name = obj.optString("versionName", "")
+        val expectedSize = obj.optLong("expectedSize", 0L)
+        val sha256 = obj.optString("sha256", "")
+        val notes = obj.optString("notes", "")
+        if (code <= 0L || name.isBlank()) return
+        thread(name = "ha-ota-relay-verify") {
+            val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
+            val targetName = "humanagent-$name-$code.apk"
+            val target = File(dir, targetName)
+            val part = File(dir, "$targetName.part")
+            val ok = verifyAndPromotePart(dir, part, target, expectedSize, sha256)
+            if (ok) {
+                cachedUpdate = CachedApkUpdate(code, name, target, notes)
+                notifyWebViewUpdateReady(webView)
+            }
+        }
+    }
+
+    fun handleRelayError(activity: Activity, obj: JSONObject) {
+        val err = obj.optString("error", "中继下载失败")
+        android.util.Log.w("AppUpdater", "Relay OTA download error: $err")
     }
 
     private fun downloadApkToCache(
@@ -250,44 +371,61 @@ object AppUpdater {
     ): File? {
         if (!downloadInFlight.compareAndSet(false, true)) return null
         return try {
-            runCatching {
-                val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
-                val targetName = "humanagent-${manifest.versionName}-${manifest.versionCode}.apk"
-                val target = File(dir, targetName)
-                val tmp = File(dir, "$targetName.tmp")
-                if (tmp.exists()) tmp.delete()
-                val sep = if (apkUrl.contains("?")) "&" else "?"
-                val conn = (URL("${apkUrl}${sep}t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 30000
-                    requestMethod = "GET"
-                    useCaches = false
-                    instanceFollowRedirects = true
-                }
-                try {
-                    if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-                    conn.inputStream.use { input ->
-                        FileOutputStream(tmp).use { output ->
-                            input.copyTo(output)
+            val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
+            val targetName = "humanagent-${manifest.versionName}-${manifest.versionCode}.apk"
+            val target = File(dir, targetName)
+            val part = File(dir, "$targetName.part")
+            if (target.exists() && (manifest.size <= 0L || target.length() == manifest.size)) {
+                val shaOk = manifest.sha256.isBlank() || runCatching {
+                    computeSha256Hex(target).equals(manifest.sha256, ignoreCase = true)
+                }.getOrDefault(false)
+                if (shaOk) return target
+            }
+            val sep = if (apkUrl.contains("?")) "&" else "?"
+            for (attempt in 0 until 4) {
+                val existingBytes = if (part.exists()) part.length() else 0L
+                val ok = runCatching {
+                    val conn = (URL("${apkUrl}${sep}t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 8000
+                        readTimeout = 30000
+                        requestMethod = "GET"
+                        useCaches = false
+                        instanceFollowRedirects = true
+                        if (existingBytes > 0L) {
+                            setRequestProperty("Range", "bytes=$existingBytes-")
                         }
                     }
-                } finally {
-                    conn.disconnect()
-                }
-                if (tmp.length() < 100_000L) error("Downloaded APK too small: ${tmp.length()} bytes")
-                if (target.exists()) target.delete()
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                }
-                // Keep strictly the latest APK version in cacheDir/updates/
-                dir.listFiles()?.forEach { f ->
-                    if (f.name != target.name) {
-                        runCatching { f.delete() }
+                    try {
+                        val code = conn.responseCode
+                        if (code == 416 && manifest.size > 0L && existingBytes >= manifest.size) {
+                            return@runCatching true
+                        }
+                        if (code != 200 && code != 206) error("HTTP $code")
+                        val append = (code == 206 && existingBytes > 0L)
+                        conn.inputStream.use { input ->
+                            FileOutputStream(part, append).use { output ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                }
+                                output.flush()
+                            }
+                        }
+                        true
+                    } finally {
+                        conn.disconnect()
                     }
+                }.getOrDefault(false)
+                if (ok && verifyAndPromotePart(dir, part, target, manifest.size, manifest.sha256)) {
+                    return target
                 }
-                target
-            }.getOrNull()
+                if (attempt < 3) {
+                    runCatching { Thread.sleep(600L * (attempt + 1)) }
+                }
+            }
+            null
         } finally {
             downloadInFlight.set(false)
         }

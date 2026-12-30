@@ -12,6 +12,11 @@ interface PickerCommand {
   endpoint?: string;
   authToken?: string;
   relayConfig?: Object;
+  manifestJson?: string;
+  fileName?: string;
+  offset?: number;
+  base64?: string;
+  buildId?: string;
 }
 
 export class EndpointPickerBridge {
@@ -24,6 +29,11 @@ export class EndpointPickerBridge {
   private readonly setAutoFloatOnExit?: (enabled: boolean) => void;
   private readonly saveRelayConfig?: (cfg: Object) => void;
   private readonly clearRelayConfig?: () => void;
+  private readonly checkUiBundleUpdate?: () => void;
+  private readonly uiOtaBegin?: (manifestJson: string) => boolean;
+  private readonly uiOtaChunk?: (fileName: string, offset: number, base64: string) => boolean;
+  private readonly uiOtaCommit?: (buildId: string) => boolean;
+  private readonly getUiOtaStatus?: () => Object;
 
   constructor(
     openPicker: () => void,
@@ -35,6 +45,11 @@ export class EndpointPickerBridge {
     setAutoFloatOnExit?: (enabled: boolean) => void,
     saveRelayConfig?: (cfg: Object) => void,
     clearRelayConfig?: () => void,
+    checkUiBundleUpdate?: () => void,
+    uiOtaBegin?: (manifestJson: string) => boolean,
+    uiOtaChunk?: (fileName: string, offset: number, base64: string) => boolean,
+    uiOtaCommit?: (buildId: string) => boolean,
+    getUiOtaStatus?: () => Object,
   ) {
     this.openPicker = openPicker;
     this.openExternal = openExternal;
@@ -45,6 +60,11 @@ export class EndpointPickerBridge {
     this.setAutoFloatOnExit = setAutoFloatOnExit;
     this.saveRelayConfig = saveRelayConfig;
     this.clearRelayConfig = clearRelayConfig;
+    this.checkUiBundleUpdate = checkUiBundleUpdate;
+    this.uiOtaBegin = uiOtaBegin;
+    this.uiOtaChunk = uiOtaChunk;
+    this.uiOtaCommit = uiOtaCommit;
+    this.getUiOtaStatus = getUiOtaStatus;
   }
 
   postCommand(json: string): string {
@@ -118,6 +138,30 @@ export class EndpointPickerBridge {
           this.clearRelayConfig();
         }
         return '{"ok":true}';
+      }
+      case 'checkUiBundleUpdate': {
+        if (this.checkUiBundleUpdate) {
+          this.checkUiBundleUpdate();
+        }
+        return '{"ok":true}';
+      }
+      case 'uiOtaBegin': {
+        const ok = this.uiOtaBegin ? this.uiOtaBegin(String(command.manifestJson ?? '')) : false;
+        return JSON.stringify({ ok });
+      }
+      case 'uiOtaChunk': {
+        const ok = this.uiOtaChunk
+          ? this.uiOtaChunk(String(command.fileName ?? ''), Number(command.offset ?? 0), String(command.base64 ?? ''))
+          : false;
+        return JSON.stringify({ ok });
+      }
+      case 'uiOtaCommit': {
+        const ok = this.uiOtaCommit ? this.uiOtaCommit(String(command.buildId ?? '')) : false;
+        return JSON.stringify({ ok });
+      }
+      case 'getUiOtaStatus': {
+        const status = this.getUiOtaStatus ? this.getUiOtaStatus() : {};
+        return JSON.stringify({ ok: true, status });
       }
       default:
         throw new Error('不支持此原生命令');

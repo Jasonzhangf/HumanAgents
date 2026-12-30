@@ -72,15 +72,19 @@ grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$VERIFY_
 UNZIP_OUT="$(unzip -l "$APK_OUT")"
 grep -q -E "META-INF/.*\.RSA" <<< "$UNZIP_OUT"
 
+APK_SHA256="$(shasum -a 256 "$APK_OUT" | awk '{print $1}')"
+APK_SIZE="$(stat -f%z "$APK_OUT")"
 MAC_ZIP="$(ls -1 "$OUT_DIR"/HumanAgent-macOS-*.zip 2>/dev/null | sort -V | tail -n 1 | xargs -I{} basename {} || echo "HumanAgent-macOS-0.2.2.zip")"
 cat > "$OUT_DIR/latest.json" <<EOF
 {
   "versionCode": ${VERSION_CODE},
   "versionName": "${VERSION_NAME}",
   "apkUrl": "humanagent-${VERSION_NAME}.apk",
+  "sha256": "${APK_SHA256}",
+  "size": ${APK_SIZE},
   "macZipUrl": "${MAC_ZIP}",
   "notes": "${NOTES}"
 }
 EOF
 
-echo "==> Published $APK_OUT and updated $OUT_DIR/latest.json"
+echo "==> Published $APK_OUT (size=${APK_SIZE}, sha256=${APK_SHA256}) and updated $OUT_DIR/latest.json"
