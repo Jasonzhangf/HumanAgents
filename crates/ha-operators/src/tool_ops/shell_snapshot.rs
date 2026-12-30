@@ -12,8 +12,16 @@ use std::{fs, path::Path};
 /// Validates that `root` and every configured sandbox write/protected scope path resolves
 /// cleanly without traversing workspace directories or reading file contents.
 pub fn validate_write_scope(root: &Path, sandbox: &SandboxConfig) -> Result<(), String> {
-    let root = fs::canonicalize(root)
-        .map_err(|e| format!("workspace scope {}: {e}", root.display()))?;
+    let root = fs::canonicalize(root).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "worktree/workspace directory does not exist (not a permission block): {} ({e})",
+                root.display()
+            )
+        } else {
+            format!("workspace scope {}: {e}", root.display())
+        }
+    })?;
     super::fs_sandbox::resolve_write_scope(&root, sandbox).map(|_| ())
 }
 
@@ -48,5 +56,18 @@ pub(super) fn byte_record(
     };
     record.byte_evidence = (before != after).then(|| byte_change_evidence(before, after));
     record
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_worktree_reports_not_a_permission_block() {
+        let missing = Path::new("/Volumes/extension/tmp/humanagent/definitely-missing-worktree-test-12345");
+        let err = validate_write_scope(missing, &SandboxConfig::default()).unwrap_err();
+        assert!(err.contains("not a permission block"), "unexpected error: {err}");
+        assert!(err.contains("definitely-missing-worktree-test-12345"), "missing path omitted: {err}");
+    }
 }
 
