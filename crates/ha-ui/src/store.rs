@@ -937,6 +937,7 @@ pub struct TaskLiveTelemetry {
     pub semantic_stage: String,
     pub wait_detail: String,
     pub wait_fire_at: String,
+    pub waiting_on_timer: bool,
     pub progress_note: String,
     pub started_at: String,
     pub last_activity_at: String,
@@ -3410,6 +3411,14 @@ impl UiV2AppStore {
         })
     }
 
+    pub fn is_task_waiting_on_timer(&self, task_id: &str) -> bool {
+        self.task_live_telemetry.get(task_id).is_some_and(|tele| {
+            tele.waiting_on_timer
+                || !tele.wait_fire_at.trim().is_empty()
+                || tele.semantic_stage.trim() == "等待定时唤醒"
+        })
+    }
+
     pub fn count_waiting_online_tasks_for_session(
         &self,
         project_id: &str,
@@ -3423,6 +3432,27 @@ impl UiV2AppStore {
                 self.task_belongs_to_session(t, endpoint_agent_key, project_id, session_id)
                     && self.is_task_online(t)
                     && !self.is_task_actually_working(t)
+                    && !crate::ops::is_human_decision_required(t)
+                    && !self.is_task_waiting_on_timer(&t.task_id)
+            })
+            .count()
+    }
+
+    pub fn count_timer_online_tasks_for_session(
+        &self,
+        project_id: &str,
+        endpoint_agent_key: &str,
+        session_id: &str,
+    ) -> usize {
+        self.sse_store
+            .tasks()
+            .values()
+            .filter(|t| {
+                self.task_belongs_to_session(t, endpoint_agent_key, project_id, session_id)
+                    && self.is_task_online(t)
+                    && !self.is_task_actually_working(t)
+                    && !crate::ops::is_human_decision_required(t)
+                    && self.is_task_waiting_on_timer(&t.task_id)
             })
             .count()
     }

@@ -70,8 +70,8 @@ pub fn resolve_projected_task_wait_context(
             && approval.current_approver == "human"
     });
     let awaits_manager_acceptance = effective.requires_manager_acceptance;
-    let awaits_review = effective.delivery_outcome == Some(DeliveryOutcome::ExecutedPendingReview)
-        || effective.stage == Some(TaskStage::ReadyForReview);
+    let awaits_review = cmp::eq(effective.stage, Some(TaskStage::ReadyForReview))
+        || cmp::eq(effective.status, TaskStatus::ReadyForReview);
 
     let waiting_semantic_facts = WaitingSemanticFacts {
         status: Some(effective.status),
@@ -105,8 +105,8 @@ pub fn resolve_projected_task_wait_context(
         .map(|s| format!("定时唤醒：{s}"))
         .or_else(|| Some("等待定时唤醒".to_string()));
     let reviewer_detail = non_empty_trimmed(inputs.live_reviewer_summary)
-        .map(|s| format!("等待审查：{s}"))
-        .or_else(|| Some("等待独立审查回执".to_string()));
+        .map(|s| format!("内部自审中：{s}"))
+        .or_else(|| Some("等待独立自审回执".to_string()));
     let child_detail = non_empty_trimmed(inputs.live_child_summary)
         .map(|s| format!("等待子任务：{s}"))
         .or_else(|| Some("等待子任务回传交付".to_string()));
@@ -159,7 +159,7 @@ pub fn resolve_projected_task_wait_context(
             (
                 logic::and(is_waiting, inputs.has_live_reviewer),
                 |(_, _, _, _, _, rev_d, _, _, _, _, _)| ProjectedWaitResolution {
-                    semantic_stage: "等待审查".to_string(),
+                    semantic_stage: "内部自审中".to_string(),
                     wait_detail: rev_d,
                     wait_fire_at: None,
                 },
@@ -207,8 +207,8 @@ pub fn resolve_projected_task_wait_context(
             (
                 logic::and(is_waiting, awaits_review),
                 |_| ProjectedWaitResolution {
-                    semantic_stage: "等待审查".to_string(),
-                    wait_detail: Some("已提交执行结果，等待审查结论".to_string()),
+                    semantic_stage: "内部待验收".to_string(),
+                    wait_detail: Some("已提交执行结果，等待内部验收收口".to_string()),
                     wait_fire_at: None,
                 },
             ),
