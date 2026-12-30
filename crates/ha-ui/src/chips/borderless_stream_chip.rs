@@ -2054,13 +2054,23 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
                 && plan_step_visual_meta(crate::live_sync::plan_step_status_str(s.status)).is_done
         })
         .count();
+    let task_steps_in_progress = task
+        .plan_steps
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.status,
+                ha_types::PlanStepStatus::InProgress | ha_types::PlanStepStatus::Edited
+            )
+        })
+        .count();
     let detail_plan_steps: &[(String, String)] = detail
         .map(|d| d.plan_steps.as_slice())
         .unwrap_or(&[]);
-    let (plan_done, plan_total) = mux::mux2_lazy(
+    let (plan_done, plan_in_progress, plan_total) = mux::mux2_lazy(
         task_steps_len > 0,
         (),
-        |_| (task_steps_done, task_steps_len),
+        |_| (task_steps_done, task_steps_in_progress, task_steps_len),
         |_| {
             let total = detail_plan_steps
                 .iter()
@@ -2072,7 +2082,15 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
                     !st.eq_ignore_ascii_case("removed") && plan_step_visual_meta(st).is_done
                 })
                 .count();
-            (done, total)
+            let in_prog = detail_plan_steps
+                .iter()
+                .filter(|(st, _)| {
+                    st.eq_ignore_ascii_case("in_progress")
+                        || st.eq_ignore_ascii_case("running")
+                        || st.eq_ignore_ascii_case("edited")
+                })
+                .count();
+            (done, in_prog, total)
         },
     );
     let step_count = vm
@@ -2082,22 +2100,93 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
         .filter(|&n| n > 0)
         .or_else(|| detail.map(|d| d.live_steps.len() as u64).filter(|&n| n > 0));
     let status_lbl = task_status_short_label(task);
-    let meta_text = mux::mux2_lazy(
+    let (progress_lbl, fill_pct) = mux::mux2_lazy(
         plan_total > 0,
         (),
-        |_| format!("{status_lbl} · {plan_done}/{plan_total}"),
         |_| {
-            mux::mux_opt_lazy(
+            let raw_pct = (plan_done
+                .saturating_mul(100)
+                .saturating_add(plan_in_progress.saturating_mul(35)))
+                / plan_total;
+            let has_any = plan_done > 0 || plan_in_progress > 0 || is_running;
+            let pct = mux::mux2(
+                plan_done == plan_total,
+                100usize,
+                mux::mux2(has_any, raw_pct.clamp(5, 99), 0usize),
+            );
+            (format!("{pct}%"), pct)
+        },
+        |_| {
+            let lbl = mux::mux_opt_lazy(
                 step_count,
-                |n| format!("{status_lbl} · {n} 步"),
+                |n| format!("{n} 步"),
                 || status_lbl.to_string(),
-            )
+            );
+            let fill = mux::mux_opt_lazy(
+                step_count,
+                |n| (n as usize).saturating_mul(12).clamp(10, 88),
+                || mux::mux2(is_running, 12usize, 0usize),
+            );
+            (lbl, fill)
         },
     );
+    let activity_text = detail
+        .and_then(|d| {
+            d.live_steps
+                .iter()
+                .rev()
+                .find(|s| s.status == "running")
+                .map(|s| s.title.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            task.plan_steps
+                .iter()
+                .find(|s| {
+                    matches!(
+                        s.status,
+                        ha_types::PlanStepStatus::InProgress | ha_types::PlanStepStatus::Edited
+                    )
+                })
+                .map(|s| s.title.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            detail.and_then(|d| {
+                d.plan_steps
+                    .iter()
+                    .find(|(st, _)| {
+                        st.eq_ignore_ascii_case("in_progress")
+                            || st.eq_ignore_ascii_case("running")
+                    })
+                    .map(|(_, t)| t.trim())
+                    .filter(|s| !s.is_empty())
+            })
+        })
+        .or_else(|| {
+            detail.and_then(|d| {
+                d.live_steps
+                    .iter()
+                    .rev()
+                    .find(|s| !s.title.trim().is_empty())
+                    .map(|s| s.title.trim())
+            })
+        })
+        .or_else(|| {
+            detail
+                .map(|d| d.latest_headline.trim())
+                .filter(|s| {
+                    !s.is_empty()
+                        && *s != "继续处理任务中"
+                        && !s.starts_with("请求模型推理")
+                })
+        })
+        .unwrap_or(status_lbl);
     format!(
-        r#"<button type="button" class="v2-live-tile{state_mod}" data-toggle-fold="live_tile:{tid}" data-live-tile-task="{tid}" aria-expanded="false"><span class="v2-live-tile-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-tile-title">{title}</span><span class="v2-live-tile-role">{}</span></span><span class="v2-live-tile-meta"><span class="v2-live-tile-progress tabular">{}</span><span class="v2-live-tile-expand" aria-hidden="true">展开 ▸</span></span></button>"#,
+        r#"<button type="button" class="v2-live-tile v2-live-capsule-row{state_mod}" data-toggle-fold="live_tile:{tid}" data-live-tile-task="{tid}" aria-expanded="false"><span class="v2-live-capsule-pill"><span class="v2-live-capsule-fill" style="width:{fill_pct}%" aria-hidden="true"></span><span class="v2-live-capsule-content"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-tile-title">{title}</span><span class="v2-live-tile-progress tabular">{}</span></span></span><span class="v2-live-capsule-activity">{}</span><span class="v2-live-tile-role">{}</span><span class="v2-live-tile-expand" aria-hidden="true">▸</span></button>"#,
+        escape_html(&progress_lbl),
+        escape_html(activity_text),
         escape_html(role_badge),
-        escape_html(&meta_text),
     )
 }
 
@@ -2265,6 +2354,12 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                         tile_total > 0,
                         (),
                         |_| {
+                            let summary_text = mux::mux2_lazy(
+                                tile_total > 1,
+                                (),
+                                |_| format!("正在并行执行 {tile_total} 个任务 · 点击胶囊查看详情"),
+                                |_| "后台任务进行中 · 点击胶囊查看详情".to_string(),
+                            );
                             let grid_items = tile_items.into_iter().take(max_tiles).collect::<Vec<_>>().join("");
                             let overflow = mux::mux2_lazy(
                                 tile_total > max_tiles,
@@ -2272,7 +2367,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                                 |_| format!(r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="workers">查看全部 {tile_total} 个进行中任务 ›</button>"#),
                                 |_| String::new(),
                             );
-                            format!(r#"<div class="v2-live-tile-grid">{grid_items}</div>{overflow}"#)
+                            format!(r#"<div class="v2-live-capsule-summary">{summary_text}</div><div class="v2-live-tile-grid v2-live-capsule-list">{grid_items}</div>{overflow}"#)
                         },
                         |_| String::new(),
                     );

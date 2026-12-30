@@ -102,24 +102,36 @@ test('WASM UI renders compact bottom tiles for stabilized tasks, hides them duri
 
   const steady = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   assert.ok(steady.includes('data-live-tile-dock="bottom"'), 'bottom tile dock must render in steady state');
-  assert.ok(steady.includes('data-live-tile-task="task-bg-leader"'), 'background leader must render as compact tile');
-  assert.ok(!steady.includes('v2-live-plan-list'), 'collapsed tile must hide full plan checklist');
+  assert.ok(steady.includes('data-live-tile-task="task-bg-leader"'), 'background leader must render as compact capsule');
+  assert.ok(steady.includes('v2-live-capsule-pill'), 'Tier 1 must render capsule pill');
+  assert.ok(steady.includes('v2-live-capsule-fill'), 'Tier 1 must render capsule progress fill');
+  assert.ok(steady.includes('v2-live-capsule-activity'), 'Tier 1 must render capsule live activity');
+  assert.ok(steady.includes('67%'), 'Tier 1 must show 67% progress ((100+35)/2)');
+  assert.ok(!steady.includes('v2-live-plan-list'), 'collapsed capsule must hide full plan checklist');
 
   callWasm(ex, {
     cmd: 'dispatch_action',
     action: { act: 'toggle_fold', fold_key: 'live_tile:task-bg-leader' },
   });
   const expanded = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.ok(expanded.includes('data-live-turn-task="task-bg-leader"'), 'clicking tile expands full card');
-  assert.ok(expanded.includes('v2-live-plan-list'), 'expanded card shows plan list');
-  assert.ok(expanded.includes('v2-live-inline-collapse'), 'expanded card provides collapse button');
+  assert.ok(expanded.includes('data-live-turn-task="task-bg-leader"'), 'Tier 2 click expands full card');
+  assert.ok(expanded.includes('v2-live-plan-list'), 'Tier 2 card shows plan list');
+  assert.ok(expanded.includes('v2-live-inline-collapse'), 'Tier 2 card provides collapse button');
+  assert.ok(!expanded.includes('v2-live-stream-steps'), 'Tier 2 keeps detailed step breakdown collapsed');
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_fold', fold_key: 'live_stream:task-bg-leader' },
+  });
+  const tier3 = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(tier3.includes('data-toggle-fold="live_stream:task-bg-leader" aria-expanded="true"'), 'Tier 3 click expands stream breakdown');
 
   callWasm(ex, {
     cmd: 'dispatch_action',
     action: { act: 'toggle_fold', fold_key: 'live_tile:task-bg-leader' },
   });
   const collapsedAgain = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.ok(collapsedAgain.includes('data-live-tile-task="task-bg-leader"'), 'second click collapses back to tile');
+  assert.ok(collapsedAgain.includes('data-live-tile-task="task-bg-leader"'), 'second click collapses back to Tier 1 capsule');
 
   callWasm(ex, {
     cmd: 'dispatch_action',
@@ -155,8 +167,12 @@ test('WASM UI renders compact bottom tiles for stabilized tasks, hides them duri
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   const tileRuleStart = css.indexOf('.v2-live-tile-dock');
   assert.ok(tileRuleStart >= 0, 'styles.css must define .v2-live-tile-dock');
-  const tileCssSlice = css.slice(tileRuleStart, tileRuleStart + 1200);
+  const tileCssSlice = css.slice(tileRuleStart, tileRuleStart + 2600);
   assert.ok(tileCssSlice.includes('.v2-live-tile'), 'styles.css must define .v2-live-tile');
-  assert.ok(!tileCssSlice.includes('box-shadow'), 'tile CSS must stay strictly flat (no box-shadow)');
-  assert.ok(!tileCssSlice.includes('linear-gradient'), 'tile CSS must stay strictly flat (no linear-gradient)');
+  assert.ok(tileCssSlice.includes('.v2-live-capsule-pill'), 'styles.css must define .v2-live-capsule-pill');
+  assert.ok(tileCssSlice.includes('.v2-live-capsule-fill'), 'styles.css must define .v2-live-capsule-fill');
+  assert.ok(tileCssSlice.includes('border-radius:999px'), 'capsule pills must use 999px radius');
+  assert.ok(!tileCssSlice.includes('box-shadow'), 'capsule CSS must stay strictly flat (no box-shadow)');
+  assert.ok(!tileCssSlice.includes('linear-gradient'), 'capsule CSS must stay strictly flat (no linear-gradient)');
+  assert.ok(!tileCssSlice.includes('#3b82f6'), 'capsule CSS must not use banned blue tokens');
 });
