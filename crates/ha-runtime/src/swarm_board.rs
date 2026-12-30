@@ -108,14 +108,6 @@ fn entry_matches_member(
     t: &TaskSnapshot,
     root_task_id: &str,
 ) -> bool {
-    let kind = entry
-        .data
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("progress");
-    if !is_board_interrupt_kind(kind) {
-        return false;
-    }
     let from_tid = entry
         .data
         .get("fromTaskId")
@@ -124,6 +116,11 @@ fn entry_matches_member(
     if from_tid == t.task_id {
         return false;
     }
+    let kind = entry
+        .data
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("progress");
     let mentions: Vec<String> = entry
         .data
         .get("mentions")
@@ -135,9 +132,10 @@ fn entry_matches_member(
                 .collect()
         })
         .unwrap_or_default();
+    let direct_mention = task_matches_mention_list(t, root_task_id, &mentions);
     let is_all = mentions.iter().any(|m| m == "all");
     let wake_any = t.wake_on_board.as_deref() == Some("any");
-    is_all || wake_any || task_matches_mention_list(t, root_task_id, &mentions)
+    direct_mention || (is_board_interrupt_kind(kind) && (is_all || wake_any))
 }
 
 impl KernelRuntime {

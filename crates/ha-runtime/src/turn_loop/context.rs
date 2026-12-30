@@ -1510,10 +1510,6 @@ impl KernelRuntime {
                             m.policy_subagent_role(),
                         )
                         .to_string();
-                        let status_label = serde_json::to_value(m.status)
-                            .ok()
-                            .and_then(|v| v.as_str().map(str::to_string))
-                            .unwrap_or_else(|| "unknown".to_string());
                         let is_self = m.task_id == task_id;
                         let is_leader = m.task_id == leader_task_id;
                         ha_operators::subjects::s5_turn_context_plan::SwarmRosterMemberInfo {
@@ -1521,7 +1517,6 @@ impl KernelRuntime {
                             role_label,
                             title: m.title,
                             write_scope: m.write_scope,
-                            status_label,
                             is_self,
                             is_leader,
                         }

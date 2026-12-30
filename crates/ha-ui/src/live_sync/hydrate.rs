@@ -157,6 +157,9 @@ pub(crate) fn merge_task_live_telemetry(
     });
     entry.total_latency_ms = entry.total_latency_ms.max(tele.total_latency_ms);
     entry.total_tokens = entry.total_tokens.max(tele.total_tokens);
+    when(tele.context_window_tokens > 0, || {
+        entry.context_window_tokens = tele.context_window_tokens;
+    });
 }
 
 pub(crate) fn hydrate_active_intakes(store: &mut UiV2AppStore, val: &Value) {

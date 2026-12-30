@@ -795,6 +795,35 @@ pub fn queue_project_swarm_board(store: &mut UiV2AppStore) {
     );
 }
 
+pub fn queue_swarm_board_for_root_task(store: &mut UiV2AppStore, root_task_id: &str) {
+    let Some(()) = store.live_sync_enabled.then_some(()) else {
+        return;
+    };
+    let root = root_task_id.trim();
+    let Some(()) = (!root.is_empty()).then_some(()) else {
+        return;
+    };
+    let pid = store
+        .sse_store
+        .tasks()
+        .get(root)
+        .and_then(|t| t.project_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| store.active_project_id.trim())
+        .to_string();
+    let Some(()) = (!pid.is_empty() && pid != "global").then_some(()) else {
+        return;
+    };
+    let enc_pid = urlencode_component(&pid);
+    let enc_root = urlencode_component(root);
+    push_get_effect(
+        store,
+        &format!("swarm_board:{pid}:{root}"),
+        &format!("api/projects/{enc_pid}/swarm-board?rootTaskId={enc_root}&limit=100&includeRoster=true"),
+    );
+}
+
 pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_agent_key: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_session_hydration(store, explicit_agent_key);

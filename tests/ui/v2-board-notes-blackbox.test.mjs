@@ -105,10 +105,19 @@ test('WASM UI Board panel shows worker latest note, filterable Swarm Notes panel
     },
   });
 
+  const layer1Html = callWasm(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
+  assert.ok(layer1Html.includes('ha-board-card-note'), 'Layer 1 root row must show .ha-board-card-note');
+  assert.ok(layer1Html.includes('教训：优先复用单一写入日志'), 'Layer 1 root row must render latest note body');
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'board_ui_control', op: 'open_root', value: 'task-bb-w1' },
+  });
   const html = callWasm(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
-  assert.ok(html.includes('ha-board-card-note'), 'worker card must show .ha-board-card-note');
-  assert.ok(html.includes('data-board-notes="panel"'), 'board must render notes panel');
-  assert.ok(html.includes('教训：优先复用单一写入日志'), 'board must render note body');
+  assert.ok(html.includes('data-board-notes="panel"'), 'Layer 2 must render top Team Comm Board');
+  assert.ok(html.includes('data-ha-dag="1"'), 'Layer 2 must render shared DAG canvas');
+  assert.ok(html.includes('ha-member-card') && html.includes('ha-telemetry-strip') && html.includes('ha-card-notes'), 'Layer 2 must render standalone telemetry member cards with embedded notes');
+  assert.ok(html.includes('教训：优先复用单一写入日志'), 'Layer 2 must render note body');
 
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   const start = css.indexOf('.ha-board-notes-panel');
