@@ -135,7 +135,17 @@ pub(crate) fn merge_task_live_telemetry(
     tele: TaskLiveTelemetry,
 ) {
     let entry = store.task_live_telemetry.entry(task_id).or_default();
-    when(!tele.semantic_stage.is_empty(), || { entry.semantic_stage = tele.semantic_stage; });
+    when(!tele.semantic_stage.is_empty(), || {
+        entry.semantic_stage = tele.semantic_stage;
+        entry.wait_detail = tele.wait_detail.clone();
+        entry.wait_fire_at = tele.wait_fire_at.clone();
+    });
+    when(entry.semantic_stage.is_empty() && !tele.wait_detail.is_empty(), || {
+        entry.wait_detail = tele.wait_detail;
+    });
+    when(entry.semantic_stage.is_empty() && !tele.wait_fire_at.is_empty(), || {
+        entry.wait_fire_at = tele.wait_fire_at;
+    });
     when(!tele.progress_note.is_empty(), || { entry.progress_note = tele.progress_note; });
     when(!tele.started_at.is_empty(), || { entry.started_at = tele.started_at; });
     when(!tele.last_activity_at.is_empty(), || { entry.last_activity_at = tele.last_activity_at; });
