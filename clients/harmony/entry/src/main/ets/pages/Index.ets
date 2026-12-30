@@ -20,6 +20,7 @@ import {
 } from '../client/floating-state';
 import { GlobalFloatingController } from '../client/global-float';
 import { inboundQueue, ingestDropEvent } from '../client/inbound-reader';
+import { UiOtaUpdater } from '../client/ui-ota-updater';
 
 // ArkWeb gives resource:// documents an opaque origin, so module scripts and WASM cannot load.
 // Serve bundled OfflineUI assets under one local virtual origin so UI opens instantaneously offline.
@@ -151,6 +152,7 @@ class WebSession {
 struct Index {
   private context?: common.UIAbilityContext;
   private store?: EndpointStore;
+  private uiOtaUpdater?: UiOtaUpdater;
   private nextSessionId: number = 0;
   private floatingController?: GlobalFloatingController;
   private latestFloatingSnapshot: CeoFloatingSnapshot = createIdleCeoFloatingSnapshot('');
@@ -192,6 +194,7 @@ struct Index {
     try {
       this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       this.store = new EndpointStore(this.context);
+      this.uiOtaUpdater = new UiOtaUpdater(this.context);
       const saved = this.store.load();
       this.autoFloatEnabled = this.store.loadAutoFloatOnExit();
       const relayConfig = this.store.loadRelayConfig();
@@ -275,7 +278,11 @@ struct Index {
       return errResp;
     }
     try {
-      const bytes = this.context.resourceManager.getRawFileContentSync(`web/${relPath}`);
+      const otaBytes = this.uiOtaUpdater?.resolveActiveOtaFile(relPath) ?? null;
+      const bytesBuffer = otaBytes ?? (() => {
+        const raw = this.context!.resourceManager.getRawFileContentSync(`web/${relPath}`);
+        return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+      })();
       const dot = relPath.lastIndexOf('.');
       const ext = dot >= 0 ? relPath.slice(dot + 1).toLowerCase() : 'html';
       const mime = CONTENT_TYPES[ext] ?? 'application/octet-stream';
@@ -284,7 +291,7 @@ struct Index {
       response.setReasonMessage('OK');
       response.setResponseMimeType(mime);
       response.setResponseEncoding('utf-8');
-      response.setResponseData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      response.setResponseData(bytesBuffer);
       response.setResponseIsReady(true);
       response.setResponseHeader([
         { headerKey: 'Cache-Control', headerValue: 'no-store' },
@@ -418,6 +425,31 @@ struct Index {
           hilog.warn(0x0000, 'HumanAgent', 'clearRelayConfig failed: %{public}s', String(error));
         });
       },
+      () => {
+        ensureCurrentSession();
+        void this.runUiBundleOtaCheck(false);
+      },
+      (manifestJson: string): boolean => {
+        ensureCurrentSession();
+        return this.uiOtaUpdater?.beginRelayBundle(manifestJson) ?? false;
+      },
+      (fileName: string, offset: number, base64: string): boolean => {
+        ensureCurrentSession();
+        return this.uiOtaUpdater?.appendRelayChunk(fileName, offset, base64) ?? false;
+      },
+      (buildId: string): boolean => {
+        ensureCurrentSession();
+        const ok = this.uiOtaUpdater?.commitRelayBundle(buildId) ?? false;
+        if (ok) {
+          this.showDropNotice('界面 OTA 更新已就绪，正在刷新…');
+          this.sessions[0]?.controller.refresh();
+        }
+        return ok;
+      },
+      (): Object => {
+        ensureCurrentSession();
+        return this.uiOtaUpdater?.getStatus() ?? {};
+      },
     );
     this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0] ?? '');
     this.floatingController?.update(this.latestFloatingSnapshot);
@@ -529,6 +561,26 @@ struct Index {
     this.addressInput = this.endpoints[0] ?? this.addressInput;
     this.pickerError = '';
     this.pickerVisible = true;
+  }
+
+  private async runUiBundleOtaCheck(silent: boolean): Promise<void> {
+    const updater = this.uiOtaUpdater;
+    const ep = this.sessions[0]?.endpoint ?? '';
+    if (!updater || !ep) {
+      return;
+    }
+    const res = await updater.checkAndUpdateDirect(ep);
+    if (res.updated) {
+      this.showDropNotice(`界面已热更新至 ${res.buildId.slice(0, 8)}`);
+      const session = this.sessions[0];
+      if (session && session.attached) {
+        session.controller.refresh();
+      }
+      return;
+    }
+    if (!silent) {
+      this.showDropNotice(res.error ? `界面 OTA 检查失败：${res.error}` : `界面已是最新（${res.buildId.slice(0, 8)}）`);
+    }
   }
 
   private openRelaySheetInWeb(): void {
@@ -659,6 +711,7 @@ struct Index {
           this.flushInboundToWeb();
           if (session.endpoint) {
             void this.refreshCandidateEndpoints(session.endpoint);
+            void this.runUiBundleOtaCheck(true);
           }
         }
       })
@@ -773,6 +826,13 @@ struct Index {
           .type(ButtonType.Normal)
           .width('100%')
           .onClick(() => { this.openRelaySheetInWeb(); })
+        Button('检查界面 OTA 更新（Web/WASM）')
+          .type(ButtonType.Normal)
+          .width('100%')
+          .onClick(() => { void this.runUiBundleOtaCheck(false); })
+        Text('说明：鸿蒙系统限制应用内安装 .hap（原生壳需 hdc/应用市场更新）；Web/WASM 界面支持应用内 Range 断点续传热更新。')
+          .fontSize(12)
+          .fontColor('#a1a1aa')
         TextInput({ text: this.addressInput, placeholder: '节点地址，如 192.168.1.10' })
           .type(InputType.URL).enabled(!this.saving)
           .onChange((value: string) => { this.addressInput = value; })

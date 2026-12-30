@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="63e3d1dd21ea57de" />
+  <meta name="ha-ui-build-id" content="c8596779e4183fbe" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -510,12 +510,14 @@
         }
       } catch {}
       try {
+        const msg = cfg && cfg.accessToken
+          ? JSON.stringify({ action: 'saveRelayConfig', relayConfig: cfg })
+          : JSON.stringify({ action: 'clearRelayConfig' });
         if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
-          if (cfg && cfg.accessToken) {
-            window.HumanAgentHarmony.postCommand(JSON.stringify({ action: 'saveRelayConfig', relayConfig: cfg }));
-          } else {
-            window.HumanAgentHarmony.postCommand(JSON.stringify({ action: 'clearRelayConfig' }));
-          }
+          window.HumanAgentHarmony.postCommand(msg);
+        }
+        if (window.HumanAgentAndroid && typeof window.HumanAgentAndroid.postCommand === 'function') {
+          window.HumanAgentAndroid.postCommand(msg);
         }
       } catch {}
     }
@@ -537,26 +539,54 @@
     function extractHaHostsFromDirectory(dir) {
       const devices = Array.isArray(dir?.devices) ? dir.devices : [];
       const hosts = [];
+      const extractEpUrl = (ep) => {
+        if (typeof ep === 'string') return normalizeBaseUrl(ep);
+        if (ep && typeof ep === 'object') {
+          if (typeof ep.wsUrl === 'string' && ep.wsUrl.trim()) {
+            const cleaned = ep.wsUrl.trim().replace(/^ws(s?):\/\//i, 'http$1://');
+            return normalizeBaseUrl(cleaned);
+          }
+          if (typeof ep.host === 'string' && ep.host.trim() && ep.port) {
+            return normalizeBaseUrl(`http://${ep.host.trim()}:${ep.port}`);
+          }
+        }
+        return '';
+      };
       for (const dev of devices) {
         const daemonHostId = String(dev?.daemon?.hostId || '').trim();
         const apps = Array.isArray(dev?.daemon?.apps) ? dev.daemon.apps : [];
         const haApp = apps.find((a) => String(a?.appId || '') === 'humanagent' && String(a?.status || '') !== 'offline');
         if (!haApp && !daemonHostId.startsWith('ha-')) continue;
         const meta = haApp?.metadata || {};
+        const caps = Array.isArray(haApp?.capabilities) ? haApp.capabilities.map(String) : [];
         const hostId = String(meta.relayHostId || daemonHostId || '').trim();
         if (!hostId) continue;
+        const hasTunnelCap = hostId.startsWith('ha-')
+          || caps.includes('ha.http-tunnel.v1')
+          || Boolean(meta.relayHostId && String(meta.relayHostId).startsWith('ha-'));
         const eps = [
           ...(Array.isArray(meta.candidateEndpoints) ? meta.candidateEndpoints : []),
           ...(Array.isArray(dev?.daemon?.endpoints) ? dev.daemon.endpoints : []),
-        ].map(normalizeBaseUrl).filter(Boolean);
+        ].map(extractEpUrl).filter(Boolean);
+        const presenceConnected = dev?.daemon?.presence?.connected;
+        const online = typeof presenceConnected === 'boolean'
+          ? presenceConnected
+          : Boolean(dev?.daemon?.connected !== false);
         hosts.push({
           hostId,
           hostName: String(dev?.deviceName || dev?.daemon?.deviceName || hostId),
-          online: Boolean(dev?.daemon?.connected !== false),
+          online,
+          hasTunnel: hasTunnelCap,
           endpoints: [...new Set(eps)],
         });
       }
-      return hosts;
+      hosts.sort((a, b) => {
+        if (a.hasTunnel !== b.hasTunnel) return a.hasTunnel ? -1 : 1;
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return a.hostId.localeCompare(b.hostId);
+      });
+      const hasAnyTunnel = hosts.some((h) => h.hasTunnel);
+      return hasAnyTunnel ? hosts.filter((h) => h.hasTunnel) : hosts;
     }
 
     const ZTermRelayClient = {
@@ -699,6 +729,14 @@
               this.sendSseSub(true);
               if (wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
             }
+            // Resumable GET replay: re-send idempotent in-flight GETs that survived a socket drop.
+            for (const [reqId, entry] of this.pendingHttp.entries()) {
+              if (entry.method === 'GET' && entry.payload && !entry.inFlightSent) {
+                if (this.sendSignal(entry.payload)) {
+                  entry.inFlightSent = true;
+                }
+              }
+            }
           };
           ws.onmessage = (ev) => {
             if (this.ws !== ws) return;
@@ -718,6 +756,9 @@
                 entry.resolve({
                   status: Number(msg.status || 502),
                   contentType: String(msg.contentType || 'application/json'),
+                  headers: (msg.headers && typeof msg.headers === 'object') ? msg.headers : {},
+                  isBase64: Boolean(msg.isBase64 || msg.bodyBase64),
+                  bodyBase64: String(msg.bodyBase64 || ''),
                   text: String(msg.body || ''),
                 });
               }
@@ -729,25 +770,32 @@
             }
             if (msg.type === 'rtc-error') {
               const errMsg = String(msg.payload?.message || 'relay error');
-              this.failPending(errMsg);
+              this.failPending(errMsg, false);
             }
           };
-          const handleClose = () => {
+          const handleClose = (ev) => {
             if (this.ws !== ws) return;
             this.connected = false;
             this.connecting = false;
             this.ws = null;
             if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = 0; }
-            this.failPending('relay websocket closed');
+            this.failPending('relay websocket closed', true);
             updateConnUiStatus();
             if (activeTransportMode === 'zterm-relay') {
               reportLiveConnection(false);
+              if (ev && Number(ev.code) === 4001) {
+                const cur = readRelayConfig();
+                if (cur) {
+                  void this.refreshToken(cur).finally(() => this.scheduleReconnect());
+                  return;
+                }
+              }
               this.scheduleReconnect();
             }
           };
           ws.onclose = handleClose;
           ws.onerror = () => {
-            if (this.ws === ws && !this.connected) handleClose();
+            if (this.ws === ws && !this.connected) handleClose(null);
           };
           return true;
         } catch {
@@ -793,7 +841,7 @@
         });
       },
 
-      request({ method, url, headers, body }) {
+      request({ method, url, headers, body, timeoutMs: customTimeoutMs }) {
         return new Promise((resolve, reject) => {
           if (!this.ensureSocket()) {
             reject(new Error('ZTerm 中继未配置'));
@@ -808,24 +856,38 @@
           } catch {
             path = String(url || '/');
           }
+          const upperMethod = String(method || 'GET').toUpperCase();
           const reqId = `r-${Date.now()}-${++this.reqSeq}`;
-          const timeoutMs = method === 'GET' ? 20000 : 30000;
+          const timeoutMs = Number(customTimeoutMs) || (upperMethod === 'GET' ? 25000 : 30000);
           const timer = setTimeout(() => {
             this.pendingHttp.delete(reqId);
             reject(new Error(`ZTerm 中继请求超时 (${timeoutMs}ms)`));
           }, timeoutMs);
-          this.pendingHttp.set(reqId, { resolve, reject, timer });
           const payload = {
             type: 'ha-http-req',
             requestId: reqId,
-            method: String(method || 'GET').toUpperCase(),
+            method: upperMethod,
             path,
             query,
             headers: headers || {},
             ...(body ? { body } : {}),
           };
+          const entry = {
+            resolve,
+            reject,
+            timer,
+            payload,
+            method: upperMethod,
+            retriesLeft: upperMethod === 'GET' ? 3 : 0,
+            inFlightSent: false,
+          };
+          this.pendingHttp.set(reqId, entry);
           const trySend = (retriesLeft) => {
-            if (this.sendSignal(payload)) return;
+            if (!this.pendingHttp.has(reqId)) return;
+            if (this.sendSignal(payload)) {
+              entry.inFlightSent = true;
+              return;
+            }
             if (retriesLeft <= 0) {
               this.pendingHttp.delete(reqId);
               clearTimeout(timer);
@@ -838,8 +900,77 @@
         });
       },
 
-      failPending(reason) {
+      async downloadResumable(path, { onChunk, chunkSize = 262144, existingBytes = 0, expectedSize = 0 } = {}) {
+        let offset = Math.max(0, Number(existingBytes || 0));
+        let total = Math.max(0, Number(expectedSize || 0));
+        const maxChunkRetries = 5;
+        while (true) {
+          if (total > 0 && offset >= total) break;
+          const end = total > 0 ? Math.min(offset + chunkSize - 1, total - 1) : (offset + chunkSize - 1);
+          let resp = null;
+          let lastErr = null;
+          for (let attempt = 0; attempt < maxChunkRetries; attempt += 1) {
+            try {
+              resp = await this.request({
+                method: 'GET',
+                url: path,
+                headers: { Range: `bytes=${offset}-${end}` },
+                timeoutMs: 30000,
+              });
+              if (resp.status === 206 || resp.status === 200) {
+                lastErr = null;
+                break;
+              }
+              if (resp.status === 416 && total > 0 && offset >= total) {
+                return { total, bytesWritten: offset };
+              }
+              lastErr = new Error(`HTTP ${resp.status} for ${path}`);
+            } catch (err) {
+              lastErr = err;
+            }
+            const waitMs = Math.min(4000, 400 * (2 ** attempt));
+            await new Promise((r) => setTimeout(r, waitMs));
+          }
+          if (lastErr || !resp) throw lastErr || new Error('中继分片下载失败');
+          const cr = String(resp.headers?.['content-range'] || resp.headers?.['Content-Range'] || '');
+          const crMatch = cr.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+          if (crMatch) {
+            const parsedTotal = Number(crMatch[3]);
+            if (Number.isFinite(parsedTotal) && parsedTotal > 0) total = parsedTotal;
+          } else if (total === 0) {
+            const cl = Number(resp.headers?.['content-length'] || resp.headers?.['Content-Length'] || 0);
+            if (resp.status === 200 && Number.isFinite(cl) && cl > 0) total = cl;
+          }
+          let b64 = resp.isBase64 ? String(resp.bodyBase64 || '') : '';
+          if (!b64 && resp.text) {
+            const rawBytes = new TextEncoder().encode(resp.text);
+            let bin = '';
+            for (let i = 0; i < rawBytes.length; i += 1) bin += String.fromCharCode(rawBytes[i]);
+            b64 = btoa(bin);
+          }
+          const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+          const byteLength = Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+          if (byteLength === 0) break;
+          const chunkOffset = resp.status === 200 ? 0 : offset;
+          if (typeof onChunk === 'function') {
+            await onChunk({ offset: chunkOffset, total, base64: b64, byteLength });
+          }
+          offset = chunkOffset + byteLength;
+          if (resp.status === 200 || (total > 0 && offset >= total) || (!crMatch && byteLength < chunkSize)) {
+            if (total === 0) total = offset;
+            break;
+          }
+        }
+        return { total: total || offset, bytesWritten: offset };
+      },
+
+      failPending(reason, allowGetRetry = false) {
         for (const [id, entry] of this.pendingHttp.entries()) {
+          if (allowGetRetry && entry.method === 'GET' && entry.retriesLeft > 0) {
+            entry.retriesLeft -= 1;
+            entry.inFlightSent = false;
+            continue;
+          }
           clearTimeout(entry.timer);
           entry.reject(new Error(reason));
           this.pendingHttp.delete(id);
@@ -1050,7 +1181,14 @@
       try {
         const relayCfg = readRelayConfig();
         if (relayCfg?.accessToken) {
-          void ZTermRelayClient.refreshDirectory();
+          if (!relayCfg.hostId || !String(relayCfg.hostId).startsWith('ha-')) {
+            await Promise.race([
+              ZTermRelayClient.refreshDirectory(),
+              new Promise((r) => setTimeout(r, 2500)),
+            ]);
+          } else {
+            void ZTermRelayClient.refreshDirectory();
+          }
         }
         const pool = readKnownEndpointCandidates();
         const winner = pool.length ? await raceEndpointHealth(pool, 1600) : '';
@@ -1259,6 +1397,54 @@
       notifyNetworkChange: () => notifyNetworkGenerationChange('native_network_change'),
       configureZTermRelay: (cfg) => { persistRelayConfig(cfg); updateConnUiStatus(); },
       openRelaySheet: openConnSheet,
+      downloadResumableOverRelay: (path, opts) => ZTermRelayClient.downloadResumable(path, opts),
+      fetchRelayOtaManifest: async (manifestPath = '/updates/latest.json') => {
+        const resp = await ZTermRelayClient.request({ method: 'GET', url: manifestPath, timeoutMs: 15000 });
+        if (resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
+        return JSON.parse(resp.text || '{}');
+      },
+      downloadRelayOtaApk: async (apkPath, existingBytes = 0, expectedSize = 0, sha256 = '', versionCode = 0, versionName = '', notes = '') => {
+        const postAndroid = (obj) => {
+          if (window.HumanAgentAndroid && typeof window.HumanAgentAndroid.postCommand === 'function') {
+            window.HumanAgentAndroid.postCommand(JSON.stringify(obj));
+          }
+        };
+        try {
+          const result = await ZTermRelayClient.downloadResumable(apkPath, {
+            existingBytes,
+            expectedSize,
+            chunkSize: 262144,
+            onChunk: async ({ offset, total, base64, byteLength }) => {
+              postAndroid({
+                action: 'otaRelayChunk',
+                versionCode,
+                versionName,
+                offset,
+                total,
+                base64,
+                byteLength,
+              });
+            },
+          });
+          postAndroid({
+            action: 'otaRelayComplete',
+            versionCode,
+            versionName,
+            expectedSize: expectedSize || result.total,
+            sha256,
+            notes,
+          });
+          return result;
+        } catch (err) {
+          postAndroid({
+            action: 'otaRelayError',
+            versionCode,
+            versionName,
+            error: String(err?.message || err),
+          });
+          throw err;
+        }
+      },
       getConnectionDiagnostics: () => ({
         mode: activeTransportMode,
         offlineOrigin: isBundledOfflineOrigin(),

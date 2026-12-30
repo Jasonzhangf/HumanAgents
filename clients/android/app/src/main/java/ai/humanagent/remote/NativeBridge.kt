@@ -44,6 +44,12 @@ class NativeBridge(
     private val onGrantAllPermissionsViaShizuku: () -> Unit = {},
     private val onSetTheme: (theme: String) -> Unit = {},
     private val onPickMedia: () -> Unit = {},
+    private val onSaveRelayConfig: (cfg: JSONObject) -> Unit = {},
+    private val onClearRelayConfig: () -> Unit = {},
+    private val onOpenRelaySheet: () -> Unit = {},
+    private val onOtaRelayChunk: (obj: JSONObject) -> Unit = {},
+    private val onOtaRelayComplete: (obj: JSONObject) -> Unit = {},
+    private val onOtaRelayError: (obj: JSONObject) -> Unit = {},
 ) {
     companion object {
         /**
@@ -59,6 +65,8 @@ class NativeBridge(
             floatingWindowActive: Boolean = false,
             vscreenRunning: Boolean = false,
             vscreenPreviewActive: Boolean = false,
+            offlineOrigin: Boolean = false,
+            ztermRelay: JSONObject? = null,
         ): JSONObject {
             val capabilities = JSONObject().apply {
                 put("remoteUiOnly", false)
@@ -69,6 +77,8 @@ class NativeBridge(
                 put("supportsEndpointSwitcher", true)
                 put("supportsExternalLinks", true)
                 put("supportsGlobalFloatingWindow", true)
+                put("supportsZTermRelay", true)
+                put("supportsNetworkLifecycle", true)
             }
             val endpointsArray = JSONArray()
             for (entry in endpoints) {
@@ -85,6 +95,8 @@ class NativeBridge(
                 put("protocolVersion", 1)
                 put("platform", "android")
                 put("mode", "local-host-and-ui")
+                put("offlineOrigin", offlineOrigin)
+                if (ztermRelay != null) put("ztermRelay", ztermRelay)
                 if (appVersionName.isNotBlank()) put("appVersionName", appVersionName)
                 if (appVersionCode > 0L) put("appVersionCode", appVersionCode)
                 put("floatingWindowActive", floatingWindowActive)
@@ -106,6 +118,8 @@ class NativeBridge(
             floatingWindowActive: Boolean = false,
             vscreenRunning: Boolean = false,
             vscreenPreviewActive: Boolean = false,
+            offlineOrigin: Boolean = false,
+            ztermRelay: JSONObject? = null,
         ): String {
             return "window.__HA_CLIENT_BOOTSTRAP__ = ${
                 buildBootstrapObject(
@@ -116,6 +130,8 @@ class NativeBridge(
                     floatingWindowActive = floatingWindowActive,
                     vscreenRunning = vscreenRunning,
                     vscreenPreviewActive = vscreenPreviewActive,
+                    offlineOrigin = offlineOrigin,
+                    ztermRelay = ztermRelay,
                 ).toString(2)
             };"
         }
@@ -178,6 +194,12 @@ class NativeBridge(
             "openRootManager" -> onOpenRootManager()
             "openShizukuSetup" -> onOpenShizukuSetup()
             "grantAllPermissionsViaShizuku" -> onGrantAllPermissionsViaShizuku()
+            "saveRelayConfig" -> obj.optJSONObject("relayConfig")?.let { onSaveRelayConfig(it) }
+            "clearRelayConfig" -> onClearRelayConfig()
+            "openRelaySheet" -> onOpenRelaySheet()
+            "otaRelayChunk" -> onOtaRelayChunk(obj)
+            "otaRelayComplete" -> onOtaRelayComplete(obj)
+            "otaRelayError" -> onOtaRelayError(obj)
         }
     }
 

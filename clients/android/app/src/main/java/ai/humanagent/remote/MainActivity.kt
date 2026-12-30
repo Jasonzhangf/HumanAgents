@@ -20,6 +20,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
@@ -59,7 +60,12 @@ class MainActivity : AppCompatActivity() {
     private var localKernelStatus: JSONObject = JSONObject()
     private var localUiLoaded: Boolean = false
     private var showingLocalStatusPage: Boolean = false
+    private var offlineOriginActive: Boolean = false
     private var kernelStateReceiver: BroadcastReceiver? = null
+
+    companion object {
+        const val OFFLINE_ORIGIN = "http://humanagent.localhost/"
+    }
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -475,16 +481,83 @@ class MainActivity : AppCompatActivity() {
             onPickMedia = {
                 runOnUiThread { launchMediaPicker() }
             },
+            onSaveRelayConfig = { cfg ->
+                EndpointStore.saveRelayConfigJson(this@MainActivity, cfg)
+            },
+            onClearRelayConfig = {
+                EndpointStore.clearRelayConfig(this@MainActivity)
+            },
+            onOpenRelaySheet = {
+                runOnUiThread { loadOfflineOriginAndOpenRelay(openSheet = true) }
+            },
+            onOtaRelayChunk = { obj ->
+                AppUpdater.handleRelayChunk(this@MainActivity, obj)
+            },
+            onOtaRelayComplete = { obj ->
+                AppUpdater.handleRelayComplete(this@MainActivity, webView, obj)
+            },
+            onOtaRelayError = { obj ->
+                AppUpdater.handleRelayError(this@MainActivity, obj)
+            },
         )
         webView.addJavascriptInterface(bridge, "HumanAgentAndroid")
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): WebResourceResponse? {
+                val reqUrl = request?.url?.toString() ?: return null
+                if (!reqUrl.startsWith(OFFLINE_ORIGIN)) return null
+                val rawRel = reqUrl.removePrefix(OFFLINE_ORIGIN).substringBefore('?').substringBefore('#')
+                val relPath = if (rawRel.isBlank() || rawRel == "/") "index.html" else rawRel.trimStart('/')
+                if (relPath.contains("..")) {
+                    return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), null)
+                }
+                val ext = relPath.substringAfterLast('.', "").lowercase()
+                val mime = when (ext) {
+                    "html" -> "text/html"
+                    "css" -> "text/css"
+                    "js", "mjs" -> "application/javascript"
+                    "wasm" -> "application/wasm"
+                    "json" -> "application/json"
+                    "svg" -> "image/svg+xml"
+                    "png" -> "image/png"
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "webp" -> "image/webp"
+                    else -> "application/octet-stream"
+                }
+                return runCatching {
+                    val stream = assets.open("ui/v2/$relPath")
+                    WebResourceResponse(
+                        mime,
+                        "utf-8",
+                        200,
+                        "OK",
+                        mapOf(
+                            "Cache-Control" to "no-store",
+                            "Access-Control-Allow-Origin" to "*",
+                        ),
+                        stream,
+                    )
+                }.getOrElse {
+                    WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), null)
+                }
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 // Web-side endpoint failover may navigate to another LAN/Tailscale origin; keep
                 // the native activeEndpoint/bootstrap in sync so later bridge actions target it.
+                // Never overwrite activeEndpoint with the virtual offline origin.
                 runCatching {
                     val parsed = Uri.parse(url)
+                    if (url != null && url.startsWith(OFFLINE_ORIGIN)) {
+                        offlineOriginActive = true
+                        showingLocalStatusPage = false
+                        return@runCatching
+                    }
+                    offlineOriginActive = false
                     val explicit = parsed.getQueryParameter("daemon")?.trimEnd('/')
                     val base = when {
                         !explicit.isNullOrBlank() && explicit.startsWith("http") -> explicit
@@ -745,6 +818,7 @@ class MainActivity : AppCompatActivity() {
         val entries = EndpointStore.loadBootstrapEndpoints(this)
         val versionName = runCatching { AppUpdater.currentVersionName(this) }.getOrDefault("")
         val versionCode = runCatching { AppUpdater.currentVersionCode(this) }.getOrDefault(0L)
+        val relayCfg = EndpointStore.loadRelayConfigJson(this)
         return NativeBridge.bootstrapJs(
             activeEndpoint = activeEndpoint,
             endpoints = entries,
@@ -753,6 +827,8 @@ class MainActivity : AppCompatActivity() {
             floatingWindowActive = CeoFloatingService.isRunning,
             vscreenRunning = VScreenService.isRunning,
             vscreenPreviewActive = VScreenPreviewOverlay.isShowing,
+            offlineOrigin = offlineOriginActive,
+            ztermRelay = relayCfg,
         )
     }
 
@@ -1053,11 +1129,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun loadOfflineOriginAndOpenRelay(openSheet: Boolean = false) {
+        offlineOriginActive = true
+        showingLocalStatusPage = false
+        localUiLoaded = true
+        val url = "${OFFLINE_ORIGIN}index.html"
+        webView.loadUrl(url)
+        if (openSheet) {
+            webView.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    webView.evaluateJavascript(
+                        "window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.openRelaySheet && window.__HA_NATIVE_LIFECYCLE__.openRelaySheet()",
+                        null,
+                    )
+                }
+            }, 600L)
+        }
+    }
+
     private fun tryAutoFailover(failedUrl: String, errorDesc: String) {
         val candidates = EndpointStore.loadCandidates(this)
             .filter { it != failedUrl && it != EndpointStore.LOCAL_ENDPOINT }
+        val hasRelay = EndpointStore.loadRelayConfigJson(this) != null
         if (candidates.isEmpty() || !failoverInFlight.compareAndSet(false, true)) {
-            renderOfflinePage(failedUrl, errorDesc)
+            if (hasRelay) {
+                loadOfflineOriginAndOpenRelay(openSheet = false)
+            } else {
+                renderOfflinePage(failedUrl, errorDesc)
+            }
             return
         }
         thread(name = "ha-endpoint-failover") {
@@ -1068,6 +1167,9 @@ class MainActivity : AppCompatActivity() {
                     if (best != null) {
                         Toast.makeText(this, "原地址不可达，已自动切换至 $best", Toast.LENGTH_SHORT).show()
                         connectEndpoint(best)
+                    } else if (EndpointStore.loadRelayConfigJson(this) != null) {
+                        Toast.makeText(this, "直连不可达，已切换至 ZTerm 公网中继离线模式", Toast.LENGTH_SHORT).show()
+                        loadOfflineOriginAndOpenRelay(openSheet = false)
                     } else {
                         renderOfflinePage(failedUrl, errorDesc)
                     }
@@ -1216,7 +1318,8 @@ class MainActivity : AppCompatActivity() {
             $candHtml
             <p style="color:#A1A1AA;font-size:13px;margin:0 0 18px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达，或切换回本机节点。</p>
             <div style="display:flex;flex-wrap:wrap;gap:10px;">
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openEndpointPicker'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">切换节点</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openRelaySheet'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">通过 ZTerm 公网中继连接</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openEndpointPicker'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切换节点</button>
               <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切回本机</button>
               <button onclick="window.__haRetryRemote && window.__haRetryRemote()" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">重新连接</button>
             </div>
@@ -1257,20 +1360,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun showEndpointDialog() {
         val entries = EndpointStore.loadBootstrapEndpoints(this)
-        val labels = entries.map { entry ->
+        val labels = (listOf("ZTerm 公网中继登录 / 选节点（免 Tailscale）") + entries.map { entry ->
             val activeMark = if (entry.baseUrl == activeEndpoint) " ✓" else ""
             if (entry.baseUrl == EndpointStore.LOCAL_ENDPOINT) {
                 "${entry.label} (${entry.baseUrl})$activeMark"
             } else {
                 "${entry.baseUrl}$activeMark"
             }
-        }.toTypedArray()
+        }).toTypedArray()
 
         val floatLabel = if (CeoFloatingService.isRunning) "关闭全局悬浮球" else "开启全局悬浮球"
         AlertDialog.Builder(this)
             .setTitle("选择 HumanAgent 节点")
             .setItems(labels) { _, which ->
-                connectEndpoint(entries[which].baseUrl)
+                if (which == 0) {
+                    loadOfflineOriginAndOpenRelay(openSheet = true)
+                } else {
+                    connectEndpoint(entries[which - 1].baseUrl)
+                }
             }
             .setPositiveButton("输入远端地址") { _, _ ->
                 showManualEndpointInputDialog()

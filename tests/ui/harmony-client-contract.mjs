@@ -311,4 +311,29 @@ test('Harmony shell bundles OfflineUI under virtual local origin with NetworkBri
   const bridgeSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/client/bridge.ts', import.meta.url), 'utf8');
   assert.match(bridgeSrc, /case 'saveRelayConfig'/);
   assert.match(bridgeSrc, /case 'clearRelayConfig'/);
+  assert.match(bridgeSrc, /case 'checkUiBundleUpdate'/);
+  assert.match(bridgeSrc, /case 'uiOtaBegin'/);
+  assert.match(bridgeSrc, /case 'uiOtaChunk'/);
+  assert.match(bridgeSrc, /case 'uiOtaCommit'/);
+});
+
+test('Harmony UI-bundle OTA updater supports Range resume, atomic swap, LKG fallback, and Relay chunk transfer', () => {
+  const updaterSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/client/ui-ota-updater.ts', import.meta.url), 'utf8');
+  assert.match(updaterSrc, /headers\['Range'\] = `bytes=\$\{existingBytes\}-`/);
+  assert.match(updaterSrc, /\.part/);
+  assert.match(updaterSrc, /responseCode === 206/);
+  assert.match(updaterSrc, /previousDir/);
+  assert.match(updaterSrc, /nativeHapOtaSupported: false/);
+  assert.match(updaterSrc, /beginRelayBundle\(/);
+  assert.match(updaterSrc, /appendRelayChunk\(/);
+  assert.match(updaterSrc, /commitRelayBundle\(/);
+
+  const indexSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  assert.match(indexSrc, /this\.uiOtaUpdater\?\.resolveActiveOtaFile\(relPath\)/);
+  assert.match(indexSrc, /this\.runUiBundleOtaCheck\(true\)/);
+  assert.match(indexSrc, /检查界面 OTA 更新（Web\/WASM）/);
+
+  const bootSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/client/bootstrap.ts', import.meta.url), 'utf8');
+  assert.match(bootSrc, /supportsUiBundleOta:\s*true/);
+  assert.match(bootSrc, /nativeHapOtaSupported:\s*false/);
 });
