@@ -189,7 +189,6 @@ fn session_rows_for_agent(
                 [
                     (pending > 0, "alert"),
                     (has_live, "live"),
-                    (waiting > 0, "wait"),
                     (has_unreviewed, "unread"),
                 ],
                 "idle",
@@ -603,7 +602,6 @@ fn render_session_right_slot(row: &SessionRowVm) -> String {
             (row.archived, r#"<span class="session-arch-tag">已归档</span>"#),
             (row.dot_cls == "alert", r#"<span class="dot alert" aria-label="待审批"></span>"#),
             (row.dot_cls == "live", r#"<span class="dot live" aria-label="进行中"></span>"#),
-            (row.dot_cls == "wait", r#"<span class="dot wait" aria-label="等待中"></span>"#),
             (row.dot_cls == "unread", r#"<span class="dot unread" aria-label="未读更新"></span>"#),
         ],
         age_html.as_str(),
@@ -616,7 +614,6 @@ fn session_row_rank(r: &SessionRowVm) -> u8 {
         [
             (r.dot_cls == "alert", 5u8),
             (r.dot_cls == "live", 4u8),
-            (r.dot_cls == "wait", 3u8),
             (r.has_unreviewed, 2u8),
             (!r.is_history, 1u8),
         ],

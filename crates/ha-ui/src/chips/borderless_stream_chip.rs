@@ -2318,8 +2318,11 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
         |(vm, task, tele)| {
             let lbl = tele
                 .map(|t| t.semantic_stage.trim())
-                .filter(|s| !s.is_empty() && *s != "执行中" && *s != "running")
-                .unwrap_or_else(|| session_task_status(vm, task));
+                .filter(|s| !s.is_empty() && *s != "执行中" && *s != "running" && *s != "运行中")
+                .unwrap_or_else(|| {
+                    let st = session_task_status(vm, task);
+                    mux::mux2(st == "运行中", "等待中", st)
+                });
             format!(
                 r#"<span class="v2-live-inline-status is-wait">{}</span>"#,
                 escape_html(lbl)
@@ -2493,6 +2496,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                 expanded_from_tiles,
                 all_working,
                 all_standby,
+                all_timer,
                 tile_working,
                 tile_standby,
                 tile_timer,
@@ -2506,6 +2510,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                     0usize,
                     0usize,
                     0usize,
+                    0usize,
                 ),
                 |(
                     mut fg,
@@ -2513,6 +2518,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                     mut exp,
                     mut all_w,
                     mut all_sb,
+                    mut all_tmr,
                     mut tile_w,
                     mut tile_sb,
                     mut tile_tmr,
@@ -2540,6 +2546,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                     let is_shown = mode != LiveTaskPresentation::HiddenDuringForeground;
                     all_w += usize::from(is_shown && task_w);
                     all_sb += usize::from(is_shown && task_sb);
+                    all_tmr += usize::from(is_shown && task_tmr);
                     let is_tile = mode == LiveTaskPresentation::CompactTile;
                     tile_w += usize::from(is_tile && task_w);
                     tile_sb += usize::from(is_tile && task_sb);
@@ -2563,39 +2570,73 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                         }),
                     );
                     (
-                        fg, tiles, exp, all_w, all_sb, tile_w, tile_sb, tile_tmr,
+                        fg, tiles, exp, all_w, all_sb, all_tmr, tile_w, tile_sb, tile_tmr,
                     )
                 },
             );
             let section_head_html = mux::mux2_lazy(
-                foreground_cards.is_empty(),
-                (all_working, all_standby),
+                foreground_cards.is_empty()
+                    && tile_items.is_empty()
+                    && expanded_from_tiles.is_empty(),
+                (all_working, all_standby, all_timer),
                 |_| String::new(),
-                |(all_w, all_sb)| {
+                |(all_w, all_sb, all_tmr)| {
                     mux::priority_mux_lazy(
-                        (all_w, all_sb),
+                        (all_w, all_sb, all_tmr),
                         [
                             (
+                                all_w > 0 && all_sb > 0 && all_tmr > 0,
+                                |(w, sb, tmr)| {
+                                    format!(
+                                        r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）· 后台待命（{sb}）· 定时（{tmr}）</span></div>"#
+                                    )
+                                },
+                            ),
+                            (
                                 all_w > 0 && all_sb > 0,
-                                |(w, sb)| {
+                                |(w, sb, _)| {
                                     format!(
                                         r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）· 后台待命（{sb}）</span></div>"#
                                     )
                                 },
                             ),
                             (
+                                all_w > 0 && all_tmr > 0,
+                                |(w, _, tmr)| {
+                                    format!(
+                                        r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）· 定时（{tmr}）</span></div>"#
+                                    )
+                                },
+                            ),
+                            (
                                 all_w > 0,
-                                |(w, _)| {
+                                |(w, _, _)| {
                                     format!(
                                         r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）</span></div>"#
                                     )
                                 },
                             ),
                             (
+                                all_sb > 0 && all_tmr > 0,
+                                |(_, sb, tmr)| {
+                                    format!(
+                                        r#"<div class="v2-live-section-head"><span class="dot wait" aria-hidden="true"></span><span>后台待命（{sb}）· 定时（{tmr}）</span></div>"#
+                                    )
+                                },
+                            ),
+                            (
                                 all_sb > 0,
-                                |(_, sb)| {
+                                |(_, sb, _)| {
                                     format!(
                                         r#"<div class="v2-live-section-head"><span class="dot wait" aria-hidden="true"></span><span>后台待命（{sb}）</span></div>"#
+                                    )
+                                },
+                            ),
+                            (
+                                all_tmr > 0,
+                                |(_, _, tmr)| {
+                                    format!(
+                                        r#"<div class="v2-live-section-head"><span class="dot wait" aria-hidden="true"></span><span>定时（{tmr}）</span></div>"#
                                     )
                                 },
                             ),

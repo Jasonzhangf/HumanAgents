@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+# $1 is Git's actual prepared commit-message file, not a guessed index path.
+node "$ROOT/scripts/chip-freeze-gate.mjs" --staged --message-file "$1"
+node "$ROOT/scripts/slow-evolution-gate.mjs" --staged --message-file "$1"

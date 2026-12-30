@@ -234,7 +234,7 @@ pub fn on_ui_state_changed(store: &mut UiV2AppStore) {
         .folds
         .expanded_keys()
         .into_iter()
-        .filter(|k| k != "composer_more" && !k.starts_with("proj_menu:"))
+        .filter(|k| !UiV2AppStore::is_transient_fold_key(k))
         .map(|k| q(&k))
         .collect();
     parts.push(format!("\"expandedFolds\":[{}]", expanded_folds.join(",")));
@@ -242,7 +242,7 @@ pub fn on_ui_state_changed(store: &mut UiV2AppStore) {
         .folds
         .collapsed_keys()
         .into_iter()
-        .filter(|k| k != "composer_more" && !k.starts_with("proj_menu:"))
+        .filter(|k| !UiV2AppStore::is_transient_fold_key(k))
         .map(|k| q(&k))
         .collect();
     parts.push(format!("\"collapsedFolds\":[{}]", collapsed_folds.join(",")));

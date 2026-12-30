@@ -4397,6 +4397,9 @@ button.session-tree-rel-chip:hover{color:var(--text);border-color:var(--edge-str
   border-color:color-mix(in srgb,var(--status-warning) 58%,var(--edge));
   background:color-mix(in srgb,var(--status-warning) 12%,var(--surface-raised));
 }
+.v2-live-tile.is-wait .v2-live-capsule-pill{
+  border-color:color-mix(in srgb,var(--status-warning) 44%,var(--edge));
+}
 .v2-live-capsule-fill{
   position:absolute;inset:0 auto 0 0;pointer-events:none;
   background:color-mix(in srgb,var(--status-success) 34%,transparent);
@@ -4408,7 +4411,10 @@ button.session-tree-rel-chip:hover{color:var(--text);border-color:var(--edge-str
 .v2-live-tile.is-memory .v2-live-capsule-fill{
   background:color-mix(in srgb,var(--status-warning) 36%,transparent);
 }
-.v2-live-tile:not(.is-live):not(.is-alert):not(.is-memory) .v2-live-capsule-fill{
+.v2-live-tile.is-wait .v2-live-capsule-fill{
+  background:color-mix(in srgb,var(--status-warning) 24%,transparent);
+}
+.v2-live-tile:not(.is-live):not(.is-alert):not(.is-memory):not(.is-wait) .v2-live-capsule-fill{
   background:color-mix(in srgb,var(--status-waiting) 24%,transparent);
 }
 .v2-live-capsule-content{
@@ -4424,7 +4430,8 @@ button.session-tree-rel-chip:hover{color:var(--text);border-color:var(--edge-str
 }
 .v2-live-tile.is-alert .v2-live-tile-progress{color:var(--status-danger)}
 .v2-live-tile.is-memory .v2-live-tile-progress{color:var(--status-warning)}
-.v2-live-tile:not(.is-live):not(.is-alert):not(.is-memory) .v2-live-tile-progress{color:var(--text-muted)}
+.v2-live-tile.is-wait .v2-live-tile-progress{color:var(--status-warning)}
+.v2-live-tile:not(.is-live):not(.is-alert):not(.is-memory):not(.is-wait) .v2-live-tile-progress{color:var(--text-muted)}
 .v2-live-capsule-activity{
   flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   font-size:12px;font-weight:400;line-height:1.35;color:var(--text-muted);

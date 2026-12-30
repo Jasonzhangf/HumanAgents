@@ -831,3 +831,376 @@ fn concurrent_task_capsule_renders_always_visible_telemetry_row_below() {
         "capsule telemetry items must never use hover/compact-hidden v2-live-meta-detail: {tier1}"
     );
 }
+
+#[test]
+fn waiting_interactive_task_defaults_to_capsule_and_expands_on_click() {
+    assert_eq!(
+        call_abi(json!({
+            "cmd": "boot",
+            "viewport_width_px": 1440,
+            "form_factor": "desktop",
+            "live_sync": true
+        }))["ok"],
+        true
+    );
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "globalProjects": [{
+                    "id": "global",
+                    "name": "全局总控",
+                    "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }]
+                }],
+                "workspaces": [{
+                    "id": "ws-cap",
+                    "name": "cap",
+                    "cwd": "/srv/cap",
+                    "projects": [{
+                        "id": "proj-a",
+                        "name": "cap",
+                        "cwd": "/srv/cap",
+                        "agents": [
+                            { "key": "proj-a:explicit", "role": "explicit", "name": "交互" },
+                            { "key": "proj-a:implicit", "role": "implicit", "name": "后台编排" }
+                        ]
+                    }]
+                }]
+            }).to_string()
+        }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-a" }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "now_ms": 1798630800000i64,
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 100,
+                "projection": {
+                    "tasksVersion": 100,
+                    "global": { "liveCount": 0, "waitingCount": 2, "activeProjectCount": 0 },
+                    "projects": {
+                        "proj-a": { "liveCount": 0, "waitingCount": 2, "isBusy": false, "reasoningTasks": [] }
+                    },
+                    "agents": {}
+                },
+                "activeTasks": [
+                    {
+                        "taskId": "t-exp-wait",
+                        "title": "核查早报补交",
+                        "directive": "d",
+                        "projectId": "proj-a",
+                        "agentKey": "proj-a:explicit",
+                        "sessionId": "main",
+                        "ownerEpoch": 1,
+                        "status": "waiting",
+                        "runtimeStatus": "idle",
+                        "semanticStage": "等待后台编排",
+                        "waitDetail": "等待后台编排：恢复采集",
+                        "createdAt": "2026-12-30T07:00:00Z",
+                        "updatedAt": "2026-12-30T08:10:00Z"
+                    },
+                    {
+                        "taskId": "t-bg-wait",
+                        "title": "恢复后台采集",
+                        "directive": "d",
+                        "projectId": "proj-a",
+                        "agentKey": "proj-a:implicit",
+                        "sessionId": "main",
+                        "ownerEpoch": 1,
+                        "status": "waiting",
+                        "runtimeStatus": "idle",
+                        "waitingOnTimer": true,
+                        "semanticStage": "等待定时唤醒",
+                        "waitDetail": "定时唤醒：晚报备稿",
+                        "waitFireAt": "2026-12-30T11:52:00Z",
+                        "createdAt": "2026-12-30T08:00:00Z",
+                        "updatedAt": "2026-12-30T09:50:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    let c3 = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        c3.contains(r#"data-live-tile-task="t-exp-wait""#),
+        "waiting :explicit task must default to Tier 1 capsule: {c3}"
+    );
+    assert!(
+        c3.contains(r#"data-live-tile-task="t-bg-wait""#),
+        "waiting :implicit task must default to Tier 1 capsule: {c3}"
+    );
+    assert!(
+        c3.contains("v2-live-tile v2-live-capsule-row is-wait") && c3.contains("v2-live-capsule-pill"),
+        "waiting capsules must carry is-wait pill styling: {c3}"
+    );
+    assert!(
+        c3.contains("后台待命（1）· 定时（1）") && !c3.contains("等待中（2）"),
+        "section header must separate 后台待命（1）· 定时（1） above capsule-only views: {c3}"
+    );
+    assert!(
+        c3.contains("等待后台编排：恢复采集") && c3.contains("晚报备稿") && c3.contains("约 12 分钟后触发"),
+        "waiting capsules must show wait detail and timer countdown: {c3}"
+    );
+    assert!(
+        !c3.contains(r#"class="v2-live-inline-card"#),
+        "neither waiting task should render as expanded inline card by default: {c3}"
+    );
+
+    // Click waiting :explicit capsule -> expands to Tier 2 card with wait banner and collapse control.
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "live_tile:t-exp-wait" }
+    }));
+    let expanded = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        expanded.contains(r#"data-live-turn-task="t-exp-wait""#)
+            && expanded.contains(r#"class="v2-live-wait-banner""#)
+            && expanded.contains("收起 ▴"),
+        "clicking waiting :explicit capsule must expand to Tier 2 card with wait banner and 收起 ▴: {expanded}"
+    );
+    assert!(
+        expanded.contains(r#"data-live-tile-task="t-bg-wait""#),
+        "sibling waiting capsule must stay collapsed: {expanded}"
+    );
+
+    // Actively running :explicit task still remains ForegroundExpanded.
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "now_ms": 1798630801000i64,
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 101,
+                "activeTasks": [
+                    {
+                        "taskId": "t-exp-run",
+                        "title": "前台运行任务",
+                        "directive": "d",
+                        "projectId": "proj-a",
+                        "agentKey": "proj-a:explicit",
+                        "sessionId": "main",
+                        "ownerEpoch": 2,
+                        "status": "running",
+                        "runtimeStatus": "busy",
+                        "planSteps": [
+                            { "id": "s1", "title": "步骤一", "status": "in_progress" }
+                        ],
+                        "createdAt": "2026-12-30T11:39:00Z",
+                        "updatedAt": "2026-12-30T11:40:01Z"
+                    },
+                    {
+                        "taskId": "t-bg-wait",
+                        "title": "恢复后台采集",
+                        "directive": "d",
+                        "projectId": "proj-a",
+                        "agentKey": "proj-a:implicit",
+                        "sessionId": "main",
+                        "ownerEpoch": 1,
+                        "status": "waiting",
+                        "runtimeStatus": "idle",
+                        "waitingOnTimer": true,
+                        "semanticStage": "等待定时唤醒",
+                        "waitDetail": "定时唤醒：晚报备稿",
+                        "waitFireAt": "2026-12-30T11:52:00Z",
+                        "createdAt": "2026-12-30T08:00:00Z",
+                        "updatedAt": "2026-12-30T09:50:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    let running_html = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        running_html.contains(r#"data-live-turn-task="t-exp-run""#)
+            && running_html.contains("v2-live-plan-list"),
+        "actively running :explicit task must remain ForegroundExpanded: {running_html}"
+    );
+    assert!(
+        running_html.contains(r#"data-live-tile-task="t-bg-wait""#),
+        "background waiting task must stay a capsule alongside running foreground task: {running_html}"
+    );
+}
+
+#[test]
+fn transient_live_tile_folds_never_persist_hydrate_or_survive_session_switch() {
+    assert_eq!(
+        call_abi(json!({
+            "cmd": "boot",
+            "viewport_width_px": 1440,
+            "form_factor": "desktop",
+            "live_sync": true
+        }))["ok"],
+        true
+    );
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "globalProjects": [{
+                    "id": "global",
+                    "name": "全局总控",
+                    "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }]
+                }],
+                "workspaces": [{
+                    "id": "ws-cap",
+                    "name": "cap",
+                    "cwd": "/srv/cap",
+                    "projects": [
+                        {
+                            "id": "proj-a",
+                            "name": "cap-a",
+                            "cwd": "/srv/cap",
+                            "agents": [
+                                { "key": "proj-a:explicit", "role": "explicit", "name": "交互" },
+                                { "key": "proj-a:implicit", "role": "implicit", "name": "后台编排" }
+                            ]
+                        },
+                        {
+                            "id": "proj-b",
+                            "name": "cap-b",
+                            "cwd": "/srv/cap-b",
+                            "agents": [
+                                { "key": "proj-b:explicit", "role": "explicit", "name": "交互" }
+                            ]
+                        }
+                    ]
+                }]
+            }).to_string()
+        }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-a" }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "ui_state",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "state": {
+                    "activeProjectId": "proj-a",
+                    "activeAgentKey": "proj-a:explicit",
+                    "expandedFolds": [
+                        "live_tile:t-bg-wait",
+                        "live_stream:t-bg-wait",
+                        "live_turn_steps:t-bg-wait",
+                        "live_thinking:t-bg-wait",
+                        "completed_drawer"
+                    ]
+                }
+            }).to_string()
+        }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 1,
+                "activeTasks": [{
+                    "taskId": "t-bg-wait",
+                    "title": "后台等待任务",
+                    "directive": "d",
+                    "projectId": "proj-a",
+                    "agentKey": "proj-a:implicit",
+                    "sessionId": "main",
+                    "ownerEpoch": 1,
+                    "status": "waiting",
+                    "runtimeStatus": "idle",
+                    "createdAt": "2026-12-30T08:00:00Z",
+                    "updatedAt": "2026-12-30T09:50:00Z"
+                }]
+            }).to_string()
+        }
+    }));
+
+    let hydrated = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        hydrated.contains(r#"data-live-tile-task="t-bg-wait""#)
+            && !hydrated.contains(r#"data-live-turn-task="t-bg-wait""#),
+        "stale hydrated live_tile/live_stream folds must be stripped so capsule stays collapsed: {hydrated}"
+    );
+
+    // Toggling transient live_tile fold must not emit save_ui_state containing live_tile:t-bg-wait.
+    let toggle_resp = call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "live_tile:t-bg-wait" }
+    }));
+    let toggle_effects = toggle_resp["payload"]["httpEffects"].to_string();
+    assert!(
+        !toggle_effects.contains("save_ui_state") && !toggle_effects.contains("live_tile:t-bg-wait"),
+        "toggling transient live_tile fold must not trigger ui-state persistence: {toggle_effects}"
+    );
+
+    // While live_tile:t-bg-wait is open, a non-transient preference save must still exclude it.
+    let pref_resp = call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "completed_drawer" }
+    }));
+    let pref_effects = pref_resp["payload"]["httpEffects"].to_string();
+    assert!(
+        pref_effects.contains("save_ui_state") && !pref_effects.contains("live_tile:t-bg-wait"),
+        "save_ui_state must exclude transient live_tile folds: {pref_effects}"
+    );
+
+    // Switching projects closes live_tile:* so returning renders the task as a capsule again.
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-b" }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-a" }
+    }));
+    let returned = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        returned.contains(r#"data-live-tile-task="t-bg-wait""#)
+            && !returned.contains(r#"data-live-turn-task="t-bg-wait""#),
+        "switching project and back must close transient live_tile folds: {returned}"
+    );
+}
