@@ -2943,6 +2943,18 @@ pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .map(|arr| arr.iter().filter_map(Value::as_u64).collect());
     let limit = ctx.args.u64_or("limit", 20).clamp(1, 50) as usize;
     let include_roster = ctx.args.bool_or("includeRoster", false);
+    let kind_filter = ctx.args.trimmed("kind");
+    let from_tid_raw = ctx
+        .args
+        .trimmed("fromTaskId")
+        .or_else(|| ctx.args.trimmed("taskId"));
+    let from_tid_filter = from_tid_raw.map(|raw| {
+        if raw.eq_ignore_ascii_case("self") {
+            ctx.task_id
+        } else {
+            raw
+        }
+    });
     let keyword = ctx
         .args
         .trimmed("keyword")
@@ -2954,12 +2966,14 @@ pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         limit
     };
     let root_id = ctx.rt.resolve_swarm_root_task_id(ctx.task_id);
-    let mut out = ctx.rt.read_swarm_board(
+    let mut out = ctx.rt.read_swarm_board_filtered(
         &root_id,
         since,
         seqs.as_deref(),
         fetch_limit,
         include_roster,
+        kind_filter,
+        from_tid_filter,
     );
     if let Some(obj) = out.as_object_mut() {
         if let Some(Value::Array(shots)) = obj.get_mut("screenshots") {
@@ -2991,6 +3005,28 @@ pub(super) fn op_swarm_board(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
                         )
                         .0;
                         m_obj.insert("parkedOn".into(), Value::String(clipped));
+                    }
+                    if let Some(note_obj) = m_obj.get_mut("latestNote").and_then(Value::as_object_mut) {
+                        if let Some(ntxt) = note_obj.get("text").and_then(Value::as_str) {
+                            let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                                ntxt, 240, "...",
+                            )
+                            .0;
+                            note_obj.insert("text".into(), Value::String(clipped));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(notes_map) = obj.get_mut("latestNotesByTask").and_then(Value::as_object_mut) {
+            for note_val in notes_map.values_mut() {
+                if let Some(note_obj) = note_val.as_object_mut() {
+                    if let Some(ntxt) = note_obj.get("text").and_then(Value::as_str) {
+                        let clipped = pipeline_runtime::operators::parse_gate::truncate_chars(
+                            ntxt, 240, "...",
+                        )
+                        .0;
+                        note_obj.insert("text".into(), Value::String(clipped));
                     }
                 }
             }

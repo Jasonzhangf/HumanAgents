@@ -742,6 +742,21 @@ fn render_board_task_card(
     let dot_cls = task_effective_dot_css_class(task, rt);
     let status_lbl = escape_html(task_effective_status_short_label(task, rt));
     let (_, role_badge) = resolve_task_role_badge(task);
+    let note_html = mux::mux_opt_lazy(
+        store
+            .swarm_board_latest_by_task
+            .get(&task.task_id)
+            .filter(|n| !n.text.trim().is_empty()),
+        |note| {
+            let clipped: String = note.text.trim().chars().take(120).collect();
+            let tag_lbl = mux::mux2(note.kind == "note", "笔记", "进展");
+            format!(
+                r#"<span class="ha-board-card-note"><span class="ha-board-note-tag">{tag_lbl}</span>{}</span>"#,
+                escape_html(&clipped),
+            )
+        },
+        String::new,
+    );
     let workers = count_active_workers_under(&task.task_id, scoped_tasks, store);
     let worker_html = mux::mux2_lazy(
         workers > 0,
@@ -754,7 +769,7 @@ fn render_board_task_card(
         |_| String::new(),
     );
     format!(
-        r#"<button type="button" class="ha-board-card" data-drill-task="{tid}"><span class="ha-board-card-title">{title}</span><span class="ha-board-card-desc">{desc}</span><span class="ha-board-card-foot"><span class="ha-board-role">{role_badge}</span><span class="ha-board-status"><span class="dot {dot_cls}" aria-hidden="true"></span>{status_lbl}</span>{worker_html}</span></button>"#,
+        r#"<button type="button" class="ha-board-card" data-drill-task="{tid}"><span class="ha-board-card-title">{title}</span><span class="ha-board-card-desc">{desc}</span>{note_html}<span class="ha-board-card-foot"><span class="ha-board-role">{role_badge}</span><span class="ha-board-status"><span class="dot {dot_cls}" aria-hidden="true"></span>{status_lbl}</span>{worker_html}</span></button>"#,
         role_badge = escape_html(role_badge),
     )
 }
@@ -827,8 +842,82 @@ fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
     ] {
         out.push_str(&render_board_lane(store, label, dot, list, scoped_tasks));
     }
-    out.push_str("</div></div>");
+    out.push_str("</div>");
+    out.push_str(&render_board_notes_panel(store));
+    out.push_str("</div>");
     out
+}
+
+const BOARD_NOTE_KIND_META: &[(&str, &str, &str)] = &[
+    ("note", "笔记", "is-note"),
+    ("progress", "进展", "is-progress"),
+    ("blocker", "阻塞", "is-blocker"),
+    ("question", "提问", "is-question"),
+    ("handoff", "交接", "is-handoff"),
+    ("brief", "简报", "is-brief"),
+    ("status", "状态", "is-status"),
+];
+
+fn board_note_kind_meta(kind: &str) -> (&'static str, &'static str) {
+    let key = kind.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(BOARD_NOTE_KIND_META, |(k, _, _)| *k == key.as_str())
+        .ok()
+        .flatten()
+        .map(|(_, lbl, cls)| (*lbl, *cls))
+        .unwrap_or(("进展", "is-progress"))
+}
+
+fn render_board_notes_panel(store: &UiV2AppStore) -> String {
+    let notes_only = store.folds.is_open("board_notes_only");
+    let only_cls = mux::mux2(notes_only, " is-active", "");
+    let filtered: Vec<&crate::store::SwarmBoardNoteEntry> = store
+        .swarm_board_notes
+        .iter()
+        .rev()
+        .filter(|e| !notes_only || e.kind.eq_ignore_ascii_case("note"))
+        .collect();
+    let total_count = filtered.len();
+    let body = mux::mux2_lazy(
+        filtered.is_empty(),
+        (),
+        |_| r#"<div class="ha-board-notes-empty">暂无协作笔记 · Worker 执行中写入的进度与教训将实时显示在此</div>"#.to_string(),
+        |_| {
+            let rows: String = filtered
+                .iter()
+                .map(|entry| {
+                    let (kind_lbl, kind_cls) = board_note_kind_meta(&entry.kind);
+                    let author_html = mux::mux_opt_lazy(
+                        entry.from_task_id.as_deref(),
+                        |tid| {
+                            format!(
+                                r#"<button type="button" class="ha-board-note-author" data-drill-task="{}">{}</button>"#,
+                                escape_html(tid),
+                                escape_html(&entry.from_name),
+                            )
+                        },
+                        || {
+                            format!(
+                                r#"<span class="ha-board-note-author">{}</span>"#,
+                                escape_html(&entry.from_name),
+                            )
+                        },
+                    );
+                    let ts_short: String = entry.ts.chars().take(19).collect();
+                    format!(
+                        r#"<article class="ha-board-note-row"><div class="ha-board-note-meta"><span class="ha-board-note-seq tabular">#{}</span><span class="ha-board-note-kind {kind_cls}">{kind_lbl}</span>{author_html}<span class="ha-board-note-role">{}</span><span class="ha-board-note-ts tabular">{}</span></div><div class="ha-board-note-body">{}</div></article>"#,
+                        entry.seq,
+                        escape_html(&entry.from_role),
+                        escape_html(&ts_short),
+                        escape_html(&entry.text),
+                    )
+                })
+                .collect();
+            format!(r#"<div class="ha-board-notes-list">{rows}</div>"#)
+        },
+    );
+    format!(
+        r#"<section class="ha-board-notes-panel" data-board-notes="panel" aria-label="协作笔记"><header class="ha-board-notes-head"><div class="ha-board-notes-title">协作笔记 · Board Notes<span class="ha-board-notes-count tabular">{total_count}</span></div><button type="button" class="ha-board-notes-filter{only_cls}" data-toggle-fold="board_notes_only" aria-pressed="{notes_only}">仅看笔记</button></header>{body}</section>"#
+    )
 }
 
 fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {

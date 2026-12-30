@@ -229,6 +229,60 @@ async fn swarm_read_and_swarm_board_support_native_keyword_and_seq_search() {
     assert_eq!(msgs.len(), 1);
     assert!(msgs[0]["text"].as_str().unwrap().contains("unique_board_token_验收通过"));
 
+    // 4. swarm.post(kind="note") persists silently and swarm.board supports kind + fromTaskId="self" + latestNote.
+    let post_note = call_tool(
+        &rt,
+        &tid,
+        &snap,
+        "proj-sw:explicit",
+        "swarm.post",
+        BTreeMap::from([
+            ("kind".into(), json!("note")),
+            ("text".into(), json!("milestone note: keep single writer WAL")),
+        ]),
+    )
+    .await;
+    assert!(post_note.ok, "swarm.post note failed: {}", post_note.output);
+    let post_note_json: Value = serde_json::from_str(&post_note.output).expect("valid json");
+    assert!(
+        post_note_json["wokenTaskIds"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "kind=note must not wake members: {post_note_json}"
+    );
+    let note_board_res = call_tool(
+        &rt,
+        &tid,
+        &snap,
+        "proj-sw:explicit",
+        "swarm.board",
+        BTreeMap::from([
+            ("kind".into(), json!("note")),
+            ("fromTaskId".into(), json!("self")),
+            ("includeRoster".into(), json!(true)),
+        ]),
+    )
+    .await;
+    assert!(note_board_res.ok, "swarm.board note filter failed: {}", note_board_res.output);
+    let note_board_json: Value = serde_json::from_str(&note_board_res.output).expect("valid json");
+    let note_msgs = note_board_json["messages"].as_array().expect("messages array");
+    assert_eq!(note_msgs.len(), 1);
+    assert_eq!(note_msgs[0]["kind"], "note");
+    assert_eq!(
+        note_board_json["latestNotesByTask"][&tid]["text"],
+        "milestone note: keep single writer WAL"
+    );
+    let roster_self = note_board_json["roster"]
+        .as_array()
+        .expect("roster array")
+        .iter()
+        .find(|m| m["taskId"] == tid)
+        .expect("self in roster");
+    assert_eq!(
+        roster_self["latestNote"]["text"],
+        "milestone note: keep single writer WAL"
+    );
+
     if let Err(err) = ha_store::remove_dir_all_if_exists(&dir) {
         eprintln!("warning: failed to remove temp dir {}: {err}", dir.display());
     }
