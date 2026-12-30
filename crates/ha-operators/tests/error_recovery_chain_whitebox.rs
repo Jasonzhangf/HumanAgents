@@ -145,3 +145,59 @@ fn user_facing_failure_notice_contains_required_fields() {
     assert!(notice.contains("recoverable_with_provider_switch"));
     assert!(notice.contains("恢复继续"));
 }
+
+#[test]
+fn classify_error_recovery_class_treats_transient_storage_io_as_recoverable_infra() {
+    assert_eq!(
+        classify_error_recovery_class("retry.journal", "io error: File exists (os error 17)", false),
+        ErrorRecoveryClass::RecoverableInfra
+    );
+    assert_eq!(
+        classify_error_recovery_class(
+            "turn.step_failed",
+            "retry.journal: io error: File exists (os error 17)",
+            false,
+        ),
+        ErrorRecoveryClass::RecoverableInfra
+    );
+    assert_eq!(
+        classify_error_recovery_class(
+            "timer.delivery",
+            "io error: No such file or directory (os error 2)",
+            false,
+        ),
+        ErrorRecoveryClass::RecoverableInfra
+    );
+    assert_eq!(
+        classify_error_recovery_class(
+            "turn.step_failed",
+            "io error: Input/output error (os error 5)",
+            false,
+        ),
+        ErrorRecoveryClass::RecoverableInfra
+    );
+    assert_eq!(
+        classify_error_recovery_class(
+            "turn.step_failed",
+            "io error: Device or resource busy (os error 16)",
+            false,
+        ),
+        ErrorRecoveryClass::RecoverableInfra
+    );
+    assert_eq!(
+        classify_error_recovery_class(
+            "turn.step_failed",
+            "io error: Read-only file system (os error 30)",
+            false,
+        ),
+        ErrorRecoveryClass::RecoverableInfra
+    );
+    assert_eq!(
+        classify_error_recovery_class(
+            "checkpoint.write_failed",
+            "io error: No such file or directory (os error 2)",
+            false,
+        ),
+        ErrorRecoveryClass::RecoverableInfra
+    );
+}
