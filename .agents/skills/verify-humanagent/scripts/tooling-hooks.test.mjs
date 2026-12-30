@@ -81,7 +81,14 @@ test('real commit-msg uses actual Git $1 instead of the optional pre-commit hint
 });
 
 test('affected CI selects one canonical committed-range gate for hooks, helper and scanner', () => {
-  const paths = ['.githooks/pre-commit', '.githooks/commit-msg', 'scripts/chip-feature-gate.mjs', 'scripts/chip-feature-gate.test.mjs', 'scripts/tools/chip-change-gate.py', 'tests/release/chip-netlist-chain.test.mjs'];
+  const portable = ['scripts/chip-feature-ci.test.mjs'];
+  const features = process.env.CI || process.env.GITHUB_ACTIONS
+    ? portable
+    : ['scripts/chip-feature-gate.test.mjs', 'scripts/chip-feature-hook.test.mjs'];
+  const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
+  assert.ok(workflow.split('\n').some(line => line.trim() ===
+    `run: node --test .agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs ${portable[0]} tests/release/chip-netlist-chain.test.mjs`));
+  const paths = [...portable, 'scripts/chip-feature-hook.test.mjs', '.githooks/pre-commit', '.githooks/commit-msg', 'scripts/chip-feature-gate.mjs', 'scripts/chip-feature-gate.test.mjs', 'scripts/tools/chip-change-gate.py', 'tests/release/chip-netlist-chain.test.mjs'];
   paths.forEach(path => {
     const plan = planAffectedCi([path], { projectRoot: root, base: 'immutable-base' });
     const gates = plan.filter(step => step.name === 'chipFreezeGate');
@@ -89,7 +96,7 @@ test('affected CI selects one canonical committed-range gate for hooks, helper a
     assert.deepEqual(gates[0].args, ['scripts/chip-freeze-gate.mjs', '--base', 'immutable-base']);
     const tooling = plan.filter(step => step.name === 'tooling:hooks');
     assert.equal(tooling.length, 1, path);
-    assert.deepEqual(tooling[0].args, ['--test', '.agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs', 'scripts/chip-feature-gate.test.mjs', 'scripts/chip-feature-hook.test.mjs', 'tests/release/chip-netlist-chain.test.mjs']);
+    assert.deepEqual(tooling[0].args, ['--test', '.agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs', ...features, 'tests/release/chip-netlist-chain.test.mjs']);
     assert.equal(plan.some(step => step.args?.includes('scripts/chip-feature-gate.mjs')), false, 'no double Feature runner');
   });
   const gate = planAffectedCi(['.githooks/pre-commit'], { projectRoot: root }).find(step => step.name === 'chipFreezeGate');

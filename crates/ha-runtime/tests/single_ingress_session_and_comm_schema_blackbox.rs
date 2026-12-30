@@ -267,3 +267,157 @@ async fn swarm_send_uses_target_task_id_and_rejects_self_or_missing_target() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn bug_center_single_batch_and_force_dispatches_converge_to_sole_explicit_main_task() {
+    let (rt, dir) = make_temp_runtime("bug-dispatch-sole-main");
+    let ws = rt.create_workspace_with_machine("Alpha", dir.to_str().unwrap(), None, None);
+    let proj_a = ws.projects[0].id.clone();
+    let exp_a = format!("{proj_a}:explicit");
+
+    rt.select_chat_session(&exp_a, "main")
+        .expect("ensure main session");
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Sole Explicit Main".into(),
+                directive: "Interactive main root".into(),
+                project_id: Some(proj_a.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(exp_a.clone()),
+                agent_key: Some(exp_a.clone()),
+                session_id: Some("main".into()),
+                interactive_mode: None,
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create sole explicit main task");
+    let root_tid = root.snapshot.task_id.clone();
+
+    let tm_root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Separate TechMaster".into(),
+                directive: "TechMaster root".into(),
+                project_id: Some(proj_a.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(exp_a.clone()),
+                agent_key: Some(exp_a.clone()),
+                session_id: Some("main".into()),
+                interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create tech_master task");
+    let tm_tid = tm_root.snapshot.task_id.clone();
+
+    let mk_bug = |title: &str| {
+        rt.create_bug(ha_runtime::BugCreateChipInput {
+            project_id: Some(&proj_a),
+            kind: ha_types::BugKind::Bug,
+            title,
+            description: "repro",
+            severity: Some("p1"),
+            source: None,
+            tags: vec![],
+            evidence: vec![],
+            created_by: "user",
+        })
+        .expect("create bug")
+    };
+    let bug1 = mk_bug("Bug 1");
+    let bug2 = mk_bug("Bug 2");
+    let bug3 = mk_bug("Bug 3");
+    let bug4 = mk_bug("Bug 4");
+
+    let r1 = rt
+        .dispatch_bugs_to_explicit(&[bug1.bug_id.clone()], "external-agent")
+        .expect("single dispatch external-agent");
+    assert_eq!(r1["dispatched"][0]["taskId"], json!(root_tid));
+    assert_eq!(r1["dispatched"][0]["reused"], json!(true));
+
+    let r2 = rt
+        .dispatch_bugs_to_explicit(&[bug2.bug_id.clone()], "user")
+        .expect("single dispatch user");
+    assert_eq!(r2["dispatched"][0]["taskId"], json!(root_tid));
+    assert_eq!(r2["dispatched"][0]["reused"], json!(true));
+
+    let r_batch = rt
+        .dispatch_bugs_to_explicit(
+            &[bug3.bug_id.clone(), bug4.bug_id.clone()],
+            "external-agent",
+        )
+        .expect("batch dispatch");
+    assert_eq!(r_batch["batches"][0]["taskId"], json!(root_tid));
+    assert_eq!(r_batch["batches"][0]["reused"], json!(true));
+    for item in r_batch["dispatched"].as_array().unwrap() {
+        assert_eq!(item["taskId"], json!(root_tid));
+        assert_eq!(item["reused"], json!(true));
+    }
+
+    let r_force = rt
+        .dispatch_bugs_to_explicit_with_force(&[bug1.bug_id.clone()], "user", true)
+        .expect("force redispatch");
+    assert_eq!(r_force["dispatched"][0]["taskId"], json!(root_tid));
+    assert_eq!(r_force["dispatched"][0]["reused"], json!(true));
+
+    let exp_tasks: Vec<_> = rt
+        .list_tasks(Some(&proj_a))
+        .into_iter()
+        .filter(|t| t.snapshot.agent_key.as_deref() == Some(exp_a.as_str()))
+        .collect();
+    let plain_exp: Vec<_> = exp_tasks
+        .iter()
+        .filter(|t| t.snapshot.interactive_mode.is_none())
+        .collect();
+    assert_eq!(
+        plain_exp.len(),
+        1,
+        "expected strictly 1 explicit main task, got: {:?}",
+        plain_exp
+            .iter()
+            .map(|t| (&t.snapshot.task_id, &t.snapshot.title))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(plain_exp[0].snapshot.task_id, root_tid);
+
+    let tm_exp: Vec<_> = exp_tasks
+        .iter()
+        .filter(|t| t.snapshot.interactive_mode == Some(ha_types::InteractiveMode::TechMaster))
+        .collect();
+    assert_eq!(tm_exp.len(), 1);
+    assert_eq!(tm_exp[0].snapshot.task_id, tm_tid);
+    assert!(tm_exp[0].snapshot.bug_ids.is_empty());
+
+    let root_snap = rt.get_task(&root_tid).unwrap().snapshot;
+    for bid in [&bug1.bug_id, &bug2.bug_id, &bug3.bug_id, &bug4.bug_id] {
+        assert!(
+            root_snap.bug_ids.iter().any(|id| id == bid),
+            "root_tid bug_ids missing {bid}: {:?}",
+            root_snap.bug_ids
+        );
+    }
+
+    let journal_text = std::fs::read_to_string(
+        dir.join("tasks").join(&root_tid).join("journal.jsonl"),
+    )
+    .expect("read root journal");
+    let task_inputs: Vec<String> = journal_text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|ev| ev["kind"] == "task.input" || ev["type"] == "task.input")
+        .map(|ev| ev.to_string())
+        .collect();
+    for bid in [&bug1.bug_id, &bug2.bug_id, &bug3.bug_id, &bug4.bug_id] {
+        assert!(
+            task_inputs.iter().any(|s| s.contains(bid)),
+            "root_tid task.input journal entries missing {bid}: {task_inputs:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
