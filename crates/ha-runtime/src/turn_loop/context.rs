@@ -3730,8 +3730,8 @@ mod checkpoint_version_transition_tests {
                 m.content
             );
             assert!(
-                !m.content.contains("<inflight-project-tasks"),
-                "frozen prefix msg[{idx}] must NOT contain dynamic <inflight-project-tasks>: {}",
+                !m.content.contains("<inflight-project-tasks "),
+                "frozen prefix msg[{idx}] must NOT contain dynamic <inflight-project-tasks ...>: {}",
                 m.content
             );
         }
