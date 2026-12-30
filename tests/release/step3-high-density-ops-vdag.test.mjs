@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
 
-test('model-exposed tool surface converges to 21 universal direct primitives with vdag.exec and edge.op retired', () => {
+test('model-exposed tool surface exposes unified action-parameterized family ops with vdag.exec and edge.op retired', () => {
   const schemaPath = path.join(repoRoot, 'tests/fixtures/ui-schema.json');
   const raw = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
   const operations = raw.operationRegistry?.operations ?? raw.operations ?? [];
@@ -19,29 +19,38 @@ test('model-exposed tool surface converges to 21 universal direct primitives wit
     .sort();
 
   assert.ok(
-    exposed.length >= 15 && exposed.length <= 21,
-    `expected exposed count strictly within [15, 21], got (${exposed.length}): ${exposed.join(', ')}`,
+    exposed.length >= 15 && exposed.length <= 30,
+    `expected exposed count strictly within [15, 30], got (${exposed.length}): ${exposed.join(', ')}`,
   );
 
   const expected = [
     'ask.user',
     'checkpoint.op',
     'code.op',
+    'desktop.op',
     'edit_file',
     'escalate.op',
+    'evo.op',
     'exec.op',
+    'fs.op',
+    'gov.op',
     'ledger.op',
     'mcp.call',
+    'mcp.op',
+    'media.op',
+    'mobile.op',
     'qqbot.send',
     'read_file',
     'read_image',
     'schedule.op',
+    'swarm.op',
     'swarm.send',
     'swarm.spawn',
     'swarm.stop',
     'task.op',
     'tool.call',
     'turn.end',
+    'user.op',
     'user.present',
     'user.reply',
     'write_file',
@@ -50,7 +59,7 @@ test('model-exposed tool surface converges to 21 universal direct primitives wit
   assert.deepStrictEqual(
     exposed,
     expected,
-    `expected strictly the 21 universal direct primitives exposed to model, got (${exposed.length}): ${exposed.join(', ')}`,
+    `expected the unified action-parameterized family ops exposed to model, got (${exposed.length}): ${exposed.join(', ')}`,
   );
 
   for (const retiredId of ['vdag.exec', 'edge.op']) {
@@ -62,7 +71,7 @@ test('model-exposed tool surface converges to 21 universal direct primitives wit
     );
   }
 
-  for (const compatId of ['fs.op', 'swarm.op', 'user.op', 'tool.help', 'task.close']) {
+  for (const compatId of ['tool.help', 'task.close']) {
     const entry = operations.find((op) => op.id === compatId);
     assert.ok(entry && entry.modelTool, `compat op ${compatId} must remain registered`);
     assert.strictEqual(
