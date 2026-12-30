@@ -120,7 +120,7 @@ fn render_turbo_coordinated_scope_notice(
     write_scope: &[String],
 ) -> Option<String> {
     Some(format!(
-        "<task-execution-scope sandboxMode=\"turbo\">\n当前运行在 Turbo 模式：无需任何路径或写权限审批，严禁因权限确认调用 ask.agent。\n以下持久化 writeScope 仅作为多 Worker 共享 worktree 的并发防冲突文件分工边界（避免改到兄弟 Worker 的文件）：\n{}\n</task-execution-scope>",
+        "<task-execution-scope sandboxMode=\"turbo\">\n当前运行在 Turbo 模式：无需任何路径或写权限审批，严禁因权限确认调用 ask.agent。\n以下持久化 writeScope 为建议分工路径（仅告知不硬拦截，请自觉避免改动兄弟 Worker 负责的文件）：\n{}\n</task-execution-scope>",
         format_write_scope_bullets(write_scope)
     ))
 }
@@ -130,7 +130,7 @@ fn render_non_turbo_write_scope_notice(
     write_scope: &[String],
 ) -> Option<String> {
     Some(format!(
-        "<task-execution-scope sandboxMode=\"{}\">\n以下持久化 writeScope 为当前任务的允许写域：\n{}\n</task-execution-scope>",
+        "<task-execution-scope sandboxMode=\"{}\">\n以下持久化 writeScope 为建议分工路径（仅告知不硬拦截，请自觉避免改动兄弟 Worker 负责的文件）：\n{}\n</task-execution-scope>",
         sandbox_mode_wire_name(mode),
         format_write_scope_bullets(write_scope)
     ))
@@ -347,6 +347,59 @@ pub struct TurnContextTailRequest {
     pub include_manager_diagnosis: bool,
 }
 
+/// Compact member entry rendered in `<swarm-roster>` so every member knows who works where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwarmRosterMemberInfo {
+    pub task_id: String,
+    pub role_label: String,
+    pub title: String,
+    pub write_scope: Vec<String>,
+    pub status_label: String,
+    pub is_self: bool,
+    pub is_leader: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwarmRosterContext {
+    pub root_task_id: String,
+    pub leader_task_id: String,
+    pub members: Vec<SwarmRosterMemberInfo>,
+}
+
+pub fn format_swarm_roster_notice(roster: &SwarmRosterContext) -> String {
+    let mut lines = Vec::with_capacity(roster.members.len() + 3);
+    lines.push(format!(
+        "<swarm-roster rootTaskId=\"{}\" leaderTaskId=\"{}\">",
+        roster.root_task_id, roster.leader_task_id
+    ));
+    lines.push("当前 Swarm 并行成员与分工（writeScope 仅告知不硬拦截）：".to_string());
+    for m in &roster.members {
+        let mut tags = Vec::new();
+        m.is_self.then(|| tags.push("你"));
+        m.is_leader.then(|| tags.push("Leader"));
+        let tag_suffix = mux::mux2_owned(
+            tags.is_empty(),
+            String::new(),
+            format!(" ({})", tags.join(", ")),
+        );
+        let scope_text = mux::mux2_owned(
+            m.write_scope.is_empty(),
+            "read-only / unrestricted".to_string(),
+            m.write_scope.join(", "),
+        );
+        lines.push(format!(
+            "- `{}` [{}]{} status={} | title={} | scope=[{}]",
+            m.task_id, m.role_label, tag_suffix, m.status_label, m.title, scope_text
+        ));
+    }
+    lines.push(
+        "协作协议：进度与笔记发 tool.call(name=\"swarm.post\", arguments={\"kind\":\"note\"|\"progress\",\"text\":\"...\"})；查看全员进度/笔记调 tool.call(name=\"swarm.board\", arguments={\"includeRoster\":true})；遇到问题直接 @<taskId> 告知对方怎么做，发生冲突或需协调时 @leader（Leader 全程可见并解决冲突）。"
+            .to_string(),
+    );
+    lines.push("</swarm-roster>".to_string());
+    lines.join("\n")
+}
+
 pub struct TurnContextTailContext<'a> {
     pub policy: &'a TurnContextPolicyTable,
     pub snap: &'a TaskSnapshot,
@@ -356,6 +409,7 @@ pub struct TurnContextTailContext<'a> {
     pub active_failed_provider_children: &'a HashSet<String>,
     pub manager_diagnosis: Option<&'a ManagerScopeDiagnosis>,
     pub project_swarm_policy: Option<ProjectSwarmConcurrencyPolicy>,
+    pub swarm_roster: Option<&'a SwarmRosterContext>,
     pub sandbox_mode: ha_types::SandboxMode,
     pub prefix_plan: AdmittedTurnContextPrefixPlan,
     pub saved_tail: Option<TurnCheckpointTail>,
@@ -947,25 +1001,38 @@ fn compose_tail_layers_and_diagnosis(
         )
     })
     .map_err(str::to_string)?;
+    let mut scope_blocks: Vec<String> = Vec::new();
     (scope_rule.render)(ctx.sandbox_mode, &ctx.snap.write_scope)
         .into_iter()
-        .for_each(|scope_notice| {
-            let last_emitted = folded
-                .messages
-                .iter()
-                .rev()
-                .find(|m| m.content.starts_with("<task-execution-scope "));
-            let should_emit = logic::or(
-                logic::not(folded.resumed_live),
-                last_emitted.is_none_or(|m| cmp::ne(m.content.as_str(), scope_notice.as_str())),
-            );
-            mux::mux2_lazy(
-                should_emit,
-                (&mut layers, scope_notice),
-                |(ly, notice)| ly.put(Layer::ExecutionScope, notice, vec![]),
-                |_| {},
-            );
+        .for_each(|notice| scope_blocks.push(notice));
+    ctx.swarm_roster
+        .filter(|roster| {
+            logic::or(
+                cmp::ge(roster.members.len(), 2),
+                ctx.snap.subagent_role.is_some(),
+            )
+        })
+        .into_iter()
+        .for_each(|roster| scope_blocks.push(format_swarm_roster_notice(roster)));
+    logic::not(scope_blocks.is_empty()).then(|| {
+        let combined_scope = scope_blocks.join("\n\n");
+        let last_emitted = folded.messages.iter().rev().find(|m| {
+            logic::or(
+                m.content.starts_with("<task-execution-scope "),
+                m.content.starts_with("<swarm-roster "),
+            )
         });
+        let should_emit = logic::or(
+            logic::not(folded.resumed_live),
+            last_emitted.is_none_or(|m| cmp::ne(m.content.as_str(), combined_scope.as_str())),
+        );
+        mux::mux2_lazy(
+            should_emit,
+            (&mut layers, combined_scope),
+            |(ly, notice)| ly.put(Layer::ExecutionScope, notice, vec![]),
+            |_| {},
+        );
+    });
 
     let allow_diagnosis = logic::and(
         logic::not(folded.resumed_live),

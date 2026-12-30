@@ -494,6 +494,7 @@ async fn granted_write_scope_persists_across_runtime_restart() {
         active_failed_provider_children: &failed_children,
         manager_diagnosis: None,
         project_swarm_policy: None,
+        swarm_roster: None,
         sandbox_mode: SandboxMode::Turbo,
         prefix_plan,
         saved_tail: None,

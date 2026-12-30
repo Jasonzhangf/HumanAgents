@@ -798,6 +798,10 @@ fn render_board_lane(
     )
 }
 
+pub(crate) fn render_embedded_board_panel(store: &UiV2AppStore) -> String {
+    render_board_panel(store, &scoped_tasks_for_panel(store))
+}
+
 fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
     let pick = |bucket: BoardLaneBucket| -> Vec<&TaskSnapshot> {
         scoped_tasks
