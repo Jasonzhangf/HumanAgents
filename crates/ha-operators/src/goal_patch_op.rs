@@ -358,6 +358,90 @@ fn single_line_snippet(raw: &str, max_chars: usize) -> String {
     parse_gate::truncate_chars(&collapsed, max_chars, "...").0
 }
 
+fn clean_human_task_input_text(entry: &JournalEntry) -> Option<String> {
+    if entry.kind != "task.input" {
+        return None;
+    }
+    let raw = entry
+        .data
+        .get("rawUserText")
+        .or_else(|| entry.data.get("text"))
+        .or_else(|| entry.data.get("directive"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if raw.is_empty() {
+        return None;
+    }
+    let clean = raw
+        .split("<user-triggered-skills>")
+        .next()
+        .unwrap_or(raw)
+        .split("<inflight-project-tasks")
+        .next()
+        .unwrap_or(raw)
+        .split("<goal-update-check>")
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    (!clean.is_empty()).then(|| clean.to_string())
+}
+
+fn entry_updates_active_goal_anchor(entry: &JournalEntry) -> bool {
+    if entry.kind != "task.input" {
+        return false;
+    }
+    if let Ok(spec) = crate::subjects::s5_turn_context_plan::task_input_spec(entry) {
+        if spec.updates_active_goal_anchor {
+            return true;
+        }
+        if spec.source != "legacy_untagged" {
+            return false;
+        }
+    }
+    let is_human = entry
+        .data
+        .get("isHumanOrigin")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let is_answer = entry
+        .data
+        .get("isAnswer")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || entry
+            .data
+            .get("source")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim() == "answer");
+    is_human && !is_answer
+}
+
+/// Resolves the active round's overarching Root Goal without leaking pre-close directives
+/// on reused shared main sessions or letting mid-task `source="answer"` replies replace it.
+pub fn resolve_active_round_root_goal(
+    base_directive: &str,
+    entries: &[JournalEntry],
+    last_close_seq: Option<u64>,
+) -> String {
+    if let Some(close_seq) = last_close_seq {
+        return entries
+            .iter()
+            .filter(|e| e.seq > close_seq && entry_updates_active_goal_anchor(e))
+            .find_map(clean_human_task_input_text)
+            .unwrap_or_default();
+    }
+    let trimmed = base_directive.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    entries
+        .iter()
+        .filter(|e| entry_updates_active_goal_anchor(e))
+        .find_map(clean_human_task_input_text)
+        .unwrap_or_default()
+}
+
 /// Extracts the chronological chain of human follow-up / steering messages across the full task journal
 /// (even across checkpoint compactions), preserving the full path from the Root Goal to the latest input.
 pub fn extract_human_steering_trajectory(entries: &[JournalEntry]) -> Vec<String> {
@@ -366,11 +450,13 @@ pub fn extract_human_steering_trajectory(entries: &[JournalEntry]) -> Vec<String
         if entry.kind != "task.input" {
             continue;
         }
-        let is_human = entry
-            .data
-            .get("isHumanOrigin")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+        let spec_opt = crate::subjects::s5_turn_context_plan::task_input_spec(entry).ok();
+        let is_human = spec_opt.is_some_and(|s| s.is_human_origin)
+            || entry
+                .data
+                .get("isHumanOrigin")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
             || entry
                 .data
                 .get("source")
@@ -379,33 +465,150 @@ pub fn extract_human_steering_trajectory(entries: &[JournalEntry]) -> Vec<String
         if !is_human {
             continue;
         }
-        let raw = entry
-            .data
-            .get("rawUserText")
-            .or_else(|| entry.data.get("text"))
-            .or_else(|| entry.data.get("directive"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if raw.is_empty() {
+        let Some(clean) = clean_human_task_input_text(entry) else {
             continue;
-        }
-        let clean = raw
-            .split("<user-triggered-skills>")
-            .next()
-            .unwrap_or(raw)
-            .split("<inflight-project-tasks")
-            .next()
-            .unwrap_or(raw)
-            .split("<goal-update-check>")
-            .next()
-            .unwrap_or(raw)
-            .trim();
-        if !clean.is_empty() {
-            out.push(single_line_snippet(clean, MAX_STEERING_PREVIEW_CHARS));
+        };
+        let is_answer = spec_opt.is_some_and(|s| s.source == "answer")
+            || entry
+                .data
+                .get("isAnswer")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let snippet = single_line_snippet(&clean, MAX_STEERING_PREVIEW_CHARS);
+        if is_answer {
+            out.push(format!("[回答/验证，非改目标] {snippet}"));
+        } else {
+            out.push(snippet);
         }
     }
     out
+}
+
+/// Renders a concise `<active-round-root-goal>` reminder block for dynamic tails
+/// (especially after mid-task `source="answer"` verification replies or pre-target-spec checkpoints).
+pub fn format_active_round_root_goal_anchor(
+    root_goal: &str,
+    is_answer_turn: bool,
+) -> Option<String> {
+    let trimmed = root_goal.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let goal_text = single_line_snippet(trimmed, 800);
+    let body = if is_answer_turn {
+        format!(
+            "当前本轮原始大目标锚点（Primary Clause，未完成前严禁提前关单）：\n{goal_text}\n说明：用户刚才的消息是对你中途提问/验证的回答，并不是缩小或替换总目标。消费完该回答后，必须回归并完成上述大目标的全部剩余交付物，才能以 `outcome=\"succeeded\"` 结案。"
+        )
+    } else {
+        format!(
+            "当前本轮原始大目标锚点（Primary Clause，仅允许局部 append/update，未经用户二次确认严禁 replace 覆盖）：\n{goal_text}"
+        )
+    };
+    Some(format!("<active-round-root-goal>\n{body}\n</active-round-root-goal>"))
+}
+
+/// Formats the structured Task Execution Detail anchor (`<task-target-spec>`) embedded at
+/// the tail of each checkpoint so updates ride checkpoint compaction without busting KV cache.
+pub fn format_checkpoint_tail_task_target_spec(
+    root_goal: &str,
+    patches: &[GoalPatchEntry],
+    plan_steps: &[ha_types::PlanStep],
+    latest_next_goal: Option<&str>,
+    checkpoint_id: Option<&str>,
+    is_answer_turn: bool,
+) -> Option<String> {
+    let trimmed_root = root_goal.trim();
+    if trimmed_root.is_empty() && patches.is_empty() && plan_steps.is_empty() {
+        return None;
+    }
+    let mut ordered: Vec<&GoalPatchEntry> = patches.iter().collect();
+    ordered.sort_by_key(|p| p.patch_seq);
+    let confirmed_replace = ordered
+        .iter()
+        .rposition(|p| p.goal_id.is_none() && p.mode == GoalPatchMode::Replace)
+        .map(|idx| ordered[idx]);
+    let primary_text = confirmed_replace
+        .map(|p| single_line_snippet(&p.text, 800))
+        .unwrap_or_else(|| {
+            if trimmed_root.is_empty() {
+                "(空)".to_string()
+            } else {
+                single_line_snippet(trimmed_root, 800)
+            }
+        });
+    let append_start = ordered
+        .iter()
+        .rposition(|p| p.goal_id.is_none() && p.mode == GoalPatchMode::Replace)
+        .map(|idx| idx + 1)
+        .unwrap_or(0);
+    let append_patches: Vec<&GoalPatchEntry> = ordered[append_start..]
+        .iter()
+        .copied()
+        .filter(|p| p.goal_id.is_none() && p.mode == GoalPatchMode::Append)
+        .collect();
+    let (_, _, portfolio_items) = fold_portfolio_goals(patches, None);
+    let active_portfolio: Vec<&PortfolioGoalItem> = portfolio_items
+        .iter()
+        .filter(|it| !is_terminal_portfolio_goal_status(&it.status))
+        .collect();
+
+    let open_tag = match checkpoint_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(cid) => format!("<task-target-spec checkpoint=\"{cid}\">"),
+        None => "<task-target-spec>".to_string(),
+    };
+    let mut sections = vec![
+        open_tag,
+        format!("### 主条款（Primary Clause，正常仅可 append/update 不可覆盖）\n{primary_text}"),
+    ];
+    if !plan_steps.is_empty() || !active_portfolio.is_empty() {
+        let mut clause_lines = Vec::new();
+        for step in plan_steps {
+            let mark = match step.status {
+                ha_types::PlanStepStatus::Done | ha_types::PlanStepStatus::Skipped => "✓",
+                ha_types::PlanStepStatus::InProgress | ha_types::PlanStepStatus::Edited => "▶",
+                ha_types::PlanStepStatus::Failed => "✗",
+                ha_types::PlanStepStatus::Removed => continue,
+                ha_types::PlanStepStatus::Pending => "○",
+            };
+            clause_lines.push(format!("- [{mark}] {}", single_line_snippet(&step.title, 120)));
+        }
+        for item in &active_portfolio {
+            clause_lines.push(format_portfolio_item_line(item));
+        }
+        sections.push(format!(
+            "### 执行条款与进度（Execution Clauses）\n{}",
+            clause_lines.join("\n")
+        ));
+    }
+    if !append_patches.is_empty() {
+        let adj_lines: Vec<String> = append_patches
+            .iter()
+            .map(|p| {
+                format!(
+                    "- [Patch #{}] {}",
+                    p.patch_seq,
+                    single_line_snippet(&p.text, MAX_PATCH_PREVIEW_CHARS)
+                )
+            })
+            .collect();
+        sections.push(format!(
+            "### 用户局部调整链（Append-Only Adjustments）\n{}",
+            adj_lines.join("\n")
+        ));
+    }
+    if let Some(next_g) = latest_next_goal.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!(
+            "### 当前接续焦点（Next Focus）\n{}",
+            single_line_snippet(next_g, 240)
+        ));
+    }
+    if is_answer_turn {
+        sections.push(
+            "<active-round-root-goal>\n用户刚才的消息是对中途提问/验证的回答，并未缩小或替换主条款；消费完验证结果后必须回归并完成全部剩余执行条款，再以 `outcome=\"succeeded\"` 结案。\n</active-round-root-goal>".to_string()
+        );
+    }
+    sections.push("</task-target-spec>".to_string());
+    Some(sections.join("\n\n"))
 }
 
 /// Formats `[Original Root Goal -> Applied Goal Patches -> Chronological Human Steering Path]`
@@ -476,7 +679,7 @@ pub fn format_goal_update_check_block(trajectory_context: Option<&str>) -> Strin
     let trimmed_ctx = trajectory_context.map(str::trim).unwrap_or("");
     let prefix = if trimmed_ctx.is_empty() { String::new() } else { format!("{trimmed_ctx}\n") };
     format!(
-        "<goal-update-check>\n{prefix}【目标更新三思铁律】通常用户的追问 / Steering 只是在当前大目标下做局部微调或子分支纠偏，并未改变原始大目标：\n1. 大目标未变时严禁覆盖总目标：普通局部纠偏/答疑无需调用 update_goal，直接在原始大目标下修好局部问题后必须继续推进原始大目标直至全部收口；确需持久化局部子约束时仅用 task.op(action=\"update_goal\", mode=\"append\", goal=\"...\")（保留原任务总标题）。\n2. 每次考虑 update_goal 前必须三思：通盘审视上方【原始大目标锚点 -> 已生效目标补丁链 -> 历次用户 Steering 全路径 -> 本次最新输入】的整体路径，严禁只看最近一条输入就把整个大目标丢掉或替换成局部小目标！\n3. 仅当通盘复核全路径后确认用户确实要推翻/切换整个大目标（吃不准时先 ask.user 确认）时，才允许传 task.op(action=\"update_goal\", mode=\"replace\", confirmFullGoalPivot=true, goal=\"...\", title=\"...\")；更新后会自动返回在途任务与活跃资源供你协调停留。\n</goal-update-check>"
+        "<goal-update-check>\n{prefix}【Steering 比对与汇报后推进铁律】收到用户输入/Steering 后必须按以下三步处理：\n1. 先对比：将当前用户输入与上方【主条款（Root Goal）+ 已生效条款 + 历次 Steering】逐项比对，判断是否冲突以及变更幅度。\n2. 无重大方向变更（默认直行并主动汇报方向）：若与总目标不冲突且无明显歧义，严禁改写主条款（确需持久化局部条款时仅用 `task.op(action=\"update_goal\", mode=\"append\", goal=\"...\")`），直接执行并在本轮回复中清晰报告调整后的执行方向与执行内容；用户不阻止即继续推进并回归完成主条款，若用户介入阻止再按反馈调整。若局部微调存在理解歧义，先用 `ask.user` 与用户确认要做成什么样子再执行。\n3. 重大方向变更（必须二次确认）：仅当确认用户要求推翻/大幅转向主条款时，必须先用 `ask.user` 向用户二次确认；获得明确确认后才允许传 `task.op(action=\"update_goal\", mode=\"replace\", confirmFullGoalPivot=true, goal=\"...\", title=\"...\")` 改写主条款（未传 `confirmFullGoalPivot=true` 时内核自动降级为 `append` 以保护主条款）。\n</goal-update-check>"
     )
 }
 
@@ -621,7 +824,7 @@ mod tests {
 
         let check = format_goal_update_check_block(Some(&ctx));
         assert!(check.contains("<goal-update-check>"));
-        assert!(check.contains("【目标更新三思铁律】"));
+        assert!(check.contains("【Steering 比对与汇报后推进铁律】"));
         assert!(check.contains("confirmFullGoalPivot=true"));
     }
 

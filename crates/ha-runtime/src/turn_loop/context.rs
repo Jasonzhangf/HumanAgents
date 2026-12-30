@@ -420,12 +420,12 @@ const SHARED_MAIN_SESSION_IDLE_DIRECTIVE: &str =
     "主会话待命容器：当前无置顶进行中任务，请仅处理下方最新会话输入或回调通知。";
 
 #[derive(Debug, Default)]
-struct SharedMainDirectiveProjection {
-    directive_override: Option<String>,
-    goal_patches_override: Option<(Vec<ha_types::GoalPatchEntry>, u64)>,
+pub(crate) struct SharedMainDirectiveProjection {
+    pub(crate) directive_override: Option<String>,
+    pub(crate) goal_patches_override: Option<(Vec<ha_types::GoalPatchEntry>, u64)>,
     clear_directive_images: bool,
     trailing_inquiry: Option<(String, Vec<ha_types::ImageAttachment>)>,
-    last_close_seq: Option<u64>,
+    pub(crate) last_close_seq: Option<u64>,
 }
 
 fn append_dynamic_tail_digest(
@@ -455,7 +455,7 @@ fn append_dynamic_tail_digest(
     }
 }
 
-fn project_shared_main_session_directive(
+pub(crate) fn project_shared_main_session_directive(
     snap: &TaskSnapshot,
     journal_entries: &[ha_types::JournalEntry],
     _has_live_children: bool,
@@ -1556,12 +1556,45 @@ impl KernelRuntime {
             .user_facing_close_root;
             let role_is_implicit_root =
                 role == ConsoleAgentRole::Implicit && policy_subagent_role.is_none();
-            let has_human_followup_input = role_is_coordinator
-                && (snap.turn_count > 0
-                    || journal_entries.iter().any(|e| {
-                        e.kind == "task.input"
+            let scoped_journal = main_directive_projection
+                .last_close_seq
+                .map_or(journal_entries.as_slice(), |cs| {
+                    let pos = journal_entries.partition_point(|e| e.seq <= cs);
+                    &journal_entries[pos..]
+                });
+            let active_round_root_goal =
+                ha_operators::goal_patch_op::resolve_active_round_root_goal(
+                    &snap.directive,
+                    &journal_entries,
+                    main_directive_projection.last_close_seq,
+                );
+            let latest_human_entry = scoped_journal.iter().rev().find_map(|e| {
+                if e.kind != "task.input" {
+                    return None;
+                }
+                let spec_opt = task_input_spec(e).ok();
+                let is_human = spec_opt.is_some_and(|s| s.is_human_origin)
+                    || e.data.get("isHumanOrigin").and_then(Value::as_bool) == Some(true);
+                is_human.then_some((e, spec_opt))
+            });
+            let is_latest_answer = latest_human_entry.is_some_and(|(e, spec_opt)| {
+                spec_opt.is_some_and(|s| s.source == "answer")
+                    || e.data.get("isAnswer").and_then(Value::as_bool) == Some(true)
+            });
+            let latest_can_trigger_goal_update = match latest_human_entry {
+                Some((e, Some(spec))) => {
+                    spec.can_trigger_goal_update
+                        || (spec.source == "legacy_untagged"
                             && e.data.get("isHumanOrigin").and_then(Value::as_bool) == Some(true)
-                    }));
+                            && e.data.get("isAnswer").and_then(Value::as_bool) != Some(true))
+                }
+                Some((e, None)) => {
+                    e.data.get("isHumanOrigin").and_then(Value::as_bool) == Some(true)
+                        && e.data.get("isAnswer").and_then(Value::as_bool) != Some(true)
+                }
+                None => snap.turn_count > 0,
+            };
+            let has_human_followup_input = role_is_coordinator && latest_can_trigger_goal_update;
             let proj_id = snap
                 .project_id
                 .as_deref()
@@ -1609,18 +1642,17 @@ impl KernelRuntime {
                         ha_operators::fsm::TurnContextInflightProjectionMode::ProjectInflightWithGoalUpdateHint
                             | ha_operators::fsm::TurnContextInflightProjectionMode::GoalUpdateHintOnly
                     ) {
-                        let scoped_journal = main_directive_projection
-                            .last_close_seq
-                            .map_or(journal_entries.as_slice(), |cs| {
-                                let pos = journal_entries.partition_point(|e| e.seq <= cs);
-                                &journal_entries[pos..]
-                            });
                         let human_steerings =
                             ha_operators::goal_patch_op::extract_human_steering_trajectory(
                                 scoped_journal,
                             );
+                        let root_for_traj = if !active_round_root_goal.is_empty() {
+                            active_round_root_goal.as_str()
+                        } else {
+                            effective_snap.directive.as_str()
+                        };
                         Some(ha_operators::goal_patch_op::format_goal_trajectory_context(
-                            &effective_snap.directive,
+                            root_for_traj,
                             &effective_snap.goal_patches,
                             &human_steerings,
                         ))
@@ -1647,6 +1679,31 @@ impl KernelRuntime {
                         assembled.layout.frozen_len,
                         digest,
                     );
+                }
+            }
+
+            if main_directive_projection.directive_override.is_some()
+                && !active_round_root_goal.is_empty()
+                && (!snap.checkpoints.is_empty() || is_latest_answer)
+            {
+                let already_anchored = assembled.messages.iter().rev().any(|m| {
+                    m.role == MessageRole::User
+                        && (m.content.contains("<active-round-root-goal>")
+                            || (!is_latest_answer && m.content.contains("<task-target-spec")))
+                });
+                if !already_anchored {
+                    if let Some(anchor) =
+                        ha_operators::goal_patch_op::format_active_round_root_goal_anchor(
+                            &active_round_root_goal,
+                            is_latest_answer,
+                        )
+                    {
+                        append_dynamic_tail_digest(
+                            &mut assembled.messages,
+                            assembled.layout.frozen_len,
+                            anchor,
+                        );
+                    }
                 }
             }
 
@@ -1801,7 +1858,7 @@ impl KernelRuntime {
                                         false,
                                         false,
                                         !inflight.is_empty(),
-                                        true,
+                                        spec.can_trigger_goal_update,
                                     );
                                 let history =
                                     full_history.get_or_insert_with(|| self.store.replay(&path));
@@ -1816,6 +1873,12 @@ impl KernelRuntime {
                                     .directive_override
                                     .as_deref()
                                     .unwrap_or(&snap_opt.directive);
+                                let traj_root_goal =
+                                    ha_operators::goal_patch_op::resolve_active_round_root_goal(
+                                        &snap_opt.directive,
+                                        history,
+                                        proj.last_close_seq,
+                                    );
                                 let traj_patches = proj
                                     .goal_patches_override
                                     .as_ref()
@@ -1825,9 +1888,14 @@ impl KernelRuntime {
                                     ha_operators::goal_patch_op::extract_human_steering_trajectory(
                                         scoped_history,
                                     );
+                                let root_for_traj = if !traj_root_goal.is_empty() {
+                                    traj_root_goal.as_str()
+                                } else {
+                                    traj_directive
+                                };
                                 let traj =
                                     ha_operators::goal_patch_op::format_goal_trajectory_context(
-                                        traj_directive,
+                                        root_for_traj,
                                         traj_patches,
                                         &human_steerings,
                                     );
@@ -1840,6 +1908,17 @@ impl KernelRuntime {
                                 {
                                     text.push_str("\n\n");
                                     text.push_str(&digest);
+                                }
+                                if spec.source == "answer" && !traj_root_goal.is_empty() {
+                                    if let Some(anchor) =
+                                        ha_operators::goal_patch_op::format_active_round_root_goal_anchor(
+                                            &traj_root_goal,
+                                            true,
+                                        )
+                                    {
+                                        text.push_str("\n\n");
+                                        text.push_str(&anchor);
+                                    }
                                 }
                             }
                         }
@@ -2174,6 +2253,7 @@ impl KernelRuntime {
                 draft.set_title(title.chars().take(50).collect::<String>());
             }
         } else {
+            let entries = self.store.replay(&self.store.journal_path(task_id));
             draft.set_tree_metadata(
                 base.active_checkpoint_id.clone(),
                 ckpt_kind,
@@ -2181,6 +2261,7 @@ impl KernelRuntime {
                 None,
                 None,
             );
+            draft.attach_task_target_spec_from_snapshot(&base, &entries);
         }
         // Preview the post-commit snapshot through the replay reducer so the next request
         // renders the handoff that was just produced (active_checkpoint_id advances here).

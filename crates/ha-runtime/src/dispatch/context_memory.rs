@@ -1025,16 +1025,35 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     ) {
         return Err("CheckpointCursor transition forbids Save".into());
     }
-    let explicit_archive_only = ctx
-        .call
-        .arguments
-        .get("compact")
-        .and_then(Value::as_bool)
-        == Some(false);
+    let compact_flag = ctx.call.arguments.get("compact").and_then(Value::as_bool);
+    let explicit_archive_only = compact_flag == Some(false);
+    let explicit_compact = compact_flag == Some(true);
+    let has_structured_payload = ctx.args.trimmed("title").is_some_and(|s| !s.is_empty())
+        && ctx.args.trimmed("conclusion").is_some_and(|s| !s.is_empty());
+    let latest_tokens = ctx
+        .rt
+        .latest_task_usage_input_tokens(ctx.task_id, ctx.holder)
+        .map(|v| v as usize)
+        .or_else(|| {
+            ctx.pre_save_messages.and_then(|msgs| {
+                ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(0, msgs, None).ok()
+            })
+        })
+        .unwrap_or(0);
+    let below_min_compact_watermark =
+        latest_tokens < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_TOKENS;
     let mode = ha_operators::checkpoint_op::resolve_agent_save_execution_mode(
         ctx.in_live_turn_loop,
         explicit_archive_only,
+        explicit_compact,
+        has_structured_payload,
+        below_min_compact_watermark,
     );
+    let gated_by_low_watermark = ctx.in_live_turn_loop
+        && !explicit_archive_only
+        && !explicit_compact
+        && has_structured_payload
+        && below_min_compact_watermark;
     let verified_facts = ctx.args.str_vec("verifiedFacts");
     let artifacts = ctx.args.str_vec("artifacts");
     let next_goal = ctx.args.trimmed("nextGoal").map(ToString::to_string);
@@ -1162,12 +1181,25 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .map(|cwd| ctx.rt.capture_workspace_fingerprint(&cwd));
     let dirty_count = fp.as_ref().map(|f| f.dirty_files.len()).unwrap_or(0);
 
+    let main_proj = crate::turn_loop::context::project_shared_main_session_directive(
+        &snap, &entries, false,
+    );
+    let active_root_goal = ha_operators::goal_patch_op::resolve_active_round_root_goal(
+        &snap.directive,
+        &entries,
+        main_proj.last_close_seq,
+    );
     let latest_user_goal = entries.iter().rev().find_map(|entry| {
         if entry.kind != "task.input" {
             return None;
         }
+        if let Some(cs) = main_proj.last_close_seq {
+            if entry.seq <= cs {
+                return None;
+            }
+        }
         let spec = ha_operators::subjects::s5_turn_context_plan::task_input_spec(entry).ok()?;
-        if !spec.is_human_origin {
+        if !spec.updates_active_goal_anchor {
             return None;
         }
         let text =
@@ -1182,6 +1214,11 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .compact_keep_recent_steps
         .min(ha_operators::checkpoint_op::AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS);
     let max_tail_tokens = (ctx.rt.config.context_window_tokens / 4).max(4_096);
+    let root_for_tail = if !active_root_goal.is_empty() {
+        active_root_goal.as_str()
+    } else {
+        snap.directive.as_str()
+    };
     let retained = ha_operators::checkpoint_op::slice_agent_save_retained_tail(
         live_slice,
         0,
@@ -1189,7 +1226,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         max_steps,
         max_tail_tokens,
         latest_user_goal,
-        &snap.directive,
+        root_for_tail,
     );
     let recovery = if retained.messages.is_empty() {
         None
@@ -1228,6 +1265,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         fp,
     );
     prepared.set_lookup_history(merged_lookups);
+    prepared.attach_task_target_spec_from_snapshot(&snap, &entries);
     let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
         &raw_tags,
         explicit_goal_id,
@@ -1309,6 +1347,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             "crossTask": "checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"...\")",
         },
         "liveContextResetScheduled": should_reset_live,
+        "belowCompactWatermark": gated_by_low_watermark,
         "retainedSteps": retained.retained_steps,
         "retainedMessagesCount": retained.messages.len(),
         "goalAnchorPreserved": retained.goal_anchor_preserved,

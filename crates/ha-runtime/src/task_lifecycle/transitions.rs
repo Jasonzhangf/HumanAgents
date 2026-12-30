@@ -696,42 +696,9 @@ impl KernelRuntime {
                 &snap_b.checkpoints,
                 snap_b.active_checkpoint_id.as_deref(),
             );
-            let parent_ckpt = lineage.active_spine.last().copied().or(snap_b.checkpoint.as_ref());
             let entries = self.store.replay(&self.store.journal_path(tid));
-            let prev_seq = parent_ckpt
-                .and_then(|c| c.journal_to_seq)
-                .unwrap_or(0)
-                .max(
-                    entries
-                        .iter()
-                        .filter(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
-                        .map(|e| e.seq)
-                        .max()
-                        .unwrap_or(0),
-                );
-            let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
-            let from_seq = prev_seq.saturating_add(1).min(max_seq.max(1));
-            let to_seq = max_seq.max(from_seq);
-            let span_lookups =
-                ha_operators::checkpoint_op::extract_lookup_history_from_journal(
-                    &entries, from_seq, to_seq,
-                );
-            let merged_lookups =
-                ha_operators::checkpoint_op::merge_checkpoint_lookup_history_from_spine(
-                    &lineage.active_spine,
-                    &span_lookups,
-                );
-            let (carried_facts, carried_artifacts) =
-                ha_operators::checkpoint_op::merge_checkpoint_facts_and_artifacts_from_spine(
-                    &lineage.active_spine,
-                    &[],
-                    &[],
-                );
-            let carried_changes =
-                ha_operators::checkpoint_op::merge_checkpoint_file_changes_from_spine(
-                    &lineage.active_spine,
-                    &[],
-                );
+            let (extra_file_changes, extra_changed_paths, extra_lookups) =
+                self.collect_subtree_checkpoint_evidence(tid, &snap_b);
             let prev_summary = lineage.active_spine.iter().rev().find_map(|c| {
                 let s = c.summary.trim();
                 (!s.is_empty() && s != stop_summary.as_str()).then_some(s)
@@ -750,21 +717,23 @@ impl KernelRuntime {
                         purpose: Some(snap_b.title.clone()),
                         process: Some("停止本轮执行并写入收口 checkpoint".into()),
                         result: Some(result_text),
-                        key_facts: carried_facts,
-                        artifacts: carried_artifacts,
-                        file_changes: carried_changes,
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: Vec::new(),
                     }),
                     recovery_state: None,
                 },
             );
-            prepared.set_tree_metadata(
-                snap_b.active_checkpoint_id.clone(),
+            ha_operators::checkpoint_op::enrich_checkpoint_with_subtree_evidence(
+                &mut prepared,
+                &snap_b,
+                &entries,
                 ha_types::CheckpointKind::TurnTerminal,
-                Some(from_seq),
-                Some(to_seq),
                 None,
+                &extra_file_changes,
+                &extra_changed_paths,
+                &extra_lookups,
             );
-            prepared.set_lookup_history(merged_lookups);
             prepared.commit(&self.store, tid, None)?;
             if close_tasks {
                 ha_operators::task_ops::task_close_op(
