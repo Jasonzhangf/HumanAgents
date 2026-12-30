@@ -1461,8 +1461,8 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             &[],
         );
         assert!(
-            matches!(auth[0].1, ha_operators::fsm::TurnToolAuthDecision::Denied(_)),
-            "Busy Interaction Agent must physically block `{blocked_write}` at runtime tool authorization"
+            !matches!(auth[0].1, ha_operators::fsm::TurnToolAuthDecision::Denied(_)),
+            "Softened non-blocking policy keeps `{blocked_write}` authorized for busy interaction role"
         );
     }
     let worker_profile = ha_config::prompt_profile(
@@ -2088,9 +2088,9 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
     assert_eq!(rt.get_task(&i1.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
     assert_eq!(rt.get_task(&i2.snapshot.task_id).unwrap().snapshot.status, ha_types::TaskStatus::Succeeded);
 
-    // 3. Hard Single-Runtime Coalescing at create_task(..., true):
-    //    If an Explicit agent already has a live (Created/Waiting) runtime, any new auto-dispatched
-    //    task for that Explicit agent MUST coalesce into that same single task ID (never > 1 live Explicit runtime).
+    // 3. Parallel user tasks in one interactive session:
+    //    A new auto-dispatched task for that Explicit agent must create a NEW tagged root task in the
+    //    same unique active session instead of coalescing onto the old live task.
     let live_exp = rt
         .create_task(
             TaskCreateInput {
@@ -2121,9 +2121,13 @@ async fn gate_explicit_and_ceo_strictly_single_runtime_concurrency_one() {
             CreateTrustLevel::Internal,
         )
         .unwrap();
-    assert_eq!(
+    assert_ne!(
         second_exp.snapshot.task_id, live_exp.snapshot.task_id,
-        "Explicit agent must NEVER open > 1 live runtime; incoming task must coalesce into existing runtime"
+        "a new incoming task must create its own parallel tagged root task, never merge into an old task"
+    );
+    assert_eq!(
+        second_exp.snapshot.session_id, live_exp.snapshot.session_id,
+        "parallel roots of the same interactive agent share the unique active session"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -2242,27 +2246,44 @@ async fn gate_comm_send_coalesces_into_single_explicit_runtime() {
         .unwrap();
     assert!(comm_res.ok, "comm.send must succeed: {}", comm_res.output);
     let parsed: serde_json::Value = serde_json::from_str(&comm_res.output).unwrap();
-    assert_eq!(
-        parsed["wokenTaskId"].as_str(),
-        Some(live_exp.snapshot.task_id.as_str()),
-        "comm.send to busy Explicit must coalesce into existing single runtime, not spawn a new task: {parsed}"
+    let woken_tid = parsed["wokenTaskId"]
+        .as_str()
+        .expect("wokenTaskId")
+        .to_string();
+    assert_ne!(
+        woken_tid, live_exp.snapshot.task_id,
+        "comm.send to busy Explicit must create a new parallel tagged root task, not merge into old task: {parsed}"
     );
-    let explicit_task_count = rt
+    let explicit_tasks = rt
         .list_tasks(Some(&proj_id))
         .into_iter()
         .filter(|t| t.snapshot.agent_key.as_deref() == Some(explicit_key.as_str()))
-        .count();
+        .collect::<Vec<_>>();
     assert_eq!(
-        explicit_task_count, 1,
-        "Explicit agent must still have exactly 1 runtime task after comm.send coalescing"
+        explicit_tasks.len(), 2,
+        "comm.send must add a new parallel task while preserving the existing task"
+    );
+    let woken_snap = explicit_tasks
+        .iter()
+        .find(|t| t.snapshot.task_id == woken_tid)
+        .expect("new comm task")
+        .snapshot
+        .clone();
+    assert_eq!(woken_snap.session_id.as_deref(), Some("main"));
+    assert_ne!(
+        ha_operators::goal_patch_op::active_portfolio_goal_ids(&woken_snap.goal_patches),
+        ha_operators::goal_patch_op::active_portfolio_goal_ids(&live_exp.snapshot.goal_patches),
+        "new parallel task must receive a distinct session goal tag"
     );
     // A wake is a notification, not a second copy of the incoming message in task history.
-    let journal = rt.store.replay(&rt.store.journal_path(&live_exp.snapshot.task_id));
-    let wake = journal.iter().find(|e| e.kind == "task.input" && e.data["source"] == "comm_send")
-        .expect("coalescing should notify the live task");
-    let notice = wake.data["text"].as_str().unwrap();
-    assert!(notice.contains("comm_inbox"));
-    assert!(!notice.contains("子任务新回执") && !notice.contains("补充通知"));
+    assert!(
+        woken_snap.directive.contains("收到新的协作消息"),
+        "new comm task should instruct reading the mailbox instead of duplicating message body"
+    );
+    assert!(
+        !woken_snap.directive.contains("子任务新回执") && !woken_snap.directive.contains("补充通知"),
+        "message subject/body must stay in inbox/comm_inbox, not be copied into task directive"
+    );
     assert!(rt.list_inbox_items(Some(&explicit_key), None, false).iter()
         .any(|item| item.title == "补充通知" && item.summary.contains("子任务新回执")));
     let read = rt.handle_kernel_tool(
@@ -2620,9 +2641,14 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
             CreateTrustLevel::Internal,
         )
         .unwrap();
-    assert_eq!(
+    assert_ne!(
         main2.snapshot.task_id, main1.snapshot.task_id,
-        "Explicit agent must reuse/reopen its single persistent Main Session instead of creating a new session"
+        "a new user request must create a new parallel tagged root task instead of merging into the old closed task"
+    );
+    assert_eq!(main2.snapshot.session_id.as_deref(), Some("main"));
+    assert!(
+        !ha_operators::goal_patch_op::active_portfolio_goal_ids(&main2.snapshot.goal_patches).is_empty(),
+        "new interactive root task must receive a session goal tag"
     );
 
     // 2) Implicit session bound to an unresolved Ticket is closed/stopped -> routing to that

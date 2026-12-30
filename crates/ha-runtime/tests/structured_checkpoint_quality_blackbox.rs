@@ -353,8 +353,8 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
     assert!(save2.ok, "save2 failed: {}", save2.output);
     let p2: Value = serde_json::from_str(&save2.output).expect("save2 json");
     let ckpt2_id = p2["checkpointId"].as_str().expect("ckpt2 id").to_string();
-    assert_eq!(p2["verifiedFactsCount"], 2);
-    assert_eq!(p2["artifactsCount"], 2);
+    assert_eq!(p2["verifiedFactsCount"], 1);
+    assert_eq!(p2["artifactsCount"], 1);
     assert_eq!(p2["lookupHistoryCount"], 6);
 
     let snap_after_2 = rt.store.rebuild_task_snapshot(&tid).expect("snap after 2");
@@ -364,13 +364,13 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
         .find(|c| c.checkpoint_id == ckpt2_id)
         .expect("ckpt2");
     let comp2 = ckpt2.compressed.as_ref().expect("comp2");
-    assert!(comp2.key_facts.iter().any(|f| f.contains("checkpoint_op.rs:196")));
+    assert!(!comp2.key_facts.iter().any(|f| f.contains("checkpoint_op.rs:196")));
     assert!(comp2.key_facts.iter().any(|f| f.contains("ha-operators unit tests passed")));
-    assert!(comp2.artifacts.iter().any(|a| a.contains("BUG-HA-CKPT-QUALITY-01 plan")));
+    assert!(!comp2.artifacts.iter().any(|a| a.contains("BUG-HA-CKPT-QUALITY-01 plan")));
     assert!(comp2.artifacts.iter().any(|a| a.contains("checkpoint_op.rs updated")));
     assert!(ckpt2.lookup_history.iter().any(|l| l.contains(&format!("[seq={}] exec_command cargo test", exec_entry.seq))));
 
-    // (d) `steered` stop preserves parent_checkpoint_id, key_facts, artifacts, lookup_history, and prior summary.
+    // (d) `steered` stop preserves parent_checkpoint_id, active key_facts, active artifacts, lookup_history, and prior summary.
     rt.stop_task(&tid, "steered").await.expect("steered stop");
 
     let after_stop = rt.store.rebuild_task_snapshot(&tid).expect("snap after stop");
@@ -385,8 +385,8 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
         "steered stop must preserve parent lineage"
     );
     let stop_comp = stop_ckpt.compressed.as_ref().expect("stop comp");
-    assert!(stop_comp.key_facts.iter().any(|f| f.contains("checkpoint_op.rs:196")));
-    assert!(stop_comp.artifacts.iter().any(|a| a.contains("BUG-HA-CKPT-QUALITY-01 plan")));
+    assert!(stop_comp.key_facts.iter().any(|f| f.contains("ha-operators unit tests passed")));
+    assert!(stop_comp.artifacts.iter().any(|a| a.contains("checkpoint_op.rs updated")));
     assert!(!stop_ckpt.lookup_history.is_empty());
     assert!(
         stop_ckpt.detail.contains("前序有效交接：Implemented structured handoff and trace action."),
@@ -593,7 +593,7 @@ async fn agent_save_turn_end_and_task_close_carry_forward_lookups_facts_and_diff
     assert!(te_ckpt.lookup_history.iter().any(|l| l.contains("read_file crates/ha-operators/src/checkpoint_op.rs")));
     assert!(te_ckpt.lookup_history.iter().any(|l| l.contains("exec_command cargo test -p ha-operators")));
     let te_comp = te_ckpt.compressed.as_ref().expect("te comp");
-    assert!(te_comp.key_facts.iter().any(|f| f.contains("checkpoint_op.rs updated with diff section")));
+    assert!(!te_comp.key_facts.iter().any(|f| f.contains("checkpoint_op.rs updated with diff section")));
     assert!(te_comp.key_facts.iter().any(|f| f.contains("cargo check clean")));
     assert!(te_comp.artifacts.iter().any(|a| a == "bounded-diff-patch"));
     assert_eq!(te_comp.file_changes.len(), 1);

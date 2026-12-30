@@ -178,6 +178,23 @@ async fn auto_creates_fixed_core_memory_and_user_md_and_supports_habits_target_m
         )
         .unwrap();
     let snap = task.snapshot;
+    let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY;
+    let ceo_snap = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "update core memory".into(),
+                directive: "test".into(),
+                creator_id: Some("user".into()),
+                agent_key: Some(ceo_key.to_string()),
+                initial_owner: Some(ceo_key.to_string()),
+                workspace_cwd: Some(dir.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
 
     let mut save_mem_args = BTreeMap::new();
     save_mem_args.insert("target".into(), Value::String("memory".into()));
@@ -185,9 +202,9 @@ async fn auto_creates_fixed_core_memory_and_user_md_and_supports_habits_target_m
     save_mem_args.insert("content".into(), Value::String("- CORE_MEMORY_UPDATED_MARKER".into()));
     let save_mem_res = rt
         .handle_kernel_tool(
-            &snap.task_id,
-            &snap,
-            &explicit_key,
+            &ceo_snap.task_id,
+            &ceo_snap,
+            ceo_key,
             &ToolCall {
                 call_id: "c-save-mem".into(),
                 name: "user.habits_save".into(),
@@ -232,9 +249,9 @@ async fn auto_creates_fixed_core_memory_and_user_md_and_supports_habits_target_m
     save_user_args.insert("content".into(), Value::String("- USER_MD_DEFAULT_TARGET_MARKER".into()));
     let save_user_res = rt
         .handle_kernel_tool(
-            &snap.task_id,
-            &snap,
-            &explicit_key,
+            &ceo_snap.task_id,
+            &ceo_snap,
+            ceo_key,
             &ToolCall {
                 call_id: "c-save-user".into(),
                 name: "user.habits_save".into(),

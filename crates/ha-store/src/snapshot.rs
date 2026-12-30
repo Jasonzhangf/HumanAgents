@@ -190,6 +190,7 @@ impl TaskSnapshotAcc {
                 active_goal_patch_seq: 0,
                 project_id: None,
                 parent_task_id: None,
+                origin_task_id: None,
                 ticket_id: None,
                 bug_ids: Vec::new(),
                 canonical_dispatch_kind: None,
@@ -459,6 +460,7 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     on_some(str_field(d, "workspaceCwd"), |v| s.workspace_cwd = Some(v));
     on_some(str_field(d, "projectId"), |v| s.project_id = Some(v));
     on_some(str_field(d, "parentTaskId"), |v| s.parent_task_id = Some(v));
+    on_some(str_field(d, "originTaskId"), |v| s.origin_task_id = Some(v));
     on_some(str_field(d, "ticketId"), |v| s.ticket_id = Some(v));
     on_some(str_vec_field(d, "bugIds"), |arr| {
         merge_unique_bug_ids(&mut s.bug_ids, arr)

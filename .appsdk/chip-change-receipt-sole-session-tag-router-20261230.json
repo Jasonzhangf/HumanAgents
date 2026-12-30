@@ -1,0 +1,59 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/interactive-sole-session-tag-router-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0218",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/chip-change-receipt-sole-session-tag-router-20261230.json",
+    "crates/ha-config/prompts/items/problem_explicit_ceo.md",
+    "crates/ha-config/prompts/items/role_ceo.md",
+    "crates/ha-config/prompts/items/role_explicit.md",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/fsm/execution_dag_op.rs",
+    "crates/ha-operators/src/subjects/s4_execution/create_admission.rs",
+    "crates/ha-runtime/src/bugs.rs",
+    "crates/ha-runtime/src/chat_sessions.rs",
+    "crates/ha-runtime/src/dispatch/task/create.rs",
+    "crates/ha-runtime/src/dispatch/ticket_bug.rs",
+    "crates/ha-runtime/src/intake.rs",
+    "crates/ha-runtime/src/projection.rs",
+    "crates/ha-runtime/src/task_lifecycle/create.rs",
+    "crates/ha-runtime/src/task_lifecycle/queries.rs",
+    "crates/ha-runtime/tests/sole_interactive_session_and_tag_router_blackbox.rs",
+    "crates/ha-types/src/identity.rs",
+    "docs/chip-netlist.md",
+    "tests/fixtures/ui-schema.json"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --lib inflight_projection_formats_goal_and_semantic_tags",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 0 tests\n\ntest result: FAILED. missing goalId/tags projection in <inflight-project-tasks>\n",
+    "stderr_tail": "error: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-30T03:00:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test sole_interactive_session_and_tag_router_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest all_inbound_deliveries_converge_to_sole_explicit_main_session_without_extra_sessions ... FAILED\ntest concurrent_tasks_auto_tag_goals_and_project_into_inflight_router_context ... FAILED\n\ntest result: FAILED. 0 passed; 2 failed\n",
+    "stderr_tail": "error: test failed, to rerun pass `-p ha-runtime --test sole_interactive_session_and_tag_router_blackbox`\n",
+    "ran_at": "2026-12-30T03:02:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-config --test lean_role_contract",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 16 tests\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s)\n",
+    "ran_at": "2026-12-30T05:14:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test sole_interactive_session_and_tag_router_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest concurrent_tasks_auto_tag_goals_and_project_into_inflight_router_context ... ok\ntest all_inbound_deliveries_converge_to_sole_explicit_main_session_without_extra_sessions ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s)\n",
+    "ran_at": "2026-12-30T05:16:00Z"
+  },
+  "updated_at": "2026-12-30T05:16:30Z",
+  "bug_bound_at": "2026-12-30T03:05:00Z",
+  "verified_at": "2026-12-30T05:16:30Z"
+}

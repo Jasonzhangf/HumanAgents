@@ -398,72 +398,16 @@ fn adjudicate_wait_graph_admission(
 }
 
 fn control_plane_reuse_route(
-    existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
-    inp: &TaskCreateInput,
-    target_key: &str,
-    target_proj: Option<&str>,
-    pending_cross_ticket: bool,
+    _existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
+    _inp: &TaskCreateInput,
+    _target_key: &str,
+    _target_proj: Option<&str>,
+    _pending_cross_ticket: bool,
 ) -> Result<Option<TaskCreateRoute>, KernelError> {
-    let target_sid = ha_types::normalize_session_id(inp.session_id.as_deref());
-    let is_for_target = |t: &&Arc<TaskSnapshot>| {
-        !t.archived
-            && !t.is_design_member()
-            && !t.is_memory_background()
-            && !t.is_system_wakeup_or_diagnostic()
-            && t.subagent_role.is_none()
-            && t.parent_task_id.is_none()
-            && t.agent_key.as_deref() == Some(target_key)
-            && cmp::eq(t.interactive_mode, inp.interactive_mode)
-            && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
-            && target_proj
-                .map(|p| t.project_id.as_deref() == Some(p))
-                .unwrap_or(true)
-    };
-    let existing_main = existing_tasks
-        .values()
-        .filter(|t| is_for_target(t) && t.stage != Some(TaskStage::Closed))
-        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-        .or_else(|| {
-            existing_tasks
-                .values()
-                .filter(is_for_target)
-                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-        });
-    existing_main
-        .map(|existing| -> Result<TaskCreateRoute, KernelError> {
-            let is_human_create = logic::and(
-                cmp::eq(inp.creator_id.as_deref(), Some("user")),
-                inp.task_category.unwrap_or(TaskCategory::Standard).is_standard(),
-            );
-            let reuse_src = mux::mux2_owned(
-                is_human_create,
-                "chat_reuse",
-                mux::mux2_owned(
-                    logic::or(inp.ticket_id.is_some(), pending_cross_ticket),
-                    "ticket_wakeup",
-                    "comm_send",
-                ),
-            );
-            let delivery_eid = resolve_collab_delivery_event_id(
-                inp.delivery_event_id.as_deref(),
-                reuse_src,
-                inp.dispatch_purpose.as_ref(),
-            );
-            let target = TaskExecutionRef::new(
-                &existing.task_id,
-                ProjectScopeId::parse_optional(existing.project_id.as_deref()),
-            )
-            .map_err(KernelError::Invalid)?;
-            Ok(TaskCreateRoute::ReuseExisting {
-                target,
-                existing_status: existing.status,
-                existing_closed: existing.stage == Some(TaskStage::Closed),
-                reuse_source: reuse_src.to_string(),
-                delivery_event_id: delivery_eid,
-                banner_tag: "复用唯一显式主 Session".to_string(),
-            })
-        })
-        .transpose()
+    // A new task delivered into an interactive control-plane session must allocate its own
+    // tagged parallel root task; never coalesce it into an older active root task that
+    // happens to share the same interactive agent/session.
+    Ok(None)
 }
 
 fn implicit_reuse_route(

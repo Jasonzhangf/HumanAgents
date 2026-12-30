@@ -11,11 +11,10 @@ use ha_operators::goal_patch_op::active_portfolio_goal_ids;
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
     ConsoleAgentRole, GoalPatchEntry, GoalPatchMode, JournalEntry, JournalSink, KernelError,
-    TaskCategory, TaskSnapshot, TaskStage, DEFAULT_MAIN_SESSION_ID,
+    TaskCategory, TaskSnapshot, TaskStage,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn is_interactive_role(agent_key: &str) -> bool {
     matches!(
@@ -33,6 +32,7 @@ pub(crate) fn is_interactive_root_agent_key(task: &TaskSnapshot) -> Option<&str>
 pub(crate) fn is_active_interactive_root(task: &TaskSnapshot) -> bool {
     !task.archived
         && task.stage != Some(TaskStage::Closed)
+        && task.task_category.is_standard()
         && is_interactive_root_agent_key(task).is_some()
 }
 
@@ -153,13 +153,21 @@ fn boundary_after(s: &str, idx: usize) -> bool {
     }
 }
 
+fn boundary_before(s: &str, idx: usize) -> bool {
+    idx == 0
+        || s[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ascii_word_char(c))
+}
+
 fn contains_prefixed_token(text_lower: &str, prefix: &str, body_lower: &str) -> bool {
     let needle = format!("{prefix}{body_lower}");
     let mut offset = 0usize;
     while let Some(pos) = text_lower[offset..].find(&needle) {
         let start = offset + pos;
         let end = start + needle.len();
-        if boundary_after(text_lower, end) {
+        if boundary_before(text_lower, start) && boundary_after(text_lower, end) {
             return true;
         }
         offset = start + 1;
@@ -168,22 +176,7 @@ fn contains_prefixed_token(text_lower: &str, prefix: &str, body_lower: &str) -> 
 }
 
 fn contains_goal_token(text_lower: &str, body_lower: &str) -> bool {
-    let needle = format!("goal:{body_lower}");
-    let mut offset = 0usize;
-    while let Some(pos) = text_lower[offset..].find(&needle) {
-        let start = offset + pos;
-        let end = start + needle.len();
-        let boundary_before = start == 0
-            || text_lower[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !is_ascii_word_char(c));
-        if boundary_before && boundary_after(text_lower, end) {
-            return true;
-        }
-        offset = start + 1;
-    }
-    false
+    contains_prefixed_token(text_lower, "goal:", body_lower)
 }
 
 fn tag_mentioned_in_text(text_lower: &str, tag: &str) -> bool {
@@ -297,12 +290,13 @@ pub(crate) fn format_agent_session_task_tags_tail(
         return None;
     }
     Some(format!(
-        "<session-task-tags>\n当前唯一交互会话（main）可并行存在多个 root tasks；每个新任务自动分配唯一短标签（goal:A / goal:B / ...），用户带 tag（如 goal:B、#B、任务B）的输入会由 intake 路由到对应 taskId。本任务与并行任务共享会话历史与上下文，但目标独立；只在当前任务目标范围内工作，不要把其他标签任务的目标混入当前执行。\n{}\n</session-task-tags>",
+        "<session-task-tags>\n当前唯一活跃交互会话（{}）内可并行存在多个 root tasks；每个新任务自动分配唯一短标签（goal:A / goal:B / ...），用户带 tag（如 goal:B、#B、任务B）的输入会由 intake 路由到对应 taskId。本任务与并行任务共享会话历史与上下文，但目标独立；只在当前任务目标范围内工作，不要把其他标签任务的目标混入当前执行。\n{}\n</session-task-tags>",
+        session_id,
         lines.join("\n")
     ))
 }
 
-fn input_interactive_root_agent(input: &TaskCreateInput) -> Option<&str> {
+pub(crate) fn input_interactive_root_agent(input: &TaskCreateInput) -> Option<&str> {
     let ak = input
         .agent_key
         .as_deref()
@@ -317,59 +311,19 @@ fn input_interactive_root_agent(input: &TaskCreateInput) -> Option<&str> {
     .then_some(ak)
 }
 
-/// Interactive agents own exactly one active session (`main`); every root task delivery is
-/// normalized onto it regardless of caller-supplied stale session ids.
-pub(crate) fn normalize_interactive_root_session_input(input: &mut TaskCreateInput) {
+/// Interactive agents own exactly one active session; every root task delivery is normalized
+/// onto that active session regardless of caller-supplied stale session ids.
+pub(crate) fn normalize_interactive_root_session_input(
+    input: &mut TaskCreateInput,
+    active_session_id: &str,
+) {
     if input_interactive_root_agent(input).is_some() {
-        input.session_id = Some(DEFAULT_MAIN_SESSION_ID.to_string());
+        input.session_id = Some(ha_types::normalize_session_id(Some(active_session_id)));
     }
 }
 
-/// A user-initiated new task in the unique interactive session must create a fresh tagged
-/// root task instead of S4's control-plane session coalescing into the existing active task.
-pub(crate) fn should_bypass_control_plane_reuse(input: &TaskCreateInput) -> bool {
-    input_interactive_root_agent(input).is_some()
-        && input.creator_id.as_deref() == Some("user")
-        && input.delivery_event_id.is_none()
-        && input.task_id.is_none()
-        && input.dispatch_purpose.is_none()
-}
-
-/// A new human interactive root task runs in parallel only when the unique interactive
-/// session already has a live (non-closed) root task. If every prior root task is closed,
-/// S4's normal main-session reuse/reopen path stays in effect so the persistent main task
-/// identity and cache slot are preserved across idle gaps.
-pub(crate) fn has_live_interactive_root_task(
-    existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
-    input: &TaskCreateInput,
-) -> bool {
-    let Some(target_key) = input_interactive_root_agent(input) else {
-        return false;
-    };
-    let target_sid = ha_types::normalize_session_id(input.session_id.as_deref());
-    let target_proj = input.project_id.as_deref().or_else(|| {
-        let p = ha_types::project_id_from_agent_key(target_key);
-        (!p.is_empty()).then_some(p)
-    });
-    existing_tasks.values().any(|task| {
-        !task.archived
-            && task.stage != Some(TaskStage::Closed)
-            && !task.status.is_terminal()
-            && task.subagent_role.is_none()
-            && task.parent_task_id.is_none()
-            && task.agent_key.as_deref() == Some(target_key)
-            && task.interactive_mode == input.interactive_mode
-            && ha_types::normalize_session_id(task.session_id.as_deref()) == target_sid
-            && target_proj
-                .map(|p| task.project_id.as_deref() == Some(p))
-                .unwrap_or(true)
-    })
-}
-
-/// New interactive root tasks delivered into the interactive session (user dispatches,
-/// cross-project/comm/ticket deliveries) receive a session-unique goal short tag. Purely
-/// self-created internal/debug tasks owned by the same agent key are left untagged unless a
-/// boot backfill covers them.
+/// Every new standard interactive root task gets a session-unique goal short tag so it can
+/// coexist in parallel with other tagged root tasks in the same active session.
 pub(crate) fn should_auto_tag_new_task(input: &TaskCreateInput) -> bool {
     let Some(agent_key) = input_interactive_root_agent(input) else {
         return false;

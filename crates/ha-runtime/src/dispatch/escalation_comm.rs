@@ -71,14 +71,18 @@ pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     &format!("unsupported approval decision tool `{}`", ctx.call.name),
                 )
             })?;
+        let remember_for_project = ctx
+            .args
+            .alias_bool_or(&["rememberForProject", "remember_for_project"], false);
         match ctx
             .rt
-            .resolve_task_approval_decision_with_scope(
+            .resolve_task_approval_decision_with_scope_and_remember(
                 target_tid,
                 decision,
                 ctx.holder,
                 note,
                 grant_write_scope,
+                remember_for_project,
                 ha_types::ApprovalChannel::Agent,
             )
             .await
@@ -315,6 +319,14 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         if let Some(target_tid_owned) = resolved_target_tid {
             let target_tid = target_tid_owned.as_str();
+            if let Some(req_goal_id) = ctx.args.opt_str_any(&["goalId", "goal_id"]) {
+                ha_operators::goal_patch_op::validate_portfolio_goal_task_binding(
+                    &ctx.snap.goal_patches,
+                    req_goal_id,
+                    target_tid,
+                )
+                .map_err(|m| err_text(AgentErrorCode::InvalidInput, &m))?;
+            }
             use ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT;
             let msg_opt = ctx.args.trimmed("message").filter(|s| !s.is_empty());
             let body_opt = ctx.args.trimmed("body").filter(|s| !s.is_empty());
@@ -777,92 +789,10 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 // Single External Ingress Routing: external role-addressed `comm.send` resolves
                 // EXCLUSIVELY to the target role's sole external ingress session (never random `.find()`).
                 let target_session_id = ctx.rt.resolve_external_ingress_session_id(&eff_owner);
-                // Single-Runtime Explicit/CEO Coalescing driven by COMM_SEND_ROUTE_TABLE:
-                // Match ALL live/open control-plane statuses (including Waiting/Blocked on ask.user)
-                // within `target_session_id` so repeated `comm.send(wake/autoFix)` NEVER spawns
-                // duplicate runtimes and NEVER leaks into a different session.
-                let existing_single_rt = if route_rule.coalesce_single_runtime {
-                    ctx.rt
-                        .read_scheduler()
-                        .tasks
-                        .values()
-                        .find(|t| {
-                            !t.archived
-                                && t.stage != Some(TaskStage::Closed)
-                                && ha_types::normalize_session_id(t.session_id.as_deref())
-                                    == target_session_id
-                                && matches!(
-                                    t.status,
-                                    ha_types::TaskStatus::Running
-                                        | ha_types::TaskStatus::Queued
-                                        | ha_types::TaskStatus::Created
-                                        | ha_types::TaskStatus::Waiting
-                                        | ha_types::TaskStatus::Blocked
-                                        | ha_types::TaskStatus::ReadyForReview
-                                )
-                                && (t.current_owner.as_deref() == Some(eff_owner.as_str())
-                                    || t.agent_key.as_deref() == Some(eff_owner.as_str()))
-                        })
-                        .map(|t| (t.task_id.clone(), t.status, t.pending_approval.is_some()))
-                } else {
-                    None
-                };
-                if let Some((existing_tid, existing_status, has_pending_approval)) =
-                    existing_single_rt
-                {
-                    let already_consumed = resolved_delivery_id.as_deref().is_some_and(|eid| {
-                        ctx.rt
-                            .read_scheduler()
-                            .tasks
-                            .get(&existing_tid)
-                            .is_some_and(|s| s.consumed_delivery_ids.iter().any(|x| x == eid))
-                    });
-                    let approval_pending = existing_status == ha_types::TaskStatus::Blocked
-                        || (existing_status == ha_types::TaskStatus::Waiting
-                            && has_pending_approval);
-                    if !already_consumed && !approval_pending {
-                        if existing_status == ha_types::TaskStatus::Waiting {
-                            ctx.rt
-                                .wake_task_with_correlated_input(
-                                    &existing_tid,
-                                    &directive,
-                                    "comm_send_wake",
-                                    None,
-                                    "comm_send",
-                                    resolved_delivery_id.as_deref(),
-                                )
-                                .map_err(|e| format!("唤醒等待态目标会话失败：{e}"))?;
-                        } else {
-                            ctx.rt
-                                .record_task_input_with_event_id(RecordTaskInput {
-                                    task_id: &existing_tid,
-                                    text: &directive,
-                                    source: "comm_send",
-                                    raw_user_text: None,
-                                    images: &[],
-                                    use_directive_field: false,
-                                    delivery_event_id: resolved_delivery_id.as_deref(),
-                                })
-                                .map_err(|e| format!("消息写入目标会话失败：{e}"))?;
-                            if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(&existing_tid)
-                            {
-                                ctx.rt
-                                    .write_scheduler()
-                                    .tasks
-                                    .insert(existing_tid.clone(), Arc::new(rebuilt));
-                            }
-                            if matches!(
-                                existing_status,
-                                ha_types::TaskStatus::Created | ha_types::TaskStatus::ReadyForReview
-                            ) {
-                                ctx.rt
-                                    .enqueue(&existing_tid)
-                                    .map_err(|e| format!("唤醒目标会话入队失败：{e}"))?;
-                            }
-                        }
-                    }
-                    dispatched_task_id = Some(existing_tid);
-                } else {
+                // Single External Ingress Routing: external role-addressed `comm.send` resolves
+                // exclusively to the target role's active interactive session. A new `comm.send`
+                // ALWAYS creates a fresh tagged root task; only an explicit identical
+                // `deliveryEventId` is replayed by S4 admission idempotency.
                     let sender_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
                     let policy = ha_operators::fsm::evaluate_comm_send_parent_policy(sender_role);
                     let parent_tid = policy
@@ -903,7 +833,6 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         )
                         .map_err(|e| format!("消息已投递，但唤醒/派发失败：{e}"))?;
                     dispatched_task_id = Some(t.snapshot.task_id);
-                }
                 return ok_payload(json!({
                     "sent": true,
                     "to": to,

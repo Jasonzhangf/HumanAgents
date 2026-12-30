@@ -15,7 +15,12 @@ pub use ha_config::{
     TOOLS_DESIGN_READONLY as DESIGN_READONLY_ALLOWED_TOOLS,
 };
 
-const MCP_DISABLED_MASKED_TOOLS: &[&str] = &["mcp.call", "mcp.list_tools", "mcp.list_servers"];
+const MCP_DISABLED_MASKED_TOOLS: &[&str] = &[
+    "mcp.call",
+    "mcp.list_tools",
+    "mcp.list_servers",
+    "mcp.op",
+];
 
 const WORKSPACE_MUTATING_FILE_TOOLS: &[&str] = &[
     "write_file",

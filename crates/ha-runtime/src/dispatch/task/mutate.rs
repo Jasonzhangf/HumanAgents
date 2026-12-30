@@ -455,12 +455,14 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             "[待验收任务] 任务「{}」（`{}`）已移交至等待验收，请验收或继续处理。",
             s.title, s.task_id
         );
-        let delivered = ctx.rt.wake_idle_ticket_holder_for_delivery(
+        let delivered = ctx.rt.wake_idle_ticket_holder_for_delivery_ex_preferred(
             to,
             s.project_id.as_deref(),
             "task_handoff_ready_for_review",
             &notice,
             Some(&delivery_event_id),
+            false,
+            s.origin_task_id.as_deref(),
         );
         if !delivered {
             eprintln!(
@@ -671,6 +673,13 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .get_task(&tid)
             .map(|p| p.snapshot)
             .unwrap_or_else(|| ctx.snap.clone());
+        ha_operators::goal_patch_op::validate_portfolio_goal_patch_links(
+            &target_snap.goal_patches,
+            goal_id.as_deref(),
+            &linked_task_ids,
+            confirm_full_pivot,
+        )
+        .map_err(|m| err_text(AgentErrorCode::InvalidInput, &m))?;
 
         let demoted_unconfirmed_replace =
             mode == ha_types::GoalPatchMode::Replace && goal_id.is_none() && !confirm_full_pivot;
@@ -1033,6 +1042,13 @@ pub(super) fn op_swarm_rewire(ctx: &KernelToolCtx<'_>) -> Result<String, String>
 
     ctx.rt.notify_dag_reevaluation(&target_tid, "task_rewired");
     ctx.rt.drain_queue();
+    ctx.rt.post_swarm_division_of_labor_roster(
+        &target_tid,
+        ctx.task_id,
+        &ctx.snap.title,
+        "leader",
+        "DAG 分工重排更新",
+    );
 
     let rebuilt = ctx.rt.get_task(&target_tid).ok_or_else(|| {
         err_text(

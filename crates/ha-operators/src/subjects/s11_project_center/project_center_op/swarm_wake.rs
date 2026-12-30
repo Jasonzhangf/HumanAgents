@@ -113,7 +113,7 @@ pub fn evaluate_swarm_model_switch(
 
 /// Classifies whether a Swarm Board `kind` is interrupt-grade (`question` | `blocker` | `status`).
 /// Routine informational kinds (`note` | `progress` | `brief` | `handoff` | `review_ok`) record
-/// silently on the board without waking sleeping members or scheduling mid-turn requeues.
+/// silently on the board unless an explicit `@mention` targets a member.
 pub fn is_board_interrupt_kind(kind: &str) -> bool {
     let normalized = kind.trim().to_ascii_lowercase();
     let value = normalized.as_str();
@@ -140,6 +140,7 @@ pub enum SwarmBoardWakeAction {
     DeliverMentionWake,
     DeliverAnyWake,
     DeferRequeueIfRunning,
+    EscalateClosedMentionToLeader,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +157,7 @@ pub struct SwarmBoardWakeRule {
 
 // @table:decisions object=SwarmBoard kind=board_wake module=project-center
 pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
-    // 1. Author never self-wakes.
+    // 1. Author never self-wakes (64 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(true),
@@ -167,18 +168,29 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::Ignore,
     },
-    // 2. Closed/archived/failed member never wakes.
+    // 2. Closed/archived/failed member explicitly mentioned escalates to @leader (16 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(false),
         is_closed: Some(true),
         is_actively_running: None,
-        is_explicitly_mentioned: None,
+        is_explicitly_mentioned: Some(true),
+        is_broadcast_all: None,
+        wake_on_any: None,
+        action: SwarmBoardWakeAction::EscalateClosedMentionToLeader,
+    },
+    // 3. Closed/archived/failed member without explicit mention stays silent (16 combinations).
+    SwarmBoardWakeRule {
+        is_interrupt_kind: None,
+        is_self_author: Some(false),
+        is_closed: Some(true),
+        is_actively_running: None,
+        is_explicitly_mentioned: Some(false),
         is_broadcast_all: None,
         wake_on_any: None,
         action: SwarmBoardWakeAction::Ignore,
     },
-    // 3. Explicit direct @mention on active member always defers live-steer regardless of kind.
+    // 4. Explicit direct @mention on active member always defers live-steer regardless of kind (8 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(false),
@@ -189,7 +201,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::DeferRequeueIfRunning,
     },
-    // 4. Explicit direct @mention on idle member always wakes regardless of kind.
+    // 5. Explicit direct @mention on idle member always wakes regardless of kind (8 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(false),
@@ -200,7 +212,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::DeliverMentionWake,
     },
-    // 5. Routine kinds without direct @mention stay silent (even with @all or wake_on_any).
+    // 6. Routine kinds without direct @mention stay silent even with @all or wake_on_any (8 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(false),
         is_self_author: Some(false),
@@ -211,7 +223,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::Ignore,
     },
-    // 6. Interrupt kinds with no direct mention, no @all, and no wake_on_any stay silent.
+    // 7. Interrupt kinds with no direct mention, no @all, and no wake_on_any stay silent (2 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -222,7 +234,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: Some(false),
         action: SwarmBoardWakeAction::Ignore,
     },
-    // 7. Interrupt @all broadcast on active member defers live-steer.
+    // 8. Interrupt @all broadcast on active member defers live-steer (2 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -233,7 +245,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::DeferRequeueIfRunning,
     },
-    // 8. Interrupt with wake_on_any on active member defers live-steer.
+    // 9. Interrupt with wake_on_any on active member defers live-steer (1 combination).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -244,7 +256,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: Some(true),
         action: SwarmBoardWakeAction::DeferRequeueIfRunning,
     },
-    // 9. Interrupt @all broadcast on idle member wakes.
+    // 10. Interrupt @all broadcast on idle member wakes (2 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -255,7 +267,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::DeliverAnyWake,
     },
-    // 10. Interrupt with wake_on_any on idle member wakes.
+    // 11. Interrupt with wake_on_any on idle member wakes (1 combination).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -279,10 +291,13 @@ pub fn evaluate_swarm_board_wake(
 }
 
 /// Pure helper extracting whether a task snapshot is currently awaiting review.
+/// `executed_pending_review` alone is NOT an awaiting-review state: it must be backed by a
+/// live reviewer child or an explicit ReadyForReview stage/status, otherwise waiting on a
+/// delegated peer/timer would be mislabeled as "等待审查".
 pub fn task_awaits_review(snap: &TaskSnapshot, has_live_reviewer_child: bool) -> bool {
     has_live_reviewer_child
-        || snap.delivery_outcome == Some(DeliveryOutcome::ExecutedPendingReview)
         || snap.stage == Some(TaskStage::ReadyForReview)
+        || snap.status == TaskStatus::ReadyForReview
 }
 
 /// Pure helper extracting whether a task has executed at least once (for RuntimeStatus `released` vs `not_started`).

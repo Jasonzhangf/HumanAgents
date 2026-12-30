@@ -27,7 +27,6 @@ pub enum DeadlineGuardKind {
 pub enum DeadlineGuardAction {
     KeepWaiting,
     EscalateHumanWaitFirst,
-    EscalateHumanWaitSecond,
     EscalateInternalApprovalToHuman,
 }
 
@@ -73,22 +72,13 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         threshold_reached: Some(true),
         escalation_stage: Some(0),
         action: DeadlineGuardAction::EscalateHumanWaitFirst,
-        rationale: "人类等待首阶段超时，直接通过外部通道提醒用户审批",
+        rationale: "人类等待达 5 分钟提醒阈值，仅发送一次外部通道提醒后原地保持等待",
             ..DeadlineGuardRule::dflt()
         },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::HumanWait),
-        threshold_reached: Some(true),
-        escalation_stage: Some(1),
-        action: DeadlineGuardAction::EscalateHumanWaitSecond,
-        rationale: "人类等待二次超时，再次通过外部通道提醒用户并继续等待，不转交 CEO",
-            ..DeadlineGuardRule::dflt()
-        },
-    DeadlineGuardRule {
-        kind: Some(DeadlineGuardKind::HumanWait),
-        escalation_stage: Some(2),
         action: DeadlineGuardAction::KeepWaiting,
-        rationale: "两阶段提醒已完成，保持等待人类明确裁决，不循环打捞",
+        rationale: "单次提醒已发送（stage >= 1），永久保持等待人类明确裁决，绝不二次打扰或由 CEO 代批",
             ..DeadlineGuardRule::dflt()
         },
     DeadlineGuardRule {

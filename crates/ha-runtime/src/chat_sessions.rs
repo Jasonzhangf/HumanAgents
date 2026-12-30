@@ -10,6 +10,7 @@
 use crate::KernelRuntime;
 use ha_types::{
     atomic_fs::atomic_write_str_creating_parent, effective_session_slot_key, is_main_session_id,
+    is_sole_main_session_agent_key, is_sole_main_session_policy, is_user_facing_session_agent_key,
     lookup_chat_session_role_policy_by_key, normalize_session_id, project_id_from_agent_key,
     validate_session_id, ChatSessionDefaultEntryMode, ChatSessionRecord, KernelError,
     DEFAULT_MAIN_SESSION_ID,
@@ -307,7 +308,25 @@ impl KernelRuntime {
             return DEFAULT_MAIN_SESSION_ID.to_string();
         }
         if let Some(raw) = parse_gate::first_non_empty(&[requested_session_id.as_deref()]) {
-            return normalize_session_id(Some(raw));
+            let sid = normalize_session_id(Some(raw));
+            if policy.mode == ha_types::ChatSessionRolePolicyMode::SingleActive {
+                let known_record = self
+                    .chat_sessions
+                    .read()
+                    .sessions
+                    .contains_key(&session_ledger_key(agent_key, &sid));
+                let legacy_main_exists = is_main_session_id(&sid)
+                    && self
+                        .chat_path_for_session(Some(agent_key), Some(&sid))
+                        .exists();
+                if known_record || legacy_main_exists {
+                    return sid;
+                }
+                // Unknown/stale client session id (for example a deleted session) must not
+                // split traffic or create a phantom session record; focus the active ingress.
+                return self.resolve_external_ingress_session_id(agent_key);
+            }
+            return sid;
         }
         self.resolve_external_ingress_session_id(agent_key)
     }
@@ -321,9 +340,17 @@ impl KernelRuntime {
         {
             let ledger = self.chat_sessions.read();
             for rec in ledger.sessions.values() {
+                let policy = lookup_chat_session_role_policy_by_key(&rec.agent_key);
+                let stale_single_active = policy.mode
+                    == ha_types::ChatSessionRolePolicyMode::SingleActive
+                    && rec.session_id
+                        != Self::resolve_external_ingress_in_ledger(&ledger, &rec.agent_key);
                 if !rec.archived
-                    && !is_main_session_id(&rec.session_id)
-                    && crate::session_task_tags::is_interactive_role(&rec.agent_key)
+                    && (!is_user_facing_session_agent_key(&rec.agent_key)
+                        || stale_single_active
+                        || (!is_main_session_id(&rec.session_id)
+                            && crate::session_task_tags::is_interactive_role(&rec.agent_key)
+                            && policy.mode != ha_types::ChatSessionRolePolicyMode::SingleActive))
                 {
                     stale.push((rec.agent_key.clone(), rec.session_id.clone()));
                 }
@@ -345,6 +372,11 @@ impl KernelRuntime {
                         ledger
                             .last_active_by_agent
                             .insert(agent_key.clone(), DEFAULT_MAIN_SESSION_ID.to_string());
+                    }
+                    if ledger.external_ingress_by_agent.get(agent_key).map(String::as_str)
+                        == Some(sid.as_str())
+                    {
+                        ledger.external_ingress_by_agent.remove(agent_key);
                     }
                 }
                 Ok(())
@@ -413,6 +445,7 @@ impl KernelRuntime {
     }
 
     fn live_session_slots_for_agent(&self, agent_key: &str) -> HashSet<String> {
+        let sole_main = is_sole_main_session_agent_key(agent_key);
         let st = self.read_scheduler();
         st.tasks
             .values()
@@ -423,7 +456,13 @@ impl KernelRuntime {
                     && (t.agent_key.as_deref() == Some(agent_key)
                         || t.current_owner.as_deref() == Some(agent_key))
             })
-            .map(|t| normalize_session_id(t.session_id.as_deref()))
+            .map(|t| {
+                if sole_main {
+                    DEFAULT_MAIN_SESSION_ID.to_string()
+                } else {
+                    normalize_session_id(t.session_id.as_deref())
+                }
+            })
             .collect()
     }
 
@@ -448,6 +487,9 @@ impl KernelRuntime {
         include_archived: bool,
         limit: Option<usize>,
     ) -> Vec<ChatSessionRecord> {
+        if !is_user_facing_session_agent_key(agent_key) {
+            return Vec::new();
+        }
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
         let main_path = self.chat_path_for_session(Some(agent_key), Some(DEFAULT_MAIN_SESSION_ID));
         let main_key = session_ledger_key(agent_key, DEFAULT_MAIN_SESSION_ID);
@@ -536,6 +578,7 @@ impl KernelRuntime {
                 .sessions
                 .values()
                 .filter(|r| pid_filter.is_none_or(|p| r.project_id == p))
+                .filter(|r| is_user_facing_session_agent_key(&r.agent_key))
                 .filter(|r| {
                     !ha_types::ConsoleAgentRole::is_retired_standalone_agent_key(&r.agent_key)
                         || self_tm_key.as_deref() == Some(r.agent_key.as_str())
@@ -595,7 +638,7 @@ impl KernelRuntime {
             Some(true) => {
                 if !policy.allow_create_sub {
                     return Err(KernelError::Invalid(
-                        "当前角色保持唯一活跃会话（main），不支持创建子会话；请直接在当前主会话继续，或用 /new 重置主会话。".into(),
+                        "当前角色为唯一活跃交互会话，不支持拆出旁路子会话；请用 /new 新建独立会话。".into(),
                     ));
                 }
                 true
@@ -603,7 +646,7 @@ impl KernelRuntime {
             Some(false) => {
                 if !policy.allow_create_new {
                     return Err(KernelError::Invalid(
-                        "当前角色保持唯一活跃会话（main），不支持新建主会话或旁路子会话；请直接在当前主会话继续，或用 /new 重置主会话。".into(),
+                        "当前角色保持唯一活跃会话（main），不支持新建会话；请在当前主会话继续或用 /clear 清空。".into(),
                     ));
                 }
                 false
@@ -615,7 +658,7 @@ impl KernelRuntime {
                     false
                 } else {
                     return Err(KernelError::Invalid(format!(
-                        "角色 `{}` 保持唯一活跃会话（main），不支持创建新会话或子会话；请直接用 /new 重置主会话。",
+                        "角色 `{}` 保持唯一活跃会话（main），不支持创建新会话或子会话；请直接用 /clear 清空当前主会话。",
                         policy.role_segment
                     )));
                 }
@@ -681,9 +724,9 @@ impl KernelRuntime {
             ledger
                 .sessions
                 .insert(session_ledger_key(agent_key, &sid), rec.clone());
-            // CEO default entry MUST stay `"main"`; transferable multi-session roles
-            // automatically transfer their sole External Ingress right to the new session
-            // while letting any in-flight turn on the previous session finish naturally.
+            // Transferable single-active roles automatically transfer their sole External
+            // Ingress right to the freshly created session; `/new` archives the previous
+            // active session explicitly after this returns.
             if policy.transferable_single_ingress {
                 ledger
                     .external_ingress_by_agent
@@ -1379,9 +1422,16 @@ impl KernelRuntime {
         role: &str,
         content: &str,
     ) {
-        let sid = normalize_session_id(Some(session_id));
-        let key = session_ledger_key(agent_key, &sid);
+        if !is_user_facing_session_agent_key(agent_key) {
+            return;
+        }
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
+        let sid = if is_sole_main_session_policy(policy) {
+            DEFAULT_MAIN_SESSION_ID.to_string()
+        } else {
+            normalize_session_id(Some(session_id))
+        };
+        let key = session_ledger_key(agent_key, &sid);
         let now = chrono::Utc::now().to_rfc3339();
         let preview = sanitize_single_line(content, MAX_PREVIEW_CHARS);
         let auto_title = if role == "user" {
@@ -1455,9 +1505,15 @@ impl KernelRuntime {
     pub(crate) fn resolve_task_session_id(&self, task_id: Option<&str>) -> Option<String> {
         let tid = parse_gate::first_non_empty(&[task_id.as_deref()])?;
         let st = self.read_scheduler();
-        st.tasks
-            .get(tid)
-            .and_then(|t| t.session_id.clone())
+        let snap = st.tasks.get(tid)?;
+        if snap
+            .agent_key
+            .as_deref()
+            .is_some_and(is_sole_main_session_agent_key)
+        {
+            return Some(DEFAULT_MAIN_SESSION_ID.to_string());
+        }
+        snap.session_id.clone()
     }
 
     fn find_body_hit_snippet(
@@ -1515,6 +1571,7 @@ impl KernelRuntime {
             ledger
                 .sessions
                 .values()
+                .filter(|rec| is_user_facing_session_agent_key(&rec.agent_key))
                 .filter(|rec| pid_filter.is_none_or(|p| rec.project_id == p))
                 .cloned()
                 .collect()
@@ -1868,10 +1925,10 @@ mod tests {
         assert_eq!(search["hits"][0]["sessionId"], "s-arch");
         assert_eq!(search["hits"][0]["archived"], true);
 
-        // Restore brings it back without changing the unique main external ingress.
+        // Restore brings it back without taking over the active external ingress.
         let restored = rt.restore_chat_session(ak, "s-arch").unwrap();
         assert_eq!(restored["restoredSessionId"], "s-arch");
-        assert_eq!(rt.resolve_external_ingress_session_id(ak), "main");
+        assert_eq!(rt.resolve_external_ingress_session_id(ak), "s-keep");
         let after_restore_ids: Vec<String> = rt
             .list_sessions_for_agent(ak, false, Some(20))
             .into_iter()
@@ -1894,9 +1951,13 @@ mod tests {
             .collect();
         assert!(!all_after_ids.contains(&"s-arch".to_string()));
 
-        // CEO main session remains protected
-        let ceo_del = rt.delete_chat_session("global:ceo", "main").await;
-        assert!(ceo_del.is_err());
+        // CEO main session is deletable now that `/new` can create a fresh real session.
+        append_chat_msg(&rt, "global:ceo", "main", "user", "ceo main message");
+        let ceo_del = rt
+            .delete_chat_session("global:ceo", "main")
+            .await
+            .expect("CEO main deletion must succeed");
+        assert_eq!(ceo_del["deletedSessionId"], "main");
     }
 
     #[test]
@@ -1980,9 +2041,16 @@ mod tests {
             assert!(after_msg.iter().any(|s| s.session_id == "main" && !s.archived));
         }
 
-        // CEO main session remains protected.
-        let ceo_arch = rt.archive_chat_session("global:ceo", "main").await;
-        assert!(ceo_arch.is_err(), "CEO main must remain protected from archiving");
+        // CEO main session is archivable/restorable now that `/new` allocates a fresh session.
+        let ceo_arch = rt
+            .archive_chat_session("global:ceo", "main")
+            .await
+            .expect("CEO main archiving must succeed");
+        assert_eq!(ceo_arch["archivedSessionId"], "main");
+        let ceo_restored = rt
+            .restore_chat_session("global:ceo", "main")
+            .expect("CEO main restore must succeed");
+        assert_eq!(ceo_restored["restoredSessionId"], "main");
     }
 
     #[test]
@@ -2047,7 +2115,11 @@ mod tests {
         );
         assert!(
             slots.contains("sess-active"),
-            "running task must mark session as hasLiveTask: {slots:?}"
+            "running task must mark its own active session as hasLiveTask: {slots:?}"
+        );
+        assert!(
+            !slots.contains("main"),
+            "single-active session must not alias every running task onto a hardcoded main slot: {slots:?}"
         );
     }
 

@@ -10,6 +10,7 @@ mod boot_graph;
 mod boot_recovery;
 mod runtime_fault;
 pub mod bugs;
+pub mod learned_permissions;
 mod checkpoint_mgmt;
 pub mod chat_sessions;
 pub mod compactor;
@@ -460,6 +461,7 @@ pub struct KernelRuntime {
     pub(crate) last_healthy_recovery_notify_ms: std::sync::atomic::AtomicU64,
     pub(crate) prefix_warmup_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
+    pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<KernelRuntime>>,
 }
 
 impl KernelRuntime {
@@ -743,7 +745,11 @@ impl KernelRuntime {
             last_healthy_recovery_notify_ms: std::sync::atomic::AtomicU64::new(0),
             prefix_warmup_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
+            self_weak: std::sync::OnceLock::new(),
         });
+        if runtime.self_weak.set(Arc::downgrade(&runtime)).is_err() {
+            eprintln!("[ha-runtime] self_weak already initialized");
+        }
         runtime.load_and_recover(skip_recovery);
         if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {
             eprintln!("[ha-runtime][cluster] terminal Ticket report recovery failed: {error}");
@@ -906,6 +912,9 @@ fn sync_local_browser_env_into_web_search_skill(data_root: &std::path::Path) {
 pub use cluster::{ClusterReadGuard, LocalInfraState};
 
 impl KernelRuntime {
+    pub(crate) fn upgrade_arc(&self) -> Option<Arc<Self>> {
+        self.self_weak.get().and_then(|w| w.upgrade())
+    }
     pub fn store(&self) -> &JsonlStore {
         &self.store
     }

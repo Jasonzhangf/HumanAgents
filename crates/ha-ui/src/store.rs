@@ -4624,20 +4624,15 @@ impl UiV2AppStore {
                         self.apply_action(UiV2Action::SelectSession { agent_key: target_ak.clone() })?;
                     patches.append(&mut select_patches);
                 }
-                self.active_session_id = ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
-                self.active_session_by_agent
-                    .insert(target_ak.clone(), ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
-                let slot_key = self.active_session_slot_key();
-                self.session_turns.insert(slot_key, Vec::new());
-                if self.is_ceo_agent_key(&target_ak) {
-                    self.ceo_turns.clear();
-                }
                 self.close_transient_popovers();
                 if self.live_sync_enabled {
+                    // Backend `/new` creates a real fresh `sess-*` ID + journal and archives
+                    // the previous active session; the chat_send ack carries the real
+                    // sessionId and switches the active slot (do not optimistically reset to main).
                     live_sync::on_prompt_submitted(self, "/new", None, &[], "steer", None);
                 } else {
                     self.remote_flags.status_notice =
-                        Some("已新建主会话；旧主会话已归档为历史".to_string());
+                        Some("已请求新建会话；请在联网后确认新会话创建结果".to_string());
                 }
                 self.ui_state_user_navigated = true;
                 live_sync::on_ui_state_changed(self);
@@ -6371,6 +6366,7 @@ fn build_seed_snapshot(
         consumed_delivery_ids: Vec::new(),
         creator_id: Some("global:ceo".to_string()),
         manager_id: None,
+        origin_task_id: None,
         leader_agent_key: None,
         current_owner: None,
         proxy_agent: None,

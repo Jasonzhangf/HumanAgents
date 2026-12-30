@@ -7,7 +7,13 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 10;
-pub const AGENT_SAVE_MIN_COMPACT_TOKENS: usize = 60_000;
+pub const AGENT_SAVE_VERBATIM_RECENT_STEPS: usize = 3;
+pub const AGENT_SAVE_MIN_COMPACT_TOKENS: usize = 16_000;
+pub const AGENT_SAVE_MIN_COMPACT_SPAN_STEPS: usize = 5;
+pub const AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS: usize = 10_000;
+pub const AGENT_SAVE_OLDER_STEP_TOOL_FOLD_THRESHOLD_CHARS: usize = 1_200;
+pub const AGENT_SAVE_OLDER_STEP_TOOL_FOLD_HEAD_CHARS: usize = 460;
+pub const AGENT_SAVE_OLDER_STEP_TOOL_FOLD_TAIL_CHARS: usize = 280;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSaveExecutionMode {
@@ -22,6 +28,7 @@ pub struct AgentSaveExecutionModeRule {
     pub explicit_archive_only: bool,
     pub explicit_compact: Option<bool>,
     pub has_structured_payload: Option<bool>,
+    pub has_verified_facts: Option<bool>,
     pub below_min_compact_watermark: Option<bool>,
     pub mode: AgentSaveExecutionMode,
 }
@@ -33,6 +40,7 @@ pub const AGENT_SAVE_EXECUTION_MODE_TABLE: &[AgentSaveExecutionModeRule] = &[
         explicit_archive_only: true,
         explicit_compact: None,
         has_structured_payload: None,
+        has_verified_facts: None,
         below_min_compact_watermark: None,
         mode: AgentSaveExecutionMode::DirectArchiveOnly,
     },
@@ -41,6 +49,7 @@ pub const AGENT_SAVE_EXECUTION_MODE_TABLE: &[AgentSaveExecutionModeRule] = &[
         explicit_archive_only: false,
         explicit_compact: Some(false),
         has_structured_payload: Some(true),
+        has_verified_facts: None,
         below_min_compact_watermark: Some(true),
         mode: AgentSaveExecutionMode::DirectArchiveOnly,
     },
@@ -48,7 +57,17 @@ pub const AGENT_SAVE_EXECUTION_MODE_TABLE: &[AgentSaveExecutionModeRule] = &[
         in_live_turn_loop: true,
         explicit_archive_only: false,
         explicit_compact: None,
+        has_structured_payload: Some(true),
+        has_verified_facts: Some(true),
+        below_min_compact_watermark: None,
+        mode: AgentSaveExecutionMode::DirectSaveAndReset,
+    },
+    AgentSaveExecutionModeRule {
+        in_live_turn_loop: true,
+        explicit_archive_only: false,
+        explicit_compact: None,
         has_structured_payload: None,
+        has_verified_facts: None,
         below_min_compact_watermark: None,
         mode: AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact,
     },
@@ -57,6 +76,7 @@ pub const AGENT_SAVE_EXECUTION_MODE_TABLE: &[AgentSaveExecutionModeRule] = &[
         explicit_archive_only: true,
         explicit_compact: None,
         has_structured_payload: None,
+        has_verified_facts: None,
         below_min_compact_watermark: None,
         mode: AgentSaveExecutionMode::DirectArchiveOnly,
     },
@@ -65,18 +85,20 @@ pub const AGENT_SAVE_EXECUTION_MODE_TABLE: &[AgentSaveExecutionModeRule] = &[
         explicit_archive_only: false,
         explicit_compact: None,
         has_structured_payload: None,
+        has_verified_facts: None,
         below_min_compact_watermark: None,
         mode: AgentSaveExecutionMode::DirectSaveAndReset,
     },
 ];
 
 /// Resolves how `checkpoint.save` executes based on live-turn context, explicit `compact` flag,
-/// structured payload presence (`title + conclusion`), and `<60K` watermark gating.
-pub fn resolve_agent_save_execution_mode(
+/// structured payload presence (`title + conclusion`), `verifiedFacts` presence, and `<16K / <5-step` watermark gating.
+pub fn resolve_agent_save_execution_mode_with_facts(
     in_live_turn_loop: bool,
     explicit_archive_only: bool,
     explicit_compact: bool,
     has_structured_payload: bool,
+    has_verified_facts: bool,
     below_min_compact_watermark: bool,
 ) -> AgentSaveExecutionMode {
     let matches_opt = |rule: Option<bool>, actual: bool| rule.is_none_or(|r| r == actual);
@@ -85,10 +107,29 @@ pub fn resolve_agent_save_execution_mode(
             && r.explicit_archive_only == explicit_archive_only
             && matches_opt(r.explicit_compact, explicit_compact)
             && matches_opt(r.has_structured_payload, has_structured_payload)
+            && matches_opt(r.has_verified_facts, has_verified_facts)
             && matches_opt(r.below_min_compact_watermark, below_min_compact_watermark)
     })
     .expect("AGENT_SAVE_EXECUTION_MODE_TABLE covers all combinations");
     row.mode
+}
+
+/// Backwards-compatible resolver when `verifiedFacts` presence is not explicitly supplied.
+pub fn resolve_agent_save_execution_mode(
+    in_live_turn_loop: bool,
+    explicit_archive_only: bool,
+    explicit_compact: bool,
+    has_structured_payload: bool,
+    below_min_compact_watermark: bool,
+) -> AgentSaveExecutionMode {
+    resolve_agent_save_execution_mode_with_facts(
+        in_live_turn_loop,
+        explicit_archive_only,
+        explicit_compact,
+        has_structured_payload,
+        false,
+        below_min_compact_watermark,
+    )
 }
 
 /// Structured JSON payload emitted by the atomic `checkpoint.save` LLM summary turn.
@@ -402,25 +443,57 @@ pub fn tag_child_lookup_history(child_task_id: &str, entries: &[String]) -> Vec<
         .collect()
 }
 
-/// Appends any missing trimmed file paths as lightweight `FileChangeRecord` entries so
+/// Normalizes a workspace file path into a canonical deduplication key (`./src/a.rs` -> `src/a.rs`,
+/// collapses repeated `//`, preserves leading `/` on absolute paths).
+pub fn normalize_working_set_path(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches('`').trim();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    if s.is_empty() || s == "." {
+        return String::new();
+    }
+    let is_abs = s.starts_with('/');
+    let parts: Vec<&str> = s
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    if parts.is_empty() {
+        return if is_abs { "/".to_string() } else { String::new() };
+    }
+    let joined = parts.join("/");
+    if is_abs {
+        format!("/{joined}")
+    } else {
+        joined
+    }
+}
+
+/// Appends any missing normalized file paths as lightweight `FileChangeRecord` entries so
 /// written/produced files from `snap.changed_files` or child merges stay visible in manifests.
 pub fn merge_changed_file_paths_into_records(
     mut existing: Vec<ha_types::FileChangeRecord>,
     extra_paths: &[String],
 ) -> Vec<ha_types::FileChangeRecord> {
+    for fc in &mut existing {
+        let norm = normalize_working_set_path(&fc.path);
+        if !norm.is_empty() {
+            fc.path = norm;
+        }
+    }
     let mut seen: BTreeMap<String, ()> = existing
         .iter()
-        .map(|fc| (fc.path.trim().to_string(), ()))
+        .map(|fc| (normalize_working_set_path(&fc.path), ()))
         .filter(|(p, _)| !p.is_empty())
         .collect();
     for raw in extra_paths {
-        let path = raw.trim();
-        if path.is_empty() || seen.contains_key(path) {
+        let path = normalize_working_set_path(raw);
+        if path.is_empty() || seen.contains_key(&path) {
             continue;
         }
-        seen.insert(path.to_string(), ());
+        seen.insert(path.clone(), ());
         existing.push(ha_types::FileChangeRecord {
-            path: path.to_string(),
+            path,
             added: 0,
             removed: 0,
             diff: None,
@@ -672,6 +745,88 @@ pub fn merge_checkpoint_lookup_history(
     }
 }
 
+pub const MAX_ACTIVE_CHECKPOINT_KEY_FACTS: usize = 12;
+pub const MAX_ACTIVE_CHECKPOINT_ARTIFACTS: usize = 12;
+
+fn dedup_capped_strings(items: impl IntoIterator<Item = String>, cap: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeMap::<String, ()>::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.contains_key(&key) {
+            continue;
+        }
+        seen.insert(key, ());
+        out.push(trimmed.to_string());
+        if out.len() >= cap {
+            break;
+        }
+    }
+    out
+}
+
+/// Synthesizes current-state `key_facts` and `artifacts` without hard-concatenating prose
+/// across the entire checkpoint spine:
+/// - When explicit `new_facts` (`had_explicit_facts == true`) are supplied, they REPLACE
+///   superseded milestone prose facts (`<= 12`).
+/// - Only when `had_explicit_facts == false` (e.g. `TurnTerminal` / `steered` stop / bare handoff)
+///   does it inherit the single nearest non-empty ancestor's facts (`<= 12`) after any terminal seed.
+/// - Same state-replacement vs nearest-ancestor fallback applies independently to `new_artifacts`.
+pub fn synthesize_checkpoint_state_facts_and_artifacts(
+    active_spine: &[&CheckpointData],
+    new_facts: &[String],
+    had_explicit_facts: bool,
+    new_artifacts: &[String],
+    had_explicit_artifacts: bool,
+) -> (Vec<String>, Vec<String>) {
+    let facts_out = if had_explicit_facts {
+        dedup_capped_strings(new_facts.iter().cloned(), MAX_ACTIVE_CHECKPOINT_KEY_FACTS)
+    } else {
+        let nearest_parent_facts = active_spine
+            .iter()
+            .rev()
+            .filter_map(|c| c.compressed.as_ref())
+            .find(|comp| comp.key_facts.iter().any(|f| !f.trim().is_empty()))
+            .map(|comp| comp.key_facts.as_slice())
+            .unwrap_or(&[]);
+        dedup_capped_strings(
+            new_facts
+                .iter()
+                .cloned()
+                .chain(nearest_parent_facts.iter().cloned()),
+            MAX_ACTIVE_CHECKPOINT_KEY_FACTS,
+        )
+    };
+
+    let artifacts_out = if had_explicit_artifacts {
+        dedup_capped_strings(
+            new_artifacts.iter().cloned(),
+            MAX_ACTIVE_CHECKPOINT_ARTIFACTS,
+        )
+    } else {
+        let nearest_parent_artifacts = active_spine
+            .iter()
+            .rev()
+            .filter_map(|c| c.compressed.as_ref())
+            .find(|comp| comp.artifacts.iter().any(|a| !a.trim().is_empty()))
+            .map(|comp| comp.artifacts.as_slice())
+            .unwrap_or(&[]);
+        dedup_capped_strings(
+            new_artifacts
+                .iter()
+                .cloned()
+                .chain(nearest_parent_artifacts.iter().cloned()),
+            MAX_ACTIVE_CHECKPOINT_ARTIFACTS,
+        )
+    };
+
+    (facts_out, artifacts_out)
+}
+
 pub fn merge_checkpoint_file_changes_from_spine(
     active_spine: &[&CheckpointData],
     new_changes: &[ha_types::FileChangeRecord],
@@ -685,14 +840,510 @@ pub fn merge_checkpoint_file_changes_from_spine(
             .filter_map(|c| c.compressed.as_ref())
             .flat_map(|comp| comp.file_changes.iter()),
     ) {
-        let key = fc.path.trim().to_string();
+        let key = normalize_working_set_path(&fc.path);
         if key.is_empty() || seen.contains_key(&key) {
             continue;
         }
-        seen.insert(key, ());
-        out.push(fc.clone());
+        seen.insert(key.clone(), ());
+        let mut normalized = fc.clone();
+        normalized.path = key;
+        out.push(normalized);
     }
     out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptHandoffBudgetRule {
+    pub has_target_spec: bool,
+    pub max_total_chars: usize,
+    pub max_conclusion_chars: usize,
+    pub max_active_facts: usize,
+    pub max_fact_chars: usize,
+    pub max_artifacts: usize,
+    pub max_written_files: usize,
+    pub max_read_files: usize,
+    pub max_code_queries: usize,
+}
+
+// @table:decisions object=PromptHandoffBudget module=checkpoint_op
+pub const PROMPT_HANDOFF_BUDGET_TABLE: &[PromptHandoffBudgetRule] = &[
+    PromptHandoffBudgetRule {
+        has_target_spec: true,
+        max_total_chars: 4_800,
+        max_conclusion_chars: 480,
+        max_active_facts: 8,
+        max_fact_chars: 180,
+        max_artifacts: 8,
+        max_written_files: 20,
+        max_read_files: 20,
+        max_code_queries: 6,
+    },
+    PromptHandoffBudgetRule {
+        has_target_spec: false,
+        max_total_chars: 4_800,
+        max_conclusion_chars: 600,
+        max_active_facts: 10,
+        max_fact_chars: 200,
+        max_artifacts: 10,
+        max_written_files: 20,
+        max_read_files: 20,
+        max_code_queries: 6,
+    },
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct WrittenFileWorkingEntry {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    pub order_tick: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ReadFileWorkingEntry {
+    pub path: String,
+    pub ranges: Vec<(u64, u64)>,
+    pub open_ranges: Vec<String>,
+    pub read_full: bool,
+    pub latest_seq_tag: Option<String>,
+    pub order_tick: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PathKeyedFileWorkingSet {
+    pub written_files: Vec<WrittenFileWorkingEntry>,
+    pub total_written_files: usize,
+    pub read_files: Vec<ReadFileWorkingEntry>,
+    pub total_read_files: usize,
+    pub code_queries: Vec<String>,
+    pub total_code_queries: usize,
+}
+
+fn merge_line_intervals(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    if ranges.len() <= 1 {
+        return ranges;
+    }
+    ranges.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (s, e) in ranges {
+        let hi = e.max(s);
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1.saturating_add(1) {
+                last.1 = last.1.max(hi);
+                continue;
+            }
+        }
+        merged.push((s, hi));
+    }
+    merged
+}
+
+fn format_merged_read_ranges(entry: &ReadFileWorkingEntry) -> String {
+    let merged = merge_line_intervals(entry.ranges.clone());
+    let mut parts: Vec<String> = Vec::new();
+    for (idx, (s, e)) in merged.iter().enumerate() {
+        if idx == 0 {
+            parts.push(format!("L{s}-{e}"));
+        } else {
+            parts.push(format!("{s}-{e}"));
+        }
+    }
+    for open in &entry.open_ranges {
+        if !parts.contains(open) {
+            parts.push(open.clone());
+        }
+    }
+    if parts.is_empty() {
+        if entry.read_full {
+            " (full)".to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        if entry.read_full {
+            parts.push("full".to_string());
+        }
+        format!(" ({})", parts.join(", "))
+    }
+}
+
+fn parse_path_and_line_range(target: &str) -> (&str, Option<(u64, u64)>, Option<String>, bool) {
+    let trimmed = target.trim();
+    if let Some(idx) = trimmed.rfind(" (L") {
+        if trimmed.ends_with(')') {
+            let path_part = trimmed[..idx].trim();
+            let range_inner = &trimmed[idx + 3..trimmed.len() - 1];
+            if let Some((a, b)) = range_inner.split_once('-') {
+                let a_opt = a.trim().parse::<u64>().ok();
+                let b_opt = b.trim().parse::<u64>().ok();
+                match (a_opt, b_opt) {
+                    (Some(s), Some(e)) => return (path_part, Some((s.min(e), s.max(e))), None, false),
+                    (Some(s), None) if b.trim().is_empty() => {
+                        return (path_part, None, Some(format!("L{s}-")), false);
+                    }
+                    (None, Some(e)) if a.trim().is_empty() => {
+                        return (path_part, Some((1, e)), None, false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (trimmed, None, None, true)
+}
+
+/// Builds a canonical-path-keyed Read & Written file working-set index across the active
+/// checkpoint lineage + `current`, merging repeated/overlapping `read_file` line ranges per
+/// file and excluding noisy `exec_command` / `exec.op` shell command strings.
+pub fn build_path_keyed_file_working_set(
+    active_spine: &[&CheckpointData],
+    current: &CheckpointData,
+    max_written: usize,
+    max_read: usize,
+    max_code_queries: usize,
+) -> PathKeyedFileWorkingSet {
+    let mut tick: usize = 0;
+    let mut written_map: BTreeMap<String, WrittenFileWorkingEntry> = BTreeMap::new();
+    let mut read_map: BTreeMap<String, ReadFileWorkingEntry> = BTreeMap::new();
+    let mut code_queries: Vec<(usize, String)> = Vec::new();
+    let mut code_seen: BTreeMap<String, usize> = BTreeMap::new();
+
+    let mut ordered_ckpts: Vec<&CheckpointData> = active_spine
+        .iter()
+        .copied()
+        .filter(|c| c.checkpoint_id != current.checkpoint_id)
+        .collect();
+    ordered_ckpts.push(current);
+
+    for ckpt in ordered_ckpts {
+        if let Some(comp) = ckpt.compressed.as_ref() {
+            // Iterate in reverse inside each checkpoint because `file_changes` stores newest first.
+            for fc in comp.file_changes.iter().rev() {
+                let norm = normalize_working_set_path(&fc.path);
+                if norm.is_empty() {
+                    continue;
+                }
+                tick = tick.saturating_add(1);
+                let entry = written_map.entry(norm.clone()).or_insert_with(|| WrittenFileWorkingEntry {
+                    path: norm,
+                    ..Default::default()
+                });
+                if fc.added > 0 || fc.removed > 0 || (entry.added == 0 && entry.removed == 0) {
+                    entry.added = fc.added;
+                    entry.removed = fc.removed;
+                }
+                entry.order_tick = tick;
+            }
+        }
+
+        for raw_lookup in &ckpt.lookup_history {
+            let trimmed = raw_lookup.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (seq_tag, body) = if trimmed.starts_with('[') {
+                match trimmed.find("] ") {
+                    Some(idx) => (Some(trimmed[..=idx].to_string()), trimmed[idx + 2..].trim()),
+                    None => (None, trimmed),
+                }
+            } else {
+                (None, trimmed)
+            };
+            let Some((op, rest)) = body.split_once(char::is_whitespace) else {
+                continue;
+            };
+            let op = op.trim();
+            let rest = rest.trim();
+            if rest.is_empty() {
+                continue;
+            }
+            // Exclude noisy shell command invocations from the prompt working-set index.
+            if matches!(op, "exec_command" | "exec.op" | "remote.exec") {
+                continue;
+            }
+            if op.starts_with("code.") {
+                tick = tick.saturating_add(1);
+                let key = format!("{op} {rest}").to_lowercase();
+                let formatted = match seq_tag {
+                    Some(tag) => format!("{tag} {op} {rest}"),
+                    None => format!("{op} {rest}"),
+                };
+                if let Some(&existing_pos) = code_seen.get(&key) {
+                    code_queries[existing_pos] = (tick, formatted);
+                } else {
+                    let pos = code_queries.len();
+                    code_queries.push((tick, formatted));
+                    code_seen.insert(key, pos);
+                }
+                continue;
+            }
+            if matches!(
+                op,
+                "read_file" | "file.read" | "read_image" | "fs.read"
+            ) {
+                let (raw_path, bounded_range, open_range, is_full) = parse_path_and_line_range(rest);
+                let norm = normalize_working_set_path(raw_path);
+                if norm.is_empty() {
+                    continue;
+                }
+                tick = tick.saturating_add(1);
+                let entry = read_map.entry(norm.clone()).or_insert_with(|| ReadFileWorkingEntry {
+                    path: norm,
+                    ..Default::default()
+                });
+                if let Some(r) = bounded_range {
+                    entry.ranges.push(r);
+                }
+                if let Some(or) = open_range {
+                    if !entry.open_ranges.contains(&or) {
+                        entry.open_ranges.push(or);
+                    }
+                }
+                if is_full {
+                    entry.read_full = true;
+                }
+                if seq_tag.is_some() {
+                    entry.latest_seq_tag = seq_tag;
+                }
+                entry.order_tick = tick;
+            } else if matches!(
+                op,
+                "edit_file"
+                    | "file.edit"
+                    | "write_file"
+                    | "file.write"
+                    | "apply_patch"
+                    | "fs.write"
+                    | "fs.edit"
+                    | "fs.multi_edit"
+                    | "fs.regex_replace"
+            ) {
+                let (raw_path, _, _, _) = parse_path_and_line_range(rest);
+                let norm = normalize_working_set_path(raw_path);
+                if !norm.is_empty() {
+                    tick = tick.saturating_add(1);
+                    let entry = written_map.entry(norm.clone()).or_insert_with(|| WrittenFileWorkingEntry {
+                        path: norm,
+                        ..Default::default()
+                    });
+                    entry.order_tick = tick;
+                }
+            }
+        }
+    }
+
+    let mut written_all: Vec<WrittenFileWorkingEntry> = written_map.into_values().collect();
+    written_all.sort_by(|a, b| b.order_tick.cmp(&a.order_tick).then_with(|| a.path.cmp(&b.path)));
+    let total_written_files = written_all.len();
+    written_all.truncate(max_written);
+
+    let mut read_all: Vec<ReadFileWorkingEntry> = read_map.into_values().collect();
+    read_all.sort_by(|a, b| b.order_tick.cmp(&a.order_tick).then_with(|| a.path.cmp(&b.path)));
+    for r in &mut read_all {
+        r.ranges = merge_line_intervals(std::mem::take(&mut r.ranges));
+    }
+    let total_read_files = read_all.len();
+    read_all.truncate(max_read);
+
+    code_queries.sort_by(|a, b| b.0.cmp(&a.0));
+    let total_code_queries = code_queries.len();
+    let kept_queries: Vec<String> = code_queries
+        .into_iter()
+        .take(max_code_queries)
+        .map(|(_, q)| q)
+        .collect();
+
+    PathKeyedFileWorkingSet {
+        written_files: written_all,
+        total_written_files,
+        read_files: read_all,
+        total_read_files,
+        code_queries: kept_queries,
+        total_code_queries,
+    }
+}
+
+fn extract_embedded_task_target_spec(detail: &str) -> (String, Option<String>) {
+    let Some(start) = detail.find("<task-target-spec") else {
+        return (detail.trim().to_string(), None);
+    };
+    let before = detail[..start].trim().to_string();
+    let tail = detail[start..].trim().to_string();
+    (before, (!tail.is_empty()).then_some(tail))
+}
+
+fn strip_inline_diff_fences(raw: &str) -> String {
+    let mut out = Vec::new();
+    let mut in_diff = false;
+    for line in raw.lines() {
+        let t = line.trim_start();
+        if !in_diff && t.starts_with("```diff") {
+            in_diff = true;
+            continue;
+        }
+        if in_diff {
+            if t.starts_with("```") {
+                in_diff = false;
+            }
+            continue;
+        }
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+/// Renders the bounded, zero-diff, canonical-path-keyed `<current-checkpoint-handoff>` body
+/// (`<= 4,800` chars) while preserving `<task-target-spec>` (Root Goal + Active Steering + Next Focus).
+pub fn render_prompt_handoff_summary(
+    active_spine: &[&CheckpointData],
+    current: &CheckpointData,
+) -> String {
+    let (plain_detail_without_spec, target_spec_opt) = extract_embedded_task_target_spec(&current.detail);
+    let has_target_spec = target_spec_opt.is_some();
+    let budget = *appsdk_table_engine::ordered(PROMPT_HANDOFF_BUDGET_TABLE, |r| {
+        r.has_target_spec == has_target_spec
+    })
+    .expect("PROMPT_HANDOFF_BUDGET_TABLE covers bool");
+
+    let ws = build_path_keyed_file_working_set(
+        active_spine,
+        current,
+        budget.max_written_files,
+        budget.max_read_files,
+        budget.max_code_queries,
+    );
+
+    let comp = current.compressed.as_ref();
+    let is_legacy_plain = comp.is_none()
+        && ws.total_written_files == 0
+        && ws.total_read_files == 0
+        && ws.total_code_queries == 0;
+    if is_legacy_plain {
+        let clean = strip_inline_diff_fences(&plain_detail_without_spec);
+        let spec_chars = target_spec_opt
+            .as_ref()
+            .map(|s| s.chars().count() + 2)
+            .unwrap_or(0);
+        let body_cap = budget.max_total_chars.saturating_sub(spec_chars).max(400);
+        let mut body = if clean.chars().count() <= body_cap {
+            clean
+        } else {
+            let mut cut: String = clean.chars().take(body_cap.saturating_sub(1)).collect();
+            cut.push('…');
+            cut
+        };
+        if let Some(spec) = target_spec_opt {
+            if !body.is_empty() {
+                body.push_str("\n\n");
+            }
+            body.push_str(&spec);
+        }
+        return body;
+    }
+
+    let conclusion_raw = comp
+        .and_then(|c| c.result.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| current.summary.trim());
+    let conclusion = compact_single_line(&strip_inline_diff_fences(conclusion_raw), budget.max_conclusion_chars);
+
+    let mut sections: Vec<String> = Vec::new();
+    if !conclusion.is_empty() {
+        sections.push(format!("### 当前阶段结论\n{conclusion}"));
+    }
+
+    if let Some(c) = comp {
+        let active_facts: Vec<String> = c
+            .key_facts
+            .iter()
+            .map(|f| f.trim())
+            .filter(|f| !f.is_empty())
+            .take(budget.max_active_facts)
+            .map(|f| format!("- {}", compact_single_line(f, budget.max_fact_chars)))
+            .collect();
+        if !active_facts.is_empty() {
+            sections.push(format!("### 当前有效核验事实\n{}", active_facts.join("\n")));
+        }
+
+        let active_artifacts: Vec<String> = c
+            .artifacts
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .take(budget.max_artifacts)
+            .map(|a| format!("- {}", compact_single_line(a, 140)))
+            .collect();
+        if !active_artifacts.is_empty() {
+            sections.push(format!("### 当前有效产物\n{}", active_artifacts.join("\n")));
+        }
+    }
+
+    if !ws.written_files.is_empty() {
+        let mut lines: Vec<String> = ws
+            .written_files
+            .iter()
+            .map(|wf| format!("- {} (+{}/-{})", wf.path, wf.added, wf.removed))
+            .collect();
+        if ws.total_written_files > ws.written_files.len() {
+            lines.push(format!(
+                "- ... (+{} older written files; inspect diffs via `checkpoint.op(action=\"read\", checkpointId=\"{}\", full=true)`)",
+                ws.total_written_files - ws.written_files.len(),
+                current.checkpoint_id
+            ));
+        }
+        sections.push(format!("### 已写/已改文件索引（按路径去重，零内联 Diff）\n{}", lines.join("\n")));
+    }
+
+    if !ws.read_files.is_empty() || !ws.code_queries.is_empty() {
+        let mut lines: Vec<String> = Vec::new();
+        for rf in &ws.read_files {
+            let range_str = format_merged_read_ranges(rf);
+            let seq_prefix = rf
+                .latest_seq_tag
+                .as_deref()
+                .map(|t| format!("{t} "))
+                .unwrap_or_default();
+            lines.push(format!("- {seq_prefix}{}{range_str}", rf.path));
+        }
+        if ws.total_read_files > ws.read_files.len() {
+            lines.push(format!(
+                "- ... (+{} older read files in journal trace)",
+                ws.total_read_files - ws.read_files.len()
+            ));
+        }
+        for cq in &ws.code_queries {
+            lines.push(format!("- {cq}"));
+        }
+        sections.push(format!("### 已读文件与代码检索索引（按路径合并行号）\n{}", lines.join("\n")));
+    }
+
+    if let Some(goal) = comp
+        .and_then(|c| c.process.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != STOP_PROCESS_PLACEHOLDER)
+    {
+        sections.push(format!("### 下一步行动\n{}", compact_single_line(goal, 260)));
+    }
+
+    let spec_chars = target_spec_opt
+        .as_ref()
+        .map(|s| s.chars().count() + 2)
+        .unwrap_or(0);
+    let body_cap = budget.max_total_chars.saturating_sub(spec_chars).max(800);
+    let mut body = sections.join("\n\n");
+    if body.chars().count() > body_cap {
+        let mut cut: String = body.chars().take(body_cap.saturating_sub(1)).collect();
+        cut.push('…');
+        body = cut;
+    }
+    if let Some(spec) = target_spec_opt {
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(&spec);
+    }
+    body
 }
 
 #[derive(Debug, Clone, Default)]
@@ -713,9 +1364,29 @@ fn assistant_tool_calls_fully_paired(msg: &ModelMessage, tool_results: &[ModelMe
     })
 }
 
+fn fold_older_retained_tool_output(content: &str) -> String {
+    let total_chars = content.chars().count();
+    if total_chars <= AGENT_SAVE_OLDER_STEP_TOOL_FOLD_THRESHOLD_CHARS {
+        return content.to_string();
+    }
+    let head: String = content
+        .chars()
+        .take(AGENT_SAVE_OLDER_STEP_TOOL_FOLD_HEAD_CHARS)
+        .collect();
+    let tail_skip = total_chars.saturating_sub(AGENT_SAVE_OLDER_STEP_TOOL_FOLD_TAIL_CHARS);
+    let tail: String = content.chars().skip(tail_skip).collect();
+    let omitted = total_chars.saturating_sub(
+        AGENT_SAVE_OLDER_STEP_TOOL_FOLD_HEAD_CHARS + AGENT_SAVE_OLDER_STEP_TOOL_FOLD_TAIL_CHARS,
+    );
+    format!(
+        "{head}\n... [已折叠历史步骤输出 {omitted} 字符；如需原文请调 checkpoint.op(action=\"trace\", keyword=\"...\", full=true)] ...\n{tail}"
+    )
+}
+
 /// Slices the recent completed conversation steps to retain across an active `checkpoint.save`
-/// compaction while keeping tool-call pairing intact and preserving the latest user goal anchor
-/// when it differs from `base_directive` and is not already present in the retained tail.
+/// compaction while keeping tool-call pairing intact, folding oversized `MessageRole::Tool` outputs
+/// in older retained steps (`4..=10` back from head while keeping the newest 3 steps verbatim),
+/// and preserving the latest user goal anchor when it differs from `base_directive`.
 pub fn slice_agent_save_retained_tail(
     messages: &[ModelMessage],
     frozen_len: usize,
@@ -783,6 +1454,17 @@ pub fn slice_agent_save_retained_tail(
 
     let keep_from = groups.len().saturating_sub(max_steps);
     let mut kept_groups = groups.split_off(keep_from);
+
+    let older_cutoff = kept_groups
+        .len()
+        .saturating_sub(AGENT_SAVE_VERBATIM_RECENT_STEPS);
+    for group in &mut kept_groups[..older_cutoff] {
+        for msg in group.iter_mut() {
+            if msg.role == MessageRole::Tool {
+                msg.content = fold_older_retained_tool_output(&msg.content);
+            }
+        }
+    }
 
     if max_tail_tokens > 0 {
         while kept_groups.len() > 1 {
@@ -1452,15 +2134,19 @@ pub fn enrich_checkpoint_with_subtree_evidence(
         ),
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
-    if kind == ha_types::CheckpointKind::TurnTerminal && cur_facts.is_empty() {
+    let had_explicit_facts = cur_facts.iter().any(|f| !f.trim().is_empty());
+    let had_explicit_artifacts = cur_artifacts.iter().any(|a| !a.trim().is_empty());
+    if kind == ha_types::CheckpointKind::TurnTerminal && !had_explicit_facts {
         if let Some(seed) = derive_fallback_key_fact(&prepared.0.summary, prepared.0.compressed.as_ref()) {
             cur_facts.push(seed);
         }
     }
-    let (mut merged_facts, merged_artifacts) = merge_checkpoint_facts_and_artifacts_from_spine(
+    let (mut merged_facts, merged_artifacts) = synthesize_checkpoint_state_facts_and_artifacts(
         &lineage.active_spine,
         &cur_facts,
+        had_explicit_facts,
         &cur_artifacts,
+        had_explicit_artifacts,
     );
     if merged_facts.is_empty() {
         if let Some(seed) = derive_fallback_key_fact(&prepared.0.summary, prepared.0.compressed.as_ref()) {
@@ -2183,7 +2869,7 @@ mod tests {
 
     #[test]
     fn agent_save_execution_mode_table_is_total_and_gates_below_60k() {
-        assert_eq!(AGENT_SAVE_EXECUTION_MODE_TABLE.len(), 5);
+        assert_eq!(AGENT_SAVE_EXECUTION_MODE_TABLE.len(), 6);
         assert_eq!(
             resolve_agent_save_execution_mode(true, false, false, false, true),
             AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact
@@ -2195,6 +2881,18 @@ mod tests {
         assert_eq!(
             resolve_agent_save_execution_mode(true, false, false, true, false),
             AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode_with_facts(true, false, false, true, true, false),
+            AgentSaveExecutionMode::DirectSaveAndReset
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode_with_facts(true, false, true, true, true, true),
+            AgentSaveExecutionMode::DirectSaveAndReset
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode_with_facts(true, false, false, true, true, true),
+            AgentSaveExecutionMode::DirectArchiveOnly
         );
         assert_eq!(
             resolve_agent_save_execution_mode(true, false, false, true, true),

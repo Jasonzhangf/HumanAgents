@@ -88,7 +88,7 @@ fn comm_send_route_routes_cross_project_and_control_plane_targets() {
         cross_to_explicit.disposition,
         CommSendTargetDisposition::RouteToTargetExplicit
     );
-    assert!(cross_to_explicit.coalesce_single_runtime);
+    assert!(!cross_to_explicit.coalesce_single_runtime);
 
     let cross_to_implicit = evaluate_comm_send_route(comm_facts(
         true,
@@ -113,7 +113,7 @@ fn comm_send_route_routes_cross_project_and_control_plane_targets() {
         same_project_control_plane.disposition,
         CommSendTargetDisposition::DeliverDirect
     );
-    assert!(same_project_control_plane.coalesce_single_runtime);
+    assert!(!same_project_control_plane.coalesce_single_runtime);
 
     let same_project_implicit = evaluate_comm_send_route(comm_facts(
         false,

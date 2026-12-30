@@ -235,6 +235,35 @@ pub struct InflightProjectTaskSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_task_id: Option<String>,
     pub is_implicit_root: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bug_ids: Vec<String>,
+}
+
+fn format_inflight_task_bracket_meta(t: &InflightProjectTaskSummary) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    on_some(
+        t.goal_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        |gid| parts.push(gid.to_string()),
+    );
+    when(!t.tags.is_empty(), || {
+        parts.push(format!("tags:{}", t.tags.join(",")));
+    });
+    on_some(
+        t.ticket_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        |tid| parts.push(format!("tkt:{tid}")),
+    );
+    when(!t.bug_ids.is_empty(), || {
+        parts.push(format!("bugs:{}", t.bug_ids.join(",")));
+    });
+    parts.push(t.role_label.clone());
+    parts.push(t.status.clone());
+    parts.join(" | ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,6 +371,10 @@ pub fn build_goal_update_receipt(
                 "title": parse_gate::truncate_chars(&t.title, 80, "...").0,
                 "parentTaskId": t.parent_task_id,
                 "isImplicitRoot": t.is_implicit_root,
+                "goalId": t.goal_id,
+                "tags": t.tags,
+                "ticketId": t.ticket_id,
+                "bugIds": t.bug_ids,
             })
         })
         .collect();
@@ -421,7 +454,8 @@ pub fn format_coordinator_inflight_tail_digest_with_trajectory(
             .take(MAX_TAIL_INFLIGHT_TASKS)
             .map(|t| {
                 let title = parse_gate::truncate_chars(&t.title, 64, "...").0;
-                format!("- {} [{} | {}] {}", t.task_id, t.role_label, t.status, title)
+                let meta = format_inflight_task_bracket_meta(t);
+                format!("- {} [{}] {}", t.task_id, meta, title)
             })
             .collect();
         let remaining = tasks.len().saturating_sub(MAX_TAIL_INFLIGHT_TASKS);
@@ -429,7 +463,7 @@ pub fn format_coordinator_inflight_tail_digest_with_trajectory(
             lines.push(format!("- ... (+{remaining} more in swarm.list)"));
         });
         sections.push(format!(
-            "<inflight-project-tasks count=\"{}\">\n当前项目在途任务（真实 taskId）：\n{}\n</inflight-project-tasks>",
+            "<inflight-project-tasks count=\"{}\">\nIn-flight project tasks (sole interactive session multi-task router — match inbound input against [goal:X | tags | tkt | bugs] FIRST: route follow-ups to the matched taskId via swarm.send(targetTaskId=...) + scoped task.op(action=\"update_goal\", goalId=\"goal:X\", ...); mint a new goalId via swarm.spawn(..., goalId=\"goal:Y\", tags=[...]) for brand-new tasks; call ask.user(mode=\"spec_confirm\") when ambiguous across >=2 active tagged tasks):\n{}\n</inflight-project-tasks>",
             tasks.len(),
             lines.join("\n")
         ));
@@ -451,9 +485,15 @@ pub fn format_self_send_error_hint(inflight_tasks: &[InflightProjectTaskSummary]
         .iter()
         .take(5)
         .map(|t| {
+            let tag_prefix = mux2_lazy(
+                t.goal_id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()),
+                || format!("{} ", t.goal_id.as_deref().unwrap_or("").trim()),
+                String::new,
+            );
             format!(
-                "{} ({}, {})",
+                "{} ({}{}, {})",
                 t.task_id,
+                tag_prefix,
                 t.role_label,
                 parse_gate::truncate_chars(&t.title, 40, "...").0
             )
@@ -674,6 +714,10 @@ mod tests {
                 title: format!("task title {i} {}", "x".repeat(120)),
                 parent_task_id: (i != 0).then(|| "task-0".into()),
                 is_implicit_root: i == 0,
+                goal_id: (i == 0).then(|| "goal:A".into()),
+                tags: if i == 0 { vec!["auth".into()] } else { Vec::new() },
+                ticket_id: (i == 0).then(|| "tkt-0".into()),
+                bug_ids: if i == 0 { vec!["BUG-0".into()] } else { Vec::new() },
             })
             .collect();
         let execs = vec![ActiveManagedExecSummary {
@@ -700,6 +744,7 @@ mod tests {
         assert!(serialized.chars().count() < 12_000, "len={}", serialized.chars().count());
         assert_eq!(receipt["inflightTaskCount"], 20);
         assert_eq!(receipt["inflightTasks"].as_array().unwrap().len(), MAX_RECEIPT_INFLIGHT_TASKS);
+        assert_eq!(receipt["inflightTasks"][0]["goalId"], "goal:A");
         assert_eq!(receipt["reconcileAdvisoryKind"], "SoftReplaceReconcileTasksAndResources");
         assert!(receipt["reconcileAdvisory"].as_str().unwrap().contains("未硬性中止"));
 
@@ -712,6 +757,7 @@ mod tests {
         )
         .unwrap();
         assert!(digest.contains("<inflight-project-tasks count=\"20\">"));
+        assert!(digest.contains("[goal:A | tags:auth | tkt:tkt-0 | bugs:BUG-0 | implicit | running]"));
         assert!(digest.contains("... (+12 more in swarm.list)"));
         assert!(digest.contains("<goal-update-check>"));
         assert!(digest.contains("update_goal"));

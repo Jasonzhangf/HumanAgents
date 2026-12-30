@@ -2,6 +2,16 @@
 
 Verify the hooks without launching a daemon. Use the [installed local Feature sequence](../../../../docs/implementation/repository-chip-tooling-contract.md#local-feature-proof) for the exact executable, baseline, fixed external receipt lookup and commands. CI tooling tests do not certify a Feature candidate.
 
+## Sub-features
+
+- Installed local Feature hook wiring without launching a daemon.
+- Portable Linux CI tooling checks and separate staged refusals.
+- Installed AppSDK staged proof, receipt lookup, and Bugfix verification gates.
+
+## How to get to it (user POV)
+
+Run the repository hooks, local Feature proof, and CI tooling checks directly from an isolated worktree; no daemon or UI is required.
+
 ## Driving it with verify-humanagent.sh
 
 This tooling path does not need the daemon helper.
@@ -34,3 +44,9 @@ CI=true GITHUB_ACTIONS=true node --test .agents/skills/verify-humanagent/scripts
 Require separate staged refusals for each signal, a distinct range refusal, and live Bugfix regressions. Never clear CI signals to run local positives. A local invocation checks routing, not Ubuntu execution.
 
 Ubuntu Actions setup provisions the scratch leaf for the invoking runner, without recursive ownership changes or a `/tmp` fallback. `node --test scripts/install-ci-tools.test.mjs` checks setup wiring only. See the [CI contract](../../../../docs/implementation/repository-chip-tooling-contract.md#ci-integration) for workflow inspection. A successful Linux `tooling:hooks` step proves that suite ran, not that a worktree-local Feature receipt is portable.
+
+## Gotchas
+
+- Never stage Feature receipts, requirements, or fixture commits into the candidate; report gaps instead of counting skipped checks as passes.
+- CI signals (`CI=true` / `GITHUB_ACTIONS=true`) must refuse local positive Feature runs; a successful Linux tooling step does not prove worktree-local receipt portability.
+- Commit-msg hooks must check Git's actual message file even when `HA_COMMIT_MESSAGE_FILE` differs; never retry without the message.

@@ -240,9 +240,11 @@ pub fn render_handoff_parts_with_policy(
         (from, Some(to)) => format!(" trace=\"{from}..{to}\""),
         (_, None) => String::new(),
     };
+    let prompt_handoff =
+        crate::checkpoint_op::render_prompt_handoff_summary(&lineage.active_spine, current);
     let mut pointer = format!(
         "<checkpoint-pointer active=\"{}\">\n<current-checkpoint-handoff ref=\"{}\"{trace_attr}>\n本轮交接，沿已核验事实、重要成果与下一步继续。以最新用户指令为准。重新搜索或重读文件前，先查下方交接与查询历史；如需回查流水或原始工具输出，调用 `checkpoint.op(action=\"trace\", checkpointId=\"{}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{}\", includeTrace=true)`；查兄弟/前任任务流水直接传 `taskId=\"task-...\"` 调用 `checkpoint.op(action=\"trace\", ...)`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`。\n{}\n</current-checkpoint-handoff>",
-        current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, current.detail
+        current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, current.checkpoint_id, prompt_handoff
     );
     append_abandoned_branches_tail_with_cap(&mut pointer, &lineage, abandoned_cap);
     pointer.push_str("\n</checkpoint-pointer>");

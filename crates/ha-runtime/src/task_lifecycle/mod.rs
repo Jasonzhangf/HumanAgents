@@ -990,12 +990,14 @@ impl KernelRuntime {
                             if failed_snap.creator_id.as_deref().map(str::trim)
                                 != Some(recovery_owner.as_str())
                             {
-                                let _ignored = self.wake_idle_ticket_holder_for_delivery(
+                                let _ignored = self.wake_idle_ticket_holder_for_delivery_ex_preferred(
                                     &recovery_owner,
                                     failed_snap.project_id.as_deref(),
                                     code,
                                     &notice,
                                     failure_event_id.as_deref(),
+                                    false,
+                                    failed_snap.origin_task_id.as_deref(),
                                 );
                             }
                         } else {
@@ -1063,12 +1065,14 @@ impl KernelRuntime {
                                     );
                                 }
                             } else {
-                                let _ignored = self.wake_idle_ticket_holder_for_delivery(
+                                let _ignored = self.wake_idle_ticket_holder_for_delivery_ex_preferred(
                                     &recovery_owner,
                                     failed_snap.project_id.as_deref(),
                                     code,
                                     &notice,
                                     failure_event_id.as_deref(),
+                                    false,
+                                    failed_snap.origin_task_id.as_deref(),
                                 );
                             }
                         }
@@ -1174,12 +1178,14 @@ impl KernelRuntime {
             "[待验收回执 · 请立即核查并收口]\n任务「{}」（{}）已处于 ReadyForReview，父任务不存在或已终结，当前责任人：{}。\n最新交回摘要：{}\n\n请立即处理：\n1. 核查交付证据后调用 task.close(taskId=\"{}\", outcome=\"succeeded|failed\", summary=\"...\") 正式关闭；\n2. 若需继续返工，调用 task.resume 打回或重新派发执行任务；\n3. 若确需人类裁决，调用 ask.user(question=\"...\", options=[...])。",
             snap.title, snap.task_id, raw_owner, summary, snap.task_id
         );
-        let delivered = self.wake_idle_ticket_holder_for_delivery(
+        let delivered = self.wake_idle_ticket_holder_for_delivery_ex_preferred(
             &target_owner,
             snap.project_id.as_deref(),
             "ready_for_review_handoff",
             &notice,
             Some(&event_id),
+            false,
+            snap.origin_task_id.as_deref(),
         );
         self.broadcast_update(
             "task.updated",
@@ -1273,7 +1279,13 @@ pub fn admit_task_create_via_chip(
 
     let fallback_task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let mut normalized_input = input.clone();
-    crate::session_task_tags::normalize_interactive_root_session_input(&mut normalized_input);
+    if let Some(target_ak) = crate::session_task_tags::input_interactive_root_agent(input) {
+        let active_sid = rt.resolve_external_ingress_session_id(target_ak);
+        crate::session_task_tags::normalize_interactive_root_session_input(
+            &mut normalized_input,
+            &active_sid,
+        );
+    }
     let req = TaskCreateAdmissionRequest {
         input: Box::new(normalized_input),
         trust: trust_port,
@@ -1297,26 +1309,11 @@ pub fn create_task_via_chip(
     auto_dispatch: bool,
     trust: CreateTrustLevel,
 ) -> Result<ProjectedTask, KernelError> {
-    crate::session_task_tags::normalize_interactive_root_session_input(&mut input);
-    let bypass_control_reuse = auto_dispatch
-        && crate::session_task_tags::should_bypass_control_plane_reuse(&input)
-        && {
-            let st = rt.read_scheduler();
-            crate::session_task_tags::has_live_interactive_root_task(&st.tasks, &input)
-        };
-    let mut admitted = admit_task_create_via_chip(
-        rt,
-        &input,
-        if bypass_control_reuse { false } else { auto_dispatch },
-        trust,
-        false,
-    )?;
-    if bypass_control_reuse {
-        admitted.auto_dispatch = true;
-        if !matches!(admitted.route, ha_types::TaskCreateRoute::CreateNew) {
-            admitted.route = ha_types::TaskCreateRoute::CreateNew;
-        }
+    if let Some(target_ak) = crate::session_task_tags::input_interactive_root_agent(&input) {
+        let active_sid = rt.resolve_external_ingress_session_id(target_ak);
+        crate::session_task_tags::normalize_interactive_root_session_input(&mut input, &active_sid);
     }
+    let admitted = admit_task_create_via_chip(rt, &input, auto_dispatch, trust, false)?;
     rt.persist_admitted_task_create(input, &admitted)
 }
 

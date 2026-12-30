@@ -685,6 +685,7 @@ const APPROVAL_INBOX_RESOLVE_ITEM_PARAMS: &[ParamSpec] = &[
     req("taskId", Str, ""),
     req("decision", Str, ""),
     opt("note", Str, ""),
+    opt("rememberForProject", Bool, ""),
 ];
 const DELIVERY_OUTCOMES: &[&str] = &[
     "investigated_only",
@@ -723,6 +724,8 @@ pub fn allowed_swarm_roles_for_mask(mask: RoleSurfaceMask) -> &'static [&'static
 const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
     req("title", Str, ""),
     req("directive", Str, ""),
+    opt("goalId", Str, ""),
+    opt("tags", StrArray, ""),
     opt("writeScope", StrArray, ""),
     opt("dependsOn", StrArray, ""),
     opt_for("cloneContext", Bool, "", R::TECH_MASTER),
@@ -730,6 +733,8 @@ const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, ""),
     req("directive", Str, ""),
+    opt("goalId", Str, ""),
+    opt("tags", StrArray, ""),
     opt("role", StrEnum(SWARM_ROLES), ""),
     opt("subagentRole", StrEnum(SWARM_ROLES), ""),
     opt_for("taskKind", StrEnum(TASK_KINDS), "", R::MGR_PATROL),
@@ -1076,7 +1081,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Approval).with_hot(R::NONE),
     kr_mut("approval.approve", R::USER_FACING.or(R::IMPLICIT), perm("explicit", "human_channel_for_human_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Approve blocked or waiting child task.",
-        &[req("taskId", Str, "Task ID."), opt("note", Str, "Note."), opt("grantWriteScope", StrArray, "Optional additional file/directory paths to append to the target task's writeScope upon approval.")])
+        &[req("taskId", Str, "Task ID."), opt("note", Str, "Note."), opt("grantWriteScope", StrArray, "Optional additional file/directory paths to append to the target task's writeScope upon approval."), opt("rememberForProject", Bool, "Remember this Tier-1 scoped permission for the current project (90d sliding TTL).")])
         .with_group(G::Approval).with_hot(R::NONE),
     kr_mut("approval.reject", R::USER_FACING.or(R::IMPLICIT), perm("explicit", "preserves_contract_for_manager", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Reject child task approval and close task.",
@@ -1101,9 +1106,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Read always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/ (auto-created if absent).",
         &[opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md).")])
         .with_group(G::Memory).with_hot(R::NONE),
-    kr_mut("user.habits_save", R::MGR, perm("explicit", "user_habits_local_md", SRC),
-        "Create or update always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/.",
-        &[req("content", Str, "Rule or core memory entry to save."), opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md)."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace"]), "append (default) or replace.")])
+    kr_mut("user.habits_save", R::MGR, perm("ceo", "user_habits_local_md", SRC),
+        "Create or update always-loaded global USER.md (default) or memory.md under ~/.humanagent/memory/ (global:ceo only; project Explicit must write .agents/CHARTER.md via charter.update).",
+        &[req("content", Str, "Rule or core memory entry to save."), opt("ruleKey", Str, "Stable rule key for idempotent [rule:<ruleKey>] upsert/supersede."), opt("userQuote", Str, "Verbatim user quote grounding this rule."), opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md)."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace", "upsert", "supersede"]), "append, replace, upsert (default when ruleKey set), or supersede.")])
         .with_group(G::Memory).with_hot(R::NONE),
 
     // 7. Post-Hoc Bug & Ticket Ledger (8)
@@ -1128,7 +1133,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("`evidence` must be a plain string (not JSON array/object). Before setting `status=\"resolved\"|\"closed\"` on code/debug bugs, ensure an independent Reviewer has written a `ReviewReceipt` (`verdict=\"ok\"` + `.md` report path); otherwise keep `status=\"in_progress\"` and record progress in `note`."),
     kr_mut("ticket.create", R::MGR_PATROL, perm("explicit", "project_scoped", SRC),
         "Create cross-principal collaboration Ticket.",
-        &[opt("projectId", Str, "Project ID."), req("title", Str, "Title."), req("kind", StrEnum(TICKET_KINDS), "Ticket kind."), req("description", Str, "Description."), opt("bugIds", StrArray, "Required open bugIds."), opt("assigneeAgentKey", Str, "Assignee agent key.")])
+        &[opt("projectId", Str, "Project ID."), req("title", Str, "Title."), req("kind", StrEnum(TICKET_KINDS), "Ticket kind."), req("description", Str, "Description."), opt("goalId", Str, ""), opt("tags", StrArray, ""), opt("bugIds", StrArray, "Required open bugIds."), opt("assigneeAgentKey", Str, "Assignee agent key.")])
         .with_group(G::BugTicket).with_hot(R::NONE),
     kr_mut("ticket.update", R::ORCH, perm("explicit", "ticket_holder_only", SRC),
         "Update ticket status, linkedTaskId, or append note.",
@@ -1235,20 +1240,20 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("taskId", Str, "Defaults to current task.")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_mut("checkpoint.save", R::EXEC_WRITERS, perm("explicit", "active_task_only", SRC),
-        "Proactively summarize a settled sub-phase, large code/log read, or search-to-conclusion insight via structured LLM turn, persist checkpoint (facts, outcomes, auto-captured lookup history), compact live context while keeping the latest ~10 paired steps, and resume reasoning.",
+        "Save stage progress in-place & compact live context (keeps goal, path-keyed read/write file index, and latest ~10 paired steps) so your task continues cleanly without context bloat.",
         &[
-            opt("title", Str, "Optional concise <= 50-char title hint."),
-            opt("conclusion", Str, "Optional distilled conclusion hint."),
-            opt("reason", Str, "Why saving now (e.g. milestone reached / sub-phase settled)."),
-            opt("verifiedFacts", StrArray, "Optional concrete verified fact hints."),
-            opt("artifacts", StrArray, "Optional deliverable/artifact hints."),
-            opt("nextGoal", Str, "Optional immediate next-step hint."),
+            opt("title", Str, "Stage title <= 50 chars (pass with conclusion + verifiedFacts for instant 0-extra-turn save)."),
+            opt("conclusion", Str, "Settled stage progress and outcomes."),
+            opt("reason", Str, "Why saving progress now (e.g. exploration settled / switching to edits)."),
+            opt("verifiedFacts", StrArray, "Concrete verified file:line/symbol/cmd facts."),
+            opt("artifacts", StrArray, "Optional deliverable/artifact paths."),
+            opt("nextGoal", Str, "Immediate next stage goal."),
             opt("goalId", Str, "Associated portfolio task short tag (e.g. 'goal:A', 'goal:B') for multi-task progress tracking."),
             opt("tags", StrArray, "Tags (e.g. ['goal:A', 'auth']); kernel adds proj/ticket/task tags."),
-            opt("compact", Bool, "Default true: atomic LLM structured summary & context compaction; pass false for archive-only snapshot."),
+            opt("compact", Bool, "Default true: save stage progress & compact live context; pass false for archive-only snapshot."),
         ])
         .with_group(G::Checkpoint).with_hot(R::NONE)
-        .with_l2("Call proactively on demand—after sub-phases, large code/log reads, or search-to-conclusion insights—with compact!=false: atomically runs a structured JSON summary turn, merges lookup history/file diffs/tags/workspace fingerprint, persists AgentSave checkpoint, compacts live context while retaining the latest ~10 complete tool-paired steps, and resumes reasoning seamlessly. Pass compact=false for archive-only snapshot."),
+        .with_l2("Save stage progress in-place (NOT cross-agent handoff—you continue your task immediately): pass title + conclusion + verifiedFacts + nextGoal for 0-extra-LLM-turn DirectSaveAndReset, or pass reason alone for atomic LLM JSON summary. Preserves goal, path-keyed read/write file working-set index, and latest ~10 complete tool-paired steps. Pass compact=false for archive-only snapshot."),
     kr_mut("checkpoint.load", R::EXEC_WRITERS, perm("explicit", "active_task_only", SRC),
         "Rewind reasoning spine to an earlier Active checkpoint.",
         &[req("checkpointId", Str, "Target Active checkpointId."), req("reason", Str, "Why current path is a dead end."), req("lessonLearned", Str, "Conclusion proved by abandoned branch."), opt("reclaimChildren", Bool, "Required true if branch has live child tasks.")])
@@ -1563,24 +1568,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("path", Str, ""), opt("paths", StrArray, ""), req("pattern", Str, ""), req("replacement", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace),
 
-    // 12. Converged Universal Direct Primitives (tool-schema-v2: 21 total model-exposed ops incl. read_image; `vdag.exec` & `edge.op` retired)
+    // 12. Unified Action-Parameterized Family Operators (single-table L1 surface; `vdag.exec` & `edge.op` stay retired)
     ws_ro("fs.op", R::ALL, perm("all_agents", "sandbox_read", SRC),
-        "Compat: file & batch op (retired from model surface in tool-schema-v2).",
+        "File & batch op.",
         &[
             req("action", StrEnum(&["read", "read_batch", "read_image", "write", "edit", "multi_edit", "regex_replace"]), ""),
             opt("path", Str, ""),
             opt("paths", StrArray, ""),
-            opt("startLine", Int, ""),
-            opt("endLine", Int, ""),
-            opt_for("content", Str, "", R::WORKSPACE_WRITERS),
-            opt_for("oldText", Str, "", R::WORKSPACE_WRITERS),
-            opt_for("newText", Str, "", R::WORKSPACE_WRITERS),
-            opt_for("edits", ObjArray(&[opt("path", Str, ""), req("oldText", Str, ""), req("newText", Str, "")]), "", R::WORKSPACE_WRITERS),
-            opt_for("pattern", Str, "", R::WORKSPACE_WRITERS),
-            opt_for("replacement", Str, "", R::WORKSPACE_WRITERS),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Workspace),
+        .with_group(G::Workspace).expose(R::ALL),
     ws_ro("code.op", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Code AST & search. Pattern defaults to literal matching; regex (|, .*, \\., ^) needs params.regex: true.",
         &[
@@ -1606,25 +1603,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Workspace).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
     kr_mut("swarm.op", R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
-        "Compat: swarm & board (retired from model surface in tool-schema-v2).",
+        "Swarm, comms & board.",
         &[
-            req("action", StrEnum(&["spawn", "send", "list", "read", "post", "board", "model", "rewire", "stop"]), ""),
-            opt("title", Str, ""),
-            opt("directive", Str, ""),
-            opt("role", StrEnum(SWARM_ROLES), ""),
-            opt("subagentRole", StrEnum(SWARM_ROLES), ""),
-            opt_for("taskKind", StrEnum(TASK_KINDS), "", R::MGR_PATROL),
+            req("action", StrEnum(&["spawn", "send", "comm", "list", "read", "post", "board", "model", "rewire", "stop"]), ""),
             opt("taskId", Str, ""),
-            opt("message", Str, ""),
             opt("text", Str, ""),
-            opt("deliveryMode", StrEnum(DELIVERY_MODES), ""),
-            opt("dependsOn", StrArray, ""),
-            opt("writeScope", StrArray, ""),
-            opt("workspaceCwd", Str, ""),
-            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional wide-DAG parallel shards (>=2 independent read-only tracks or disjoint writeScope slices).", R::ORCH.or(R::TECH_MASTER)),
+            opt("mentions", StrArray, ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Swarm),
+        .with_group(G::Swarm).expose(R::ALL_NON_DESIGN),
     kr_mut("task.op", R::ALL, perm("all_agents", "live_task_only", SRC),
         "Task & close.",
         &[
@@ -1650,17 +1637,13 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Task).expose(R::ALL),
     kr_mut("user.op", R::USER_FACING.or(R::AUDITOR), perm("explicit", "same_channel_reply", SRC),
-        "Compat: user UI, present & ask (retired from model surface in tool-schema-v2).",
+        "User reply, present, ask & habits.",
         &[
             req("action", StrEnum(&["reply", "present", "ask", "habits_read", "habits_save"]), ""),
             opt("message", Str, ""),
-            opt("title", Str, ""),
-            opt("question", Str, ""),
-            opt("options", StrArray, ""),
-            opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Approval),
+        .with_group(G::Approval).expose(R::USER_FACING.or(R::AUDITOR)),
     kr_mut("escalate.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Escalation, approval & inbox.",
         &[
@@ -1668,6 +1651,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("taskId", Str, ""),
             opt_for("note", Str, "", R::USER_FACING.or(R::IMPLICIT)),
             opt_for("grantWriteScope", StrArray, "", R::USER_FACING.or(R::IMPLICIT)),
+            opt_for("rememberForProject", Bool, "", R::USER_FACING.or(R::IMPLICIT)),
             opt("question", Str, ""),
             opt("options", StrArray, ""),
             opt("reason", Str, ""),
@@ -1675,22 +1659,22 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
     kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Structured handoff w/ lookup history; trace/read inspect.",
+        "Save stage progress & compact live ctx w/ lookup history; trace/read inspect.",
         &[
-            req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=handoff; trace=journal"),
+            req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=save progress & compact; trace=journal"),
             opt("taskId", Str, ""),
             opt("checkpointId", Str, "Target ID"),
-            opt("title", Str, "<=50 chars"),
-            opt("conclusion", Str, "Summary/outcomes"),
-            opt("verifiedFacts", StrArray, "Verified facts"),
+            opt("title", Str, "<=50 chars (w/ conclusion=0-turn save)"),
+            opt("conclusion", Str, "Stage progress/outcomes"),
+            opt("verifiedFacts", StrArray, "Verified file:line/cmd facts"),
             opt("artifacts", StrArray, ""),
-            opt("nextGoal", Str, "Next step"),
+            opt("nextGoal", Str, "Next stage goal"),
             opt("goalId", Str, "Goal tag (A or goal:A) for save/search"),
             opt("tags", StrArray, "Save/search tags; search default OR union"),
             opt("tagMatch", StrEnum(&["any", "all"]), "any=OR default; all=AND"),
             opt("onlyCompleted", Bool, "Completed tasks only (incl. cold)"),
             opt("sort", StrEnum(&["desc", "asc"]), "Timeline asc|desc"),
-            opt("reason", Str, "Rollback why"),
+            opt("reason", Str, "Why saving progress (or rollback)"),
             opt("lessonLearned", Str, "Lesson"),
             opt("reclaimChildren", Bool, "Stop children"),
             opt("includeTrace", Bool, "Raw trace"),
@@ -1700,11 +1684,11 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("toSeq", Int, ""),
             opt("kinds", StrArray, ""),
             opt("full", Bool, ""),
-            opt("compact", Bool, "Reset live ctx"),
+            opt("compact", Bool, "Compact live ctx"),
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
-        .with_l2("Call action='save' proactively on demand—after finishing a sub-phase, reading large code/log blocks, or converging from search to conclusions/insights (pass reason/goalId/tags; omit title/conclusion or pass compact=true to compact immediately; compact defaults to true): runtime atomically runs a structured JSON summary turn, captures seq-indexed lookup history & workspace fingerprint, persists AgentSave checkpoint, compacts live context while keeping the latest ~10 complete tool-paired steps, and resumes reasoning cleanly (pass compact=false for archive-only). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads; pass taskId='task-...' for sibling/prior tasks instead of scraping ~/.humanagent/tasks/). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files). Tags/goalId persist on save/close; search supports tags, goalId ('A'->'goal:A'), tagMatch any|all, onlyCompleted (incl. cold), sort asc|desc; kernel auto-adds proj/task/ticket/goal/status tags."),
+        .with_l2("Call action='save' proactively to save stage progress in-place—after sub-phases, large code/log reads, or before switching to edits/spawns (NOT handoff; pass title + conclusion + verifiedFacts + nextGoal for 0-extra-turn DirectSaveAndReset, or reason/goalId/tags alone for atomic JSON summary; compact defaults true): saves AgentSave checkpoint w/ file index & fingerprint, keeps ~10 paired steps, and continues your task (compact=false=archive-only). Inspect via action='read' (full=true) or action='trace' (taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds; pairedResultSeq returned; never scrape ~/.humanagent/tasks/). Branch via action='rollback' (alias 'load') w/ checkpointId, reason, lessonLearned. Search supports tags, goalId ('A'->'goal:A'), tagMatch any|all, onlyCompleted (incl. cold), sort asc|desc."),
     kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Ledger ops.",
         &[
@@ -1713,6 +1697,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("bugIds", StrArray, ""),
             opt("ticketId", Str, ""),
             opt("projectId", Str, ""),
+            opt("goalId", Str, ""),
+            opt("tags", StrArray, ""),
             opt("severity", Str, ""),
             opt("kind", Str, ""),
             opt("title", Str, ""),
@@ -1732,6 +1718,48 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Patrol).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
+    kr_mut("gov.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
+        "Governance & charter.",
+        &[
+            req("action", StrEnum(&["charter_read", "charter_update", "policy_manage", "cluster_stabilize", "workspace_create", "qqbot_send"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Admin).expose(R::ALL_NON_DESIGN),
+    kr_mut("media.op", R::EDGE_EXEC.or(R::CEO), perm("explicit", "readonly_query", SRC),
+        "Media, browser & files.",
+        &[
+            req("action", StrEnum(&["browser_nodes", "browser_op", "browser_takeover", "image_generate", "file_deliver", "file_hub", "file_sync", "node_upgrade", "vault_request_credential"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Edge).expose(R::EDGE_EXEC.or(R::CEO)),
+    kr_mut("mobile.op", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Android & vscreen.",
+        &[
+            req("action", StrEnum(&["vscreen_create", "vscreen_destroy", "vscreen_launch_app", "vscreen_observe", "vscreen_act", "vscreen_status", "android_list_apps", "android_a11y", "android_browser_search", "android_export_visible"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Edge).expose(R::EDGE_EXEC.or(R::CEO)),
+    kr_mut("desktop.op", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
+        "macOS desktop CUA.",
+        &[
+            req("action", StrEnum(&["cua_op", "cua_batch", "cua_reset"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Edge).expose(R::CUA_EXECUTORS),
+    kr_mut("mcp.op", R::MCP_EXECUTORS.or(R::MGR), perm("mcp_event_readers", "mcp_event_read_guard", SRC),
+        "MCP tools & events.",
+        &[
+            req("action", StrEnum(&["call", "list_servers", "list_tools", "list_resources", "read_resource", "list_events", "events_list_subscriptions", "events_manage"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Mcp).expose(R::MCP_EXECUTORS.or(R::MGR)),
+    kr_mut("evo.op", R::ALL, perm("all_agents", "all_agents_dedup_intake", SRC),
+        "Evolution & plugins.",
+        &[
+            req("action", StrEnum(&["evolution_inspect", "evolution_stage", "evolution_transition", "evolution_retrospective", "override_manage", "override_telemetry", "plugin_inspect", "plugin_stage", "plugin_rehearse", "plugin_promote", "plugin_rollback", "upgrade_request", "upgrade_inbox_list", "upgrade_triage"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Evolution).expose(R::ALL),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1980,6 +2008,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
             opt("decision", Str, ""),
             opt("actor", Str, ""),
             opt("note", Str, ""),
+            opt("rememberForProject", Bool, ""),
         ],
     ),
     http_op("task.approval_audit", "human_ui_only", &[]),

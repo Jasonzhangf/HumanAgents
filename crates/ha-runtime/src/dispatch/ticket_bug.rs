@@ -50,6 +50,219 @@ impl KernelRuntime {
             self.validate_dispatch_bug_ids(target_proj, policy.admission, raw_bug_ids)?;
         Ok((policy.admission, normalized_bug_ids))
     }
+
+    pub(crate) fn preview_next_portfolio_goal_id(&self, caller_task_id: &str) -> Option<String> {
+        let st = self.read_scheduler();
+        let snap = st.tasks.get(caller_task_id)?;
+        if snap.archived
+            || snap.stage == Some(ha_types::TaskStage::Closed)
+            || !Self::is_shared_main_session_task(snap)
+        {
+            return None;
+        }
+        let (_, _, items) =
+            ha_operators::goal_patch_op::fold_portfolio_goals(&snap.goal_patches, None);
+        if let Some(unlinked) = items
+            .iter()
+            .find(|it| it.status.eq_ignore_ascii_case("active") && it.linked_task_ids.is_empty())
+        {
+            return Some(unlinked.goal_id.clone());
+        }
+        let sibling_used = collect_agent_used_goal_bodies(&st, snap.agent_key.as_deref());
+        Some(next_unused_portfolio_goal_id(&items, &sibling_used))
+    }
+
+    /// Automatically associates a dispatched task or ticket with a `goal:X` short tag and
+    /// semantic `tags` inside the sole interactive session's `<task-portfolio-ledger>`
+    /// (`emit_task_input = false`, preserving frozen KV-cache prefixes and avoiding self-wakeup).
+    pub(crate) async fn auto_register_dispatched_task_goal_tag(
+        self: &std::sync::Arc<Self>,
+        caller_task_id: &str,
+        explicit_goal_id: Option<&str>,
+        explicit_tags: &[String],
+        title_for_portfolio: &str,
+        linked_ids: &[String],
+        skip_auto_mint: bool,
+    ) -> (Option<String>, Vec<String>) {
+        let mut clean_tags: Vec<String> = Vec::new();
+        for raw in explicit_tags {
+            let t = raw.trim();
+            if !t.is_empty() && !clean_tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                clean_tags.push(t.to_string());
+            }
+        }
+        let mut clean_linked: Vec<String> = Vec::new();
+        for raw in linked_ids {
+            let id = raw.trim();
+            if !id.is_empty() && !clean_linked.iter().any(|x| x == id) {
+                clean_linked.push(id.to_string());
+            }
+        }
+        let explicit_goal = explicit_goal_id
+            .map(ha_types::normalize_goal_short_tag)
+            .filter(|s| !s.is_empty());
+
+        let (caller_snap, sibling_used) = {
+            let st = self.read_scheduler();
+            let snap = st.tasks.get(caller_task_id).cloned();
+            let used = collect_agent_used_goal_bodies(
+                &st,
+                snap.as_ref().and_then(|s| s.agent_key.as_deref()),
+            );
+            (snap, used)
+        };
+        let Some(snap) = caller_snap else {
+            return (explicit_goal, clean_tags);
+        };
+        if snap.archived || snap.stage == Some(ha_types::TaskStage::Closed) {
+            return (explicit_goal, clean_tags);
+        }
+        let is_shared_main = Self::is_shared_main_session_task(&snap);
+        if !is_shared_main && explicit_goal.is_none() {
+            return (None, clean_tags);
+        }
+
+        let (_, _, items) =
+            ha_operators::goal_patch_op::fold_portfolio_goals(&snap.goal_patches, None);
+        let effective_goal_id = if let Some(ref gid) = explicit_goal {
+            Some(gid.clone())
+        } else {
+            let matched_existing = items.iter().rev().find(|it| {
+                clean_linked
+                    .iter()
+                    .any(|lid| it.linked_task_ids.iter().any(|x| x == lid))
+            });
+            if let Some(it) = matched_existing {
+                Some(it.goal_id.clone())
+            } else if is_shared_main && !skip_auto_mint {
+                if let Some(unlinked) = items.iter().find(|it| {
+                    it.status.eq_ignore_ascii_case("active") && it.linked_task_ids.is_empty()
+                }) {
+                    Some(unlinked.goal_id.clone())
+                } else {
+                    Some(next_unused_portfolio_goal_id(&items, &sibling_used))
+                }
+            } else {
+                None
+            }
+        };
+
+        let Some(ref gid) = effective_goal_id else {
+            return (None, clean_tags);
+        };
+
+        let clean_title = title_for_portfolio.trim();
+        let base_title = if clean_title.is_empty() {
+            gid.as_str()
+        } else {
+            clean_title
+        };
+        let existing = items.iter().find(|it| it.goal_id.eq_ignore_ascii_case(gid));
+        match existing {
+            None => {
+                let patch_text = if clean_tags.is_empty() {
+                    base_title.to_string()
+                } else {
+                    format!("[tags: {}] {}", clean_tags.join(", "), base_title)
+                };
+                if let Err(err) = self
+                    .amend_task_goal_portfolio(
+                        caller_task_id,
+                        (ha_types::GoalPatchMode::Append, &patch_text, None),
+                        ha_types::GoalPortfolioPatchMeta {
+                            goal_id: Some(gid.clone()),
+                            goal_status: Some("active".into()),
+                            linked_task_ids: clean_linked,
+                        },
+                        Vec::new(),
+                        (None, false),
+                    )
+                    .await
+                {
+                    eprintln!(
+                        "[dispatch][goal-tag] append portfolio tag {gid} on {caller_task_id} skipped: {err}"
+                    );
+                }
+            }
+            Some(ex) => {
+                let missing_link = clean_linked
+                    .iter()
+                    .any(|lid| !ex.linked_task_ids.iter().any(|x| x == lid));
+                let needs_reactivate = !ex.status.eq_ignore_ascii_case("active");
+                let needs_tags = !clean_tags.is_empty() && !ex.primary_text.contains("[tags:");
+                if missing_link || needs_reactivate || needs_tags {
+                    let (mode, patch_text) = if needs_tags {
+                        (
+                            ha_types::GoalPatchMode::Replace,
+                            format!("[tags: {}] {}", clean_tags.join(", "), ex.primary_text),
+                        )
+                    } else {
+                        (
+                            ha_types::GoalPatchMode::Append,
+                            format!("Linked dispatch: {base_title}"),
+                        )
+                    };
+                    if let Err(err) = self
+                        .amend_task_goal_portfolio(
+                            caller_task_id,
+                            (mode, &patch_text, None),
+                            ha_types::GoalPortfolioPatchMeta {
+                                goal_id: Some(gid.clone()),
+                                goal_status: Some("active".into()),
+                                linked_task_ids: clean_linked,
+                            },
+                            Vec::new(),
+                            (None, false),
+                        )
+                        .await
+                    {
+                        eprintln!(
+                            "[dispatch][goal-tag] update portfolio tag {gid} on {caller_task_id} skipped: {err}"
+                        );
+                    }
+                }
+            }
+        }
+        (effective_goal_id, clean_tags)
+    }
+}
+
+fn collect_agent_used_goal_bodies(
+    st: &crate::TaskSchedulerState,
+    agent_key: Option<&str>,
+) -> std::collections::BTreeSet<String> {
+    let mut used = std::collections::BTreeSet::new();
+    let Some(ak) = agent_key else {
+        return used;
+    };
+    for task in st.tasks.values() {
+        if !crate::session_task_tags::is_active_interactive_root(task)
+            || task.agent_key.as_deref() != Some(ak)
+        {
+            continue;
+        }
+        for tag in crate::session_task_tags::task_active_goal_tags(task) {
+            let body = crate::session_task_tags::normalize_tag_body(&tag);
+            if !body.is_empty() {
+                used.insert(body);
+            }
+        }
+    }
+    used
+}
+
+fn next_unused_portfolio_goal_id(
+    items: &[ha_operators::goal_patch_op::PortfolioGoalItem],
+    sibling_used_bodies: &std::collections::BTreeSet<String>,
+) -> String {
+    let mut used = sibling_used_bodies.clone();
+    for it in items {
+        let body = crate::session_task_tags::normalize_tag_body(&it.goal_id);
+        if !body.is_empty() {
+            used.insert(body);
+        }
+    }
+    crate::session_task_tags::next_goal_tag(&used)
 }
 
 pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
@@ -67,6 +280,23 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let caller_is_subagent = ctx.snap.policy_subagent_role().is_some();
         let caller_project_is_global = ha_types::is_global_project(&caller_proj_early);
         let target_is_global = ha_types::is_global_project(&target_proj);
+        if target_proj != caller_proj_early
+            && !caller_project_is_global
+            && !ctx.args.bool_or("humanConfirmedCrossProject", false)
+        {
+            if let Some((sig, projs)) = ctx.rt.active_correlated_failure_breaker_for_project(
+                &caller_proj_early,
+                chrono::Utc::now().timestamp_millis(),
+            ) {
+                return err_outcome(
+                    AgentErrorCode::OperationFailed,
+                    &format!(
+                        "跨项目同源故障熔断生效中（签名 `{sig}`，受影响项目：{}）：180s 窗口内多项目命中同一底层基础设施/Provider 故障，已暂停自发跨项目建票风暴；请等待底层恢复或上报用户/CEO 统一处置。",
+                        projs.join(", ")
+                    ),
+                );
+            }
+        }
         let ceo_route = ha_operators::fsm::evaluate_comm_send_route(
             ha_operators::fsm::CommSendRouteFacts {
                 is_cross_project: target_proj != caller_proj_early,
@@ -125,6 +355,11 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .args
             .req_str_with("title", "派发契约拒绝：ticket.create 缺少必填字段 title。")?
             .to_string();
+        let explicit_goal_id = ctx
+            .args
+            .opt_str_any(&["goalId", "goal_id"])
+            .map(str::to_string);
+        let explicit_tags = ctx.args.opt_str_vec("tags");
         let kind_norm = ctx.args.trimmed_or("kind", "").to_ascii_lowercase();
         let raw_bug_ids = ctx.args.opt_str_vec("bugIds");
         let (admission, bug_ids) =
@@ -187,10 +422,23 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     )
                 })?;
 
+            let (registered_goal_id, registered_tags) = ctx
+                .rt
+                .auto_register_dispatched_task_goal_tag(
+                    ctx.task_id,
+                    explicit_goal_id.as_deref(),
+                    &explicit_tags,
+                    &title,
+                    std::slice::from_ref(&local_origin_tkt),
+                    false,
+                )
+                .await;
             return ok_payload(json!({
                 "created": res["ok"],
                 "remote": true,
                 "originTicketId": local_origin_tkt,
+                "goalId": registered_goal_id,
+                "tags": registered_tags,
                 "targetMachineId": remote_dev_id,
                 "targetMachineName": remote_dev_name,
                 "delivery": res,
@@ -215,9 +463,29 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             })
             .map_err(|e| e.to_string())?;
 
+        let mut linked_ids = vec![rec.ticket_id.clone()];
+        if let Some(ref ltid) = rec.linked_task_id {
+            if !ltid.trim().is_empty() {
+                linked_ids.push(ltid.clone());
+            }
+        }
+        let (registered_goal_id, registered_tags) = ctx
+            .rt
+            .auto_register_dispatched_task_goal_tag(
+                ctx.task_id,
+                explicit_goal_id.as_deref(),
+                &explicit_tags,
+                &title,
+                &linked_ids,
+                false,
+            )
+            .await;
+
         ok_payload(json!({
             "created": newly_created,
             "reused": !newly_created,
+            "goalId": registered_goal_id,
+            "tags": registered_tags,
             "ticket": ctx.rt.project_single_ticket(&rec),
             "nextActionHint": "Ticket 已派发给目标项目，下游回传 summary 或需裁决时框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以随时承接新项目，无需原地 sleep 轮询等待。"
         }))

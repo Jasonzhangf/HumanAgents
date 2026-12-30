@@ -574,6 +574,110 @@ fn compact_tasks(
     Ok(())
 }
 
+fn compact_swarm_boards(
+    root: &Path,
+    archive_root: &Path,
+    cutoff: chrono::DateTime<chrono::Utc>,
+    cutoff_secs: i64,
+    dry_run: bool,
+    report: &mut CompactionReport,
+) -> Result<(), String> {
+    let boards_root = root.join("swarm-boards");
+    let Ok(rd) = fs::read_dir(&boards_root) else {
+        return Ok(());
+    };
+    let store = JsonlStore::new(root);
+    let mut board_files: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("jsonl"))
+        .collect();
+    board_files.sort();
+
+    for file in board_files {
+        let Ok(meta) = fs::metadata(&file) else {
+            continue;
+        };
+        let modified_secs = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(i64::MAX);
+        if modified_secs >= cutoff_secs {
+            continue;
+        }
+        let Some(root_tid) = file.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+            continue;
+        };
+        let root_closed_and_old = match store.rebuild_task_snapshot(&root_tid) {
+            Some(snap) => {
+                snap.stage == Some(ha_types::TaskStage::Closed)
+                    && is_before(&snap.updated_at, cutoff)
+            }
+            None => true,
+        };
+        if !root_closed_and_old {
+            continue;
+        }
+        let month = chrono::DateTime::<chrono::Utc>::from_timestamp(modified_secs, 0)
+            .map(|dt| dt.format("%Y-%m").to_string())
+            .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+        let pack_dir = archive_root.join(&month);
+        let pack_path = pack_dir.join("swarm-boards.pack.jsonl");
+        let idx_path = pack_dir.join("swarm-boards.pack.jsonl.idx");
+        let bytes = fs::read(&file).map_err(|e| format!("read {}: {e}", file.display()))?;
+        let (encoding, content) = encode_bytes(&bytes);
+        let rel = file
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("{root_tid}.jsonl"));
+        let line = json!({
+            "kind": "swarm_board",
+            "rootTaskId": root_tid,
+            "path": rel,
+            "encoding": encoding,
+            "content": content,
+            "size": bytes.len(),
+        })
+        .to_string();
+        let line_bytes = format!("{line}\n").into_bytes();
+        if !dry_run {
+            ha_types::atomic_fs::ensure_dir(&pack_dir)
+                .map_err(|e| format!("create {}: {e}", pack_dir.display()))?;
+            let offset = fs::metadata(&pack_path).map(|m| m.len()).unwrap_or(0);
+            let mut pack = ha_types::atomic_fs::open_append_file(&pack_path)
+                .map_err(|e| format!("open {}: {e}", pack_path.display()))?;
+            pack.write_all(&line_bytes)
+                .map_err(|e| format!("write {}: {e}", pack_path.display()))?;
+            pack.sync_all()
+                .map_err(|e| format!("fsync {}: {e}", pack_path.display()))?;
+            let mut idx = ha_types::atomic_fs::open_append_file(&idx_path)
+                .map_err(|e| format!("open {}: {e}", idx_path.display()))?;
+            writeln!(
+                idx,
+                "{}",
+                json!({
+                    "offset": offset,
+                    "length": line_bytes.len(),
+                    "rootTaskId": root_tid,
+                    "path": rel,
+                    "pack": "swarm-boards.pack.jsonl",
+                    "month": month,
+                })
+            )
+            .map_err(|e| format!("write {}: {e}", idx_path.display()))?;
+            idx.sync_all()
+                .map_err(|e| format!("fsync {}: {e}", idx_path.display()))?;
+            ha_types::atomic_fs::remove_file_if_exists(&file)
+                .map_err(|e| format!("remove {}: {e}", file.display()))?;
+        }
+        report.task_files_packed += 1;
+        report.task_bytes_packed += bytes.len() as u64;
+    }
+    Ok(())
+}
+
 fn compact_main_evidence(
     root: &Path,
     archive_root: &Path,
@@ -828,6 +932,7 @@ fn compact_data_root_with_debug_limit(
     compact_bugs(root, &archive_root, cutoff, dry_run, &mut report)?;
     compact_usage(root, &archive_root, cutoff, dry_run, &mut report)?;
     compact_tasks(root, &archive_root, cutoff, dry_run, &mut report)?;
+    compact_swarm_boards(root, &archive_root, cutoff, cutoff_secs, dry_run, &mut report)?;
     compact_main_evidence(root, &archive_root, cutoff_secs, dry_run, &mut report)?;
     rotate_backups(root, &archive_root, offload_dir, dry_run, &mut report)?;
     trim_debug(root, debug_log_limit_mb, dry_run, &mut report)?;

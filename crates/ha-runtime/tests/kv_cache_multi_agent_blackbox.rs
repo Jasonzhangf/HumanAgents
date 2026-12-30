@@ -1441,8 +1441,13 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
     let w1_after = wait_for_settled(&rt, &w1_id).await;
 
     // 3. Close Worker 1 (if not already closed by turn.end) and start Worker 2 on recycled s0 -> handoff keeps sticky-alpha
-    if !w1_after.status.is_terminal() && w1_after.stage != Some(TaskStage::Closed) {
-        rt.stop_task(&w1_id, "w1 done").await.unwrap();
+    if w1_after.stage != Some(TaskStage::Closed) {
+        if w1_after.status.is_terminal() {
+            rt.close_task_by_actor_with_result(&w1_id, "user", "succeeded", Some("w1 done"), None)
+                .unwrap();
+        } else {
+            rt.stop_task(&w1_id, "w1 done").await.unwrap();
+        }
     }
     mode.store(2, Ordering::SeqCst);
     let w2 = rt
@@ -1462,8 +1467,13 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
         .unwrap();
     let w2_id = w2.snapshot.task_id;
     let w2_after = wait_for_settled(&rt, &w2_id).await;
-    if !w2_after.status.is_terminal() && w2_after.stage != Some(TaskStage::Closed) {
-        rt.stop_task(&w2_id, "w2 done").await.unwrap();
+    if w2_after.stage != Some(TaskStage::Closed) {
+        if w2_after.status.is_terminal() {
+            rt.close_task_by_actor_with_result(&w2_id, "user", "succeeded", Some("w2 done"), None)
+                .unwrap();
+        } else {
+            rt.stop_task(&w2_id, "w2 done").await.unwrap();
+        }
     }
 
     // 4. HTTP 500 clears sticky-alpha before retry (which seeds sticky-beta)
@@ -1485,8 +1495,13 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
         .unwrap();
     let w3_id = w3.snapshot.task_id;
     let w3_after = wait_for_settled(&rt, &w3_id).await;
-    if !w3_after.status.is_terminal() && w3_after.stage != Some(TaskStage::Closed) {
-        rt.stop_task(&w3_id, "w3 done").await.unwrap();
+    if w3_after.stage != Some(TaskStage::Closed) {
+        if w3_after.status.is_terminal() {
+            rt.close_task_by_actor_with_result(&w3_id, "user", "succeeded", Some("w3 done"), None)
+                .unwrap();
+        } else {
+            rt.stop_task(&w3_id, "w3 done").await.unwrap();
+        }
     }
 
     // 5. HTTP 400 clears sticky-beta
@@ -1508,8 +1523,13 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
         .unwrap();
     let w4_id = w4.snapshot.task_id;
     let w4_settled = wait_for_settled(&rt, &w4_id).await;
-    if !w4_settled.status.is_terminal() && w4_settled.stage != Some(TaskStage::Closed) {
-        rt.stop_task(&w4_id, "w4 done").await.unwrap();
+    if w4_settled.stage != Some(TaskStage::Closed) {
+        if w4_settled.status.is_terminal() {
+            rt.close_task_by_actor_with_result(&w4_id, "user", "succeeded", Some("w4 done"), None)
+                .unwrap();
+        } else {
+            rt.stop_task(&w4_id, "w4 done").await.unwrap();
+        }
     }
 
     // 6. Seed sticky-gamma
@@ -1531,8 +1551,13 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
         .unwrap();
     let w5_id = w5.snapshot.task_id;
     let w5_after = wait_for_settled(&rt, &w5_id).await;
-    if !w5_after.status.is_terminal() && w5_after.stage != Some(TaskStage::Closed) {
-        rt.stop_task(&w5_id, "w5 done").await.unwrap();
+    if w5_after.stage != Some(TaskStage::Closed) {
+        if w5_after.status.is_terminal() {
+            rt.close_task_by_actor_with_result(&w5_id, "user", "succeeded", Some("w5 done"), None)
+                .unwrap();
+        } else {
+            rt.stop_task(&w5_id, "w5 done").await.unwrap();
+        }
     }
 
     // 7. Failover from primary-http (401) to backup-http clears sticky-gamma and never leaks to backup
@@ -1554,8 +1579,13 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
         .unwrap();
     let w6_id = w6.snapshot.task_id;
     let w6_after = wait_for_settled(&rt, &w6_id).await;
-    if !w6_after.status.is_terminal() && w6_after.stage != Some(TaskStage::Closed) {
-        rt.stop_task(&w6_id, "w6 done").await.unwrap();
+    if w6_after.stage != Some(TaskStage::Closed) {
+        if w6_after.status.is_terminal() {
+            rt.close_task_by_actor_with_result(&w6_id, "user", "succeeded", Some("w6 done"), None)
+                .unwrap();
+        } else {
+            rt.stop_task(&w6_id, "w6 done").await.unwrap();
+        }
     }
 
     // 8. Subsequent primary-http request on slot s0 confirms sticky-gamma was invalidated

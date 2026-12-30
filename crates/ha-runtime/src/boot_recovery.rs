@@ -208,6 +208,29 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         park_on_approval_wait: bool,
     ) -> bool {
+        self.wake_idle_ticket_holder_for_delivery_ex_preferred(
+            holder,
+            project_id,
+            reason,
+            wakeup_msg,
+            delivery_event_id,
+            park_on_approval_wait,
+            None,
+        )
+    }
+
+    /// BUG-proj-787818a8-0234: route delegated-peer/ticket outcomes back to the root task
+    /// that spawned them instead of whichever shared-session root was updated most recently.
+    pub(crate) fn wake_idle_ticket_holder_for_delivery_ex_preferred(
+        self: &Arc<Self>,
+        holder: &str,
+        project_id: Option<&str>,
+        reason: &str,
+        wakeup_msg: &str,
+        delivery_event_id: Option<&str>,
+        park_on_approval_wait: bool,
+        preferred_task_id: Option<&str>,
+    ) -> bool {
         let routed_holder =
             ha_operators::fsm::boot_fsm_op::resolve_wakeup_holder_route(holder, project_id);
         let holder = routed_holder.as_ref();
@@ -221,16 +244,23 @@ impl KernelRuntime {
                     ha_operators::fsm::effective_runtime_slot(t) == holder
                 })
             });
-            let main_task = st
-                .tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && t.agent_key.as_deref() == Some(holder)
-                        && Self::is_shared_main_session_task(t)
-                })
-                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                .map(|t| t.task_id.clone());
+            let qualifies = |t: &ha_types::TaskSnapshot| {
+                !t.archived
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && t.agent_key.as_deref() == Some(holder)
+                    && Self::is_shared_main_session_task(t)
+            };
+            let main_task = preferred_task_id
+                .and_then(|tid| st.tasks.get(tid))
+                .filter(|t| qualifies(t))
+                .map(|t| t.task_id.clone())
+                .or_else(|| {
+                    st.tasks
+                        .values()
+                        .filter(|t| qualifies(t))
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                        .map(|t| t.task_id.clone())
+                });
             (already_busy, main_task)
         };
         if clean_event_id.is_none() && already_busy {
@@ -393,6 +423,51 @@ impl KernelRuntime {
                     .store
                     .take_task_journal_corruption(&tid)
                     .unwrap_or_else(|| "snapshot rebuild returned None without journal file".into());
+                if !skip_recovery {
+                    let task_dir = self.config.data_root.join("tasks").join(&tid);
+                    if task_dir.exists() {
+                        let orphan_root = self
+                            .config
+                            .data_root
+                            .join("archive")
+                            .join("corrupted-orphans");
+                        let dest_dir = orphan_root.join(&tid);
+                        if let Err(err) = ha_types::atomic_fs::ensure_dir(&orphan_root) {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] failed to create orphan archive dir {}: {err}",
+                                orphan_root.display()
+                            );
+                        }
+                        if dest_dir.exists() {
+                            if let Err(err) =
+                                ha_types::atomic_fs::remove_dir_all_if_exists(&dest_dir)
+                            {
+                                eprintln!(
+                                    "[ha-runtime][boot_recovery] failed to clear stale orphan archive {}: {err}",
+                                    dest_dir.display()
+                                );
+                            }
+                        }
+                        if ha_types::atomic_fs::rename_path(&task_dir, &dest_dir).is_ok() {
+                            let tomb = json!({
+                                "taskId": tid,
+                                "reason": "unrebuildable_journal_orphan",
+                                "detail": detail,
+                                "archivedAt": chrono::Utc::now().to_rfc3339(),
+                            });
+                            if let Err(err) = ha_store::write_json_document(
+                                &dest_dir.join("tombstone.json"),
+                                &tomb,
+                            ) {
+                                eprintln!(
+                                    "[ha-runtime][boot_recovery] failed to write orphan tombstone in {}: {err}",
+                                    dest_dir.display()
+                                );
+                            }
+                            self.store.invalidate_path_caches(&self.store.journal_path(&tid));
+                        }
+                    }
+                }
                 corruption_reports
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -487,29 +562,31 @@ impl KernelRuntime {
             for &idx in &root_indices {
                 let item = &mut loaded_tasks[idx];
                 let old_sid = ha_types::normalize_session_id(item.snap.session_id.as_deref());
-                if old_sid == ha_types::DEFAULT_MAIN_SESSION_ID {
+                let target_sid = item
+                    .snap
+                    .agent_key
+                    .as_deref()
+                    .map(|ak| self.resolve_external_ingress_session_id(ak))
+                    .unwrap_or_else(|| ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                if old_sid == target_sid {
                     continue;
                 }
                 let mut data = BTreeMap::new();
-                data.insert(
-                    "sessionId".into(),
-                    Value::String(ha_types::DEFAULT_MAIN_SESSION_ID.to_string()),
-                );
+                data.insert("sessionId".into(), Value::String(target_sid.clone()));
                 match self.store.append(
                     &self.store.journal_path(&item.tid),
                     "task.updated",
                     data,
                 ) {
                     Ok(entry) => {
-                        item.snap.session_id =
-                            Some(ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                        item.snap.session_id = Some(target_sid);
                         if !entry.ts.is_empty() {
                             item.snap.updated_at = entry.ts;
                         }
                     }
                     Err(err) => {
                         eprintln!(
-                            "[ha-runtime][boot_recovery] migrate task {} session to main failed: {err}",
+                            "[ha-runtime][boot_recovery] migrate task {} session to active session failed: {err}",
                             item.tid
                         );
                     }
@@ -589,8 +666,22 @@ impl KernelRuntime {
             for report in &corruption_reports {
                 eprintln!("[ha-runtime][boot_recovery] journal corruption anomaly: {report}");
                 let entry = json!({ "at": now, "reason": "journal_corruption", "detail": report });
-                existing.push(entry.clone());
+                if let Some(prev) = existing.iter_mut().find(|v| {
+                    v.get("detail").and_then(Value::as_str) == Some(report.as_str())
+                }) {
+                    if let Some(obj) = prev.as_object_mut() {
+                        let prev_cnt = obj.get("count").and_then(Value::as_u64).unwrap_or(1);
+                        obj.insert("at".into(), Value::String(now.clone()));
+                        obj.insert("count".into(), Value::from(prev_cnt.saturating_add(1)));
+                    }
+                } else {
+                    existing.push(entry.clone());
+                }
                 self.broadcast_update("task.state_anomaly", entry);
+            }
+            if existing.len() > 200 {
+                let drop_n = existing.len() - 200;
+                existing.drain(..drop_n);
             }
             if let Err(err) = ha_store::write_json_document(&path, &existing) {
                 eprintln!("[ha-runtime][boot_recovery] persist boot-recovery-anomalies.json failed: {err}");

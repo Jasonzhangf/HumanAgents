@@ -743,6 +743,24 @@ impl KernelRuntime {
         );
         let recovery_class =
             ha_operators::fsm::error_fsm_op::classify_error_recovery_class(code, err_summary, false);
+        if matches!(
+            recovery_class,
+            ha_types::ErrorRecoveryClass::RecoverableInfra
+                | ha_types::ErrorRecoveryClass::RecoverableWithProviderSwitch
+        ) || ha_operators::fsm::is_provider_error(code, err_summary)
+        {
+            let proj_for_sig = snap
+                .project_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder));
+            let sig = format!("{provider_label}:{code}");
+            self.record_project_infra_failure_signature(
+                proj_for_sig,
+                &sig,
+                now_utc.timestamp_millis(),
+            );
+        }
         let mut m = BTreeMap::new();
         m.insert("code".into(), Value::String(code.to_string()));
         m.insert("message".into(), Value::String(err_summary.to_string()));

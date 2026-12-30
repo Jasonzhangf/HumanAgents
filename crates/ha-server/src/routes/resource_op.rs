@@ -218,9 +218,19 @@ fn op_task_approve((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
             ApprovalChannel::Agent
         };
         let note = opt_str(&body, "note").map(String::from);
+        let grant_write_scope = str_vec(&body, "grantWriteScope");
+        let remember_for_project = opt_bool(&body, "rememberForProject", false);
         match st
             .runtime
-            .resolve_task_approval_decision(&id, &decision, &actor, note.as_deref(), channel)
+            .resolve_task_approval_decision_with_scope_and_remember(
+                &id,
+                &decision,
+                &actor,
+                note.as_deref(),
+                grant_write_scope,
+                remember_for_project,
+                channel,
+            )
             .await
         {
             Ok(res) => Json(json!({

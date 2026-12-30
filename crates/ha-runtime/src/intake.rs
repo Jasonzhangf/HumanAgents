@@ -620,11 +620,13 @@ impl KernelRuntime {
         target_explicit_agent: &str,
         forwarded_user_chat: &str,
         system_ack_chat: &str,
-        task_input: TaskCreateInput,
+        mut task_input: TaskCreateInput,
     ) -> Result<Value, KernelError> {
+        let target_sid = self.resolve_external_ingress_session_id(target_explicit_agent);
+        task_input.session_id = Some(target_sid.clone());
         let images_ref = task_input.images.clone();
         let provider_ref = task_input.provider_id.clone();
-        self.append_chat_with_delivery_id_and_provider(crate::projection::ChatDeliveryAppendInput {
+        self.append_chat_with_delivery_id_and_provider_in_session(crate::projection::ChatAppendInSession {
             role: "user",
             content: forwarded_user_chat,
             agent_key: Some(target_explicit_agent),
@@ -632,6 +634,7 @@ impl KernelRuntime {
             images: &images_ref,
             delivery_event_id: None,
             provider_id: provider_ref.as_deref(),
+            session_id: Some(&target_sid),
         })?;
         let created = self.create_task(task_input, true, CreateTrustLevel::Internal)?;
         self.append_chat_with_delivery_id(
@@ -1069,6 +1072,7 @@ impl KernelRuntime {
         let requested_sid = ha_types::normalize_session_id(Some(session_id));
         let slash_policy = ha_types::lookup_chat_session_role_policy_by_key(agent_key);
         let eff_sid = if slash_policy.default_entry == ha_types::ChatSessionDefaultEntryMode::AlwaysMain
+            || ha_types::is_sole_main_session_policy(slash_policy)
         {
             ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
         } else {
@@ -1222,16 +1226,34 @@ impl KernelRuntime {
                 is_sub_session,
                 ..
             } => {
+                let previous_active_sid = self.resolve_external_ingress_session_id(agent_key);
                 let rec = self.create_chat_session_with_id(
                     agent_key,
                     Some(&new_sid),
                     title.as_deref(),
                     Some(is_sub_session),
                 )?;
+                let mut archived_previous_sid: Option<String> = None;
+                if slash_policy.mode == ha_types::ChatSessionRolePolicyMode::SingleActive
+                    && previous_active_sid != rec.session_id
+                {
+                    match self.archive_chat_session(agent_key, &previous_active_sid).await {
+                        Ok(_) => archived_previous_sid = Some(previous_active_sid.clone()),
+                        Err(err) => {
+                            eprintln!(
+                                "[ha-runtime][intake] /new created {} but failed to archive previous active session {}: {err}",
+                                rec.session_id, previous_active_sid
+                            );
+                        }
+                    }
+                }
                 let mut resp = plan.0.response_json;
                 if let Some(obj) = resp.as_object_mut() {
                     obj.insert("sessionId".into(), Value::String(rec.session_id.clone()));
                     obj.insert("session".into(), serde_json::to_value(&rec).unwrap_or(Value::Null));
+                    if let Some(prev) = archived_previous_sid {
+                        obj.insert("archivedPreviousSessionId".into(), Value::String(prev));
+                    }
                 }
                 Ok(resp)
             }
@@ -1681,6 +1703,7 @@ impl KernelRuntime {
                         channel: ha_types::ApprovalChannel::Human,
                         delivery_event_id: delivery_event_id.as_deref(),
                         grant_write_scope: Vec::new(),
+                        remember_for_project: false,
                     })
                     .await
                 {

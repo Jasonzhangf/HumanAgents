@@ -2313,6 +2313,11 @@ flowchart LR
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__checkpoint__
     PERM_any_kernel_tool__checkpoint__ -->|"allow"| TGT_checkpoint__
     ACT_any(["any"])
+    PERM_any_kernel_tool__cluster__{"any:kernel_tool->cluster.*"}
+    TGT_cluster__[("cluster.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__cluster__
+    PERM_any_kernel_tool__cluster__ -->|"allow"| TGT_cluster__
+    ACT_any(["any"])
     PERM_any_kernel_tool__code__{"any:kernel_tool->code.*"}
     TGT_code__[("code.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__code__
@@ -2328,6 +2333,11 @@ flowchart LR
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__comm__
     PERM_any_kernel_tool__comm__ -->|"allow"| TGT_comm__
     ACT_any(["any"])
+    PERM_any_kernel_tool__desktop__{"any:kernel_tool->desktop.*"}
+    TGT_desktop__[("desktop.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__desktop__
+    PERM_any_kernel_tool__desktop__ -->|"allow"| TGT_desktop__
+    ACT_any(["any"])
     PERM_any_kernel_tool__edge__{"any:kernel_tool->edge.*"}
     TGT_edge__[("edge.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__edge__
@@ -2337,6 +2347,11 @@ flowchart LR
     TGT_escalate__[("escalate.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__escalate__
     PERM_any_kernel_tool__escalate__ -->|"allow"| TGT_escalate__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__evo__{"any:kernel_tool->evo.*"}
+    TGT_evo__[("evo.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__evo__
+    PERM_any_kernel_tool__evo__ -->|"allow"| TGT_evo__
     ACT_any(["any"])
     PERM_any_kernel_tool__exec__{"any:kernel_tool->exec.*"}
     TGT_exec__[("exec.*")]
@@ -2352,6 +2367,11 @@ flowchart LR
     TGT_fs__[("fs.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__fs__
     PERM_any_kernel_tool__fs__ -->|"allow"| TGT_fs__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__gov__{"any:kernel_tool->gov.*"}
+    TGT_gov__[("gov.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__gov__
+    PERM_any_kernel_tool__gov__ -->|"allow"| TGT_gov__
     ACT_any(["any"])
     PERM_any_kernel_tool__image__{"any:kernel_tool->image.*"}
     TGT_image__[("image.*")]
@@ -2373,10 +2393,20 @@ flowchart LR
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__mcp__
     PERM_any_kernel_tool__mcp__ -->|"allow"| TGT_mcp__
     ACT_any(["any"])
+    PERM_any_kernel_tool__media__{"any:kernel_tool->media.*"}
+    TGT_media__[("media.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__media__
+    PERM_any_kernel_tool__media__ -->|"allow"| TGT_media__
+    ACT_any(["any"])
     PERM_any_kernel_tool__memory__{"any:kernel_tool->memory.*"}
     TGT_memory__[("memory.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__memory__
     PERM_any_kernel_tool__memory__ -->|"allow"| TGT_memory__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__mobile__{"any:kernel_tool->mobile.*"}
+    TGT_mobile__[("mobile.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__mobile__
+    PERM_any_kernel_tool__mobile__ -->|"allow"| TGT_mobile__
     ACT_any(["any"])
     PERM_any_kernel_tool__node__{"any:kernel_tool->node.*"}
     TGT_node__[("node.*")]
@@ -3222,6 +3252,71 @@ flowchart LR
     TGT_Target[("Target")]
     ACT_Actor -->|"*"| PERM____deny
     PERM____deny -->|"deny"| TGT_Target
+    ACT_Ceo(["Ceo"])
+    PERM_Ceo____deny{"Ceo:*->deny"}
+    TGT_Target[("Target")]
+    ACT_Ceo -->|"*"| PERM_Ceo____deny
+    PERM_Ceo____deny -->|"deny"| TGT_Target
+    ACT_Explicit(["Explicit"])
+    PERM_Explicit____deny{"Explicit:*->deny"}
+    TGT_Target[("Target")]
+    ACT_Explicit -->|"*"| PERM_Explicit____deny
+    PERM_Explicit____deny -->|"deny"| TGT_Target
+    ACT_Implicit(["Implicit"])
+    PERM_Implicit____deny{"Implicit:*->deny"}
+    TGT_Target[("Target")]
+    ACT_Implicit -->|"*"| PERM_Implicit____deny
+    PERM_Implicit____deny -->|"deny"| TGT_Target
+    ACT_Memory(["Memory"])
+    PERM_Memory____deny{"Memory:*->deny"}
+    TGT_Target[("Target")]
+    ACT_Memory -->|"*"| PERM_Memory____deny
+    PERM_Memory____deny -->|"deny"| TGT_Target
+    ACT_Patrol(["Patrol"])
+    PERM_Patrol____deny{"Patrol:*->deny"}
+    TGT_Target[("Target")]
+    ACT_Patrol -->|"*"| PERM_Patrol____deny
+    PERM_Patrol____deny -->|"deny"| TGT_Target
+    ACT_Auditor(["Auditor"])
+    PERM_Auditor____deny{"Auditor:*->deny"}
+    TGT_Target[("Target")]
+    ACT_Auditor -->|"*"| PERM_Auditor____deny
+    PERM_Auditor____deny -->|"deny"| TGT_Target
+    ACT_TechMaster(["TechMaster"])
+    PERM_TechMaster____deny{"TechMaster:*->deny"}
+    TGT_Target[("Target")]
+    ACT_TechMaster -->|"*"| PERM_TechMaster____deny
+    PERM_TechMaster____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
     ACT_Actor(["Actor"])
     PERM____deny{"*->deny"}
     TGT_Target[("Target")]
@@ -3547,19 +3642,25 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__cluster__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__desktop__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__edge__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__escalate__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__evo__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__file__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__fs__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__gov__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__image__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__ledger__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__mcp__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__media__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__mobile__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
@@ -3587,6 +3688,13 @@ flowchart LR
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PCIRC_SharedFsmTransitionChip["SharedFsmTransitionChip (Pure)"]
     PERM____deny -->|allows| PCIRC_SharedFsmTransitionChip
+    PERM_Auditor____deny -->|allows| PCIRC_SharedFsmTransitionChip
+    PERM_Ceo____deny -->|allows| PCIRC_SharedFsmTransitionChip
+    PERM_Explicit____deny -->|allows| PCIRC_SharedFsmTransitionChip
+    PERM_Implicit____deny -->|allows| PCIRC_SharedFsmTransitionChip
+    PERM_Memory____deny -->|allows| PCIRC_SharedFsmTransitionChip
+    PERM_Patrol____deny -->|allows| PCIRC_SharedFsmTransitionChip
+    PERM_TechMaster____deny -->|allows| PCIRC_SharedFsmTransitionChip
     PCIRC_SharedTaskLifecycleChip["SharedTaskLifecycleChip (Pure)"]
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_SharedTaskLifecycleChip
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_SharedTaskLifecycleChip
@@ -3624,19 +3732,25 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__cluster__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__desktop__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__edge__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__escalate__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__evo__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__file__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__fs__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__gov__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__image__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__ledger__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__mcp__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__media__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__mobile__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S11LiveToolStepPlan
@@ -3664,6 +3778,13 @@ flowchart LR
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S11LiveToolStepPlan
     PCIRC_S1PolicyGovernance["S1PolicyGovernance (Pure)"]
     PERM____deny -->|allows| PCIRC_S1PolicyGovernance
+    PERM_Auditor____deny -->|allows| PCIRC_S1PolicyGovernance
+    PERM_Ceo____deny -->|allows| PCIRC_S1PolicyGovernance
+    PERM_Explicit____deny -->|allows| PCIRC_S1PolicyGovernance
+    PERM_Implicit____deny -->|allows| PCIRC_S1PolicyGovernance
+    PERM_Memory____deny -->|allows| PCIRC_S1PolicyGovernance
+    PERM_Patrol____deny -->|allows| PCIRC_S1PolicyGovernance
+    PERM_TechMaster____deny -->|allows| PCIRC_S1PolicyGovernance
     PCIRC_S1WorkspaceCreate["S1WorkspaceCreate (Pure)"]
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S1WorkspaceCreate
     PERM_cluster_peer_zterm_envelope__workspace_sync -->|allows| PCIRC_S1WorkspaceCreate
@@ -3883,19 +4004,25 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__cluster__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__desktop__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__edge__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__escalate__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__evo__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__file__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__fs__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__gov__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__image__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__ledger__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__mcp__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__media__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__mobile__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolSandboxPlan
@@ -4005,6 +4132,7 @@ flowchart LR
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ReviewTierPlan
     PCIRC_S5ExplicitSessionConclusionPlan["S5ExplicitSessionConclusionPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ExplicitSessionConclusionPlan
+    PERM_Explicit____deny -->|allows| PCIRC_S5ExplicitSessionConclusionPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ExplicitSessionConclusionPlan
     PERM_law_acp_explicit_target_only_external_acp__acp -->|allows| PCIRC_S5ExplicitSessionConclusionPlan
     PCIRC_S5TicketDeliveryAcceptancePlan["S5TicketDeliveryAcceptancePlan (Pure)"]
@@ -4031,19 +4159,25 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__cluster__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__desktop__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__edge__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__escalate__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__evo__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__file__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__fs__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__gov__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__image__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__ledger__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__mcp__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__media__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__mobile__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5StreamStepRoute
@@ -4271,19 +4405,25 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__cluster__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__desktop__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__edge__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__escalate__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__evo__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__file__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__fs__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__gov__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__image__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__ledger__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__mcp__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__media__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__mobile__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolExecGate
@@ -4310,6 +4450,14 @@ flowchart LR
     PERM_any_kernel_tool__vscreen__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolExecGate
     PCIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_Auditor____deny -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_Ceo____deny -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_Explicit____deny -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_Implicit____deny -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_Memory____deny -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_Patrol____deny -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_TechMaster____deny -->|allows| PCIRC_S6ApprovalResolutionPlan
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S6ApprovalResolutionPlan
     PERM_external_acp_acp_jsonrpc__ha_approval_resolve -->|allows| PCIRC_S6ApprovalResolutionPlan
     PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S6ApprovalResolutionPlan
@@ -4323,19 +4471,25 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__cluster__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__desktop__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__edge__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__escalate__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__evo__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__file__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__fs__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__gov__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__image__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__ledger__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__mcp__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__media__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__mobile__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4541,15 +4695,34 @@ flowchart LR
     PERM_human_http_query__upgrade__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PCIRC_S7PatrolIngest["S7PatrolIngest (Pure)"]
+    PERM_Patrol____deny -->|allows| PCIRC_S7PatrolIngest
     PCIRC_S8MemorySettlement["S8MemorySettlement (Pure)"]
+    PERM_Memory____deny -->|allows| PCIRC_S8MemorySettlement
     PERM_law_memory_no_fs_write_memory__agent -->|allows| PCIRC_S8MemorySettlement
     PCIRC_S8MemoryCurationActivationPlan["S8MemoryCurationActivationPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S8MemoryCurationActivationPlan
+    PERM_Auditor____deny -->|allows| PCIRC_S8MemoryCurationActivationPlan
+    PERM_Ceo____deny -->|allows| PCIRC_S8MemoryCurationActivationPlan
+    PERM_Explicit____deny -->|allows| PCIRC_S8MemoryCurationActivationPlan
+    PERM_Implicit____deny -->|allows| PCIRC_S8MemoryCurationActivationPlan
+    PERM_Memory____deny -->|allows| PCIRC_S8MemoryCurationActivationPlan
+    PERM_Patrol____deny -->|allows| PCIRC_S8MemoryCurationActivationPlan
+    PERM_TechMaster____deny -->|allows| PCIRC_S8MemoryCurationActivationPlan
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S8MemoryCurationActivationPlan
     PERM_external_acp_acp_jsonrpc__ha_approval_resolve -->|allows| PCIRC_S8MemoryCurationActivationPlan
     PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S8MemoryCurationActivationPlan
     PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S8MemoryCurationActivationPlan
     PERM_law_memory_no_fs_write_memory__agent -->|allows| PCIRC_S8MemoryCurationActivationPlan
     PCIRC_S8PendingMemoryProjectionAndReviewPlan["S8PendingMemoryProjectionAndReviewPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
+    PERM_Auditor____deny -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
+    PERM_Ceo____deny -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
+    PERM_Explicit____deny -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
+    PERM_Implicit____deny -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
+    PERM_Memory____deny -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
+    PERM_Patrol____deny -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
+    PERM_TechMaster____deny -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
     PERM_external_acp_acp_jsonrpc__ha_approval_resolve -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
     PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S8PendingMemoryProjectionAndReviewPlan
@@ -4564,19 +4737,25 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__charter__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__cluster__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__desktop__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__edge__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__escalate__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__evo__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__file__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__fs__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__gov__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__image__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__ledger__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__mcp__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__media__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__mobile__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S9ClusterRoute
@@ -4782,6 +4961,8 @@ flowchart LR
     PERM_human_http_query__upgrade__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S9ClusterRoute
+    PCIRC_UiV2CeoPulseCkptCircuit["UiV2CeoPulseCkptCircuit (Pure)"]
+    PERM_Ceo____deny -->|allows| PCIRC_UiV2CeoPulseCkptCircuit
     PCIRC_UiV2McpPickerChip["UiV2McpPickerChip (Pure)"]
     PERM____deny -->|allows| PCIRC_UiV2McpPickerChip
     PCIRC_UiV2TaskActionStripChip["UiV2TaskActionStripChip (Pure)"]
@@ -4804,19 +4985,25 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__charter__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__cluster__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__code__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__cua__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__desktop__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__edge__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__escalate__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__evo__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__file__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__fs__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__gov__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__image__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__ledger__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__mcp__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__media__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__mobile__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__permission__ -->|allows| PCIRC_UiV2ToolTraceFoldChip

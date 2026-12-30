@@ -700,6 +700,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         active_goal_patch_seq: 0,
         project_id,
         parent_task_id: clean_opt(wire.parent_task_id),
+        origin_task_id: None,
         ticket_id: clean_opt(wire.ticket_id),
         bug_ids: Vec::new(),
         canonical_dispatch_kind: None,

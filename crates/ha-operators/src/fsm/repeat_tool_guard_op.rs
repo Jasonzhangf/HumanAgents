@@ -589,6 +589,267 @@ pub const CONTEXT_WATERMARK_SUGGEST_OFFSET_PERCENT: u8 = 30;
 pub const CONTEXT_WATERMARK_URGENT_OFFSET_PERCENT: u8 = 13;
 pub const WORKER_PROACTIVE_SAVE_STEP_THRESHOLD: usize = 15;
 pub const WORKER_PROACTIVE_SAVE_MIN_PERCENT: usize = 30;
+pub const PROACTIVE_LARGE_WINDOW_MIN_TOKENS: usize = 200_000;
+pub const PROACTIVE_PACING_GENTLE_TOKENS: usize = 22_000;
+pub const PROACTIVE_PACING_STRONG_TOKENS: usize = 38_000;
+pub const PROACTIVE_PACING_GENTLE_STEPS: usize = 18;
+pub const PROACTIVE_PACING_STRONG_STEPS: usize = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProactivePacingRule {
+    pub min_large_window_tokens: usize,
+    pub min_estimated_tokens: usize,
+    pub min_turn_steps: usize,
+    pub nudge: &'static str,
+}
+
+// @table:decisions object=ProactivePacingWatermark module=repeat_tool_guard_op
+pub const PROACTIVE_PACING_WATERMARK_TABLE: &[ProactivePacingRule] = &[
+    ProactivePacingRule {
+        min_large_window_tokens: PROACTIVE_LARGE_WINDOW_MIN_TOKENS,
+        min_estimated_tokens: PROACTIVE_PACING_STRONG_TOKENS,
+        min_turn_steps: PROACTIVE_PACING_STRONG_STEPS,
+        nudge: "当前上下文已累计较高体量或长步数：请立即调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 保存阶段进度并压缩上下文（非交接，自动保留目标、已读写文件索引与最近步），并将独立子阶段用 swarm.spawn(shards=[...]) 并行派发，避免单轮上下文继续膨胀。",
+    },
+    ProactivePacingRule {
+        min_large_window_tokens: PROACTIVE_LARGE_WINDOW_MIN_TOKENS,
+        min_estimated_tokens: PROACTIVE_PACING_GENTLE_TOKENS,
+        min_turn_steps: PROACTIVE_PACING_GENTLE_STEPS,
+        nudge: "当前阶段上下文或步数已达整理水位：若子阶段结论已落定，建议调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 保存阶段进度并压缩上下文（非交接，自动保留目标、已读写文件索引与最近步）。",
+    },
+];
+
+pub const UNSAVED_PROGRESS_COOLDOWN_STEPS: u32 = 4;
+pub const UNSAVED_PHASE_SHIFT_MIN_STEPS: u32 = 4;
+pub const UNSAVED_PHASE_SHIFT_MIN_READ_CHARS: usize = 12_000;
+pub const UNSAVED_HEAVY_READ_MIN_STEPS: u32 = 5;
+pub const UNSAVED_HEAVY_READ_MIN_CHARS: usize = 20_000;
+pub const UNSAVED_LONG_SPAN_MIN_STEPS: u32 = 12;
+pub const UNSAVED_LONG_SPAN_MIN_TOKENS: usize = 20_000;
+
+/// Per-turn/agent tracker for unsaved execution progress since the last checkpoint save/load.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnsavedProgressPacingState {
+    pub steps_since_save: u32,
+    pub read_chars_since_save: usize,
+    pub last_hint_step: u32,
+}
+
+impl UnsavedProgressPacingState {
+    pub fn clear(&mut self) {
+        self.steps_since_save = 0;
+        self.read_chars_since_save = 0;
+        self.last_hint_step = 0;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsavedProgressPacingKind {
+    PhaseShiftReadToWriteOrSpawn,
+    HeavyUnsavedReadVolume,
+    LongUnsavedStepSpan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsavedProgressPacingRule {
+    pub kind: UnsavedProgressPacingKind,
+    pub trigger_tag: &'static str,
+    pub requires_phase_shift: bool,
+    pub min_steps_since_save: u32,
+    pub min_read_chars_since_save: usize,
+    pub min_estimated_tokens: usize,
+    pub headline: &'static str,
+}
+
+// @table:decisions object=UnsavedProgressPacing module=repeat_tool_guard_op
+pub const UNSAVED_PROGRESS_PACING_TABLE: &[UnsavedProgressPacingRule] = &[
+    UnsavedProgressPacingRule {
+        kind: UnsavedProgressPacingKind::PhaseShiftReadToWriteOrSpawn,
+        trigger_tag: "phase_shift",
+        requires_phase_shift: true,
+        min_steps_since_save: UNSAVED_PHASE_SHIFT_MIN_STEPS,
+        min_read_chars_since_save: UNSAVED_PHASE_SHIFT_MIN_READ_CHARS,
+        min_estimated_tokens: 0,
+        headline: "检测到已从多文件/代码读取阶段切换至写入或派发阶段",
+    },
+    UnsavedProgressPacingRule {
+        kind: UnsavedProgressPacingKind::HeavyUnsavedReadVolume,
+        trigger_tag: "unsaved_reads",
+        requires_phase_shift: false,
+        min_steps_since_save: UNSAVED_HEAVY_READ_MIN_STEPS,
+        min_read_chars_since_save: UNSAVED_HEAVY_READ_MIN_CHARS,
+        min_estimated_tokens: 0,
+        headline: "当前阶段已累计较多未存档的文件/检索/命令读取输出",
+    },
+    UnsavedProgressPacingRule {
+        kind: UnsavedProgressPacingKind::LongUnsavedStepSpan,
+        trigger_tag: "unsaved_steps",
+        requires_phase_shift: false,
+        min_steps_since_save: UNSAVED_LONG_SPAN_MIN_STEPS,
+        min_read_chars_since_save: 0,
+        min_estimated_tokens: UNSAVED_LONG_SPAN_MIN_TOKENS,
+        headline: "当前阶段已连续执行多步且尚未保存阶段进度",
+    },
+];
+
+const UNSAVED_PROGRESS_DIRECT_SAVE_RESET_OPS: &[&str] = &["checkpoint.save", "checkpoint.load"];
+const UNSAVED_PROGRESS_CKPT_SAVE_RESET_ACTIONS: &[&str] = &["save", "load", "rollback"];
+const UNSAVED_PROGRESS_DIRECT_READ_OPS: &[&str] = &[
+    "read_file",
+    "file.read",
+    "fs.read_batch",
+    "code.op",
+    "code.search",
+    "code.symbols",
+    "code.calls",
+    "code.value_flow",
+    "code.query",
+    "exec.op",
+    "exec_command",
+    "swarm.read",
+    "task.inspect",
+    "checkpoint.read",
+];
+const UNSAVED_PROGRESS_FS_READ_ACTIONS: &[&str] = &["read", "read_batch"];
+const UNSAVED_PROGRESS_SWARM_READ_ACTIONS: &[&str] = &["read", "board"];
+const UNSAVED_PROGRESS_CKPT_READ_ACTIONS: &[&str] = &["read", "trace", "search", "tree"];
+
+const UNSAVED_PROGRESS_DIRECT_PHASE_SHIFT_OPS: &[&str] = &[
+    "write_file",
+    "edit_file",
+    "file.write",
+    "file.edit",
+    "fs.multi_edit",
+    "fs.regex_replace",
+    "apply_patch",
+    "swarm.spawn",
+    "task.create",
+];
+const UNSAVED_PROGRESS_FS_WRITE_ACTIONS: &[&str] =
+    &["write", "edit", "multi_edit", "regex_replace"];
+const UNSAVED_PROGRESS_SWARM_SPAWN_ACTIONS: &[&str] = &["spawn"];
+
+fn is_unsaved_progress_reset_call(operation: &str, action: Option<&str>, tool_ok: bool) -> bool {
+    let direct = UNSAVED_PROGRESS_DIRECT_SAVE_RESET_OPS.contains(&operation);
+    let family = logic::and(
+        cmp::eq(operation, "checkpoint.op"),
+        action.is_some_and(|a| UNSAVED_PROGRESS_CKPT_SAVE_RESET_ACTIONS.contains(&a)),
+    );
+    logic::and(tool_ok, logic::or(direct, family))
+}
+
+fn is_unsaved_progress_read_call(operation: &str, action: Option<&str>, tool_ok: bool) -> bool {
+    let direct = UNSAVED_PROGRESS_DIRECT_READ_OPS.contains(&operation);
+    let fs_read = logic::and(
+        cmp::eq(operation, "fs.op"),
+        action.is_some_and(|a| UNSAVED_PROGRESS_FS_READ_ACTIONS.contains(&a)),
+    );
+    let swarm_read = logic::and(
+        cmp::eq(operation, "swarm.op"),
+        action.is_some_and(|a| UNSAVED_PROGRESS_SWARM_READ_ACTIONS.contains(&a)),
+    );
+    let ckpt_read = logic::and(
+        cmp::eq(operation, "checkpoint.op"),
+        action.is_some_and(|a| UNSAVED_PROGRESS_CKPT_READ_ACTIONS.contains(&a)),
+    );
+    logic::and(
+        tool_ok,
+        logic::or(logic::or(direct, fs_read), logic::or(swarm_read, ckpt_read)),
+    )
+}
+
+fn is_unsaved_progress_phase_shift_call(
+    operation: &str,
+    action: Option<&str>,
+    tool_ok: bool,
+) -> bool {
+    let direct = UNSAVED_PROGRESS_DIRECT_PHASE_SHIFT_OPS.contains(&operation);
+    let fs_write = logic::and(
+        cmp::eq(operation, "fs.op"),
+        action.is_some_and(|a| UNSAVED_PROGRESS_FS_WRITE_ACTIONS.contains(&a)),
+    );
+    let swarm_spawn = logic::and(
+        cmp::eq(operation, "swarm.op"),
+        action.is_some_and(|a| UNSAVED_PROGRESS_SWARM_SPAWN_ACTIONS.contains(&a)),
+    );
+    logic::and(tool_ok, logic::or(direct, logic::or(fs_write, swarm_spawn)))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct UnsavedProgressPacingInput<'a> {
+    pub operation: &'a str,
+    pub action: Option<&'a str>,
+    pub tool_ok: bool,
+    pub output_chars: usize,
+    pub can_proactive_save: bool,
+    pub estimated_tokens: usize,
+}
+
+/// Tracks unsaved tool steps & accumulated read output volume since the last checkpoint save/load,
+/// emitting a standalone KV-cache-safe `<checkpoint-pacing-hint>` tag on read-to-write/spawn phase
+/// transitions, heavy unsaved read accumulation, or long unsaved step spans.
+/// Pure circuit (zero I/O, zero hand-written discrete control flow).
+pub fn evaluate_unsaved_progress_pacing_hint(
+    state: &mut UnsavedProgressPacingState,
+    input: UnsavedProgressPacingInput<'_>,
+) -> Option<String> {
+    let normalized_op = input.operation.trim();
+    let normalized_action = input.action.map(str::trim);
+    let is_reset = is_unsaved_progress_reset_call(normalized_op, normalized_action, input.tool_ok);
+    mux::mux2_lazy(
+        is_reset,
+        state,
+        |s| {
+            s.clear();
+            None
+        },
+        |s| {
+            let next_steps = s.steps_since_save.saturating_add(1);
+            s.steps_since_save = next_steps;
+            let is_read =
+                is_unsaved_progress_read_call(normalized_op, normalized_action, input.tool_ok);
+            let added_chars = mux::mux2(is_read, input.output_chars, 0);
+            let next_read_chars = s.read_chars_since_save.saturating_add(added_chars);
+            s.read_chars_since_save = next_read_chars;
+            let is_phase_shift = is_unsaved_progress_phase_shift_call(
+                normalized_op,
+                normalized_action,
+                input.tool_ok,
+            );
+            let cooldown_ready = logic::or(
+                cmp::eq(s.last_hint_step, 0),
+                cmp::ge(
+                    next_steps,
+                    s.last_hint_step.saturating_add(UNSAVED_PROGRESS_COOLDOWN_STEPS),
+                ),
+            );
+            let eligible = logic::and(input.can_proactive_save, cooldown_ready);
+            eligible
+                .then(|| {
+                    appsdk_table_engine::ordered(UNSAVED_PROGRESS_PACING_TABLE, |rule| {
+                        let phase_ok = logic::or(
+                            logic::not(rule.requires_phase_shift),
+                            is_phase_shift,
+                        );
+                        let steps_ok = cmp::ge(next_steps, rule.min_steps_since_save);
+                        let chars_ok =
+                            cmp::ge(next_read_chars, rule.min_read_chars_since_save);
+                        let tokens_ok =
+                            cmp::ge(input.estimated_tokens, rule.min_estimated_tokens);
+                        logic::and(logic::and(phase_ok, steps_ok), logic::and(chars_ok, tokens_ok))
+                    })
+                    .map(|rule| {
+                        s.last_hint_step = next_steps;
+                        format!(
+                            "<checkpoint-pacing-hint trigger=\"{}\" steps=\"{next_steps}\" read_chars=\"{next_read_chars}\">\n{}（已连续 {next_steps} 步未保存进度，累计读取 {next_read_chars} 字符）。若当前阶段结论已落定，建议立即调用 `checkpoint.op(action=\"save\", title=\"...\", conclusion=\"...\", verifiedFacts=[...], nextGoal=\"...\")` 保存阶段进度并原地压缩上下文（0 额外推理轮次，自动保留任务目标、已读写文件路径索引与最近 ~10 步上下文；非跨 Agent 交接，保存后你将继续当前任务）。\n</checkpoint-pacing-hint>",
+                            rule.trigger_tag, rule.headline
+                        )
+                    })
+                })
+                .flatten()
+        },
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextWatermarkTelemetry {
@@ -684,6 +945,17 @@ pub fn evaluate_proactive_compaction_nudge_with_offsets(
                         cmp::ge(used_pct, WORKER_PROACTIVE_SAVE_MIN_PERCENT),
                     );
                     worker_due.then_some(WORKER_PROACTIVE_SAVE_STEP_NUDGE)
+                })
+                .or_else(|| {
+                    appsdk_table_engine::ordered(PROACTIVE_PACING_WATERMARK_TABLE, |r| {
+                        let by_tokens = logic::and(
+                            cmp::ge(telemetry.window_tokens, r.min_large_window_tokens),
+                            cmp::ge(telemetry.estimated_tokens, r.min_estimated_tokens),
+                        );
+                        let by_steps = cmp::ge(turn_steps_used, r.min_turn_steps);
+                        logic::or(by_tokens, by_steps)
+                    })
+                    .map(|r| r.nudge)
                 })
         })
         .flatten()

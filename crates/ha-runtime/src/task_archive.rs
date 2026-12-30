@@ -488,6 +488,7 @@ impl KernelRuntime {
                 // receiver already dropped
             }
         }
+        self.release_cache_slot(task_id);
         self.prune_external_task_caches(task_id);
         self.cascade_close_reviewed_children(task_id, normalized_outcome);
         self.complete_inbox_items_by_ref(Some(task_id), None);

@@ -131,6 +131,105 @@ pub fn active_portfolio_goal_ids(patches: &[GoalPatchEntry]) -> Vec<String> {
         .collect()
 }
 
+fn format_live_portfolio_mapping_summary(items: &[PortfolioGoalItem]) -> String {
+    let active: Vec<String> = items
+        .iter()
+        .filter(|it| !is_terminal_portfolio_goal_status(&it.status))
+        .map(|it| {
+            let links = if it.linked_task_ids.is_empty() {
+                "none".to_string()
+            } else {
+                it.linked_task_ids.join(",")
+            };
+            format!("{}[status={}, linked={}]", it.goal_id, it.status, links)
+        })
+        .collect();
+    if active.is_empty() {
+        "none".to_string()
+    } else {
+        active.join("; ")
+    }
+}
+
+/// Validates that `target_task_id` is consistent with `goal_id` in the caller's `<task-portfolio-ledger>`.
+pub fn validate_portfolio_goal_task_binding(
+    patches: &[GoalPatchEntry],
+    goal_id: &str,
+    target_task_id: &str,
+) -> Result<(), String> {
+    let norm_goal = normalize_goal_short_tag(goal_id);
+    let clean_tid = target_task_id.trim();
+    if norm_goal.is_empty() || clean_tid.is_empty() {
+        return Ok(());
+    }
+    let (_, _, items) = fold_portfolio_goals(patches, None);
+    if let Some(item) = items
+        .iter()
+        .find(|it| it.goal_id.eq_ignore_ascii_case(&norm_goal))
+    {
+        if !item.linked_task_ids.is_empty()
+            && !item.linked_task_ids.iter().any(|x| x == clean_tid)
+        {
+            return Err(format!(
+                "多任务路由一致性校验拒绝：目标任务 `{clean_tid}` 未绑定在 `{norm_goal}` 下（`{norm_goal}` 当前关联任务：`{}`）。当前活跃 <task-portfolio-ledger> 映射：{}",
+                item.linked_task_ids.join(","),
+                format_live_portfolio_mapping_summary(&items)
+            ));
+        }
+    }
+    for sibling in &items {
+        if !is_terminal_portfolio_goal_status(&sibling.status)
+            && !sibling.goal_id.eq_ignore_ascii_case(&norm_goal)
+            && sibling.linked_task_ids.iter().any(|x| x == clean_tid)
+        {
+            return Err(format!(
+                "多任务路由一致性校验拒绝：目标任务 `{clean_tid}` 实际归属于活跃兄弟目标 `{}`，与传入的 `{norm_goal}` 冲突。当前活跃 <task-portfolio-ledger> 映射：{}",
+                sibling.goal_id,
+                format_live_portfolio_mapping_summary(&items)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates that `linked_task_ids` passed to `task.update_goal(goalId=...)` do not hijack tasks
+/// already actively bound to a sibling active `goal:Y` unless `confirm_full_pivot == true`.
+pub fn validate_portfolio_goal_patch_links(
+    patches: &[GoalPatchEntry],
+    goal_id: Option<&str>,
+    linked_task_ids: &[String],
+    confirm_full_pivot: bool,
+) -> Result<(), String> {
+    if confirm_full_pivot || linked_task_ids.is_empty() {
+        return Ok(());
+    }
+    let Some(norm_goal) = goal_id
+        .map(normalize_goal_short_tag)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(());
+    };
+    let (_, _, items) = fold_portfolio_goals(patches, None);
+    for raw_tid in linked_task_ids {
+        let clean_tid = raw_tid.trim();
+        if clean_tid.is_empty() {
+            continue;
+        }
+        if let Some(conflict) = items.iter().find(|it| {
+            !is_terminal_portfolio_goal_status(&it.status)
+                && !it.goal_id.eq_ignore_ascii_case(&norm_goal)
+                && it.linked_task_ids.iter().any(|x| x == clean_tid)
+        }) {
+            return Err(format!(
+                "多任务目标栏绑定冲突：任务 `{clean_tid}` 已绑定在活跃目标 `{}` 下，拒绝静默跨目标串绑到 `{norm_goal}`（确需迁移请显式传 confirmFullGoalPivot=true）。当前活跃 <task-portfolio-ledger> 映射：{}",
+                conflict.goal_id,
+                format_live_portfolio_mapping_summary(&items)
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn format_portfolio_item_line(it: &PortfolioGoalItem) -> String {
     let linked_part = if it.linked_task_ids.is_empty() {
         String::new()

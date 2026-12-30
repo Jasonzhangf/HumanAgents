@@ -27,6 +27,131 @@ impl KernelRuntime {
         acted
     }
 
+    /// Recovers interactive root tasks that fell into `Waiting` with zero structural wait
+    /// targets (no live reviewer/subtask/delegated peer, no timer, no ticket, no managed
+    /// exec, no pending ask/approval/question). Such a state can only be a missed wakeup
+    /// and would otherwise appear as an unattributed "等待审查" deadlock. Bounded to at
+    /// most two recovery wakes per owner epoch to avoid wake loops.
+    pub fn recover_orphaned_waiting_roots_at(
+        self: &Arc<Self>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<String> {
+        if self.read_scheduler().startup_inference_gate.paused {
+            return Vec::new();
+        }
+        let ticket_idx = self.load_ticket_ledger_index();
+        let candidates: Vec<(String, String, String, String, u64)> = {
+            let st = self.read_scheduler();
+            let mailbox = self.read_mailbox();
+            let exec_pool = self.read_exec_pool();
+            let mut out = Vec::new();
+            for snap in st.tasks.values() {
+                if snap.archived
+                    || snap.stage == Some(TaskStage::Closed)
+                    || snap.status != TaskStatus::Waiting
+                    || snap.pending_approval.is_some()
+                    || snap.pending_ask.is_some()
+                    || snap.waiting_question.is_some()
+                    || snap.is_design_member()
+                    || Self::is_task_inference_paused_in_state(&st, snap)
+                {
+                    continue;
+                }
+                if st.active.contains(&snap.task_id)
+                    || st.queue.iter().any(|id| id == &snap.task_id)
+                    || st.pending_requeue.contains(&snap.task_id)
+                    || mailbox
+                        .pending_coalesced_wakes
+                        .contains_key(&snap.task_id)
+                    || mailbox.pending_wave_wake_parents.contains(&snap.task_id)
+                {
+                    continue;
+                }
+                let counts = Self::inflight_wait_counts_in_state(
+                    &st,
+                    &exec_pool,
+                    &ticket_idx,
+                    &snap.task_id,
+                );
+                if counts.live_descendants > 0
+                    || counts.live_delegated_peers > 0
+                    || counts.live_outgoing_tickets > 0
+                    || counts.pending_timers > 0
+                    || counts.pending_managed_execs > 0
+                {
+                    continue;
+                }
+                out.push((
+                    snap.task_id.clone(),
+                    snap.title.clone(),
+                    snap.agent_key.clone().unwrap_or_default(),
+                    snap.session_id.clone().unwrap_or_default(),
+                    snap.owner_epoch,
+                ));
+            }
+            out
+        };
+        let mut acted = Vec::new();
+        let now_ts = now.timestamp();
+        for (tid, title, agent_key, session_id, epoch) in candidates {
+            let marker_key = format!("orphan-wait-recovery:{tid}:{epoch}");
+            let prev = self
+                .read_patrol()
+                .patrol_woken_parents
+                .get(&marker_key)
+                .cloned()
+                .unwrap_or_default();
+            let mut parts = prev.split(':');
+            let last_ts = parts.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+            let attempts = parts.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+            if attempts >= 2 || (last_ts > 0 && now_ts.saturating_sub(last_ts) < 60) {
+                continue;
+            }
+            let next_attempt = attempts.saturating_add(1);
+            self.write_patrol().patrol_woken_parents.insert(
+                marker_key.clone(),
+                format!("{now_ts}:{next_attempt}"),
+            );
+            let event_id = format!("orphan-wait-recovery:{tid}:{epoch}:{now_ts}");
+            let msg = format!(
+                "[等待目标恢复] 任务「{title}」（{tid}）当前处于等待态，但已没有任何运行中的审查、子任务、后台编排、跨项目工单、定时器、托管执行或待人工处理项。请立即基于已有上下文继续推进：若确已完成请正常结案；若需要用户决策请调用 ask.user；不要再停在无目标的等待态。"
+            );
+            match self.wake_task_with_correlated_input(
+                &tid,
+                &msg,
+                "orphan_wait_recovery",
+                None,
+                "orphan_wait_recovery",
+                Some(&event_id),
+            ) {
+                Ok(_) => {
+                    eprintln!(
+                        "[ha-runtime][watchdog] orphan waiting root {tid} recovered (attempt {next_attempt}, session {session_id})"
+                    );
+                    self.append_chat(
+                        "assistant",
+                        &format!(
+                            "[等待目标恢复] 检测到任务「{title}」（{tid}）处于无等待目标的等待态，已自动恢复推进（第 {next_attempt} 次）。"
+                        ),
+                        (!agent_key.is_empty()).then_some(agent_key.as_str()),
+                        Some(&tid),
+                        &[],
+                    );
+                    acted.push(tid);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[ha-runtime][watchdog] orphan waiting root {tid} recovery wake failed: {err}"
+                    );
+                }
+            }
+        }
+        if !acted.is_empty() {
+            self.persist_watchdog_woken_state();
+        }
+        acted
+    }
+
     /// Read-only diagnostic for explicit patrol reports. Unlike the legacy
     /// `inspect_task_anomalies` sweep, this never wakes, closes, re-enqueues,
     /// or mutates any task or ledger.
@@ -261,16 +386,12 @@ impl KernelRuntime {
         let first_limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
             "HA_HUMAN_WAIT_CEO_TIMEOUT_SECS",
         );
-        let second_limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
-            "HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS",
-        );
         #[derive(Clone)]
         struct HumanWaitCandidate {
             snap: TaskSnapshot,
             marker: String,
             stage: u8,
             idle_secs: i64,
-            action: DeadlineGuardAction,
             has_blocked_capability: bool,
             approval_id: String,
             question: String,
@@ -317,43 +438,25 @@ impl KernelRuntime {
                     .max(0);
                 let marker = format!("human-wait-deadline:{}:{}", snap.task_id, snap.owner_epoch);
                 let marker_raw = patrol.patrol_woken_parents.get(&marker).map(String::as_str);
-                let (mut stage, last_ts) = marker_raw
+                let mut stage = marker_raw
                     .and_then(|raw| raw.split_once(':'))
-                    .and_then(|(s, ts)| {
-                        Some((s.parse::<u8>().ok()?, ts.parse::<i64>().ok()?))
-                    })
-                    .unwrap_or((0, 0));
-                if stage > 2 {
-                    stage = 2;
+                    .and_then(|(s, _)| s.parse::<u8>().ok())
+                    .unwrap_or(0);
+                if stage > 1 {
+                    stage = 1;
                 }
-                let elapsed_since_last = if stage == 1 {
-                    (now.timestamp() - last_ts).max(0) as u64
-                } else {
-                    0
-                };
-                let threshold_reached = if stage == 0 {
-                    idle_secs as u64 >= first_limit
-                } else if stage == 1 {
-                    elapsed_since_last >= second_limit
-                } else {
-                    false
-                };
+                let threshold_reached = stage == 0 && (idle_secs as u64 >= first_limit);
                 let action = evaluate_deadline_guard(DeadlineGuardFacts {
                     kind: DeadlineGuardKind::HumanWait,
                     threshold_reached,
                     escalation_stage: stage,
                 });
-                if matches!(
-                    action,
-                    DeadlineGuardAction::EscalateHumanWaitFirst
-                        | DeadlineGuardAction::EscalateHumanWaitSecond
-                ) {
+                if action == DeadlineGuardAction::EscalateHumanWaitFirst {
                     out.push(HumanWaitCandidate {
                         snap: snap.as_ref().clone(),
                         marker,
                         stage,
                         idle_secs,
-                        action,
                         has_blocked_capability: approval_opt
                             .is_some_and(|a| a.blocked_capability.is_some()),
                         approval_id: approval_opt
@@ -391,11 +494,7 @@ impl KernelRuntime {
             } else {
                 c.options.join(" / ")
             };
-            let stage_label = if c.action == DeadlineGuardAction::EscalateHumanWaitSecond {
-                "second_reminder"
-            } else {
-                "first_reminder"
-            };
+            let stage_label = "first_reminder";
             let meta = self.qqbot_sender_meta_for(
                 c.snap.agent_key.as_deref(),
                 Some(&proj_id),

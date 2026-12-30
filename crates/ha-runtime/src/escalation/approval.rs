@@ -37,6 +37,7 @@ pub(crate) struct ResolveApprovalInput<'a> {
     pub channel: ApprovalChannel,
     pub delivery_event_id: Option<&'a str>,
     pub grant_write_scope: Vec<String>,
+    pub remember_for_project: bool,
 }
 
 impl KernelRuntime {
@@ -72,15 +73,38 @@ impl KernelRuntime {
         grant_write_scope: Vec<String>,
         channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
+        self.resolve_task_approval_decision_with_scope_and_remember(
+            task_id,
+            decision,
+            actor,
+            note,
+            grant_write_scope,
+            false,
+            channel,
+        )
+        .await
+    }
+
+    pub async fn resolve_task_approval_decision_with_scope_and_remember(
+        self: &Arc<Self>,
+        task_id: &str,
+        decision: &str,
+        actor: &str,
+        note: Option<&str>,
+        grant_write_scope: Vec<String>,
+        remember_for_project: bool,
+        channel: ApprovalChannel,
+    ) -> Result<ApprovalResolution, KernelError> {
         self.resolve_task_approval_with_images_and_delivery_id(ResolveApprovalInput {
-            task_id: task_id,
-            decision: decision,
-            actor: actor,
-            note: note,
+            task_id,
+            decision,
+            actor,
+            note,
             images: Vec::new(),
-            channel: channel,
+            channel,
             delivery_event_id: None,
-            grant_write_scope: grant_write_scope,
+            grant_write_scope,
+            remember_for_project,
         })
         .await
     }
@@ -208,6 +232,7 @@ impl KernelRuntime {
             channel,
             delivery_event_id,
             grant_write_scope,
+            remember_for_project,
         } = input;
         struct EscalateChainEffect {
             snap: TaskSnapshot,
@@ -538,6 +563,9 @@ impl KernelRuntime {
                     input_entry,
                     deny_note,
                 } = *eff;
+                if channel.is_human_authority() {
+                    self.record_human_rejection_for_learning(&snap);
+                }
                 if let Some((entry, mirror_to_chat)) = input_entry {
                     self.record_task_real_progress(task_id, "task.input", None, &entry.ts, None);
                     if mirror_to_chat {
@@ -558,6 +586,9 @@ impl KernelRuntime {
                     closed,
                     reject_reason,
                 } = *eff;
+                if channel.is_human_authority() {
+                    self.record_human_rejection_for_learning(&snap);
+                }
                 let tx_opt = {
                     let mut st = self.write_scheduler();
                     st.active.remove(task_id);
@@ -617,6 +648,14 @@ impl KernelRuntime {
                     updated_write_scope,
                     auto_completed_closed,
                 } = *eff;
+                if channel.is_human_authority() {
+                    self.record_human_approval_for_learning(
+                        &snap,
+                        granted_outside_path.as_deref(),
+                        human_raw_note.as_deref().or(note),
+                        remember_for_project,
+                    );
+                }
                 if let (Some(pid), Some(gp)) =
                     (snap.project_id.as_deref(), granted_outside_path.as_deref())
                 {

@@ -725,7 +725,7 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
                 },
             );
             format!(
-                r#"<div class="new-session-dialog" role="dialog" aria-label="新建主会话"><div class="new-session-dialog-title">新建主会话<span class="new-session-dialog-sub">替换当前主会话，旧主会话归档为历史</span></div><div class="new-session-dialog-actions">{role_buttons}<button type="button" class="new-session-dialog-btn" data-ui-act="cancel-new-session">取消</button></div></div>"#
+                r#"<div class="new-session-dialog" role="dialog" aria-label="新建主会话"><div class="new-session-dialog-title">新建会话<span class="new-session-dialog-sub">创建全新 session ID 与独立 journal，旧会话归档为历史</span></div><div class="new-session-dialog-actions">{role_buttons}<button type="button" class="new-session-dialog-btn" data-ui-act="cancel-new-session">取消</button></div></div>"#
             )
         },
         |_| String::new(),

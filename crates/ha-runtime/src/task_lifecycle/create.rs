@@ -671,7 +671,13 @@ impl KernelRuntime {
         mut input: TaskCreateInput,
         admitted: &ha_types::AdmittedTaskCreate,
     ) -> Result<ProjectedTask, KernelError> {
-        crate::session_task_tags::normalize_interactive_root_session_input(&mut input);
+        if let Some(target_ak) = crate::session_task_tags::input_interactive_root_agent(&input) {
+            let active_sid = self.resolve_external_ingress_session_id(target_ak);
+            crate::session_task_tags::normalize_interactive_root_session_input(
+                &mut input,
+                &active_sid,
+            );
+        }
         match &admitted.route {
             ha_types::TaskCreateRoute::ReuseExisting {
                 target,
@@ -681,7 +687,9 @@ impl KernelRuntime {
                 delivery_event_id,
                 banner_tag,
             } => {
-                self.sync_task_interactive_mode(target.task_id(), input.interactive_mode)?;
+                if input.creator_id.as_deref() == Some("user") {
+                    self.sync_task_interactive_mode(target.task_id(), input.interactive_mode)?;
+                }
                 let _prior_state = (existing_status, existing_closed);
                 self.reuse_or_reopen_session_with_delivery_id(
                     target.task_id(),

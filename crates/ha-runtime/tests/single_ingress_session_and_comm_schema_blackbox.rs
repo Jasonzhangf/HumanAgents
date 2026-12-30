@@ -64,41 +64,46 @@ async fn single_external_ingress_stays_on_unique_main_across_side_sessions() {
         .expect("create old main task");
     assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
-    // 2. Explicit/TechMaster keep exactly one active main session: both /side and /new-style
-    //    separate session creation are rejected, and stale client session ids resolve to main.
-    let new_err = rt
-        .create_chat_session(&exp_a, Some("Not Allowed"), Some("new"))
-        .expect_err("/new-style separate main session must be rejected");
-    assert!(new_err.to_string().contains("唯一活跃会话"), "unexpected error: {new_err}");
+    // 2. /new-style session creation now allocates a real fresh session id + independent
+    //    journal and transfers the sole external-ingress pointer to it; side sub-sessions
+    //    remain unsupported.
+    let new_sess = rt
+        .create_chat_session(&exp_a, Some("New Session"), Some("new"))
+        .expect("new session must be created with a real session id");
+    let new_sid = new_sess.session_id.clone();
+    assert!(new_sid.starts_with("sess-"), "expected real sess-* id, got {new_sid}");
+    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), new_sid);
     let side_err = rt
         .create_chat_session(&exp_a, Some("Side Session"), Some("side"))
-        .expect_err("side sub-session creation must be rejected for unique-session roles");
-    assert!(side_err.to_string().contains("唯一活跃会话"), "unexpected error: {side_err}");
-    assert_eq!(
-        rt.resolve_effective_session_id(&exp_a, Some("sess-stale-legacy")),
-        "main",
-        "stale requested sessionId must not split interactive deliveries off main"
+        .expect_err("side sub-session creation must be rejected");
+    assert!(
+        side_err.to_string().contains("旁路子会话"),
+        "unexpected error: {side_err}"
     );
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
     let sessions = rt.list_sessions_json_for_agent(&exp_a, false, None);
-    assert_eq!(
-        sessions.len(),
-        1,
-        "interactive agent must expose only the single active main session: {sessions:?}"
+    let active_entry = sessions
+        .iter()
+        .find(|s| s["sessionId"] == json!(new_sid))
+        .expect("new active session listed");
+    assert_eq!(active_entry["acceptsExternalIngress"], json!(true));
+    assert!(
+        sessions.len() >= 2,
+        "old main history remains listed as durable history: {sessions:?}"
     );
-    let main_entry = sessions.iter().find(|s| s["sessionId"] == "main").unwrap();
-    assert_eq!(main_entry["acceptsExternalIngress"], json!(true));
 
-    // 3. Reviving a legacy side session never resurrects it as an active session.
+    // 3. Reviving a nonexistent legacy side session is rejected cleanly.
     let revive_err = rt
         .revive_chat_session(&exp_a, "sess-legacy-side", true)
-        .expect_err("legacy sub-session revive must be rejected");
-    assert!(revive_err.to_string().contains("唯一活跃会话"), "unexpected error: {revive_err}");
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
+        .expect_err("unknown legacy sub-session revive must be rejected");
+    assert!(
+        revive_err.to_string().contains("未找到会话"),
+        "unexpected error: {revive_err}"
+    );
+    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), new_sid);
 
-    // 4. External role-addressed comm.send from proj-b -> proj-a:explicit routes to main
-    //    and coalesces with the live main task.
+    // 4. External role-addressed comm.send from proj-b -> proj-a:explicit routes to the
+    //    active session and creates a fresh tagged root task (never the old main task).
     let sender = rt
         .create_task(
             TaskCreateInput {
@@ -135,11 +140,24 @@ async fn single_external_ingress_stays_on_unique_main_across_side_sessions() {
         .expect("comm.send ok");
     assert!(comm_out.ok, "comm.send failed: {}", comm_out.output);
     let comm_json: serde_json::Value = serde_json::from_str(&comm_out.output).unwrap();
-    assert_eq!(comm_json["targetSessionId"], json!("main"));
-    assert_eq!(
-        comm_json["wokenTaskId"],
-        json!(old_main_task.snapshot.task_id),
-        "external comm.send must coalesce into the live unique main task"
+    assert_eq!(comm_json["targetSessionId"], json!(new_sid));
+    let woken_tid = comm_json["wokenTaskId"]
+        .as_str()
+        .expect("comm.send must report fresh task id")
+        .to_string();
+    assert_ne!(
+        woken_tid, old_main_task.snapshot.task_id,
+        "external comm.send must never coalesce into an old task"
+    );
+    let new_task = rt
+        .get_task(&woken_tid)
+        .expect("fresh comm task exists")
+        .snapshot;
+    assert_eq!(new_task.session_id.as_deref(), Some(new_sid.as_str()));
+    assert_eq!(new_task.agent_key.as_deref(), Some(exp_a.as_str()));
+    assert!(
+        new_task.title.contains("Sync") || new_task.directive.contains("Ping alpha"),
+        "fresh task carries comm payload: {new_task:?}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -316,90 +334,72 @@ async fn bug_center_single_batch_and_force_dispatches_converge_to_sole_explicit_
     let bug3 = mk_bug("Bug 3");
     let bug4 = mk_bug("Bug 4");
 
+    let task_id_of = |r: &serde_json::Value, ptr: &str| -> String {
+        let v = ptr.split('.').fold(r.clone(), |acc, seg| {
+            if let Ok(idx) = seg.parse::<usize>() {
+                acc[idx].clone()
+            } else {
+                acc[seg].clone()
+            }
+        });
+        v.as_str().expect("taskId string").to_string()
+    };
+
     let r1 = rt
         .dispatch_bugs_to_explicit(&[bug1.bug_id.clone()], "external-agent")
         .expect("single dispatch external-agent");
-    assert_eq!(r1["dispatched"][0]["taskId"], json!(root_tid));
-    assert_eq!(r1["dispatched"][0]["reused"], json!(true));
+    let id1 = task_id_of(&r1, "dispatched.0.taskId");
+    assert_ne!(id1, root_tid, "new bug dispatch must create a parallel tagged root");
+    assert_eq!(r1["dispatched"][0]["reused"], json!(false));
 
     let r2 = rt
         .dispatch_bugs_to_explicit(&[bug2.bug_id.clone()], "user")
         .expect("single dispatch user");
-    assert_eq!(r2["dispatched"][0]["taskId"], json!(root_tid));
-    assert_eq!(r2["dispatched"][0]["reused"], json!(true));
+    let id2 = task_id_of(&r2, "dispatched.0.taskId");
+    assert_ne!(id2, id1, "each new bug dispatch gets its own root task");
+    assert_eq!(r2["dispatched"][0]["reused"], json!(false));
 
     let r_batch = rt
-        .dispatch_bugs_to_explicit(
-            &[bug3.bug_id.clone(), bug4.bug_id.clone()],
-            "external-agent",
-        )
+        .dispatch_bugs_to_explicit(&[bug3.bug_id.clone(), bug4.bug_id.clone()], "external-agent")
         .expect("batch dispatch");
-    assert_eq!(r_batch["batches"][0]["taskId"], json!(root_tid));
-    assert_eq!(r_batch["batches"][0]["reused"], json!(true));
+    let batch_id = task_id_of(&r_batch, "batches.0.taskId");
+    assert_ne!(batch_id, id2);
+    assert_eq!(r_batch["batches"][0]["reused"], json!(false));
     for item in r_batch["dispatched"].as_array().unwrap() {
-        assert_eq!(item["taskId"], json!(root_tid));
-        assert_eq!(item["reused"], json!(true));
+        assert_eq!(item["taskId"], json!(batch_id));
+        assert_eq!(item["reused"], json!(false));
     }
 
     let r_force = rt
         .dispatch_bugs_to_explicit_with_force(&[bug1.bug_id.clone()], "user", true)
         .expect("force redispatch");
-    assert_eq!(r_force["dispatched"][0]["taskId"], json!(root_tid));
-    assert_eq!(r_force["dispatched"][0]["reused"], json!(true));
+    let force_id = task_id_of(&r_force, "dispatched.0.taskId");
+    assert_ne!(force_id, id1, "force redispatch must not collapse into the prior root");
+    assert_eq!(r_force["dispatched"][0]["reused"], json!(false));
 
     let exp_tasks: Vec<_> = rt
         .list_tasks(Some(&proj_a))
         .into_iter()
         .filter(|t| t.snapshot.agent_key.as_deref() == Some(exp_a.as_str()))
         .collect();
-    let plain_exp: Vec<_> = exp_tasks
-        .iter()
-        .filter(|t| t.snapshot.interactive_mode.is_none())
-        .collect();
-    assert_eq!(
-        plain_exp.len(),
-        1,
-        "expected strictly 1 explicit main task, got: {:?}",
-        plain_exp
+    let by_id = |id: &str| {
+        exp_tasks
             .iter()
-            .map(|t| (&t.snapshot.task_id, &t.snapshot.title))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(plain_exp[0].snapshot.task_id, root_tid);
-
-    let tm_exp: Vec<_> = exp_tasks
-        .iter()
-        .filter(|t| t.snapshot.interactive_mode == Some(ha_types::InteractiveMode::TechMaster))
-        .collect();
-    assert_eq!(tm_exp.len(), 1);
-    assert_eq!(tm_exp[0].snapshot.task_id, tm_tid);
-    assert!(tm_exp[0].snapshot.bug_ids.is_empty());
-
-    let root_snap = rt.get_task(&root_tid).unwrap().snapshot;
-    for bid in [&bug1.bug_id, &bug2.bug_id, &bug3.bug_id, &bug4.bug_id] {
-        assert!(
-            root_snap.bug_ids.iter().any(|id| id == bid),
-            "root_tid bug_ids missing {bid}: {:?}",
-            root_snap.bug_ids
-        );
-    }
-
-    let journal_text = std::fs::read_to_string(
-        dir.join("tasks").join(&root_tid).join("journal.jsonl"),
-    )
-    .expect("read root journal");
-    let task_inputs: Vec<String> = journal_text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|ev| ev["kind"] == "task.input" || ev["type"] == "task.input")
-        .map(|ev| ev.to_string())
-        .collect();
-    for bid in [&bug1.bug_id, &bug2.bug_id, &bug3.bug_id, &bug4.bug_id] {
-        assert!(
-            task_inputs.iter().any(|s| s.contains(bid)),
-            "root_tid task.input journal entries missing {bid}: {task_inputs:?}"
-        );
-    }
+            .find(|t| t.snapshot.task_id == id)
+            .unwrap_or_else(|| panic!("missing task {id}"))
+            .snapshot
+            .clone()
+    };
+    assert_eq!(by_id(&id1).interactive_mode, None);
+    assert_eq!(by_id(&batch_id).interactive_mode, None);
+    assert_eq!(by_id(&tm_tid).interactive_mode, Some(ha_types::InteractiveMode::TechMaster));
+    assert!(by_id(&tm_tid).bug_ids.is_empty());
+    assert!(by_id(&root_tid).bug_ids.is_empty(), "existing root must not absorb new bug dispatches");
+    assert!(by_id(&id1).bug_ids.contains(&bug1.bug_id));
+    assert!(by_id(&id2).bug_ids.contains(&bug2.bug_id));
+    assert!(by_id(&batch_id).bug_ids.contains(&bug3.bug_id));
+    assert!(by_id(&batch_id).bug_ids.contains(&bug4.bug_id));
+    assert!(by_id(&force_id).bug_ids.contains(&bug1.bug_id));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

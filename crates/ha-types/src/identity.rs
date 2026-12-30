@@ -255,6 +255,9 @@ pub fn effective_session_slot_key(agent_key: &str, session_id: Option<&str>) -> 
 pub enum ChatSessionRolePolicyMode {
     SingleMainWithSubs,
     MultiSession,
+    /// One active interactive session at a time, but `/new` creates a real fresh
+    /// session ID + journal and the previous active session is archived/deletable.
+    SingleActive,
     LegacySingle,
 }
 
@@ -291,35 +294,35 @@ pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::Ceo,
         role_segment: "ceo",
-        mode: ChatSessionRolePolicyMode::LegacySingle,
-        default_entry: ChatSessionDefaultEntryMode::AlwaysMain,
-        slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
+        mode: ChatSessionRolePolicyMode::SingleActive,
+        default_entry: ChatSessionDefaultEntryMode::LastActiveOrMain,
+        slash_new: ChatSessionSlashNewAction::CreateNewSession,
         allow_create_sub: false,
-        allow_create_new: false,
-        allow_archive_main: false,
-        transferable_single_ingress: false,
+        allow_create_new: true,
+        allow_archive_main: true,
+        transferable_single_ingress: true,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::Explicit,
         role_segment: "explicit",
-        mode: ChatSessionRolePolicyMode::LegacySingle,
-        default_entry: ChatSessionDefaultEntryMode::AlwaysMain,
-        slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
+        mode: ChatSessionRolePolicyMode::SingleActive,
+        default_entry: ChatSessionDefaultEntryMode::LastActiveOrMain,
+        slash_new: ChatSessionSlashNewAction::CreateNewSession,
         allow_create_sub: false,
-        allow_create_new: false,
+        allow_create_new: true,
         allow_archive_main: true,
-        transferable_single_ingress: false,
+        transferable_single_ingress: true,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::TechMaster,
         role_segment: "tech_master",
-        mode: ChatSessionRolePolicyMode::LegacySingle,
-        default_entry: ChatSessionDefaultEntryMode::AlwaysMain,
-        slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
+        mode: ChatSessionRolePolicyMode::SingleActive,
+        default_entry: ChatSessionDefaultEntryMode::LastActiveOrMain,
+        slash_new: ChatSessionSlashNewAction::CreateNewSession,
         allow_create_sub: false,
-        allow_create_new: false,
+        allow_create_new: true,
         allow_archive_main: true,
-        transferable_single_ingress: false,
+        transferable_single_ingress: true,
     },
     ChatSessionRolePolicyRow {
         role: ConsoleAgentRole::Implicit,
@@ -376,6 +379,24 @@ pub fn lookup_chat_session_role_policy(role: ConsoleAgentRole) -> &'static ChatS
 pub fn lookup_chat_session_role_policy_by_key(agent_key: &str) -> &'static ChatSessionRolePolicyRow {
     let role = try_parse_agent_role_from_key(agent_key).unwrap_or(ConsoleAgentRole::Explicit);
     lookup_chat_session_role_policy(role)
+}
+
+/// True when the role policy enforces a single active `"main"` session with no sub-sessions or sibling sessions.
+pub const fn is_sole_main_session_policy(policy: &ChatSessionRolePolicyRow) -> bool {
+    matches!(policy.mode, ChatSessionRolePolicyMode::LegacySingle)
+        && !policy.allow_create_sub
+        && !policy.allow_create_new
+}
+
+/// True when `agent_key` is a user-facing interactive agent governed by a sole-main-session policy.
+pub fn is_sole_main_session_agent_key(agent_key: &str) -> bool {
+    is_user_facing_session_agent_key(agent_key)
+        && is_sole_main_session_policy(lookup_chat_session_role_policy_by_key(agent_key))
+}
+
+/// True when `agent_key` owns a user-facing chat session ledger surface (`AGENT_ROLE_IDENTITY_TABLE.is_user_facing_session`).
+pub fn is_user_facing_session_agent_key(agent_key: &str) -> bool {
+    lookup_agent_role_identity_by_key(agent_key).is_some_and(|row| row.is_user_facing_session)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

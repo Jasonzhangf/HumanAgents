@@ -539,7 +539,7 @@ impl KernelRuntime {
             .unwrap_or(false)
     }
 
-    pub(crate) fn collect_project_inflight_tasks(
+    pub fn collect_project_inflight_tasks(
         &self,
         caller_task_id: &str,
         project_id: &str,
@@ -551,6 +551,36 @@ impl KernelRuntime {
         let prefix = format!("{pid}:");
         let proj_cwd = self.find_project_cwd(pid);
         let st = self.read_scheduler();
+        let mut portfolio_items: Vec<ha_operators::goal_patch_op::PortfolioGoalItem> = Vec::new();
+        if let Some(caller) = st.tasks.get(caller_task_id) {
+            let (_, _, items) =
+                ha_operators::goal_patch_op::fold_portfolio_goals(&caller.goal_patches, None);
+            portfolio_items.extend(items);
+        }
+        for t in st.tasks.values() {
+            if t.archived
+                || t.task_id == caller_task_id
+                || !Self::is_shared_main_session_task(t)
+                || !Self::task_matches_project_in_state(
+                    t,
+                    Some(pid),
+                    Some(prefix.as_str()),
+                    proj_cwd.as_deref().filter(|c| !c.is_empty()),
+                )
+            {
+                continue;
+            }
+            let (_, _, items) =
+                ha_operators::goal_patch_op::fold_portfolio_goals(&t.goal_patches, None);
+            for item in items {
+                if !portfolio_items
+                    .iter()
+                    .any(|ex| ex.goal_id.eq_ignore_ascii_case(&item.goal_id))
+                {
+                    portfolio_items.push(item);
+                }
+            }
+        }
         let mut ranked: Vec<(u8, String, ha_operators::fsm::InflightProjectTaskSummary)> = Vec::new();
         for task in st.tasks.values() {
             if !Self::task_matches_project_in_state(
@@ -596,6 +626,50 @@ impl KernelRuntime {
                     (2u8, lbl)
                 }
             };
+            let matched_portfolio = portfolio_items.iter().rev().find(|it| {
+                it.linked_task_ids.iter().any(|lid| {
+                    lid == &task.task_id
+                        || task.parent_task_id.as_deref() == Some(lid.as_str())
+                        || task.ticket_id.as_deref() == Some(lid.as_str())
+                })
+            });
+            let ckpt_goal_id = task
+                .checkpoints
+                .iter()
+                .rev()
+                .flat_map(|ck| ck.tags.iter())
+                .find(|tg| tg.starts_with("goal:"))
+                .cloned();
+            let goal_id = matched_portfolio
+                .map(|it| it.goal_id.clone())
+                .or(ckpt_goal_id);
+            let mut tags = matched_portfolio
+                .map(|it| extract_tags_prefix_from_goal_text(&it.primary_text))
+                .unwrap_or_default();
+            if let Some(last_ckpt) = task.checkpoints.last() {
+                for raw_tag in &last_ckpt.tags {
+                    let tg = raw_tag.trim();
+                    let is_system_tag = tg.is_empty()
+                        || tg.starts_with("proj:")
+                        || tg.starts_with("task:")
+                        || tg.starts_with("ticket:")
+                        || tg.starts_with("status:")
+                        || tg.starts_with("goal:")
+                        || tg.starts_with("role:");
+                    if !is_system_tag
+                        && tags.len() < 4
+                        && !tags.iter().any(|x| x.eq_ignore_ascii_case(tg))
+                    {
+                        tags.push(tg.to_string());
+                    }
+                }
+            }
+            let ticket_id = task
+                .ticket_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
             ranked.push((
                 rank,
                 task.updated_at.clone(),
@@ -607,6 +681,10 @@ impl KernelRuntime {
                     title: task.title.clone(),
                     parent_task_id: task.parent_task_id.clone(),
                     is_implicit_root,
+                    goal_id,
+                    tags,
+                    ticket_id,
+                    bug_ids: task.bug_ids.clone(),
                 },
             ));
         }
@@ -692,6 +770,24 @@ impl KernelRuntime {
 
         (exec_jobs, browser_sessions)
     }
+}
+
+fn extract_tags_prefix_from_goal_text(text: &str) -> Vec<String> {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("[tags:") else {
+        return Vec::new();
+    };
+    let Some((raw_tags, _)) = rest.split_once(']') else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in raw_tags.split(',') {
+        let clean = part.trim();
+        if !clean.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(clean)) {
+            out.push(clean.to_string());
+        }
+    }
+    out
 }
 
 fn format_origin_reference(root_task_id: &str) -> String {
