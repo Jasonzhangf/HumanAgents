@@ -496,7 +496,7 @@ async fn finalize_turn_reconciles_open_plan_steps_on_terminal_failure() {
 }
 
 #[tokio::test]
-async fn update_task_plan_steps_rejects_closed_or_failed_task() {
+async fn update_task_plan_steps_is_non_blocking_noop_on_closed_or_failed_task() {
     let (rt, dir) = make_temp_runtime("late-plan");
     let created = rt
         .create_task(
@@ -538,13 +538,14 @@ async fn update_task_plan_steps_rejects_closed_or_failed_task() {
         }],
     );
     assert!(
-        res.is_err(),
-        "late plan.update on closed/stopped task must be rejected"
+        res.is_ok(),
+        "late plan.update on closed/stopped task must be a non-blocking no-op, not a rigid error: {:?}",
+        res.err()
     );
     let after = rt.store.rebuild_task_snapshot(&tid).expect("snapshot");
     assert!(
         after.plan_steps.is_empty(),
-        "rejected late plan.update must not append stale plan steps"
+        "non-blocking late plan.update must not resurrect stale plan steps on a closed task"
     );
     drop(std::fs::remove_dir_all(&dir));
 }
@@ -607,18 +608,20 @@ async fn boot_recovery_reconciles_existing_terminal_task_open_plan_steps() {
             )]),
         )
         .unwrap();
+    let journal_len_before = rt_seed.store.replay(&jpath).len();
     drop(rt_seed);
 
     let rt_boot = KernelRuntime::new(cfg, false);
     let after = rt_boot.get_task(&tid).expect("task exists after boot");
-    let statuses: Vec<_> = after.snapshot.plan_steps.iter().map(|s| s.status).collect();
+    assert!(
+        after.snapshot.plan_steps.is_empty(),
+        "single-owner WAL fold must ignore late task.plan_updated after task.closed instead of resurrecting open steps: {:?}",
+        after.snapshot.plan_steps
+    );
+    let journal_len_after = rt_boot.store.replay(&rt_boot.store.journal_path(&tid)).len();
     assert_eq!(
-        statuses,
-        vec![
-            ha_types::PlanStepStatus::Skipped,
-            ha_types::PlanStepStatus::Skipped,
-        ],
-        "boot recovery must heal already-terminal tasks with open plan steps"
+        journal_len_after, journal_len_before,
+        "single-owner WAL fold must self-heal terminal plan steps without appending synthetic task.plan_updated entries"
     );
     drop(std::fs::remove_dir_all(&dir));
 }
