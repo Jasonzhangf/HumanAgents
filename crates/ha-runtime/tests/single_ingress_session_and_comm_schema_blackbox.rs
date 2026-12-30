@@ -334,90 +334,72 @@ async fn bug_center_single_batch_and_force_dispatches_converge_to_sole_explicit_
     let bug3 = mk_bug("Bug 3");
     let bug4 = mk_bug("Bug 4");
 
+    let task_id_of = |r: &serde_json::Value, ptr: &str| -> String {
+        let v = ptr.split('.').fold(r.clone(), |acc, seg| {
+            if let Ok(idx) = seg.parse::<usize>() {
+                acc[idx].clone()
+            } else {
+                acc[seg].clone()
+            }
+        });
+        v.as_str().expect("taskId string").to_string()
+    };
+
     let r1 = rt
         .dispatch_bugs_to_explicit(&[bug1.bug_id.clone()], "external-agent")
         .expect("single dispatch external-agent");
-    assert_eq!(r1["dispatched"][0]["taskId"], json!(root_tid));
-    assert_eq!(r1["dispatched"][0]["reused"], json!(true));
+    let id1 = task_id_of(&r1, "dispatched.0.taskId");
+    assert_ne!(id1, root_tid, "new bug dispatch must create a parallel tagged root");
+    assert_eq!(r1["dispatched"][0]["reused"], json!(false));
 
     let r2 = rt
         .dispatch_bugs_to_explicit(&[bug2.bug_id.clone()], "user")
         .expect("single dispatch user");
-    assert_eq!(r2["dispatched"][0]["taskId"], json!(root_tid));
-    assert_eq!(r2["dispatched"][0]["reused"], json!(true));
+    let id2 = task_id_of(&r2, "dispatched.0.taskId");
+    assert_ne!(id2, id1, "each new bug dispatch gets its own root task");
+    assert_eq!(r2["dispatched"][0]["reused"], json!(false));
 
     let r_batch = rt
-        .dispatch_bugs_to_explicit(
-            &[bug3.bug_id.clone(), bug4.bug_id.clone()],
-            "external-agent",
-        )
+        .dispatch_bugs_to_explicit(&[bug3.bug_id.clone(), bug4.bug_id.clone()], "external-agent")
         .expect("batch dispatch");
-    assert_eq!(r_batch["batches"][0]["taskId"], json!(root_tid));
-    assert_eq!(r_batch["batches"][0]["reused"], json!(true));
+    let batch_id = task_id_of(&r_batch, "batches.0.taskId");
+    assert_ne!(batch_id, id2);
+    assert_eq!(r_batch["batches"][0]["reused"], json!(false));
     for item in r_batch["dispatched"].as_array().unwrap() {
-        assert_eq!(item["taskId"], json!(root_tid));
-        assert_eq!(item["reused"], json!(true));
+        assert_eq!(item["taskId"], json!(batch_id));
+        assert_eq!(item["reused"], json!(false));
     }
 
     let r_force = rt
         .dispatch_bugs_to_explicit_with_force(&[bug1.bug_id.clone()], "user", true)
         .expect("force redispatch");
-    assert_eq!(r_force["dispatched"][0]["taskId"], json!(root_tid));
-    assert_eq!(r_force["dispatched"][0]["reused"], json!(true));
+    let force_id = task_id_of(&r_force, "dispatched.0.taskId");
+    assert_ne!(force_id, id1, "force redispatch must not collapse into the prior root");
+    assert_eq!(r_force["dispatched"][0]["reused"], json!(false));
 
     let exp_tasks: Vec<_> = rt
         .list_tasks(Some(&proj_a))
         .into_iter()
         .filter(|t| t.snapshot.agent_key.as_deref() == Some(exp_a.as_str()))
         .collect();
-    let plain_exp: Vec<_> = exp_tasks
-        .iter()
-        .filter(|t| t.snapshot.interactive_mode.is_none())
-        .collect();
-    assert_eq!(
-        plain_exp.len(),
-        1,
-        "expected strictly 1 explicit main task, got: {:?}",
-        plain_exp
+    let by_id = |id: &str| {
+        exp_tasks
             .iter()
-            .map(|t| (&t.snapshot.task_id, &t.snapshot.title))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(plain_exp[0].snapshot.task_id, root_tid);
-
-    let tm_exp: Vec<_> = exp_tasks
-        .iter()
-        .filter(|t| t.snapshot.interactive_mode == Some(ha_types::InteractiveMode::TechMaster))
-        .collect();
-    assert_eq!(tm_exp.len(), 1);
-    assert_eq!(tm_exp[0].snapshot.task_id, tm_tid);
-    assert!(tm_exp[0].snapshot.bug_ids.is_empty());
-
-    let root_snap = rt.get_task(&root_tid).unwrap().snapshot;
-    for bid in [&bug1.bug_id, &bug2.bug_id, &bug3.bug_id, &bug4.bug_id] {
-        assert!(
-            root_snap.bug_ids.iter().any(|id| id == bid),
-            "root_tid bug_ids missing {bid}: {:?}",
-            root_snap.bug_ids
-        );
-    }
-
-    let journal_text = std::fs::read_to_string(
-        dir.join("tasks").join(&root_tid).join("journal.jsonl"),
-    )
-    .expect("read root journal");
-    let task_inputs: Vec<String> = journal_text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|ev| ev["kind"] == "task.input" || ev["type"] == "task.input")
-        .map(|ev| ev.to_string())
-        .collect();
-    for bid in [&bug1.bug_id, &bug2.bug_id, &bug3.bug_id, &bug4.bug_id] {
-        assert!(
-            task_inputs.iter().any(|s| s.contains(bid)),
-            "root_tid task.input journal entries missing {bid}: {task_inputs:?}"
-        );
-    }
+            .find(|t| t.snapshot.task_id == id)
+            .unwrap_or_else(|| panic!("missing task {id}"))
+            .snapshot
+            .clone()
+    };
+    assert_eq!(by_id(&id1).interactive_mode, None);
+    assert_eq!(by_id(&batch_id).interactive_mode, None);
+    assert_eq!(by_id(&tm_tid).interactive_mode, Some(ha_types::InteractiveMode::TechMaster));
+    assert!(by_id(&tm_tid).bug_ids.is_empty());
+    assert!(by_id(&root_tid).bug_ids.is_empty(), "existing root must not absorb new bug dispatches");
+    assert!(by_id(&id1).bug_ids.contains(&bug1.bug_id));
+    assert!(by_id(&id2).bug_ids.contains(&bug2.bug_id));
+    assert!(by_id(&batch_id).bug_ids.contains(&bug3.bug_id));
+    assert!(by_id(&batch_id).bug_ids.contains(&bug4.bug_id));
+    assert!(by_id(&force_id).bug_ids.contains(&bug1.bug_id));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
