@@ -141,6 +141,25 @@ test('official lifecycle positive control passes staged-only strict check with t
   assert.equal(readFileSync(f.calls, 'utf8'), 'live\n');
 });
 
+test('normal hooked commit rejects authentication of an untouched proof after SDK republication', (t) => {
+  const f = fixture(t);
+  f.ok(f.prepare());
+  const original = readFileSync(f.receipt);
+  // The SDK maintains one live proof per worktree, even across receipt paths.
+  const second = (command, args) => f.run(join(homedir(), '.local/bin/chip-change-gate'), [command,
+    '--root', f.root, '--base', f.base, '--receipt', join(f.dir, 'second-receipt.json'), ...args]);
+  f.ok(second('record-feature', ['--feature-id', id, '--requirement-id', 'negative-feature-0', '--files', source]));
+  f.ok(second('verify-feature', ['--feature-id', id, `--acceptance-cmd=${f.acceptance}`]));
+  const checked = f.ok(second('check', ['--staged', ...strict, `--commit-msg=feat: ${id}`]));
+  assert.equal(JSON.parse(checked.stdout).gate, 'pass_feature_verified');
+
+  rejects(f.commit(), /\bINVALID_FEATURE_PROOF\b/);
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base);
+  assert.equal(f.git('write-tree'), f.tree);
+  assert.deepEqual(readFileSync(f.receipt), original);
+  assert.equal(readFileSync(f.calls, 'utf8'), 'live\nlive\n');
+});
+
 test('official proof rejects a changed immutable base', (t) => {
   const f = fixture(t); f.green();
   rejects(f.check([], f.ancestor), /BASE_MISMATCH/);

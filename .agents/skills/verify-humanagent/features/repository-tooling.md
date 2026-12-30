@@ -24,4 +24,13 @@ This tooling path does not need the daemon helper.
 
 ## CI evidence
 
+Run the installed positive suites above only in a local worktree outside CI. To exercise the portable Linux job command with CI signals set:
+
+```sh
+CI=true GITHUB_ACTIONS=true node --test .agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs \
+  scripts/chip-feature-ci.test.mjs tests/release/chip-netlist-chain.test.mjs
+```
+
+Require separate staged refusals for each signal, a distinct range refusal, and live Bugfix regressions. Never clear CI signals to run local positives. A local invocation checks routing, not Ubuntu execution.
+
 Ubuntu Actions setup provisions the scratch leaf for the invoking runner, without recursive ownership changes or a `/tmp` fallback. `node --test scripts/install-ci-tools.test.mjs` checks setup wiring only. See the [CI contract](../../../../docs/implementation/repository-chip-tooling-contract.md#ci-integration) for workflow inspection. A successful Linux `tooling:hooks` step proves that suite ran, not that a worktree-local Feature receipt is portable.

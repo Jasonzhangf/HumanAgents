@@ -40,7 +40,7 @@ jobs:
         run: node --test scripts/install-ci-tools.test.mjs
 
       - name: Run tooling hooks suite
-        run: node --test .agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs scripts/chip-feature-gate.test.mjs scripts/chip-feature-hook.test.mjs tests/release/chip-netlist-chain.test.mjs
+        run: node --test .agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs scripts/chip-feature-ci.test.mjs tests/release/chip-netlist-chain.test.mjs
 
   affected:
     name: Affected Module CI

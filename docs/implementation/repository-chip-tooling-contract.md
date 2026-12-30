@@ -60,6 +60,10 @@ The committed-range runner cannot verify a local Feature receipt. Fail closed ra
 
 Changes under `.githooks`, `scripts/chip-*`, and `scripts/tools` select the tooling behavior suite through the existing affected-CI table. The suite also runs in the Linux full plan. Hook argument tests cover process boundaries; they do not replace real canonical Feature lifecycle and Chain scanner tests.
 
+With either `CI` or `GITHUB_ACTIONS` set to a nonempty value, affected and full `tooling:hooks` plans use `scripts/chip-feature-ci.test.mjs`. The direct Linux job uses that same suite. It requires `FEATURE_STAGED_ONLY` for staged checks and preparation under each signal alone, `FEATURE_RANGE_UNSUPPORTED` for a separate committed range, and real Bugfix staged/range live checks. Hook wiring and Chain scanner tests run in both environments.
+
+Local plans run `scripts/chip-feature-gate.test.mjs` (including the portable regressions) and `scripts/chip-feature-hook.test.mjs` for installed proof and normal hooks. Never clear CI signals to obtain a positive proof.
+
 Both Ubuntu workflows run `bash scripts/install-ci-tools.sh` before their plans. Only on GitHub Actions Linux (`GITHUB_ACTIONS=true`, `RUNNER_OS=Linux`), setup uses `sudo install -d` to create `/Volumes/extension/tmp/humanagent` with the invoking runner's UID/GID and mode `0755`. It does not recursively change ownership, change parent ownership, or substitute `/tmp`. Local setup does not provision or change ownership of the extension volume. Helpers and fixtures keep the mandated scratch path. `scripts/install-ci-tools.test.mjs` checks this setup boundary in both Ubuntu workflows; its package-command doubles are not real Linux tooling-suite proof.
 
 For genuine Ubuntu suite evidence, the owner must commit and push the reviewed candidate to the repository, then use an ordinary PR targeting `main` for affected CI. The existing full workflow supports a candidate branch:
