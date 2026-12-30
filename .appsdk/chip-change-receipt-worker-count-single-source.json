@@ -23,6 +23,7 @@
     "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
     "crates/ha-ui/src/store.rs",
     "crates/ha-ui/tests/worker_count_single_source_whitebox.rs",
+    "docs/chip-netlist.md",
     "docs/ui/v2/ha_ui.wasm",
     "docs/ui/v2/index.html",
     "docs/ui/v2/ui-version.json",
