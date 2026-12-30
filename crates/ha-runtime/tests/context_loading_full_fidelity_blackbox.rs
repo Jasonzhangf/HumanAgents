@@ -362,7 +362,9 @@ async fn full_fidelity_agents_md_skills_yaml_and_dollar_skill_body_blackbox() {
     let implicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
     let patrol_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Patrol);
 
-    // 1. All roles (ceo, memory, patrol, explicit, implicit) receive full Global & Project AGENTS.md.
+    // 1. All roles receive full Global AGENTS.md; project-scoped roles plus global:ceo receive full
+    //    Project AGENTS.md. `global:memory` keeps a cross-project byte-identical static Layer::System
+    //    prefix (pinned by lifecycle_audit_fixes_blackbox), so its workspace AGENTS stays out of it.
     for key in [
         "global:ceo".to_string(),
         "global:memory".to_string(),
@@ -390,10 +392,17 @@ async fn full_fidelity_agents_md_skills_yaml_and_dollar_skill_body_blackbox() {
             proj.system_prompt.contains("GLOBAL_TAIL_22K"),
             "{key} missing full Global AGENTS.md tail"
         );
-        assert!(
-            proj.system_prompt.contains("PROJECT_TAIL_22K"),
-            "{key} missing full Project AGENTS.md tail"
-        );
+        if key == "global:memory" {
+            assert!(
+                !proj.system_prompt.contains("PROJECT_TAIL_22K"),
+                "{key} must keep global static prefix free of per-project workspace AGENTS.md"
+            );
+        } else {
+            assert!(
+                proj.system_prompt.contains("PROJECT_TAIL_22K"),
+                "{key} missing full Project AGENTS.md tail"
+            );
+        }
         assert!(
             !proj.system_prompt.contains("...(truncated)"),
             "{key} unexpectedly contains ...(truncated)"

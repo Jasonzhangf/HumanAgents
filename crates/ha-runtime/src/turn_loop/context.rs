@@ -1094,7 +1094,7 @@ impl KernelRuntime {
             latest_task.map(|t| t.snapshot.task_id.as_str()),
             static_project_scope,
         );
-        if force_global_static_scope {
+        if force_global_static_scope && role == ConsoleAgentRole::Ceo {
             if let Some(block) = self.force_global_project_agents_block(
                 role,
                 subagent_role,
@@ -1226,7 +1226,7 @@ impl KernelRuntime {
             )),
             self.build_explicit_persona_and_user_prompt(role),
         );
-        if force_global_static_scope {
+        if force_global_static_scope && role == ConsoleAgentRole::Ceo {
             if let Some(block) = self.force_global_project_agents_block(
                 role,
                 policy_subagent_role,
