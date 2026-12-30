@@ -142,10 +142,9 @@ async fn write_turn_nudges_once_then_allows_second_call_even_without_checklist()
         .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
         .await
         .expect("first task.close handled");
-    assert!(!first.ok, "first write closeout without checklist must nudge once");
     assert!(
-        first.output.contains("closeoutChecklist"),
-        "nudge must tell model the exact field name: {}",
+        first.ok,
+        "write closeout without checklist must allow with advisory reminder: {}",
         first.output
     );
     let entries = rt.store.replay(&jp);
@@ -153,24 +152,15 @@ async fn write_turn_nudges_once_then_allows_second_call_even_without_checklist()
         entries.iter().any(|e| e.kind == PRE_CLOSE_PROMPTED_EVENT_KIND),
         "journal must record turn.pre_close_prompted"
     );
-
-    let second_call = mk_call(
-        "c-write-close-2",
-        "task.close",
-        json!({
-            "outcome": "succeeded",
-            "summary": "Implemented change",
-            "userReply": "Implemented change"
-        }),
-    );
-    let second = rt
-        .handle_kernel_tool(&tid, &snap, holder, &second_call, &[])
-        .await
-        .expect("second task.close handled");
+    let rebuilt_first = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
+    let first_note = rebuilt_first
+        .checkpoints
+        .last()
+        .and_then(|c| c.note.as_deref())
+        .unwrap_or("");
     assert!(
-        second.ok,
-        "second closeout in same owner_epoch must pass even without checklist: {}",
-        second.output
+        first_note.contains("closeoutChecklist"),
+        "advisory reminder in note must tell model the exact field name: {first_note}"
     );
 
     drop(std::fs::remove_dir_all(&dir));
@@ -325,9 +315,19 @@ async fn open_ego_browser_nudges_once_on_failed_turn_and_persists_handoff_note_w
         .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
         .await
         .expect("first turn.end handled");
-    assert!(!first.ok, "open ego-browser must nudge once even on failed turn");
-    assert!(first.output.contains("rc9-ui"), "output={}", first.output);
-    assert!(first.output.contains("task.finish"), "output={}", first.output);
+    assert!(
+        first.ok,
+        "open ego-browser must not hard-block failed turn (advisory reminder only): {}",
+        first.output
+    );
+    let rebuilt_first = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
+    let first_note = rebuilt_first
+        .checkpoints
+        .last()
+        .and_then(|c| c.note.as_deref())
+        .unwrap_or("");
+    assert!(first_note.contains("rc9-ui"), "note={first_note}");
+    assert!(first_note.contains("task.finish"), "note={first_note}");
 
     let second_call = mk_call(
         "c-ego-end-2",
@@ -391,39 +391,22 @@ async fn reviewer_with_open_browser_and_blind_checklist_nudges_once_then_allows_
         .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
         .await
         .expect("reviewer first close handled");
-    assert!(!first.ok, "reviewer with open browser must nudge once even with blind checklist");
-    assert!(first.output.contains("rc9-ui"), "output={}", first.output);
-
-    rt.store
-        .append(
-            &jp,
-            "tool.call",
-            BTreeMap::from([
-                ("callId".into(), json!("c-rev-ego-2")),
-                ("name".into(), json!("exec_command")),
-                (
-                    "arguments".into(),
-                    json!({ "command": "ego-browser nodejs -e 'const t = await useTaskSpace(\"rc9-ui\"); await t.finish({ keep: [] });'" }),
-                ),
-            ]),
-        )
-        .unwrap();
-
-    let second_call = mk_call(
-        "c-rev-close-2",
-        "task.close",
-        json!({
-            "outcome": "succeeded",
-            "summary": "Review done",
-            "userReply": "Review done",
-            "closeoutChecklist": { "goalsDone": true, "verified": true, "resourcesCleaned": true }
-        }),
+    assert!(
+        first.ok,
+        "reviewer with open browser must not hard-block closeout (advisory reminder only): {}",
+        first.output
     );
-    let second = rt
-        .handle_kernel_tool(&tid, &snap, holder, &second_call, &[])
-        .await
-        .expect("reviewer second close handled");
-    assert!(second.ok, "reviewer second close must pass: {}", second.output);
+    let rebuilt_first = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
+    let first_note = rebuilt_first
+        .checkpoints
+        .last()
+        .and_then(|c| c.note.as_deref())
+        .unwrap_or("");
+    assert!(first_note.contains("rc9-ui"), "note={first_note}");
+    assert!(
+        first_note.contains("[tracked-open-resources: ego-browser:rc9-ui]"),
+        "expected retained resource marker in note, got: {first_note}"
+    );
 
     drop(std::fs::remove_dir_all(&dir));
 }
@@ -470,26 +453,20 @@ async fn worktree_and_temp_file_emit_soft_unverifiable_closeout_reminder() {
         .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
         .await
         .expect("first close handled");
-    assert!(!first.ok, "missing checklist with worktree/temp must nudge once");
-    assert!(first.output.contains("worktree:sample-wt"), "output={}", first.output);
-    assert!(first.output.contains("unverifiable"), "output={}", first.output);
-    assert!(first.output.contains("closeoutChecklist"), "output={}", first.output);
-
-    let second_call = mk_call(
-        "c-wt-close-2",
-        "task.close",
-        json!({
-            "outcome": "succeeded",
-            "summary": "Done",
-            "userReply": "Done",
-            "closeoutChecklist": { "goalsDone": true, "verified": true, "resourcesCleaned": true }
-        }),
+    assert!(
+        first.ok,
+        "missing checklist with worktree/temp must allow with advisory reminder: {}",
+        first.output
     );
-    let second = rt
-        .handle_kernel_tool(&tid, &snap, holder, &second_call, &[])
-        .await
-        .expect("second close handled");
-    assert!(second.ok, "second close must pass: {}", second.output);
+    let rebuilt_first = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
+    let first_note = rebuilt_first
+        .checkpoints
+        .last()
+        .and_then(|c| c.note.as_deref())
+        .unwrap_or("");
+    assert!(first_note.contains("worktree:sample-wt"), "note={first_note}");
+    assert!(first_note.contains("unverifiable"), "note={first_note}");
+    assert!(first_note.contains("closeoutChecklist"), "note={first_note}");
 
     drop(std::fs::remove_dir_all(&dir));
 }
@@ -537,33 +514,22 @@ async fn direct_gh_pr_merge_with_open_worktree_nudges_once_even_with_blind_check
         .handle_kernel_tool(&tid, &snap, holder, &first_call, &[])
         .await
         .expect("first close handled");
-    assert!(!first.ok, "open worktree after gh pr merge must nudge once");
-    assert!(first.output.contains("orphan-wt"), "output={}", first.output);
-    assert!(first.output.contains("wt-ship"), "output={}", first.output);
-
-    let second_call = mk_call(
-        "c-ghwt-close-2",
-        "task.close",
-        json!({
-            "outcome": "succeeded",
-            "summary": "Merged PR",
-            "userReply": "Merged PR",
-            "note": "交接给编排者清理 orphan-wt",
-            "closeoutChecklist": { "goalsDone": true, "verified": true, "resourcesCleaned": false }
-        }),
-    );
-    let second = rt
-        .handle_kernel_tool(&tid, &snap, holder, &second_call, &[])
-        .await
-        .expect("second close handled");
-    assert!(second.ok, "second close with handoff note must pass: {}", second.output);
-
-    let rebuilt = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
-    let ckpt = rebuilt.checkpoints.last().expect("checkpoint persisted");
-    let note = ckpt.note.as_deref().unwrap_or("");
     assert!(
-        note.contains("[tracked-open-resources: worktree:orphan-wt]"),
-        "expected retained worktree marker in note, got: {note}"
+        first.ok,
+        "open worktree after gh pr merge must allow with advisory reminder: {}",
+        first.output
+    );
+    let rebuilt_first = rt.store.rebuild_task_snapshot(&tid).expect("rebuild snap");
+    let first_note = rebuilt_first
+        .checkpoints
+        .last()
+        .and_then(|c| c.note.as_deref())
+        .unwrap_or("");
+    assert!(first_note.contains("orphan-wt"), "note={first_note}");
+    assert!(first_note.contains("wt-ship"), "note={first_note}");
+    assert!(
+        first_note.contains("[tracked-open-resources: worktree:orphan-wt]"),
+        "expected retained worktree marker in note, got: {first_note}"
     );
 
     drop(std::fs::remove_dir_all(&dir));

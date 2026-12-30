@@ -173,8 +173,8 @@ fn normalized_alias_respects_role_whitelist() {
 }
 
 #[test]
-fn normalized_alias_still_hits_busy_write_and_high_risk_gates() {
-    // (d) busy-write gate (Explicit with in-flight background execution) still blocks writes.
+fn normalized_alias_allows_busy_write_and_high_risk_while_keeping_role_whitelist() {
+    // Busy-write and high-risk surface hard blocks are removed (advisory only).
     let busy = policy(ConsoleAgentRole::Explicit, true);
     let lowered = lower_high_density_tool_call(&call(
         "fs__op",
@@ -184,10 +184,9 @@ fn normalized_alias_still_hits_busy_write_and_high_risk_gates() {
     assert_eq!(lowered.name, "write_file");
     let scope = vec!["notes/x.md".to_string()];
     let auth = authorize_turn_tool_calls(&[lowered], &busy, &scope);
-    let out = denial_output(&auth[0].1);
-    assert!(out.contains("并发路由门控拒绝"), "busy gate must fire: {out}");
+    assert!(matches!(auth[0].1, TurnToolAuthDecision::Allowed(_)));
 
-    // High-risk surface gate (Explicit idle editing a storage/chip path) still blocks writes.
+    // High-risk surface direct write is no longer hard-blocked in authorize_turn_tool_calls.
     let idle = policy(ConsoleAgentRole::Explicit, false);
     let high_risk = "crates/ha-store/src/lib.rs".to_string();
     let lowered = lower_high_density_tool_call(&call(
@@ -196,6 +195,5 @@ fn normalized_alias_still_hits_busy_write_and_high_risk_gates() {
     ))
     .expect("lowers");
     let auth = authorize_turn_tool_calls(&[lowered], &idle, &[high_risk]);
-    let out = denial_output(&auth[0].1);
-    assert!(out.contains("高风险面直改门控拒绝"), "high-risk gate must fire: {out}");
+    assert!(matches!(auth[0].1, TurnToolAuthDecision::Allowed(_)));
 }
