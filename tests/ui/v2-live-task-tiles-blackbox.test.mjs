@@ -274,3 +274,111 @@ test('WASM UI renders blocked handed-off global:memory task as orange capsule ra
   assert.ok(html.includes('data-live-tile-task="task-bb-mem"'), 'blocked memory task must render as clickable capsule tile');
   assert.ok(html.includes('v2-live-breathe-dot is-memory'), 'blocked memory task must render orange memory dot');
 });
+
+test('WASM UI ignores stale live_tile folds on hydration, collapses waiting interactive tasks to amber capsules, and expands on click', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  assert.equal(callWasm(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true }).ok, true);
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        workspaces: [{
+          id: 'ws-wait',
+          name: 'wait',
+          cwd: '/srv/wait',
+          projects: [{
+            id: 'proj-wait',
+            name: 'wait',
+            cwd: '/srv/wait',
+            agents: [
+              { key: 'proj-wait:explicit', role: 'explicit', name: '交互' },
+              { key: 'proj-wait:implicit', role: 'implicit', name: '后台编排' },
+            ],
+          }],
+        }],
+      }),
+    },
+  });
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'proj-wait' } });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'ui_state',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        state: {
+          activeProjectId: 'proj-wait',
+          activeAgentKey: 'proj-wait:explicit',
+          expandedFolds: ['live_tile:t-bg-wait'],
+        },
+      }),
+    },
+  });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'state_snapshot',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 1,
+        activeTasks: [
+          {
+            taskId: 't-exp-wait',
+            projectId: 'proj-wait',
+            agentKey: 'proj-wait:explicit',
+            sessionId: 'main',
+            title: '等待中的交互任务',
+            status: 'waiting',
+            runtimeStatus: 'idle',
+            semanticStage: '等待后台编排',
+            waitDetail: '等待后台编排：恢复采集',
+            ownerEpoch: 1,
+          },
+          {
+            taskId: 't-bg-wait',
+            projectId: 'proj-wait',
+            agentKey: 'proj-wait:implicit',
+            sessionId: 'main',
+            title: '等待中的后台任务',
+            status: 'waiting',
+            runtimeStatus: 'idle',
+            waitingOnTimer: true,
+            semanticStage: '等待定时唤醒',
+            waitDetail: '定时唤醒：晚报备稿',
+            ownerEpoch: 1,
+          },
+        ],
+      }),
+    },
+  });
+
+  const html = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(html.includes('data-live-tile-task="t-exp-wait"'), 'waiting :explicit task must default to Tier 1 capsule');
+  assert.ok(html.includes('data-live-tile-task="t-bg-wait"'), 'stale live_tile fold in ui_state must not force-expand capsule');
+  assert.ok(html.includes('v2-live-tile v2-live-capsule-row is-wait'), 'waiting capsules must include is-wait class');
+  assert.ok(html.includes('v2-live-capsule-pill'), 'waiting capsules must render .v2-live-capsule-pill');
+  assert.ok(html.includes('等待中（2）'), 'waiting capsule-only view must keep 等待中（2） section head');
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_fold', fold_key: 'live_tile:t-exp-wait' },
+  });
+  const expanded = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(expanded.includes('data-live-turn-task="t-exp-wait"'), 'clicking waiting capsule expands Tier 2 card');
+  assert.ok(expanded.includes('v2-live-wait-banner'), 'expanded Tier 2 waiting card shows wait banner');
+  assert.ok(expanded.includes('收起 ▴'), 'expanded Tier 2 waiting card shows collapse button');
+
+  const css = fs.readFileSync(CSS_PATH, 'utf8');
+  assert.ok(css.includes('.v2-live-tile.is-wait .v2-live-capsule-pill'), 'styles.css must define .v2-live-tile.is-wait .v2-live-capsule-pill');
+});

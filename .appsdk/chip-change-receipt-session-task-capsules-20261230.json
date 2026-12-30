@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-session-task-capsules-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0234",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-session-capsules cargo test -p ha-ui --test live_task_capsule_whitebox --test worker_count_single_source_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\"session-overview-role\">Leader</span></span><span class=\"session-overview-note\">恢复后台采集</span></span><span class=\"session-overview-right\"><span class=\"session-overview-status\">等待中</span></span></button></div><div class=\"session-tree-group\" data-tree-root=\"t-exp-wait\" data-has-children=\"false\"><button type=\"button\" class=\"session-overview-row\" data-focus-worker=\"t-exp-wait\"><span class=\"dot wait\" aria-hidden=\"true\"></span><span class=\"session-overview-main\"><span class=\"session-tree-head-line\"><span class=\"session-overview-title\">核查早报补交</span><span class=\"session-overview-role\">交互</span></span><span class=\"session-overview-note\">核查早报补交</span></span><span class=\"session-overview-right\"><span class=\"session-overview-status\">等待中</span></span></button></div></div></div></div></div><div class=\"session-pane\" data-session-pane=\"board\"><div class=\"session-subview-scroll\"><div class=\"session-subview-inner\"></div></div></div></div></div>\n\n\nfailures:\n    transient_live_tile_folds_never_persist_hydrate_or_survive_session_switch\n    waiting_interactive_task_defaults_to_capsule_and_expands_on_click\n\ntest result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 27 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.53s\n     Running tests/live_task_capsule_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-session-capsules/debug/deps/live_task_capsule_whitebox-c6d7de938c535b1e)\nerror: test failed, to rerun pass `-p ha-ui --test live_task_capsule_whitebox`\n",
+    "ran_at": "2026-12-30T13:01:19Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-live-task-tiles-blackbox.test.mjs tests/ui/v2-worker-count-single-source-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": " stroke-width=\"2.0\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\"/><circle cx=\"12\" cy=\"12\" r=\"3.2\"/></svg></span></button></div></div></aside>'\n  operator: 'doesNotMatch'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/fix-session-task-capsules-20261230/tests/ui/v2-worker-count-single-source-blackbox.test.mjs:309:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..6\n# tests 6\n# suites 0\n# pass 3\n# fail 3\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 126.2175\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T13:01:19Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-session-capsules cargo test -p ha-ui --test live_task_capsule_whitebox --test worker_count_single_source_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "side_expanded_foreground_explicit_task ... ok\ntest concurrent_task_capsule_supports_three_tier_progressive_disclosure ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\nrunning 10 tests\ntest activity_event_for_stuck_idle_task_queues_snapshot_while_working_task_stays_quiet ... ok\ntest waiting_delegated_task_shows_wait_state_and_never_marks_session_completed ... ok\ntest session_with_pending_approval_and_running_worker_renders_both_badges ... ok\ntest non_self_source_tech_master_worker_belongs_to_shared_explicit_session ... ok\ntest right_pane_waiting_parity_header_dot_status_pill_tab_dot_and_board_count ... ok\ntest inline_running_task_without_runtime_status_clears_stale_idle_poison ... ok\ntest waiting_card_and_capsule_render_wait_detail_countdown_and_clear_on_resume ... ok\ntest stale_projection_does_not_double_count_finished_task_when_tasks_version_advances ... ok\ntest authoritative_projection_supersedes_incomplete_active_tasks_across_all_surfaces ... ok\ntest sse_projection_updates_counts_in_realtime_and_blocks_stale_http_rollback ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 28 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/live_task_capsule_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-session-capsules/debug/deps/live_task_capsule_whitebox-c6d7de938c535b1e)\n     Running tests/worker_count_single_source_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-session-capsules/debug/deps/worker_count_single_source_whitebox-4b1eba6a249f3a79)\n",
+    "ran_at": "2026-12-30T13:02:43Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-live-task-tiles-blackbox.test.mjs tests/ui/v2-worker-count-single-source-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "\nok 3 - WASM UI ignores stale live_tile folds on hydration, collapses waiting interactive tasks to amber capsules, and expands on click\n  ---\n  duration_ms: 7.36975\n  type: 'test'\n  ...\n# Subtest: WASM UI uses authoritative projection as single source for global, project, and drawer worker counts\nok 4 - WASM UI uses authoritative projection as single source for global, project, and drawer worker counts\n  ---\n  duration_ms: 30.0825\n  type: 'test'\n  ...\n# Subtest: WASM UI prevents stale projection double counting, unifies non-self-source tech_master, and shows waiting instead of completed\nok 5 - WASM UI prevents stale projection double counting, unifies non-self-source tech_master, and shows waiting instead of completed\n  ---\n  duration_ms: 8.331584\n  type: 'test'\n  ...\n# Subtest: WASM UI right pane mirrors left sidebar waiting state with section header, amber dot, status pill, tab dot, and Board count\nok 6 - WASM UI right pane mirrors left sidebar waiting state with section header, amber dot, status pill, tab dot, and Board count\n  ---\n  duration_ms: 6.690625\n  type: 'test'\n  ...\n1..6\n# tests 6\n# suites 0\n# pass 6\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 126.203292\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T13:02:43Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 621,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T13:02:47Z",
+  "bug_bound_at": "2026-12-30T13:01:20Z",
+  "verified_at": "2026-12-30T13:02:47Z"
+}

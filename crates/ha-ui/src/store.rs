@@ -4296,9 +4296,20 @@ impl UiV2AppStore {
         }
     }
 
+    pub(crate) fn is_transient_fold_key(key: &str) -> bool {
+        key == "composer_more"
+            || key.starts_with("proj_menu:")
+            || key.starts_with("live_tile:")
+            || key.starts_with("live_stream:")
+            || key.starts_with("live_turn_steps:")
+            || key.starts_with("live_thinking:")
+    }
+
     fn collapse_live_folds(&mut self) {
+        self.folds.close_with_prefix("live_tile:");
         self.folds.close_with_prefix("live_stream:");
         self.folds.close_with_prefix("live_turn_steps:");
+        self.folds.close_with_prefix("live_thinking:");
     }
 
     fn close_transient_popovers(&mut self) {
@@ -5115,7 +5126,7 @@ impl UiV2AppStore {
                 } else {
                     self.folds.toggle(&fold_key);
                 }
-                if fold_key != "composer_more" && !fold_key.starts_with("proj_menu:") {
+                if !Self::is_transient_fold_key(&fold_key) {
                     self.ui_state_user_mutated_prefs = true;
                     live_sync::on_ui_state_changed(self);
                 }
