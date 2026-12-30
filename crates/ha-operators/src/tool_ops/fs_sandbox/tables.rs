@@ -461,15 +461,26 @@ pub(crate) const WORKSPACE_BOUNDARY_DECISION_TABLE: &[WorkspaceBoundaryRule] = &
         in_writable_roots: None,
         verdict: WorkspaceBoundaryVerdict::Allow,
     },
-    // 4-6 softened: subpath write_scope / protected-dir rules no longer hard-block inside
-    // the project workspace; keep host-destructive command checks, credential path protection,
-    // ReadOnly mode, and workspace-root boundary intact.
-    // 7. ReadOnly mode denies all writes even for prompt-exempt roles.
+    // 4. Protect daemon runtime metadata dirs (`readonly_protected_dirs`, e.g. `~/.humanagent`)
+    //    even while allowing general non-credential writes outside workspace roots.
     WorkspaceBoundaryRule {
         is_unrestricted_mode: Some(false),
         is_sensitive_credential: Some(false),
         is_write: Some(true),
-        in_readonly_protected_dir: None,
+        in_readonly_protected_dir: Some(true),
+        has_restricted_write_dirs: None,
+        in_restricted_write_dirs: None,
+        is_readonly_mode: None,
+        non_critical_writable_or_exempt: None,
+        in_writable_roots: None,
+        verdict: WorkspaceBoundaryVerdict::DenyProtectedReadonly,
+    },
+    // 5. ReadOnly mode denies all writes even for prompt-exempt roles.
+    WorkspaceBoundaryRule {
+        is_unrestricted_mode: Some(false),
+        is_sensitive_credential: Some(false),
+        is_write: Some(true),
+        in_readonly_protected_dir: Some(false),
         has_restricted_write_dirs: None,
         in_restricted_write_dirs: None,
         is_readonly_mode: Some(true),
@@ -477,44 +488,18 @@ pub(crate) const WORKSPACE_BOUNDARY_DECISION_TABLE: &[WorkspaceBoundaryRule] = &
         in_writable_roots: None,
         verdict: WorkspaceBoundaryVerdict::DenyReadonlyMode,
     },
-    // 8. Turbo mode (`non_critical_paths_writable`) or prompt-exempt roles allow non-sensitive writes.
+    // 6. All non-readonly, non-credential, non-protected writes are allowed (writeScope is advisory only).
     WorkspaceBoundaryRule {
         is_unrestricted_mode: Some(false),
         is_sensitive_credential: Some(false),
         is_write: Some(true),
-        in_readonly_protected_dir: None,
+        in_readonly_protected_dir: Some(false),
         has_restricted_write_dirs: None,
         in_restricted_write_dirs: None,
         is_readonly_mode: Some(false),
-        non_critical_writable_or_exempt: Some(true),
+        non_critical_writable_or_exempt: None,
         in_writable_roots: None,
         verdict: WorkspaceBoundaryVerdict::Allow,
-    },
-    // 9. Target falls inside configured DSH writable roots -> Allow.
-    WorkspaceBoundaryRule {
-        is_unrestricted_mode: Some(false),
-        is_sensitive_credential: Some(false),
-        is_write: Some(true),
-        in_readonly_protected_dir: None,
-        has_restricted_write_dirs: None,
-        in_restricted_write_dirs: None,
-        is_readonly_mode: Some(false),
-        non_critical_writable_or_exempt: Some(false),
-        in_writable_roots: Some(true),
-        verdict: WorkspaceBoundaryVerdict::Allow,
-    },
-    // 10. Default fail-closed -> outside workspace write requires approval.
-    WorkspaceBoundaryRule {
-        is_unrestricted_mode: Some(false),
-        is_sensitive_credential: Some(false),
-        is_write: Some(true),
-        in_readonly_protected_dir: None,
-        has_restricted_write_dirs: None,
-        in_restricted_write_dirs: None,
-        is_readonly_mode: Some(false),
-        non_critical_writable_or_exempt: Some(false),
-        in_writable_roots: Some(false),
-        verdict: WorkspaceBoundaryVerdict::DenySensitiveOrOutside,
     },
 ];
 

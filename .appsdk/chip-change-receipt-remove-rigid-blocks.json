@@ -1,0 +1,66 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/remove-rigid-blocks-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0224",
+  "root_cause_layer": "permission",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/turn_tool_policy_op.rs",
+    "crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/policy.rs",
+    "crates/ha-operators/src/subjects/s5_tool_sandbox/policy.rs",
+    "crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-stage1-rigid cargo test -p ha-operators --test vdag_tool_alias_normalize_blackbox normalized_alias_allows_busy_write_and_high_risk_while_keeping_role_whitelist",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest normalized_alias_allows_busy_write_and_high_risk_while_keeping_role_whitelist ... FAILED\n\nfailures:\n\n---- normalized_alias_allows_busy_write_and_high_risk_while_keeping_role_whitelist stdout ----\n\nthread 'normalized_alias_allows_busy_write_and_high_risk_while_keeping_role_whitelist' (261308479) panicked at crates/ha-operators/tests/vdag_tool_alias_normalize_blackbox.rs:187:5:\nassertion failed: matches!(auth[0].1, TurnToolAuthDecision::Allowed(_))\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    normalized_alias_allows_busy_write_and_high_risk_while_keeping_role_whitelist\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 22s\n     Running tests/vdag_tool_alias_normalize_blackbox.rs (/Volumes/extension/tmp/humanagent/target-stage1-rigid/debug/deps/vdag_tool_alias_normalize_blackbox-715205798cf9d3c7)\nerror: test failed, to rerun pass `-p ha-operators --test vdag_tool_alias_normalize_blackbox`\n",
+    "ran_at": "2026-12-30T07:27:18Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-stage1-rigid cargo test -p ha-runtime --test turbo_writescope_and_deadlock_blackbox turn_end_does_not_deadlock_unprivileged_holder_on_unresolvable_internal_approval",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest turn_end_does_not_deadlock_unprivileged_holder_on_unresolvable_internal_approval ... FAILED\n\nfailures:\n\n---- turn_end_does_not_deadlock_unprivileged_holder_on_unresolvable_internal_approval stdout ----\n\nthread 'turn_end_does_not_deadlock_unprivileged_holder_on_unresolvable_internal_approval' (261324500) panicked at crates/ha-runtime/tests/turbo_writescope_and_deadlock_blackbox.rs:704:5:\nunprivileged holder lacking can_approve_internal/can_create_subtasks must NOT deadlock on turn.end: [错误码 HA-ERR-INPUT-002 · 工具入参校验失败] 缺少必填字段、字段格式非法或当前状态下不允许该参数值（详情：仍有下游内部审批/请示处于阻塞态，禁止静默 turn.end；请先逐项裁决（escalate.op(action=\"approve\", taskId=..., note=...) / escalate.op(action=\"reject\", taskId=..., note=...) / swarm.stop）后再结束本轮：\n- `task-4a722a44`「Child blocked on internal approval」（approvalId=`apr-unres-1`））| 允许的下一步：核对直接暴露原语的参数说明与报错详情，修正参数后重试\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    turn_end_does_not_deadlock_unprivileged_holder_on_unresolvable_internal_approval\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.05s\n\n",
+    "stderr_tail": "   | ------------------ method in this implementation\n...\n289 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:915:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n915 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 50.96s\n     Running tests/turbo_writescope_and_deadlock_blackbox.rs (/Volumes/extension/tmp/humanagent/target-stage1-rigid/debug/deps/turbo_writescope_and_deadlock_blackbox-8ca7717b5ca45d51)\nerror: test failed, to rerun pass `-p ha-runtime --test turbo_writescope_and_deadlock_blackbox`\n",
+    "ran_at": "2026-12-30T07:28:11Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-stage1-rigid cargo test -p ha-operators --test vdag_tool_alias_normalize_blackbox normalized_alias_allows_busy_write_and_high_risk_while_keeping_role_whitelist",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest normalized_alias_allows_busy_write_and_high_risk_while_keeping_role_whitelist ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": " |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.24s\n     Running tests/vdag_tool_alias_normalize_blackbox.rs (/Volumes/extension/tmp/humanagent/target-stage1-rigid/debug/deps/vdag_tool_alias_normalize_blackbox-715205798cf9d3c7)\n",
+    "ran_at": "2026-12-30T07:28:23Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-stage1-rigid cargo test -p ha-runtime --test turbo_writescope_and_deadlock_blackbox turn_end_does_not_deadlock_unprivileged_holder_on_unresolvable_internal_approval",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest turn_end_does_not_deadlock_unprivileged_holder_on_unresolvable_internal_approval ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.08s\n\n",
+    "stderr_tail": "ver used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:289:19\n    |\n 36 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n289 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:915:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n915 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.56s\n     Running tests/turbo_writescope_and_deadlock_blackbox.rs (/Volumes/extension/tmp/humanagent/target-stage1-rigid/debug/deps/turbo_writescope_and_deadlock_blackbox-8ca7717b5ca45d51)\n",
+    "ran_at": "2026-12-30T07:28:42Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 621,
+    "circuits": 0,
+    "chips": 0,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 0,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 122,
+    "reuse_errors": 2,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T07:28:45Z",
+  "bug_bound_at": "2026-12-30T07:28:11Z",
+  "verified_at": "2026-12-30T07:28:45Z"
+}

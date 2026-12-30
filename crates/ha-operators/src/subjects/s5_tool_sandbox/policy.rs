@@ -354,12 +354,12 @@ pub struct OsSeatbeltEnforcementRule {
 
 // Mutually-exclusive total partition across all 2^6 = 64 fact combinations via appsdk_table_engine::find_rule (Mode::Unique):
 // 1. Unrestricted mode bypasses OS Seatbelt.
-// 2. Non-Unrestricted with restricted_write_dirs requires Seatbelt RestrictedWriteAllowlist (fail-closed if unavailable).
+// 2. Non-Unrestricted on macOS with Seatbelt available uses EnforceLocksOnly: writeScope /
+//    restricted_write_dirs are advisory only, while sensitive credentials (~/.ssh, ~/.aws, ~/.gnupg),
+//    readonly_protected_dirs (~/.humanagent), and destructive fcntl stay kernel-locked.
 // 3. Non-Unrestricted with readonly_protected_dirs requires Seatbelt (fail-closed if unavailable).
-// 4. On macOS host, ANY non-Unrestricted mode requires Seatbelt (fail-closed if /usr/bin/sandbox-exec unavailable):
-//    - WorkspaceWrite / ReAuto (non_critical_writable_or_exempt = false) -> EnforceWorkspaceWriteAllowlist
-//    - Non-critical prompt-exempt non-Turbo modes -> EnforceLocksOnly (Turbo bypasses via is_unrestricted_mode=true)
-// 5. Non-macOS host without restricted/protected hard scope bypasses Seatbelt cleanly.
+// 4. On macOS host, ANY non-Unrestricted mode requires Seatbelt (fail-closed if /usr/bin/sandbox-exec unavailable).
+// 5. Non-macOS host without readonly_protected_dirs bypasses Seatbelt cleanly.
 // @table:decisions object=OsSeatbeltEnforcement module=s5_tool_sandbox
 pub const OS_SEATBELT_ENFORCEMENT_TABLE: &[OsSeatbeltEnforcementRule] = &[
     OsSeatbeltEnforcementRule {
@@ -373,25 +373,16 @@ pub const OS_SEATBELT_ENFORCEMENT_TABLE: &[OsSeatbeltEnforcementRule] = &[
     },
     OsSeatbeltEnforcementRule {
         is_unrestricted_mode: Some(false),
-        has_restricted_write_dirs: Some(true),
+        has_restricted_write_dirs: None,
         has_readonly_protected_dirs: None,
         non_critical_writable_or_exempt: None,
         is_macos_host: None,
         macos_seatbelt_available: Some(true),
-        decision: OsSeatbeltEnforcementDecision::EnforceRestrictedWriteAllowlist,
+        decision: OsSeatbeltEnforcementDecision::EnforceLocksOnly,
     },
     OsSeatbeltEnforcementRule {
         is_unrestricted_mode: Some(false),
-        has_restricted_write_dirs: Some(true),
-        has_readonly_protected_dirs: None,
-        non_critical_writable_or_exempt: None,
-        is_macos_host: None,
-        macos_seatbelt_available: Some(false),
-        decision: OsSeatbeltEnforcementDecision::DenySeatbeltUnavailable,
-    },
-    OsSeatbeltEnforcementRule {
-        is_unrestricted_mode: Some(false),
-        has_restricted_write_dirs: Some(false),
+        has_restricted_write_dirs: None,
         has_readonly_protected_dirs: Some(true),
         non_critical_writable_or_exempt: None,
         is_macos_host: None,
@@ -400,7 +391,7 @@ pub const OS_SEATBELT_ENFORCEMENT_TABLE: &[OsSeatbeltEnforcementRule] = &[
     },
     OsSeatbeltEnforcementRule {
         is_unrestricted_mode: Some(false),
-        has_restricted_write_dirs: Some(false),
+        has_restricted_write_dirs: None,
         has_readonly_protected_dirs: Some(false),
         non_critical_writable_or_exempt: None,
         is_macos_host: Some(true),
@@ -409,30 +400,12 @@ pub const OS_SEATBELT_ENFORCEMENT_TABLE: &[OsSeatbeltEnforcementRule] = &[
     },
     OsSeatbeltEnforcementRule {
         is_unrestricted_mode: Some(false),
-        has_restricted_write_dirs: Some(false),
+        has_restricted_write_dirs: None,
         has_readonly_protected_dirs: Some(false),
         non_critical_writable_or_exempt: None,
         is_macos_host: Some(false),
         macos_seatbelt_available: Some(false),
         decision: OsSeatbeltEnforcementDecision::BypassNonMacosNoHardScope,
-    },
-    OsSeatbeltEnforcementRule {
-        is_unrestricted_mode: Some(false),
-        has_restricted_write_dirs: Some(false),
-        has_readonly_protected_dirs: None,
-        non_critical_writable_or_exempt: Some(false),
-        is_macos_host: None,
-        macos_seatbelt_available: Some(true),
-        decision: OsSeatbeltEnforcementDecision::EnforceWorkspaceWriteAllowlist,
-    },
-    OsSeatbeltEnforcementRule {
-        is_unrestricted_mode: Some(false),
-        has_restricted_write_dirs: Some(false),
-        has_readonly_protected_dirs: None,
-        non_critical_writable_or_exempt: Some(true),
-        is_macos_host: None,
-        macos_seatbelt_available: Some(true),
-        decision: OsSeatbeltEnforcementDecision::EnforceLocksOnly,
     },
 ];
 

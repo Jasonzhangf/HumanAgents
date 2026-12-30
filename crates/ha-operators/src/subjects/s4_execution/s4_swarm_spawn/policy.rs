@@ -276,7 +276,7 @@ pub fn expand_swarm_spawn_shards_with_online_budget(
         return Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             &format!(
-                "项目并发受限：当前在线 {total}/{}（交互 {} + Lead {} + Worker {}），剩余空余槽位 {available}，本次 shards 请求 {unblocked_worker_shards} 路并行 Worker 超出可用额度。{action_hint}你随时可调用 swarm.list 查看最新并发占用。",
+                "项目并发受限：当前在线 {total}/{}（交互 {} + Lead {} + Worker {}），剩余空余槽位 {available}，本次 shards 请求 {unblocked_worker_shards} 路并行 Worker 超出可用额度。{action_hint}你随时可调用 checkpoint.op(action=\"tree\") 查看最新并发占用。",
                 online.max_concurrency,
                 online.interactive_online,
                 online.lead_online,

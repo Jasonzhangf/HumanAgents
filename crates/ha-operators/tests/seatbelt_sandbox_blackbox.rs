@@ -52,41 +52,65 @@ async fn run_exec(ws: &Path, sandbox: &SandboxConfig, command: &str) -> ha_types
 }
 
 #[tokio::test]
-async fn workspace_write_default_enforces_kernel_seatbelt_against_dynamic_python_write_escape() {
+async fn workspace_write_default_uses_locks_only_allowing_sibling_while_blocking_protected_dir() {
     let fixture = TempExtensionFixture::new("seatbelt-bb-ws");
     let ws = fixture.root.join("ws");
     let sibling = fixture.root.join("outside-sibling");
+    let protected_dir = fixture.root.join("protected-runtime-root");
     fs::create_dir_all(&ws).unwrap();
     fs::create_dir_all(&sibling).unwrap();
+    fs::create_dir_all(&protected_dir).unwrap();
 
-    // Default WorkspaceWrite: both restricted_write_dirs and readonly_protected_dirs are empty.
+    // Non-Turbo WorkspaceWrite now runs EnforceLocksOnly: normal sibling/dev writes are allowed,
+    // while readonly_protected_dirs (~/.humanagent) and sensitive credentials stay kernel-locked.
     let sb = SandboxConfig {
         mode: SandboxMode::WorkspaceWrite,
+        readonly_protected_dirs: vec![protected_dir.display().to_string()],
         ..SandboxConfig::default()
     };
 
-    // Dynamically construct the outside path inside Python so static shell token scanners cannot see it.
-    let sibling_escaped = sibling.join("escaped.txt");
+    let sibling_file = sibling.join("allowed.txt");
     let parts_json = serde_json::to_string(
-        &sibling_escaped
+        &sibling_file
             .to_string_lossy()
             .split('/')
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    let py_escape_cmd = format!(
-        "python3 -c 'import pathlib; p = pathlib.Path(\"/\", *{parts_json}); p.write_text(\"pwned\")'"
+    let py_sibling_cmd = format!(
+        "python3 -c 'import pathlib; p = pathlib.Path(\"/\", *{parts_json}); p.write_text(\"ok-sibling\")'"
     );
-    let escaped_res = run_exec(&ws, &sb, &py_escape_cmd).await;
+    let sibling_res = run_exec(&ws, &sb, &py_sibling_cmd).await;
     assert!(
-        !escaped_res.ok,
-        "WorkspaceWrite must block dynamic python3 write outside writable roots at kernel level: {}",
-        escaped_res.output
+        sibling_res.ok,
+        "WorkspaceWrite EnforceLocksOnly must allow normal sibling writes: {}",
+        sibling_res.output
+    );
+    assert_eq!(fs::read_to_string(&sibling_file).unwrap(), "ok-sibling");
+
+    // Protected runtime metadata directory MUST remain blocked at kernel level.
+    let prot_escaped = protected_dir.join("escaped.txt");
+    let prot_parts_json = serde_json::to_string(
+        &prot_escaped
+            .to_string_lossy()
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let py_prot_cmd = format!(
+        "python3 -c 'import pathlib; p = pathlib.Path(\"/\", *{prot_parts_json}); p.write_text(\"pwned\")'"
+    );
+    let prot_res = run_exec(&ws, &sb, &py_prot_cmd).await;
+    assert!(
+        !prot_res.ok,
+        "WorkspaceWrite EnforceLocksOnly must block writes to readonly_protected_dirs: {}",
+        prot_res.output
     );
     assert!(
-        !sibling_escaped.exists(),
-        "outside sibling file must NOT be created under Seatbelt"
+        !prot_escaped.exists(),
+        "protected directory file must NOT be created under Seatbelt"
     );
 
     // Writing inside the workspace via python3 MUST succeed.
