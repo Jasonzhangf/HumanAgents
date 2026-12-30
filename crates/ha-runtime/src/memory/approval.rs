@@ -222,7 +222,7 @@ impl KernelRuntime {
 
     pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
         self.cleanup_expired_playground_tmp();
-        let _ = self.expire_and_compact_pending_memories(chrono::Utc::now());
+        self.expire_and_compact_pending_memories(chrono::Utc::now());
         drop(self.record_periodic_host_resource_summary("midnight_consolidation"));
         None
     }

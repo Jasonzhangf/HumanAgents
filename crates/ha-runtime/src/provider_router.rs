@@ -755,7 +755,7 @@ impl KernelRuntime {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder));
             let sig = format!("{provider_label}:{code}");
-            let _ = self.record_project_infra_failure_signature(
+            self.record_project_infra_failure_signature(
                 proj_for_sig,
                 &sig,
                 now_utc.timestamp_millis(),

@@ -135,7 +135,12 @@ impl KernelRuntime {
     fn append_policy_mutation_audit(&self, kind: &str, fields: BTreeMap<String, Value>) {
         let audit_path = self.policy_mutations_audit_path();
         if let Some(parent) = audit_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(err) = ha_types::atomic_fs::ensure_dir(parent) {
+                eprintln!(
+                    "[ha-runtime][learned-permissions] failed to create audit dir {}: {err}",
+                    parent.display()
+                );
+            }
         }
         if let Err(err) = self.store.append(&audit_path, kind, fields) {
             eprintln!(
@@ -185,7 +190,12 @@ impl KernelRuntime {
 
         let path = self.learned_permissions_path();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(err) = ha_types::atomic_fs::ensure_dir(parent) {
+                eprintln!(
+                    "[ha-runtime][learned-permissions] failed to create permission dir {}: {err}",
+                    parent.display()
+                );
+            }
         }
         let mut promoted_audit: Option<(LearnedPermissionRecord, &'static str)> = None;
         let out = ha_store::mutate_json_document(&path, |doc: &mut LearnedPermissionsDoc| {
@@ -254,7 +264,7 @@ impl KernelRuntime {
         }
         let target_opt = extract_outside_path_from_snapshot(snap, None);
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let _ = ha_store::mutate_json_document(&path, |doc: &mut LearnedPermissionsDoc| {
+        let mutated = ha_store::mutate_json_document(&path, |doc: &mut LearnedPermissionsDoc| {
             let mut dirty = false;
             for rec in doc.entries.values_mut() {
                 if rec.project_id != project_id {
@@ -279,6 +289,12 @@ impl KernelRuntime {
             }
             (dirty, ())
         });
+        if let Err(err) = mutated {
+            eprintln!(
+                "[ha-runtime][learned-permissions] failed to persist rejection reset for {}: {err}",
+                path.display()
+            );
+        }
     }
 
     /// Returns active, non-expired `(confirm_class, canonical_target_prefix)` exemptions for `project_id`.
@@ -378,7 +394,12 @@ impl KernelRuntime {
         );
         let path = self.learned_permissions_path();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(err) = ha_types::atomic_fs::ensure_dir(parent) {
+                eprintln!(
+                    "[ha-runtime][learned-permissions] failed to create permission dir {}: {err}",
+                    parent.display()
+                );
+            }
         }
         ha_store::mutate_json_document(&path, |doc: &mut LearnedPermissionsDoc| {
             let cutoff_ms = now_ms.saturating_sub(86_400_000);
@@ -423,7 +444,12 @@ impl KernelRuntime {
             (ha_operators::fsm::CORRELATED_FAILURE_BREAKER_WINDOW_SECS as i64).saturating_mul(1_000);
         let path = self.learned_permissions_path();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(err) = ha_types::atomic_fs::ensure_dir(parent) {
+                eprintln!(
+                    "[ha-runtime][learned-permissions] failed to create permission dir {}: {err}",
+                    parent.display()
+                );
+            }
         }
         let mut newly_alerted_projects: Option<Vec<String>> = None;
         let tripped = ha_store::mutate_json_document(&path, |doc: &mut LearnedPermissionsDoc| {
@@ -450,7 +476,7 @@ impl KernelRuntime {
 
         if let Some(affected_projects) = newly_alerted_projects {
             let joined = affected_projects.join(", ");
-            let _ = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
+            if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                 target_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
                 project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
                 category: ha_types::InboxCategory::Task,
@@ -464,7 +490,11 @@ impl KernelRuntime {
                 dedupe_key: Some(format!("correlated-breaker:{sig}")),
                 ref_task_id: None,
                 ref_ticket_id: None,
-            });
+            }) {
+                eprintln!(
+                    "[ha-runtime][learned-permissions] failed to enqueue correlated-failure alert for {sig}: {err}"
+                );
+            }
         }
         tripped
     }

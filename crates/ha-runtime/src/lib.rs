@@ -747,7 +747,9 @@ impl KernelRuntime {
             congestion_clock_origin: std::sync::OnceLock::new(),
             self_weak: std::sync::OnceLock::new(),
         });
-        let _ = runtime.self_weak.set(Arc::downgrade(&runtime));
+        if runtime.self_weak.set(Arc::downgrade(&runtime)).is_err() {
+            eprintln!("[ha-runtime] self_weak already initialized");
+        }
         runtime.load_and_recover(skip_recovery);
         if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {
             eprintln!("[ha-runtime][cluster] terminal Ticket report recovery failed: {error}");

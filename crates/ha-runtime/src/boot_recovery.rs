@@ -432,9 +432,21 @@ impl KernelRuntime {
                             .join("archive")
                             .join("corrupted-orphans");
                         let dest_dir = orphan_root.join(&tid);
-                        let _ = std::fs::create_dir_all(&orphan_root);
+                        if let Err(err) = ha_types::atomic_fs::ensure_dir(&orphan_root) {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] failed to create orphan archive dir {}: {err}",
+                                orphan_root.display()
+                            );
+                        }
                         if dest_dir.exists() {
-                            let _ = ha_types::atomic_fs::remove_dir_all_if_exists(&dest_dir);
+                            if let Err(err) =
+                                ha_types::atomic_fs::remove_dir_all_if_exists(&dest_dir)
+                            {
+                                eprintln!(
+                                    "[ha-runtime][boot_recovery] failed to clear stale orphan archive {}: {err}",
+                                    dest_dir.display()
+                                );
+                            }
                         }
                         if ha_types::atomic_fs::rename_path(&task_dir, &dest_dir).is_ok() {
                             let tomb = json!({
@@ -443,10 +455,15 @@ impl KernelRuntime {
                                 "detail": detail,
                                 "archivedAt": chrono::Utc::now().to_rfc3339(),
                             });
-                            let _ = ha_store::write_json_document(
+                            if let Err(err) = ha_store::write_json_document(
                                 &dest_dir.join("tombstone.json"),
                                 &tomb,
-                            );
+                            ) {
+                                eprintln!(
+                                    "[ha-runtime][boot_recovery] failed to write orphan tombstone in {}: {err}",
+                                    dest_dir.display()
+                                );
+                            }
                             self.store.invalidate_path_caches(&self.store.journal_path(&tid));
                         }
                     }

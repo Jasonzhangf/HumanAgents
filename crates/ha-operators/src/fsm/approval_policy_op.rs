@@ -1058,7 +1058,7 @@ pub fn authorize_approval_resolution(
 
 pub fn authorize_approval_resolution_with_role(
     channel: ApprovalChannel,
-    caller_role: Option<ConsoleAgentRole>,
+    _caller_role: Option<ConsoleAgentRole>,
     decision: &str,
     requires_human: bool,
     current_approver: &str,
@@ -1076,7 +1076,6 @@ pub fn authorize_approval_resolution_with_role(
         if blocked_capability.is_some() {
             return Ok(ApprovalResolutionDirective::RefuseAndEscalateToHuman);
         }
-        let _ = caller_role;
         if requires_human || current_approver == "human" {
             return Err("该审批需由人类直接确认（requires_human=true），Agent 通道无权代批".to_string());
         }
