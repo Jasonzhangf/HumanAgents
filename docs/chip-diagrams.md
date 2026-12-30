@@ -1744,6 +1744,7 @@ flowchart TD
     OBJ_DynamicPlugin[("DynamicPlugin")]
     OBJ_UpgradeInbox[("UpgradeInbox")]
     OBJ_ConnectionRouteState[("ConnectionRouteState")]
+    OBJ_ChainRequest[("ChainRequest")]
     OBJ_Workspace -->|"scopes"| OBJ_Bug
     OBJ_Workspace -->|"scopes"| OBJ_Ticket
     OBJ_AutoDispatchState -->|"throttles"| OBJ_Bug
