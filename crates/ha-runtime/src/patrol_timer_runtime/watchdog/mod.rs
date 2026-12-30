@@ -117,6 +117,7 @@ impl KernelRuntime {
                 }
                 let now = chrono::Utc::now();
                 drop(rt.enforce_deterministic_deadlines_at(now));
+                drop(rt.recover_orphaned_waiting_roots_at(now));
                 let stalled_ids =
                     rt.detect_stalled_active_tasks_at(crate::DEFAULT_STALL_SUSPECT_SECS, now);
                 drop(rt.reconcile_provider_available_auto_recovery_at(now));

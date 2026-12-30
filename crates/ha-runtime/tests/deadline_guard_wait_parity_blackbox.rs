@@ -564,3 +564,89 @@ async fn non_interactive_parent_wait_anchor_resets_when_long_running_child_finis
         TaskStatus::Waiting
     );
 }
+
+#[tokio::test]
+async fn orphaned_waiting_interactive_root_is_recovered_and_not_left_deadlocked() {
+    let tmp = TempRunDir::new("orphan_recovery");
+    let (rt, proj_id, explicit_key, _) = build_runtime(&tmp, "dg-orphan-recover");
+    let explicit = create_explicit_main_task(&rt, &proj_id, &explicit_key, &tmp.ws_dir, "Orphan root");
+    put_task_in_waiting(&rt, &explicit.task_id, "等待一个已不存在的审查");
+
+    let before = rt.get_task(&explicit.task_id).expect("snapshot").snapshot;
+    assert_eq!(before.status, TaskStatus::Waiting);
+    assert_eq!(before.agent_key.as_deref(), Some(explicit_key.as_str()));
+
+    let now = chrono::Utc::now();
+    let acted = rt.recover_orphaned_waiting_roots_at(now);
+    assert_eq!(acted, vec![explicit.task_id.clone()], "orphaned root must be recovered");
+
+    let after = rt.get_task(&explicit.task_id).expect("snapshot after recovery").snapshot;
+    assert_ne!(after.status, TaskStatus::Waiting, "recovered root must leave Waiting");
+    assert_ne!(after.stage, Some(TaskStage::Closed), "recovery must not kill the user task");
+
+    // Cooldown prevents tight watchdog loops within 60s.
+    let immediate = rt.recover_orphaned_waiting_roots_at(now + chrono::Duration::seconds(5));
+    assert!(immediate.is_empty(), "orphan recovery must respect cooldown: {immediate:?}");
+}
+
+#[tokio::test]
+async fn waiting_root_with_live_delegated_peer_is_not_orphan_but_recovers_after_peer_closes() {
+    let tmp = TempRunDir::new("orphan_waits_peer");
+    let (rt, proj_id, explicit_key, implicit_key) = build_runtime(&tmp, "dg-orphan-peer");
+    let explicit = create_explicit_main_task(&rt, &proj_id, &explicit_key, &tmp.ws_dir, "Explicit root");
+
+    let mut spawn_args = BTreeMap::new();
+    spawn_args.insert("title".into(), json!("Delegated peer"));
+    spawn_args.insert("directive".into(), json!("Review work"));
+    spawn_args.insert("taskKind".into(), json!("fast"));
+    spawn_args.insert("toAgentKey".into(), json!(implicit_key));
+    let spawn_res = rt
+        .handle_kernel_tool(
+            &explicit.task_id,
+            &explicit,
+            &explicit_key,
+            &ToolCall {
+                call_id: "c-spawn-orphan".into(),
+                name: "task.create".into(),
+                arguments: spawn_args,
+            },
+            &[],
+        )
+        .await
+        .expect("task.create handled");
+    assert!(spawn_res.ok, "task.create must succeed: {}", spawn_res.output);
+    let peer_id = serde_json::from_str::<Value>(&spawn_res.output)
+        .expect("spawn json")["taskId"]
+        .as_str()
+        .expect("peer taskId")
+        .to_string();
+    let peer = rt.get_task(&peer_id).expect("peer task").snapshot;
+    assert_eq!(peer.origin_task_id.as_deref(), Some(explicit.task_id.as_str()));
+
+    put_task_in_waiting(&rt, &explicit.task_id, "Waiting on delegated review");
+
+    let live = rt.recover_orphaned_waiting_roots_at(chrono::Utc::now());
+    assert!(
+        !live.contains(&explicit.task_id),
+        "root waiting on a live delegated peer must not be treated as orphan: {live:?}"
+    );
+
+    ha_operators::task_ops::task_close_with_delivery_op(
+        &rt.store,
+        &peer_id,
+        "admin",
+        &[],
+        "failed",
+        Some("peer ended"),
+        Some(ha_types::DeliveryOutcome::Rejected),
+    )
+    .expect("close peer");
+    let closed_peer = rt.store.rebuild_task_snapshot(&peer_id).expect("rebuild peer");
+    rt.cache_task_snapshot(&peer_id, closed_peer);
+
+    let recovered = rt.recover_orphaned_waiting_roots_at(chrono::Utc::now());
+    assert!(
+        recovered.contains(&explicit.task_id),
+        "root whose only delegated peer closed must be recovered from Waiting: {recovered:?}"
+    );
+}

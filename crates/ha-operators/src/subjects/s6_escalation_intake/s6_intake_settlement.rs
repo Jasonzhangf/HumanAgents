@@ -111,6 +111,13 @@ const SESSION_SLASH_PLAN_TABLE: &[SessionSlashPlanRule] = &[
         disposition: SlashPlanDisposition::ExecuteNewSession,
     },
     SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::New,
+        role_mode: Some(ChatSessionRolePolicyMode::SingleActive),
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::CreateNewSession,
+    },
+    SessionSlashPlanRule {
         kind: ChatSlashCommandKind::Side,
         role_mode: Some(ChatSessionRolePolicyMode::SingleMainWithSubs),
         agent_is_busy: None,
@@ -127,6 +134,13 @@ const SESSION_SLASH_PLAN_TABLE: &[SessionSlashPlanRule] = &[
     SessionSlashPlanRule {
         kind: ChatSlashCommandKind::Side,
         role_mode: Some(ChatSessionRolePolicyMode::LegacySingle),
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::RejectUnsupportedSide,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::Side,
+        role_mode: Some(ChatSessionRolePolicyMode::SingleActive),
         agent_is_busy: None,
         has_effective_entries: None,
         disposition: SlashPlanDisposition::RejectUnsupportedSide,

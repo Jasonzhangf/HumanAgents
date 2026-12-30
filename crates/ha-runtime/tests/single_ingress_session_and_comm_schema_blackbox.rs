@@ -64,41 +64,46 @@ async fn single_external_ingress_stays_on_unique_main_across_side_sessions() {
         .expect("create old main task");
     assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
-    // 2. Explicit/TechMaster keep exactly one active main session: both /side and /new-style
-    //    separate session creation are rejected, and stale client session ids resolve to main.
-    let new_err = rt
-        .create_chat_session(&exp_a, Some("Not Allowed"), Some("new"))
-        .expect_err("/new-style separate main session must be rejected");
-    assert!(new_err.to_string().contains("唯一活跃会话"), "unexpected error: {new_err}");
+    // 2. /new-style session creation now allocates a real fresh session id + independent
+    //    journal and transfers the sole external-ingress pointer to it; side sub-sessions
+    //    remain unsupported.
+    let new_sess = rt
+        .create_chat_session(&exp_a, Some("New Session"), Some("new"))
+        .expect("new session must be created with a real session id");
+    let new_sid = new_sess.session_id.clone();
+    assert!(new_sid.starts_with("sess-"), "expected real sess-* id, got {new_sid}");
+    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), new_sid);
     let side_err = rt
         .create_chat_session(&exp_a, Some("Side Session"), Some("side"))
-        .expect_err("side sub-session creation must be rejected for unique-session roles");
-    assert!(side_err.to_string().contains("唯一活跃会话"), "unexpected error: {side_err}");
-    assert_eq!(
-        rt.resolve_effective_session_id(&exp_a, Some("sess-stale-legacy")),
-        "main",
-        "stale requested sessionId must not split interactive deliveries off main"
+        .expect_err("side sub-session creation must be rejected");
+    assert!(
+        side_err.to_string().contains("旁路子会话"),
+        "unexpected error: {side_err}"
     );
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
     let sessions = rt.list_sessions_json_for_agent(&exp_a, false, None);
-    assert_eq!(
-        sessions.len(),
-        1,
-        "interactive agent must expose only the single active main session: {sessions:?}"
+    let active_entry = sessions
+        .iter()
+        .find(|s| s["sessionId"] == json!(new_sid))
+        .expect("new active session listed");
+    assert_eq!(active_entry["acceptsExternalIngress"], json!(true));
+    assert!(
+        sessions.len() >= 2,
+        "old main history remains listed as durable history: {sessions:?}"
     );
-    let main_entry = sessions.iter().find(|s| s["sessionId"] == "main").unwrap();
-    assert_eq!(main_entry["acceptsExternalIngress"], json!(true));
 
-    // 3. Reviving a legacy side session never resurrects it as an active session.
+    // 3. Reviving a nonexistent legacy side session is rejected cleanly.
     let revive_err = rt
         .revive_chat_session(&exp_a, "sess-legacy-side", true)
-        .expect_err("legacy sub-session revive must be rejected");
-    assert!(revive_err.to_string().contains("唯一活跃会话"), "unexpected error: {revive_err}");
-    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
+        .expect_err("unknown legacy sub-session revive must be rejected");
+    assert!(
+        revive_err.to_string().contains("未找到会话"),
+        "unexpected error: {revive_err}"
+    );
+    assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), new_sid);
 
-    // 4. External role-addressed comm.send from proj-b -> proj-a:explicit routes to main
-    //    and coalesces with the live main task.
+    // 4. External role-addressed comm.send from proj-b -> proj-a:explicit routes to the
+    //    active session and creates a fresh tagged root task (never the old main task).
     let sender = rt
         .create_task(
             TaskCreateInput {
@@ -135,11 +140,24 @@ async fn single_external_ingress_stays_on_unique_main_across_side_sessions() {
         .expect("comm.send ok");
     assert!(comm_out.ok, "comm.send failed: {}", comm_out.output);
     let comm_json: serde_json::Value = serde_json::from_str(&comm_out.output).unwrap();
-    assert_eq!(comm_json["targetSessionId"], json!("main"));
-    assert_eq!(
-        comm_json["wokenTaskId"],
-        json!(old_main_task.snapshot.task_id),
-        "external comm.send must coalesce into the live unique main task"
+    assert_eq!(comm_json["targetSessionId"], json!(new_sid));
+    let woken_tid = comm_json["wokenTaskId"]
+        .as_str()
+        .expect("comm.send must report fresh task id")
+        .to_string();
+    assert_ne!(
+        woken_tid, old_main_task.snapshot.task_id,
+        "external comm.send must never coalesce into an old task"
+    );
+    let new_task = rt
+        .get_task(&woken_tid)
+        .expect("fresh comm task exists")
+        .snapshot;
+    assert_eq!(new_task.session_id.as_deref(), Some(new_sid.as_str()));
+    assert_eq!(new_task.agent_key.as_deref(), Some(exp_a.as_str()));
+    assert!(
+        new_task.title.contains("Sync") || new_task.directive.contains("Ping alpha"),
+        "fresh task carries comm payload: {new_task:?}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

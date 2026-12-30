@@ -592,13 +592,14 @@ impl KernelRuntime {
         let delivery_event_id = format!("approval_triage:{}:{}", snap.task_id, approval_id);
         // The durable P0 Approval inbox item is already enqueued above; do not park a duplicate
         // P1 Task inbox item when the target explicit session is waiting on human approval.
-        if self.wake_idle_ticket_holder_for_delivery_ex(
+        if self.wake_idle_ticket_holder_for_delivery_ex_preferred(
             &effective_manager_key,
             target_proj.as_deref(),
             &format!("approval_triage:{}", snap.task_id),
             &directive,
             Some(&delivery_event_id),
             false,
+            snap.origin_task_id.as_deref(),
         ) {
             self.drain_queue();
         }

@@ -307,7 +307,25 @@ impl KernelRuntime {
             return DEFAULT_MAIN_SESSION_ID.to_string();
         }
         if let Some(raw) = parse_gate::first_non_empty(&[requested_session_id.as_deref()]) {
-            return normalize_session_id(Some(raw));
+            let sid = normalize_session_id(Some(raw));
+            if policy.mode == ha_types::ChatSessionRolePolicyMode::SingleActive {
+                let known_record = self
+                    .chat_sessions
+                    .read()
+                    .sessions
+                    .contains_key(&session_ledger_key(agent_key, &sid));
+                let legacy_main_exists = is_main_session_id(&sid)
+                    && self
+                        .chat_path_for_session(Some(agent_key), Some(&sid))
+                        .exists();
+                if known_record || legacy_main_exists {
+                    return sid;
+                }
+                // Unknown/stale client session id (for example a deleted session) must not
+                // split traffic or create a phantom session record; focus the active ingress.
+                return self.resolve_external_ingress_session_id(agent_key);
+            }
+            return sid;
         }
         self.resolve_external_ingress_session_id(agent_key)
     }
@@ -324,6 +342,8 @@ impl KernelRuntime {
                 if !rec.archived
                     && !is_main_session_id(&rec.session_id)
                     && crate::session_task_tags::is_interactive_role(&rec.agent_key)
+                    && lookup_chat_session_role_policy_by_key(&rec.agent_key).mode
+                        != ha_types::ChatSessionRolePolicyMode::SingleActive
                 {
                     stale.push((rec.agent_key.clone(), rec.session_id.clone()));
                 }
@@ -595,7 +615,7 @@ impl KernelRuntime {
             Some(true) => {
                 if !policy.allow_create_sub {
                     return Err(KernelError::Invalid(
-                        "当前角色保持唯一活跃会话（main），不支持创建子会话；请直接在当前主会话继续，或用 /new 重置主会话。".into(),
+                        "当前角色为唯一活跃交互会话，不支持拆出旁路子会话；请用 /new 新建独立会话。".into(),
                     ));
                 }
                 true
@@ -603,7 +623,7 @@ impl KernelRuntime {
             Some(false) => {
                 if !policy.allow_create_new {
                     return Err(KernelError::Invalid(
-                        "当前角色保持唯一活跃会话（main），不支持新建主会话或旁路子会话；请直接在当前主会话继续，或用 /new 重置主会话。".into(),
+                        "当前角色保持唯一活跃会话（main），不支持新建会话；请在当前主会话继续或用 /clear 清空。".into(),
                     ));
                 }
                 false
@@ -615,7 +635,7 @@ impl KernelRuntime {
                     false
                 } else {
                     return Err(KernelError::Invalid(format!(
-                        "角色 `{}` 保持唯一活跃会话（main），不支持创建新会话或子会话；请直接用 /new 重置主会话。",
+                        "角色 `{}` 保持唯一活跃会话（main），不支持创建新会话或子会话；请直接用 /clear 清空当前主会话。",
                         policy.role_segment
                     )));
                 }
@@ -681,9 +701,9 @@ impl KernelRuntime {
             ledger
                 .sessions
                 .insert(session_ledger_key(agent_key, &sid), rec.clone());
-            // CEO default entry MUST stay `"main"`; transferable multi-session roles
-            // automatically transfer their sole External Ingress right to the new session
-            // while letting any in-flight turn on the previous session finish naturally.
+            // Transferable single-active roles automatically transfer their sole External
+            // Ingress right to the freshly created session; `/new` archives the previous
+            // active session explicitly after this returns.
             if policy.transferable_single_ingress {
                 ledger
                     .external_ingress_by_agent
@@ -1868,10 +1888,10 @@ mod tests {
         assert_eq!(search["hits"][0]["sessionId"], "s-arch");
         assert_eq!(search["hits"][0]["archived"], true);
 
-        // Restore brings it back without changing the unique main external ingress.
+        // Restore brings it back without taking over the active external ingress.
         let restored = rt.restore_chat_session(ak, "s-arch").unwrap();
         assert_eq!(restored["restoredSessionId"], "s-arch");
-        assert_eq!(rt.resolve_external_ingress_session_id(ak), "main");
+        assert_eq!(rt.resolve_external_ingress_session_id(ak), "s-keep");
         let after_restore_ids: Vec<String> = rt
             .list_sessions_for_agent(ak, false, Some(20))
             .into_iter()
@@ -1894,9 +1914,13 @@ mod tests {
             .collect();
         assert!(!all_after_ids.contains(&"s-arch".to_string()));
 
-        // CEO main session remains protected
-        let ceo_del = rt.delete_chat_session("global:ceo", "main").await;
-        assert!(ceo_del.is_err());
+        // CEO main session is deletable now that `/new` can create a fresh real session.
+        append_chat_msg(&rt, "global:ceo", "main", "user", "ceo main message");
+        let ceo_del = rt
+            .delete_chat_session("global:ceo", "main")
+            .await
+            .expect("CEO main deletion must succeed");
+        assert_eq!(ceo_del["deletedSessionId"], "main");
     }
 
     #[test]
@@ -1980,9 +2004,16 @@ mod tests {
             assert!(after_msg.iter().any(|s| s.session_id == "main" && !s.archived));
         }
 
-        // CEO main session remains protected.
-        let ceo_arch = rt.archive_chat_session("global:ceo", "main").await;
-        assert!(ceo_arch.is_err(), "CEO main must remain protected from archiving");
+        // CEO main session is archivable/restorable now that `/new` allocates a fresh session.
+        let ceo_arch = rt
+            .archive_chat_session("global:ceo", "main")
+            .await
+            .expect("CEO main archiving must succeed");
+        assert_eq!(ceo_arch["archivedSessionId"], "main");
+        let ceo_restored = rt
+            .restore_chat_session("global:ceo", "main")
+            .expect("CEO main restore must succeed");
+        assert_eq!(ceo_restored["restoredSessionId"], "main");
     }
 
     #[test]

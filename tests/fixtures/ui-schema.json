@@ -4888,7 +4888,7 @@
         "id": "checkpoint.save",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Atomically summarize the settled milestone via structured LLM turn, persist checkpoint (facts, outcomes, auto-captured lookup history), compact live context, and resume reasoning.",
+          "description": "Proactively summarize a settled sub-phase, large code/log read, or search-to-conclusion insight via structured LLM turn, persist checkpoint (facts, outcomes, auto-captured lookup history), compact live context while keeping the latest ~10 paired steps, and resume reasoning.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -18526,26 +18526,26 @@
       "transferableSingleIngress": false
     },
     "ceo": {
-      "allowArchiveMain": false,
-      "allowCreateNew": false,
+      "allowArchiveMain": true,
+      "allowCreateNew": true,
       "allowCreateSub": false,
-      "defaultEntry": "always_main",
-      "mode": "legacy_single",
+      "defaultEntry": "last_active_or_main",
+      "mode": "single_active",
       "role": "ceo",
       "roleSegment": "ceo",
-      "slashNew": "archive_current",
-      "transferableSingleIngress": false
+      "slashNew": "create_new_session",
+      "transferableSingleIngress": true
     },
     "explicit": {
       "allowArchiveMain": true,
-      "allowCreateNew": false,
+      "allowCreateNew": true,
       "allowCreateSub": false,
-      "defaultEntry": "always_main",
-      "mode": "legacy_single",
+      "defaultEntry": "last_active_or_main",
+      "mode": "single_active",
       "role": "explicit",
       "roleSegment": "explicit",
-      "slashNew": "archive_current",
-      "transferableSingleIngress": false
+      "slashNew": "create_new_session",
+      "transferableSingleIngress": true
     },
     "implicit": {
       "allowArchiveMain": false,
@@ -18582,14 +18582,14 @@
     },
     "tech_master": {
       "allowArchiveMain": true,
-      "allowCreateNew": false,
+      "allowCreateNew": true,
       "allowCreateSub": false,
-      "defaultEntry": "always_main",
-      "mode": "legacy_single",
+      "defaultEntry": "last_active_or_main",
+      "mode": "single_active",
       "role": "tech_master",
       "roleSegment": "tech_master",
-      "slashNew": "archive_current",
-      "transferableSingleIngress": false
+      "slashNew": "create_new_session",
+      "transferableSingleIngress": true
     }
   },
   "shellGrammar": {

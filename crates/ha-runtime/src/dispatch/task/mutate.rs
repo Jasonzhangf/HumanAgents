@@ -455,12 +455,14 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             "[待验收任务] 任务「{}」（`{}`）已移交至等待验收，请验收或继续处理。",
             s.title, s.task_id
         );
-        let delivered = ctx.rt.wake_idle_ticket_holder_for_delivery(
+        let delivered = ctx.rt.wake_idle_ticket_holder_for_delivery_ex_preferred(
             to,
             s.project_id.as_deref(),
             "task_handoff_ready_for_review",
             &notice,
             Some(&delivery_event_id),
+            false,
+            s.origin_task_id.as_deref(),
         );
         if !delivered {
             eprintln!(

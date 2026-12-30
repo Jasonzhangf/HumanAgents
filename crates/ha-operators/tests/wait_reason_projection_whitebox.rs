@@ -50,3 +50,27 @@ fn waiting_task_with_zero_structural_wait_sources_reports_dead_wait_anomaly() {
     });
     assert_eq!(fallback, None);
 }
+
+#[test]
+fn executed_pending_review_alone_is_not_awaits_review() {
+    use ha_operators::project_center_op::task_awaits_review;
+    use ha_types::TaskStage;
+
+    let snap = sample_waiting_snapshot(Some(DeliveryOutcome::ExecutedPendingReview));
+    assert!(
+        !task_awaits_review(&snap, false),
+        "executed_pending_review without a live reviewer or ReadyForReview must not be labeled 等待审查"
+    );
+    assert!(
+        task_awaits_review(&snap, true),
+        "a live reviewer child must still count as awaiting review"
+    );
+
+    let mut ready = snap.clone();
+    ready.stage = Some(TaskStage::ReadyForReview);
+    assert!(task_awaits_review(&ready, false));
+
+    let mut ready_status = snap.clone();
+    ready_status.status = TaskStatus::ReadyForReview;
+    assert!(task_awaits_review(&ready_status, false));
+}

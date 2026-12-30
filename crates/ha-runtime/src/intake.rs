@@ -1218,16 +1218,34 @@ impl KernelRuntime {
                 is_sub_session,
                 ..
             } => {
+                let previous_active_sid = self.resolve_external_ingress_session_id(agent_key);
                 let rec = self.create_chat_session_with_id(
                     agent_key,
                     Some(&new_sid),
                     title.as_deref(),
                     Some(is_sub_session),
                 )?;
+                let mut archived_previous_sid: Option<String> = None;
+                if slash_policy.mode == ha_types::ChatSessionRolePolicyMode::SingleActive
+                    && previous_active_sid != rec.session_id
+                {
+                    match self.archive_chat_session(agent_key, &previous_active_sid).await {
+                        Ok(_) => archived_previous_sid = Some(previous_active_sid.clone()),
+                        Err(err) => {
+                            eprintln!(
+                                "[ha-runtime][intake] /new created {} but failed to archive previous active session {}: {err}",
+                                rec.session_id, previous_active_sid
+                            );
+                        }
+                    }
+                }
                 let mut resp = plan.0.response_json;
                 if let Some(obj) = resp.as_object_mut() {
                     obj.insert("sessionId".into(), Value::String(rec.session_id.clone()));
                     obj.insert("session".into(), serde_json::to_value(&rec).unwrap_or(Value::Null));
+                    if let Some(prev) = archived_previous_sid {
+                        obj.insert("archivedPreviousSessionId".into(), Value::String(prev));
+                    }
                 }
                 Ok(resp)
             }

@@ -93,7 +93,7 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
         is_cross_project: Some(true),
         target_external_inbound_allowed: Some(true),
         disposition: CommSendTargetDisposition::RouteToTargetExplicit,
-        coalesce_single_runtime: true,
+        coalesce_single_runtime: false,
             ..CommSendRouteRule::dflt()
         },
     // Control-plane targets (Explicit / CEO) ALWAYS coalesce into their single runtime +
@@ -103,7 +103,7 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
         is_cross_project: Some(false),
         target_is_control_plane: Some(true),
         disposition: CommSendTargetDisposition::DeliverDirect,
-        coalesce_single_runtime: true,
+        coalesce_single_runtime: false,
             ..CommSendRouteRule::dflt()
         },
     CommSendRouteRule { disposition: CommSendTargetDisposition::DeliverDirect,

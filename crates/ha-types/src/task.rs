@@ -919,6 +919,11 @@ pub struct TaskSnapshot {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_task_id: Option<String>,
+    /// Task that dispatched/spawned this task when lineage is detached from `parent_task_id`
+    /// (for example delegated peers in the shared interactive session). Used for precise
+    /// result/wakeup routing across parallel tagged root tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket_id: Option<String>,
     /// Authoritative business archive associations (`BUG-...` / `FEAT-...`) persisted directly

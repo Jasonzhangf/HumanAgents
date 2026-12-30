@@ -111,25 +111,31 @@ async fn cross_project_ticket_routes_to_unique_main_session_without_spawning_sub
     );
     assert!(all_sessions.iter().any(|s| s.session_id == "main"));
 
-    // The unique main session task itself is reopened/woken with `ticket_wakeup` input.
-    let main_after = rt.get_task(&main_tid).expect("main task exists").snapshot;
+    // A new cross-project ticket spawns its own tagged parallel root task in the unique
+    // active main session; it must never be delivered into an older closed/reused task.
+    let old_main_after = rt.get_task(&main_tid).expect("main task exists").snapshot;
+    assert_eq!(old_main_after.stage, Some(ha_types::TaskStage::Closed));
+    let ticket_tasks: Vec<_> = rt
+        .list_tasks(Some(&proj_zt))
+        .into_iter()
+        .filter(|t| t.snapshot.ticket_id.as_deref() == Some(ticket.ticket_id.as_str()))
+        .collect();
+    assert_eq!(ticket_tasks.len(), 1, "expected exactly one fresh ticket root task");
+    let main_after = ticket_tasks[0].snapshot.clone();
+    assert_ne!(main_after.task_id, main_tid, "ticket must not wake the old closed task");
     assert_eq!(main_after.session_id.as_deref(), Some("main"));
     assert_ne!(main_after.stage, Some(ha_types::TaskStage::Closed));
     assert!(!main_after.last_input_is_human_origin);
-    assert_eq!(main_after.ticket_id.as_deref(), Some(ticket.ticket_id.as_str()));
-    let main_journal = rt.store.replay(&rt.store.journal_path(&main_tid));
-    let wakeup_entries: Vec<_> = main_journal
-        .iter()
-        .filter(|e| {
-            e.kind == "task.input"
-                && e.data.get("source").and_then(|v| v.as_str()) == Some("ticket_wakeup")
-                && e.data
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|t| t.contains(&ticket.ticket_id))
-        })
-        .collect();
-    assert_eq!(wakeup_entries.len(), 1, "expected exactly 1 ticket_wakeup input on main");
+    assert!(
+        !ha_operators::goal_patch_op::active_portfolio_goal_ids(&main_after.goal_patches)
+            .is_empty(),
+        "new parallel root task must receive a goal tag"
+    );
+    assert!(
+        main_after.directive.contains(&ticket.ticket_id),
+        "fresh ticket root task directive must carry the ticket context: {}",
+        main_after.directive
+    );
 
     // Shared human main chat history must not be polluted with a fake `"user"` mirror of the ticket.
     let main_msgs_after = rt
@@ -156,20 +162,17 @@ async fn cross_project_ticket_routes_to_unique_main_session_without_spawning_sub
             .iter()
             .all(|s| !s.session_id.starts_with("tkt-"))
     );
-    let wakeup_entries_after = rt
-        .store
-        .replay(&rt.store.journal_path(&main_tid))
+    let ticket_tasks_after: Vec<_> = rt
+        .list_tasks(Some(&proj_zt))
         .into_iter()
-        .filter(|e| {
-            e.kind == "task.input"
-                && e.data.get("source").and_then(|v| v.as_str()) == Some("ticket_wakeup")
-                && e.data
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|t| t.contains(&ticket.ticket_id))
-        })
-        .count();
-    assert_eq!(wakeup_entries_after, 1, "duplicate ticket wakeup must be idempotent");
+        .filter(|t| t.snapshot.ticket_id.as_deref() == Some(ticket.ticket_id.as_str()))
+        .collect();
+    assert_eq!(
+        ticket_tasks_after.len(),
+        1,
+        "duplicate ticket wakeup must replay the same tagged root task idempotently"
+    );
+    assert_eq!(ticket_tasks_after[0].snapshot.task_id, main_after.task_id);
 
     // Ticket wakeup on `"main"` must NOT auto-rename an unlocked project.
     assert!(!ha_runtime::KernelRuntime::can_auto_rename_project_from_task(&main_after));
@@ -199,6 +202,7 @@ async fn cross_project_ticket_routes_to_unique_main_session_without_spawning_sub
         .expect("human follow-up on main")
         .snapshot;
     assert_ne!(human_follow_up.task_id, main_tid);
+    assert_ne!(human_follow_up.task_id, main_after.task_id);
     assert_eq!(human_follow_up.session_id.as_deref(), Some("main"));
     assert!(
         human_follow_up.ticket_id.is_none(),
@@ -261,23 +265,34 @@ async fn task_create_cross_project_coalesces_into_active_main_session_and_preser
         tickets[0].linked_task_id.is_none(),
         "shared explicit main session must never be bound as 1:1 linked_task_id"
     );
-    let zt_main_after = rt.get_task(&zt_main_tid).unwrap().snapshot;
+    let zt_main_after = rt
+        .list_tasks(Some(&proj_zt))
+        .into_iter()
+        .find(|t| {
+            t.snapshot.task_id != zt_main_tid
+                && t.snapshot.title.contains("FlClash 独立更新源")
+        })
+        .expect("cross-project spawn must create a fresh tagged root task in main session")
+        .snapshot;
     assert_eq!(zt_main_after.session_id.as_deref(), Some("main"));
+    assert_eq!(zt_main_after.agent_key.as_deref(), Some(exp_zt.as_str()));
+    let zt_new_tags =
+        ha_operators::goal_patch_op::active_portfolio_goal_ids(&zt_main_after.goal_patches);
+    let zt_old_tags = ha_operators::goal_patch_op::active_portfolio_goal_ids(
+        &rt.get_task(&zt_main_tid).unwrap().snapshot.goal_patches,
+    );
+    assert!(
+        !zt_new_tags.is_empty(),
+        "fresh cross-project root task must receive a distinct goal tag"
+    );
+    assert!(
+        zt_new_tags.iter().all(|t| !zt_old_tags.contains(t)),
+        "fresh root tag must be distinct from existing root tags: new={zt_new_tags:?} old={zt_old_tags:?}"
+    );
     assert_eq!(
         rt.read_chat_history_for_session(Some(&exp_zt), Some("main"))
             .len(),
         zt_main_msgs_before
-    );
-    let zt_main_journal = rt.store.replay(&rt.store.journal_path(&zt_main_tid));
-    assert!(
-        zt_main_journal.iter().any(|e| {
-            e.kind == "task.input"
-                && e.data
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|t| t.contains("FlClash 独立更新源"))
-        }),
-        "unique main task must receive the cross-project ticket input"
     );
 
     // Unique interactive Agent routes the ticket to its own `:implicit` worker inside `"main"`,

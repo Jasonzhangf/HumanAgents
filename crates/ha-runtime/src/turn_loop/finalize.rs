@@ -764,13 +764,16 @@ impl KernelRuntime {
                     match fallback {
                         ha_operators::fsm::AnomalyEscalationFallback::UseCreator => {
                             let creator = valid_creator.expect("valid creator when UseCreator");
-                            let delivered = self.wake_idle_ticket_holder_for_delivery(
-                                creator,
-                                snap.project_id.as_deref(),
-                                "delegated_task_outcome",
-                                &notice,
-                                Some(&delivery_event_id),
-                            );
+                            let delivered =
+                                self.wake_idle_ticket_holder_for_delivery_ex_preferred(
+                                    creator,
+                                    snap.project_id.as_deref(),
+                                    "delegated_task_outcome",
+                                    &notice,
+                                    Some(&delivery_event_id),
+                                    true,
+                                    snap.origin_task_id.as_deref(),
+                                );
                             if !delivered {
                                 eprintln!(
                                     "ERROR: no active delivery route for task outcome {} to creator {} (delivery {}); child journal retains the result",
@@ -783,13 +786,16 @@ impl KernelRuntime {
                                 "[后台异常升级 · 请交互 Agent 处置并交代用户]\n后台任务「{}」（`{}`）状态为「{}」，且无活跃父任务接手处理。\n详情：{detail}\n\n请交互 Agent（`{target_explicit}`）接管研判，决定重试/改派或向用户明确说明。",
                                 snap.title, snap.task_id, status_label
                             );
-                            let delivered = self.wake_idle_ticket_holder_for_delivery(
-                                &target_explicit,
-                                snap.project_id.as_deref(),
-                                "anomaly_escalation_to_explicit",
-                                &escalation_notice,
-                                Some(&delivery_event_id),
-                            );
+                            let delivered =
+                                self.wake_idle_ticket_holder_for_delivery_ex_preferred(
+                                    &target_explicit,
+                                    snap.project_id.as_deref(),
+                                    "anomaly_escalation_to_explicit",
+                                    &escalation_notice,
+                                    Some(&delivery_event_id),
+                                    true,
+                                    snap.origin_task_id.as_deref(),
+                                );
                             if !delivered {
                                 eprintln!(
                                     "ERROR: no active delivery route for anomaly escalation {} to explicit {} (delivery {}); task journal retains the result",

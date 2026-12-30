@@ -208,6 +208,29 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         park_on_approval_wait: bool,
     ) -> bool {
+        self.wake_idle_ticket_holder_for_delivery_ex_preferred(
+            holder,
+            project_id,
+            reason,
+            wakeup_msg,
+            delivery_event_id,
+            park_on_approval_wait,
+            None,
+        )
+    }
+
+    /// BUG-proj-787818a8-0234: route delegated-peer/ticket outcomes back to the root task
+    /// that spawned them instead of whichever shared-session root was updated most recently.
+    pub(crate) fn wake_idle_ticket_holder_for_delivery_ex_preferred(
+        self: &Arc<Self>,
+        holder: &str,
+        project_id: Option<&str>,
+        reason: &str,
+        wakeup_msg: &str,
+        delivery_event_id: Option<&str>,
+        park_on_approval_wait: bool,
+        preferred_task_id: Option<&str>,
+    ) -> bool {
         let routed_holder =
             ha_operators::fsm::boot_fsm_op::resolve_wakeup_holder_route(holder, project_id);
         let holder = routed_holder.as_ref();
@@ -221,16 +244,23 @@ impl KernelRuntime {
                     ha_operators::fsm::effective_runtime_slot(t) == holder
                 })
             });
-            let main_task = st
-                .tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && t.agent_key.as_deref() == Some(holder)
-                        && Self::is_shared_main_session_task(t)
-                })
-                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-                .map(|t| t.task_id.clone());
+            let qualifies = |t: &ha_types::TaskSnapshot| {
+                !t.archived
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && t.agent_key.as_deref() == Some(holder)
+                    && Self::is_shared_main_session_task(t)
+            };
+            let main_task = preferred_task_id
+                .and_then(|tid| st.tasks.get(tid))
+                .filter(|t| qualifies(t))
+                .map(|t| t.task_id.clone())
+                .or_else(|| {
+                    st.tasks
+                        .values()
+                        .filter(|t| qualifies(t))
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                        .map(|t| t.task_id.clone())
+                });
             (already_busy, main_task)
         };
         if clean_event_id.is_none() && already_busy {
@@ -487,29 +517,31 @@ impl KernelRuntime {
             for &idx in &root_indices {
                 let item = &mut loaded_tasks[idx];
                 let old_sid = ha_types::normalize_session_id(item.snap.session_id.as_deref());
-                if old_sid == ha_types::DEFAULT_MAIN_SESSION_ID {
+                let target_sid = item
+                    .snap
+                    .agent_key
+                    .as_deref()
+                    .map(|ak| self.resolve_external_ingress_session_id(ak))
+                    .unwrap_or_else(|| ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                if old_sid == target_sid {
                     continue;
                 }
                 let mut data = BTreeMap::new();
-                data.insert(
-                    "sessionId".into(),
-                    Value::String(ha_types::DEFAULT_MAIN_SESSION_ID.to_string()),
-                );
+                data.insert("sessionId".into(), Value::String(target_sid.clone()));
                 match self.store.append(
                     &self.store.journal_path(&item.tid),
                     "task.updated",
                     data,
                 ) {
                     Ok(entry) => {
-                        item.snap.session_id =
-                            Some(ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                        item.snap.session_id = Some(target_sid);
                         if !entry.ts.is_empty() {
                             item.snap.updated_at = entry.ts;
                         }
                     }
                     Err(err) => {
                         eprintln!(
-                            "[ha-runtime][boot_recovery] migrate task {} session to main failed: {err}",
+                            "[ha-runtime][boot_recovery] migrate task {} session to active session failed: {err}",
                             item.tid
                         );
                     }

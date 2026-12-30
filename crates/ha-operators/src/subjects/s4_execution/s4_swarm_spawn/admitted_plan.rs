@@ -425,6 +425,7 @@ pub(super) fn build_admitted_swarm_spawn_plan(
         directive: effective_directive.clone(),
         project_id: target_proj_id,
         parent_task_id: effective_parent_task_id,
+        origin_task_id: Some(ctx.caller_task_id.to_string()),
         ticket_id: pre_existing_ticket_id.clone(),
         creator_id: Some(ctx.holder.to_string()),
         manager_id: Some(ctx.holder.to_string()),

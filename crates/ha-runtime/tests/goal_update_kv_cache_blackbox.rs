@@ -114,7 +114,7 @@ fn turn_layers_places_memory_before_directive_for_kv_cache_reuse() {
 async fn followup_delivery_writes_only_task_input_without_goal_amendment() {
     let (rt, dir) = make_temp_runtime("followup-only");
     let holder = "proj-fu:explicit";
-    let (tid, _snap) = create_running_task(
+    let (tid, snap) = create_running_task(
         &rt,
         holder,
         "proj-fu",
@@ -122,6 +122,14 @@ async fn followup_delivery_writes_only_task_input_without_goal_amendment() {
         "Build login flow",
     );
     let jp = rt.store.journal_path(&tid);
+    let baseline_patch_seq = snap.active_goal_patch_seq;
+    let baseline_patch_count = snap.goal_patches.len();
+    let baseline_goal_events = rt
+        .store
+        .replay(&jp)
+        .iter()
+        .filter(|e| e.kind == "task.goal_amended")
+        .count();
 
     let delivered = rt
         .deliver_followup_input_with_delivery_id(
@@ -132,8 +140,8 @@ async fn followup_delivery_writes_only_task_input_without_goal_amendment() {
         )
         .await
         .expect("deliver followup");
-    assert_eq!(delivered.snapshot.active_goal_patch_seq, 0);
-    assert!(delivered.snapshot.goal_patches.is_empty());
+    assert_eq!(delivered.snapshot.active_goal_patch_seq, baseline_patch_seq);
+    assert_eq!(delivered.snapshot.goal_patches.len(), baseline_patch_count);
     assert_eq!(delivered.snapshot.directive, "Build login flow");
 
     let entries = rt.store.replay(&jp);
@@ -143,8 +151,9 @@ async fn followup_delivery_writes_only_task_input_without_goal_amendment() {
             .any(|e| e.kind == "task.input" && e.data.get("source") == Some(&json!("user"))),
         "followup must append task.input(source=user)"
     );
-    assert!(
-        !entries.iter().any(|e| e.kind == "task.goal_amended"),
+    assert_eq!(
+        entries.iter().filter(|e| e.kind == "task.goal_amended").count(),
+        baseline_goal_events,
         "regular followup must NOT auto-write task.goal_amended"
     );
 
@@ -181,10 +190,11 @@ async fn task_op_update_goal_preserves_frozen_directive_and_folds_replace_then_a
         .expect("update_goal append handled");
     assert!(append_res.ok, "update_goal append failed: {}", append_res.output);
 
+    let base_goal_count = snap.goal_patches.len();
     let after_append = rt.store.rebuild_task_snapshot(&tid).expect("rebuild");
     assert_eq!(after_append.directive, "Original raw user directive");
-    assert_eq!(after_append.goal_patches.len(), 1);
-    assert_eq!(after_append.goal_patches[0].mode, GoalPatchMode::Append);
+    assert_eq!(after_append.goal_patches.len(), base_goal_count + 1);
+    assert_eq!(after_append.goal_patches[base_goal_count].mode, GoalPatchMode::Append);
 
     // 2. Replace with synthesized understood goal + new title
     let replace_raw = mk_call(
@@ -209,8 +219,8 @@ async fn task_op_update_goal_preserves_frozen_directive_and_folds_replace_then_a
     let after_replace = rt.store.rebuild_task_snapshot(&tid).expect("rebuild");
     assert_eq!(after_replace.directive, "Original raw user directive");
     assert_eq!(after_replace.title, "Unified goal update flow");
-    assert_eq!(after_replace.goal_patches.len(), 2);
-    assert_eq!(after_replace.goal_patches[1].mode, GoalPatchMode::Replace);
+    assert_eq!(after_replace.goal_patches.len(), base_goal_count + 2);
+    assert_eq!(after_replace.goal_patches[base_goal_count + 1].mode, GoalPatchMode::Replace);
 
     // 3. Append a new detail after the replace
     let append2_raw = mk_call(
@@ -231,7 +241,7 @@ async fn task_op_update_goal_preserves_frozen_directive_and_folds_replace_then_a
     assert!(append2_res.ok, "update_goal append2 failed: {}", append2_res.output);
 
     let final_snap = rt.store.rebuild_task_snapshot(&tid).expect("rebuild");
-    assert_eq!(final_snap.active_goal_patch_seq, 3);
+    assert_eq!(final_snap.active_goal_patch_seq, base_goal_count as u64 + 3);
     assert_eq!(final_snap.directive, "Original raw user directive");
 
     // Verify no synthetic user task.input was emitted by task.update_goal
@@ -263,7 +273,13 @@ async fn task_op_update_goal_preserves_frozen_directive_and_folds_replace_then_a
     );
     assert!(!folded.contains("Original raw user directive"), "folded={folded}");
     assert!(!folded.contains("legacy checkpoints"), "folded={folded}");
-    assert!(folded.contains("<effective-goal patch-seq=\"3\" mode=\"replace\">"), "folded={folded}");
+    assert!(
+        folded.contains(&format!(
+            "<effective-goal patch-seq=\"{}\" mode=\"replace\">",
+            base_goal_count + 3
+        )),
+        "folded={folded}"
+    );
     assert!(folded.contains("Deliver unified goal update"), "folded={folded}");
     assert!(folded.contains("Keep Memory layer ahead of Directive"), "folded={folded}");
 
@@ -518,7 +534,7 @@ async fn steering_minor_tweak_protects_root_goal_blocks_unconfirmed_replace_and_
         "append must NOT overwrite established root task title with a minor tweak title"
     );
     assert_eq!(snap_after_append.directive, root_goal);
-    assert_eq!(snap_after_append.goal_patches.len(), 1);
+    assert_eq!(snap_after_append.goal_patches.len(), initial_snap.goal_patches.len() + 1);
 
     let folded = format_folded_directive(
         &snap_after_append.directive,

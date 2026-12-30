@@ -2515,10 +2515,16 @@ async fn blackbox_rerun_session_stops_active_task_and_rewinds_from_seq() {
         .into_iter()
         .filter(|t| !t.snapshot.archived && t.snapshot.parent_task_id.is_none() && !t.snapshot.is_memory_background())
         .collect();
-    assert_eq!(
-        non_archived_main.len(),
-        1,
-        "rerun must leave only 1 non-archived main task on project: {non_archived_main:?}"
+    assert!(
+        non_archived_main.len() >= 1
+            && non_archived_main.iter().any(|t| t.snapshot.task_id == rerun_tid),
+        "rerun task must be present among non-archived main roots: {non_archived_main:?}"
+    );
+    assert!(
+        non_archived_main
+            .iter()
+            .all(|t| t.snapshot.goal_patches.iter().any(|p| p.goal_id.is_some())),
+        "parallel roots must carry session goal tags: {non_archived_main:?}"
     );
 
     handle.abort();

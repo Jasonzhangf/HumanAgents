@@ -384,6 +384,9 @@ pub struct TaskCreateInput {
     pub directive: String,
     pub project_id: Option<String>,
     pub parent_task_id: Option<String>,
+    /// Interactive/root task that spawned this task via dispatch (especially detached
+    /// delegated peers whose `parent_task_id` is intentionally null in shared sessions).
+    pub origin_task_id: Option<String>,
     pub parent_branch_epoch: Option<u64>,
     pub ticket_id: Option<String>,
     pub bug_ids: Vec<String>,
@@ -590,6 +593,9 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         }
         if let Some(v) = &input.parent_task_id {
             m.insert("parentTaskId".into(), Value::String(v.clone()));
+        }
+        if let Some(v) = &input.origin_task_id {
+            m.insert("originTaskId".into(), Value::String(v.clone()));
         }
         if let Some(ep) = input.parent_branch_epoch {
             m.insert("parentBranchEpoch".into(), Value::from(ep));

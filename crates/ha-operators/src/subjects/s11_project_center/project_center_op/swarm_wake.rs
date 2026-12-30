@@ -279,10 +279,13 @@ pub fn evaluate_swarm_board_wake(
 }
 
 /// Pure helper extracting whether a task snapshot is currently awaiting review.
+/// `executed_pending_review` alone is NOT an awaiting-review state: it must be backed by a
+/// live reviewer child or an explicit ReadyForReview stage/status, otherwise waiting on a
+/// delegated peer/timer would be mislabeled as "等待审查".
 pub fn task_awaits_review(snap: &TaskSnapshot, has_live_reviewer_child: bool) -> bool {
     has_live_reviewer_child
-        || snap.delivery_outcome == Some(DeliveryOutcome::ExecutedPendingReview)
         || snap.stage == Some(TaskStage::ReadyForReview)
+        || snap.status == TaskStatus::ReadyForReview
 }
 
 /// Pure helper extracting whether a task has executed at least once (for RuntimeStatus `released` vs `not_started`).

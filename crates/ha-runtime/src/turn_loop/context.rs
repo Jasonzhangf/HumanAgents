@@ -3456,7 +3456,8 @@ mod checkpoint_version_transition_tests {
         assert!(
             msgs1[..layout1.frozen_len]
                 .iter()
-                .any(|m| m.role == MessageRole::User && m.content == SHARED_MAIN_SESSION_IDLE_DIRECTIVE),
+                .any(|m| m.role == MessageRole::User
+                    && m.content.starts_with(SHARED_MAIN_SESSION_IDLE_DIRECTIVE)),
             "BP3 must remain idle container directive even after plan_steps exist"
         );
         assert!(
