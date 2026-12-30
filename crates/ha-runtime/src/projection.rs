@@ -3,15 +3,15 @@ use super::*;
 use ha_operators::subjects::s11_runtime_projection_plan::{
     advance_task_real_progress_stats, build_chat_message_record,
     normalize_non_waiting_task_owner, plan_task_conclusion_chat_append,
-    project_enabled_provider_pool_json, resolve_projected_task_semantic_stage,
+    project_enabled_provider_pool_json, resolve_projected_task_wait_context,
     rewind_shared_main_journal_entries, s11_callchain_stall_and_live_stats_plan,
     s11_chat_journal_fold_and_dedupe_plan, s11_session_rollback_and_rerun_plan,
     select_post_cutoff_child_archives, should_retain_task_after_timeline_cutoff,
     strip_zero_width_and_trim as strip_zero_width_and_trim_pure,
     synthesize_agent_sessions_summary_json, synthesize_scope_status_json,
     synthesize_unified_board_lanes_json, CallChainStallPlanContext, CallChainStallPlanRequest,
-    ChatJournalFoldPlanContext, ChatJournalFoldPlanRequest, ScopeProjectedTaskRef,
-    SessionRollbackPlanContext, SessionRollbackPlanRequest,
+    ChatJournalFoldPlanContext, ChatJournalFoldPlanRequest, ProjectedWaitInputs,
+    ScopeProjectedTaskRef, SessionRollbackPlanContext, SessionRollbackPlanRequest,
     DEFAULT_CALLCHAIN_PROJECTION_POLICY_TABLE, DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE,
 };
 use ha_types::DEFAULT_CEO_AGENT_KEY;
@@ -230,6 +230,10 @@ pub struct ProjectedTask {
     pub snapshot: TaskSnapshot,
     pub runtime_status: AgentRuntimeStatus,
     pub semantic_stage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_fire_at: Option<String>,
     #[serde(default)]
     pub waiting_on_timer: bool,
     #[serde(default)]
@@ -674,11 +678,38 @@ impl KernelRuntime {
             .task_live_stats
             .read()
             .unwrap_or_else(|e| e.into_inner());
-        let timer_task_ids: HashSet<&str> = exec_pool
-            .pending_timers
-            .values()
-            .filter_map(|tmr| tmr.task_id.as_deref())
-            .collect();
+        let mut earliest_timer_by_task: HashMap<&str, &TimerScheduleRecord> = HashMap::new();
+        for tmr in exec_pool.pending_timers.values() {
+            let Some(tid) = tmr.task_id.as_deref() else {
+                continue;
+            };
+            earliest_timer_by_task
+                .entry(tid)
+                .and_modify(|cur| {
+                    if tmr.fire_at < cur.fire_at {
+                        *cur = tmr;
+                    }
+                })
+                .or_insert(tmr);
+        }
+        let timer_task_ids: HashSet<&str> = earliest_timer_by_task.keys().copied().collect();
+        let mut running_exec_label_by_task: HashMap<&str, String> = HashMap::new();
+        for job in exec_pool.managed_exec_jobs.values() {
+            if !Self::is_managed_exec_pending(job) {
+                continue;
+            }
+            let label = job
+                .purpose
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| job.command.trim());
+            if !label.is_empty() {
+                running_exec_label_by_task
+                    .entry(job.task_id.as_str())
+                    .or_insert_with(|| parse_gate::truncate_chars(label, 72, "…").0);
+            }
+        }
         let managed_exec_counts = Self::pending_managed_exec_task_counts_in_state(&exec_pool);
         let mut known_project_ids: HashSet<String> = HashSet::new();
         let mut known_agent_keys: HashSet<String> = HashSet::new();
@@ -821,6 +852,89 @@ impl KernelRuntime {
                     .get(effective.task_id.as_str())
                     .copied()
                     .unwrap_or((false, false));
+                let live_peer_ids = Self::live_delegated_peer_ids_in_state(&st, &effective.task_id);
+                let has_live_delegated_peer = !live_peer_ids.is_empty();
+                let live_tickets: Vec<&ha_types::TicketRecord> = ticket_idx
+                    .live_outgoing_by_from_task
+                    .get(effective.task_id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&i| ticket_idx.all.get(i))
+                    .filter(|t| Self::is_outgoing_ticket_still_live_in_state(&st, t))
+                    .collect();
+                let has_live_outgoing_ticket = !live_tickets.is_empty();
+                let earliest_timer = earliest_timer_by_task.get(effective.task_id.as_str()).copied();
+                let timer_summary = earliest_timer.and_then(|tmr| {
+                    let r = tmr.reason.trim();
+                    if !r.is_empty() {
+                        Some(r)
+                    } else {
+                        tmr.title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    }
+                });
+                let live_child_titles = |reviewer_only: bool| -> Option<String> {
+                    let kids = children_by_parent.get(effective.task_id.as_str())?;
+                    let matching: Vec<&&TaskSnapshot> = kids
+                        .iter()
+                        .filter(|child| {
+                            matches!(
+                                Self::effective_task_status_in_state(&st, child),
+                                TaskStatus::Created
+                                    | TaskStatus::Queued
+                                    | TaskStatus::Running
+                                    | TaskStatus::Waiting
+                                    | TaskStatus::Blocked
+                            ) && (!reviewer_only
+                                || child.subagent_role == Some(ha_types::SubagentRole::Reviewer))
+                        })
+                        .collect();
+                    let first = matching.first()?;
+                    let title = parse_gate::truncate_chars(first.title.trim(), 56, "…").0;
+                    if matching.len() > 1 {
+                        Some(format!("{title} 等 {} 项", matching.len()))
+                    } else {
+                        Some(title)
+                    }
+                };
+                let live_child_summary = has_live_subtasks
+                    .then(|| live_child_titles(false))
+                    .flatten();
+                let live_reviewer_summary = has_live_reviewer
+                    .then(|| live_child_titles(true))
+                    .flatten();
+                let delegated_peer_summary = live_peer_ids.first().and_then(|pid| {
+                    let peer = st.tasks.get(pid)?;
+                    let peer_eff = Self::effective_task_status_in_state(&st, peer);
+                    let peer_stage = if peer_eff == TaskStatus::Running {
+                        "执行中"
+                    } else if earliest_timer_by_task.contains_key(pid.as_str()) {
+                        "等待定时唤醒"
+                    } else if managed_exec_counts.get(pid).copied().unwrap_or(0) > 0 {
+                        "等待后台命令"
+                    } else if peer_eff == TaskStatus::Waiting {
+                        "等待中"
+                    } else if peer_eff == TaskStatus::Blocked {
+                        "受阻待协调"
+                    } else if peer_eff == TaskStatus::Queued {
+                        "排队中"
+                    } else {
+                        "处理中"
+                    };
+                    let title = parse_gate::truncate_chars(peer.title.trim(), 52, "…").0;
+                    if live_peer_ids.len() > 1 {
+                        Some(format!("{title}（{peer_stage}）等 {} 项", live_peer_ids.len()))
+                    } else {
+                        Some(format!("{title}（{peer_stage}）"))
+                    }
+                });
+                let outgoing_ticket_summary = live_tickets.first().map(|tkt| {
+                    let title = parse_gate::truncate_chars(tkt.title.trim(), 48, "…").0;
+                    if live_tickets.len() > 1 {
+                        Some(format!("{} {title} 等 {} 个工单", tkt.ticket_id, live_tickets.len()))
+                    } else {
+                        Some(format!("{} {title}", tkt.ticket_id))
+                    }
+                }).flatten();
                 let is_paused = Self::is_task_inference_paused_in_state(&st, &effective);
                 let engineering_delivery_blocked_reason =
                     if effective.archived || effective.stage == Some(TaskStage::Closed) {
@@ -836,13 +950,29 @@ impl KernelRuntime {
                         .into_result()
                         .err()
                     };
-                let semantic_stage = resolve_projected_task_semantic_stage(
+                let wait_ctx = resolve_projected_task_wait_context(
                     &effective,
-                    waiting_on_timer,
-                    if is_active { 0 } else { running_managed_exec_count },
-                    has_live_subtasks,
-                    has_live_reviewer,
+                    ProjectedWaitInputs {
+                        waiting_on_timer,
+                        timer_fire_at: earliest_timer.map(|tmr| tmr.fire_at.as_str()),
+                        timer_summary,
+                        pending_managed_exec_count: if is_active { 0 } else { running_managed_exec_count },
+                        managed_exec_summary: running_exec_label_by_task
+                            .get(effective.task_id.as_str())
+                            .map(String::as_str),
+                        has_live_subtasks,
+                        has_live_reviewer,
+                        live_child_summary: live_child_summary.as_deref(),
+                        live_reviewer_summary: live_reviewer_summary.as_deref(),
+                        has_live_delegated_peer,
+                        delegated_peer_summary: delegated_peer_summary.as_deref(),
+                        has_live_outgoing_ticket,
+                        outgoing_ticket_summary: outgoing_ticket_summary.as_deref(),
+                    },
                 );
+                let semantic_stage = wait_ctx.semantic_stage;
+                let wait_detail = wait_ctx.wait_detail;
+                let wait_fire_at = wait_ctx.wait_fire_at;
                 let is_agent_issued = effective
                     .creator_id
                     .as_deref()
@@ -853,7 +983,7 @@ impl KernelRuntime {
                     &effective,
                     &ha_operators::fsm::TaskOpContext {
                         is_agent_issued,
-                        has_live_subtasks,
+                        has_live_subtasks: has_live_subtasks || has_live_delegated_peer,
                         waiting_on_timer,
                         waiting_on_managed_exec,
                         is_paused,
@@ -942,6 +1072,8 @@ impl KernelRuntime {
                     snapshot: effective,
                     runtime_status,
                     semantic_stage,
+                    wait_detail,
+                    wait_fire_at,
                     waiting_on_timer,
                     waiting_on_managed_exec,
                     running_managed_exec_count: if is_active { 0 } else { running_managed_exec_count },
@@ -2550,6 +2682,8 @@ mod plan_compaction_tests {
             snapshot: snap,
             runtime_status: AgentRuntimeStatus::Busy,
             semantic_stage: String::new(),
+            wait_detail: None,
+            wait_fire_at: None,
             waiting_on_timer: false,
             waiting_on_managed_exec: false,
             running_managed_exec_count: 0,

@@ -42,6 +42,7 @@ pub struct RoleTabView {
 
 pub struct StreamCanvasViewModel<'a> {
     pub scene: PrimaryScene,
+    pub now_ms: i64,
     pub daemon_base_url: &'a str,
     pub active_agent_key: &'a str,
     pub active_session_id: &'a str,
@@ -409,6 +410,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
 
     Ok(StreamCanvasViewModel {
         scene: store.scene,
+        now_ms: store.boot_now_ms,
         daemon_base_url: &store.conn.active_url,
         active_agent_key: &store.active_agent_key,
         active_session_id: &store.active_session_id,
@@ -1766,11 +1768,26 @@ fn render_live_inline_turn_html(
         |_| "执行中".to_string(),
         |_| escape_html(task.title.trim()),
     );
+    let tele = vm.task_live_telemetry.get(&task.task_id);
     let telemetry_html = render_live_inline_telemetry_html(
         task,
-        vm.task_live_telemetry.get(&task.task_id),
+        tele,
         detail,
         is_disconnected,
+    );
+    let formatted_wait_text = tele
+        .map(|t| format_wait_countdown_and_detail(&t.wait_detail, &t.wait_fire_at, vm.now_ms))
+        .unwrap_or_default();
+    let wait_banner_html = mux::mux2_lazy(
+        is_waiting && !is_abnormal && !is_disconnected && !formatted_wait_text.is_empty(),
+        formatted_wait_text,
+        |txt| {
+            format!(
+                r#"<div class="v2-live-wait-banner" data-wait-task="{tid}">{}</div>"#,
+                escape_html(&txt)
+            )
+        },
+        |_| String::new(),
     );
     let is_child_turn = task.parent_task_id.is_some()
         || tree_depth > 0
@@ -1979,7 +1996,7 @@ fn render_live_inline_turn_html(
         |_| String::new(),
     );
     format!(
-        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{status_pill}{role_pill}{stop_btn_html}{tile_collapse_html}<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{error_card_html}{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
+        r#"<article class="stream-turn-block msg assistant v2-live-inline-turn{child_cls}" data-live-turn-task="{tid}" data-tree-depth="{tree_depth}" data-last-child="{last_attr}" data-has-tree-children="{has_kids_attr}" data-tree-state="{tree_state}">{join_node_html}{origin_node_html}{parent_crumb}<div class="v2-live-inline-head"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-inline-title">{title}</span>{status_pill}{role_pill}{stop_btn_html}{tile_collapse_html}<button type="button" class="v2-live-inline-drill" data-drill-task="{tid}">查看轨迹 ›</button></div><div class="v2-live-stream" data-live-stream-task="{tid}">{telemetry_html}{wait_banner_html}{plan_card_html}<button type="button" class="{}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{}">{}</span><span class="v2-live-stream-chevron{chev_open_cls}" aria-hidden="true"><span class="v2-fold-badge-lbl">{toggle_lbl}</span><span class="v2-fold-badge-arrow">{chevron}</span></span></button>{error_card_html}{pending_ask_html}{thinking_html}{body_html}</div></article>"#,
         head_visual.head_cls,
         escape_html(&fold_key),
         head_visual.title_cls,
@@ -2273,6 +2290,15 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
         })
         .unwrap_or(status_lbl);
     let tele = vm.task_live_telemetry.get(&task.task_id);
+    let waiting_activity = (is_waiting && !is_memory && !is_abnormal)
+        .then(|| {
+            tele.map(|t| {
+                format_wait_countdown_and_detail(&t.wait_detail, &t.wait_fire_at, vm.now_ms)
+            })
+            .filter(|s| !s.is_empty())
+        })
+        .flatten();
+    let effective_activity_text = waiting_activity.as_deref().unwrap_or(activity_text);
     let waiting_badge = mux::mux2_lazy(
         is_waiting && !is_memory && !is_abnormal,
         (vm, task, tele),
@@ -2292,8 +2318,47 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
     format!(
         r#"<button type="button" class="v2-live-tile v2-live-capsule-row{state_mod}" data-toggle-fold="live_tile:{tid}" data-live-tile-task="{tid}" aria-expanded="false"><span class="v2-live-capsule-main"><span class="v2-live-capsule-pill"><span class="v2-live-capsule-fill" style="width:{fill_pct}%" aria-hidden="true"></span><span class="v2-live-capsule-content"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-tile-title">{title}</span><span class="v2-live-tile-progress tabular">{}</span></span></span><span class="v2-live-capsule-activity">{}</span>{waiting_badge}<span class="v2-live-tile-role">{}</span><span class="v2-live-tile-expand" aria-hidden="true">▸</span></span>{capsule_telemetry_html}</button>"#,
         escape_html(&progress_lbl),
-        escape_html(activity_text),
+        escape_html(effective_activity_text),
         escape_html(role_badge),
+    )
+}
+
+fn format_wait_countdown_and_detail(wait_detail: &str, wait_fire_at: &str, now_ms: i64) -> String {
+    let detail = wait_detail.trim();
+    let fire_hint = (now_ms > 0)
+        .then(|| crate::store::UiV2AppStore::parse_timestamp_ms(wait_fire_at.trim()))
+        .flatten()
+        .map(|fire_ms| {
+            let rem_secs = (fire_ms - now_ms) / 1000;
+            mux::priority_mux_lazy(
+                rem_secs,
+                [
+                    (rem_secs > 3600, |r: i64| {
+                        format!("约 {} 小时 {} 分钟后触发", r / 3600, (r % 3600) / 60)
+                    }),
+                    (rem_secs >= 60, |r: i64| {
+                        format!("约 {} 分钟后触发", (r + 30) / 60)
+                    }),
+                    (rem_secs > 0, |r: i64| format!("约 {r} 秒后触发")),
+                ],
+                |_| String::from("已到触发时间，等待调度唤醒"),
+            )
+        });
+    mux::priority_mux_lazy(
+        (fire_hint.as_deref(), detail),
+        [
+            (
+                fire_hint.is_some() && !detail.is_empty(),
+                |(h, d): (Option<&str>, &str)| format!("{} · {d}", h.unwrap_or("")),
+            ),
+            (fire_hint.is_some(), |(h, _): (Option<&str>, &str)| {
+                h.unwrap_or("").to_string()
+            }),
+            (!detail.is_empty(), |(_, d): (Option<&str>, &str)| {
+                d.to_string()
+            }),
+        ],
+        |_| String::new(),
     )
 }
 

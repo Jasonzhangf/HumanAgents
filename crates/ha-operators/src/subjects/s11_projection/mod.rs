@@ -436,6 +436,14 @@ fn evaluate_board_projection(
 ) -> Result<AdmittedBoardProjection, String> {
     let active_set: HashSet<String> = ctx.active_task_ids.iter().cloned().collect();
     let queued_set: HashSet<String> = ctx.queued_task_ids.iter().cloned().collect();
+    let queued_deque: std::collections::VecDeque<String> =
+        ctx.queued_task_ids.iter().cloned().collect();
+    let tasks_arc_map: HashMap<String, std::sync::Arc<TaskSnapshot>> = ctx
+        .tasks
+        .iter()
+        .cloned()
+        .map(|t| (t.task_id.clone(), std::sync::Arc::new(t)))
+        .collect();
     let timer_set: HashSet<String> = ctx.pending_timer_task_ids.iter().cloned().collect();
     let known_projects: HashSet<String> = ctx.known_project_ids.iter().cloned().collect();
     let known_agents: HashSet<String> = ctx.known_agent_keys.iter().cloned().collect();
@@ -528,14 +536,29 @@ fn evaluate_board_projection(
             .get(eff_snap.task_id.as_str())
             .copied()
             .unwrap_or((false, false));
-
-        let semantic_stage = crate::subjects::s11_runtime_projection_plan::resolve_projected_task_semantic_stage(
-            &eff_snap,
-            waiting_on_timer,
-            mux::mux2(is_active, 0, managed_exec_count),
-            has_live_child,
-            has_live_reviewer,
+        let has_live_delegated_peer = logic::not(
+            crate::subjects::s5_terminal_review_plan::collect_live_delegated_peer_ids_pure(
+                &tasks_arc_map,
+                &active_set,
+                &queued_deque,
+                &eff_snap,
+                crate::shared_chips::shared_main_session_classifier(&eff_snap),
+            )
+            .is_empty(),
         );
+
+        let semantic_stage = crate::subjects::s11_runtime_projection_plan::resolve_projected_task_wait_context(
+            &eff_snap,
+            crate::subjects::s11_runtime_projection_plan::ProjectedWaitInputs {
+                waiting_on_timer,
+                pending_managed_exec_count: mux::mux2(is_active, 0, managed_exec_count),
+                has_live_subtasks: has_live_child,
+                has_live_reviewer,
+                has_live_delegated_peer,
+                ..Default::default()
+            },
+        )
+        .semantic_stage;
 
         let board_lane_raw = classify_board_lane(&eff_snap);
         let board_lane = map_board_lane(board_lane_raw);

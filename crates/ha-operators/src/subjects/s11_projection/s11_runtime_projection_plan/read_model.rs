@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use pipeline_runtime::operators::{cmp, logic, mux};
+use pipeline_runtime::operators::{cmp, logic, mux, parse_gate};
 
 pub fn normalize_non_waiting_task_owner(effective: &mut TaskSnapshot) {
     logic::and(
@@ -21,6 +21,230 @@ pub fn normalize_non_waiting_task_owner(effective: &mut TaskSnapshot) {
     .unwrap_or(());
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProjectedWaitInputs<'a> {
+    pub waiting_on_timer: bool,
+    pub timer_fire_at: Option<&'a str>,
+    pub timer_summary: Option<&'a str>,
+    pub pending_managed_exec_count: usize,
+    pub managed_exec_summary: Option<&'a str>,
+    pub has_live_subtasks: bool,
+    pub has_live_reviewer: bool,
+    pub live_child_summary: Option<&'a str>,
+    pub live_reviewer_summary: Option<&'a str>,
+    pub has_live_delegated_peer: bool,
+    pub delegated_peer_summary: Option<&'a str>,
+    pub has_live_outgoing_ticket: bool,
+    pub outgoing_ticket_summary: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedWaitResolution {
+    pub semantic_stage: String,
+    pub wait_detail: Option<String>,
+    pub wait_fire_at: Option<String>,
+}
+
+fn non_empty_trimmed(opt: Option<&str>) -> Option<String> {
+    opt.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| parse_gate::truncate_chars(s, 96, "…").0)
+}
+
+pub fn resolve_projected_task_wait_context(
+    effective: &TaskSnapshot,
+    inputs: ProjectedWaitInputs<'_>,
+) -> ProjectedWaitResolution {
+    let pending_managed = logic::and(
+        inputs.pending_managed_exec_count > 0,
+        cmp::ne(effective.status, TaskStatus::Running),
+    );
+    let waiting_on_timer = logic::and(
+        inputs.waiting_on_timer,
+        cmp::ne(effective.status, TaskStatus::Running),
+    );
+    let has_user_question = effective.pending_ask.is_some();
+    let has_human_permission_request = effective.pending_approval.as_ref().is_some_and(|approval| {
+        approval.kind == ApprovalKind::Permission
+            && approval.requires_human
+            && approval.current_approver == "human"
+    });
+    let awaits_manager_acceptance = effective.requires_manager_acceptance;
+    let awaits_review = effective.delivery_outcome == Some(DeliveryOutcome::ExecutedPendingReview)
+        || effective.stage == Some(TaskStage::ReadyForReview);
+
+    let waiting_semantic_facts = WaitingSemanticFacts {
+        status: Some(effective.status),
+        has_live_reviewer: inputs.has_live_reviewer,
+        has_live_child: inputs.has_live_subtasks,
+        has_live_delegated_peer: inputs.has_live_delegated_peer,
+        has_live_outgoing_ticket: inputs.has_live_outgoing_ticket,
+        has_user_question,
+        has_human_permission_request,
+        awaits_manager_acceptance,
+        awaits_review,
+    };
+    let table_stage = resolve_waiting_semantic_stage(waiting_semantic_facts);
+    let is_waiting = cmp::eq(effective.status, TaskStatus::Waiting);
+    let is_blocked = cmp::eq(effective.status, TaskStatus::Blocked);
+    let is_hold_status = logic::or(is_waiting, is_blocked);
+    let ask_detail = effective
+        .pending_ask
+        .as_ref()
+        .and_then(|ask| non_empty_trimmed(Some(ask.question.as_str())))
+        .map(|q| format!("等待你回复：{q}"));
+    let perm_detail = effective
+        .pending_approval
+        .as_ref()
+        .and_then(|appr| non_empty_trimmed(Some(appr.reason.as_str())))
+        .map(|r| format!("等待权限授权：{r}"));
+    let exec_detail = non_empty_trimmed(inputs.managed_exec_summary)
+        .map(|s| format!("等待后台命令：{s}"))
+        .or_else(|| Some("等待后台命令完成".to_string()));
+    let timer_detail = non_empty_trimmed(inputs.timer_summary)
+        .map(|s| format!("定时唤醒：{s}"))
+        .or_else(|| Some("等待定时唤醒".to_string()));
+    let reviewer_detail = non_empty_trimmed(inputs.live_reviewer_summary)
+        .map(|s| format!("等待审查：{s}"))
+        .or_else(|| Some("等待独立审查回执".to_string()));
+    let child_detail = non_empty_trimmed(inputs.live_child_summary)
+        .map(|s| format!("等待子任务：{s}"))
+        .or_else(|| Some("等待子任务回传交付".to_string()));
+    let peer_detail = non_empty_trimmed(inputs.delegated_peer_summary)
+        .map(|s| format!("等待后台编排：{s}"))
+        .or_else(|| Some("等待后台编排完成".to_string()));
+    let ticket_detail = non_empty_trimmed(inputs.outgoing_ticket_summary)
+        .map(|s| format!("等待跨项目工单：{s}"))
+        .or_else(|| Some("等待跨项目工单回执".to_string()));
+
+    mux::priority_mux_lazy(
+        (
+            effective,
+            inputs,
+            table_stage,
+            exec_detail,
+            timer_detail,
+            reviewer_detail,
+            child_detail,
+            peer_detail,
+            ticket_detail,
+            ask_detail,
+            perm_detail,
+        ),
+        [
+            (
+                pending_managed,
+                |(_, inp, _, exec_d, _, _, _, _, _, _, _)| ProjectedWaitResolution {
+                    semantic_stage: mux::mux2_owned(
+                        inp.pending_managed_exec_count > 1,
+                        format!("等待 {} 个后台命令完成", inp.pending_managed_exec_count),
+                        "等待后台命令完成".to_string(),
+                    ),
+                    wait_detail: exec_d,
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                waiting_on_timer,
+                |(_, inp, _, _, timer_d, _, _, _, _, _, _)| ProjectedWaitResolution {
+                    semantic_stage: "等待定时唤醒".to_string(),
+                    wait_detail: timer_d,
+                    wait_fire_at: inp
+                        .timer_fire_at
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                },
+            ),
+            (
+                logic::and(is_waiting, inputs.has_live_reviewer),
+                |(_, _, _, _, _, rev_d, _, _, _, _, _)| ProjectedWaitResolution {
+                    semantic_stage: "等待审查".to_string(),
+                    wait_detail: rev_d,
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                logic::and(is_waiting, inputs.has_live_subtasks),
+                |(_, _, _, _, _, _, child_d, _, _, _, _)| ProjectedWaitResolution {
+                    semantic_stage: "等待内部交付".to_string(),
+                    wait_detail: child_d,
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                logic::and(is_waiting, inputs.has_live_delegated_peer),
+                |(_, _, _, _, _, _, _, peer_d, _, _, _)| ProjectedWaitResolution {
+                    semantic_stage: "等待后台编排".to_string(),
+                    wait_detail: peer_d,
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                logic::and(is_waiting, inputs.has_live_outgoing_ticket),
+                |(_, _, _, _, _, _, _, _, tkt_d, _, _)| ProjectedWaitResolution {
+                    semantic_stage: "等待跨项目工单".to_string(),
+                    wait_detail: tkt_d,
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                logic::and(is_waiting, has_user_question),
+                |(_, _, _, _, _, _, _, _, _, ask_d, _)| ProjectedWaitResolution {
+                    semantic_stage: "等待你回复".to_string(),
+                    wait_detail: ask_d.or_else(|| Some("等待你回复".to_string())),
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                logic::and(is_waiting, awaits_manager_acceptance),
+                |_| ProjectedWaitResolution {
+                    semantic_stage: "等待交付验收".to_string(),
+                    wait_detail: Some("等待创建者验收交付结果".to_string()),
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                logic::and(is_waiting, awaits_review),
+                |_| ProjectedWaitResolution {
+                    semantic_stage: "等待审查".to_string(),
+                    wait_detail: Some("已提交执行结果，等待审查结论".to_string()),
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                logic::and(is_blocked, has_human_permission_request),
+                |(_, _, _, _, _, _, _, _, _, _, perm_d)| ProjectedWaitResolution {
+                    semantic_stage: "等待权限授权".to_string(),
+                    wait_detail: perm_d.or_else(|| Some("等待权限授权".to_string())),
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                logic::and(is_hold_status, cmp::is_some(&table_stage)),
+                |(_, _, st, _, _, _, _, _, _, _, _)| ProjectedWaitResolution {
+                    semantic_stage: st.unwrap_or("等待中").to_string(),
+                    wait_detail: None,
+                    wait_fire_at: None,
+                },
+            ),
+            (
+                is_waiting,
+                |_| ProjectedWaitResolution {
+                    semantic_stage: "空等异常（无等待目标）".to_string(),
+                    wait_detail: Some("无在途子任务、后台编排、工单、定时器或命令，等待自动巡检唤醒".to_string()),
+                    wait_fire_at: None,
+                },
+            ),
+        ],
+        |(eff, _, _, _, _, _, _, _, _, _, _)| ProjectedWaitResolution {
+            semantic_stage: resolve_task_semantic_stage(eff.status, eff.stage).to_string(),
+            wait_detail: None,
+            wait_fire_at: None,
+        },
+    )
+}
+
 pub fn resolve_projected_task_semantic_stage(
     effective: &TaskSnapshot,
     waiting_on_timer: bool,
@@ -28,39 +252,17 @@ pub fn resolve_projected_task_semantic_stage(
     has_live_subtasks: bool,
     has_live_reviewer: bool,
 ) -> String {
-    let pending_managed = logic::and(
-        pending_managed_exec_count > 0,
-        cmp::ne(effective.status, TaskStatus::Running),
-    );
-    let Some(()) = logic::not(pending_managed).then_some(()) else {
-        return mux::mux2_owned(
-            pending_managed_exec_count > 1,
-            format!("等待 {pending_managed_exec_count} 个后台命令完成"),
-            "等待后台命令完成".to_string(),
-        );
-    };
-    let Some(()) = logic::not(waiting_on_timer).then_some(()) else {
-        return "等待定时唤醒".to_string();
-    };
-    let waiting_semantic_facts = WaitingSemanticFacts {
-        status: Some(effective.status),
-        has_live_reviewer,
-        has_live_child: has_live_subtasks,
-        has_user_question: effective.pending_ask.is_some(),
-        has_human_permission_request: effective.pending_approval.as_ref().is_some_and(|approval| {
-            approval.kind == ApprovalKind::Permission
-                && approval.requires_human
-                && approval.current_approver == "human"
-        }),
-        awaits_manager_acceptance: effective.requires_manager_acceptance,
-        awaits_review: effective.delivery_outcome == Some(DeliveryOutcome::ExecutedPendingReview)
-            || effective.stage == Some(TaskStage::ReadyForReview),
-    };
-    resolve_waiting_semantic_stage(waiting_semantic_facts)
-        .map(|stage| stage.to_string())
-        .unwrap_or_else(|| {
-            resolve_task_semantic_stage(effective.status, effective.stage).to_string()
-        })
+    resolve_projected_task_wait_context(
+        effective,
+        ProjectedWaitInputs {
+            waiting_on_timer,
+            pending_managed_exec_count,
+            has_live_subtasks,
+            has_live_reviewer,
+            ..Default::default()
+        },
+    )
+    .semantic_stage
 }
 
 fn advance_rfc3339_slot(slot: &mut Option<String>, event_ts: &str) {

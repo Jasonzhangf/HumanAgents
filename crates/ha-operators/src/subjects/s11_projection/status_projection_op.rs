@@ -342,6 +342,8 @@ pub struct WaitingSemanticFacts {
     pub status: Option<TaskStatus>,
     pub has_live_reviewer: bool,
     pub has_live_child: bool,
+    pub has_live_delegated_peer: bool,
+    pub has_live_outgoing_ticket: bool,
     pub has_user_question: bool,
     pub has_human_permission_request: bool,
     pub awaits_manager_acceptance: bool,
@@ -353,6 +355,8 @@ pub struct WaitingSemanticRule {
     pub status: TaskStatus,
     pub has_live_reviewer: Option<bool>,
     pub has_live_child: Option<bool>,
+    pub has_live_delegated_peer: Option<bool>,
+    pub has_live_outgoing_ticket: Option<bool>,
     pub has_user_question: Option<bool>,
     pub has_human_permission_request: Option<bool>,
     pub awaits_manager_acceptance: Option<bool>,
@@ -367,6 +371,8 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
         status: TaskStatus::Waiting,
         has_live_reviewer: Some(true),
         has_live_child: None,
+        has_live_delegated_peer: None,
+        has_live_outgoing_ticket: None,
         has_user_question: None,
         has_human_permission_request: None,
         awaits_manager_acceptance: None,
@@ -377,6 +383,8 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
         status: TaskStatus::Waiting,
         has_live_reviewer: None,
         has_live_child: Some(true),
+        has_live_delegated_peer: None,
+        has_live_outgoing_ticket: None,
         has_user_question: None,
         has_human_permission_request: None,
         awaits_manager_acceptance: None,
@@ -387,6 +395,44 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
         status: TaskStatus::Waiting,
         has_live_reviewer: None,
         has_live_child: None,
+        has_live_delegated_peer: Some(true),
+        has_live_outgoing_ticket: None,
+        has_user_question: None,
+        has_human_permission_request: None,
+        awaits_manager_acceptance: None,
+        awaits_review: None,
+        semantic_stage_zh: "等待后台编排",
+    },
+    WaitingSemanticRule {
+        status: TaskStatus::Waiting,
+        has_live_reviewer: None,
+        has_live_child: None,
+        has_live_delegated_peer: None,
+        has_live_outgoing_ticket: Some(true),
+        has_user_question: None,
+        has_human_permission_request: None,
+        awaits_manager_acceptance: None,
+        awaits_review: None,
+        semantic_stage_zh: "等待跨项目工单",
+    },
+    WaitingSemanticRule {
+        status: TaskStatus::Waiting,
+        has_live_reviewer: None,
+        has_live_child: None,
+        has_live_delegated_peer: None,
+        has_live_outgoing_ticket: None,
+        has_user_question: Some(true),
+        has_human_permission_request: None,
+        awaits_manager_acceptance: None,
+        awaits_review: None,
+        semantic_stage_zh: "等待你回复",
+    },
+    WaitingSemanticRule {
+        status: TaskStatus::Waiting,
+        has_live_reviewer: None,
+        has_live_child: None,
+        has_live_delegated_peer: None,
+        has_live_outgoing_ticket: None,
         has_user_question: None,
         has_human_permission_request: None,
         awaits_manager_acceptance: Some(true),
@@ -397,6 +443,8 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
         status: TaskStatus::Waiting,
         has_live_reviewer: None,
         has_live_child: None,
+        has_live_delegated_peer: None,
+        has_live_outgoing_ticket: None,
         has_user_question: None,
         has_human_permission_request: None,
         awaits_manager_acceptance: None,
@@ -404,19 +452,11 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
         semantic_stage_zh: "等待审查",
     },
     WaitingSemanticRule {
-        status: TaskStatus::Waiting,
-        has_live_reviewer: None,
-        has_live_child: None,
-        has_user_question: Some(true),
-        has_human_permission_request: None,
-        awaits_manager_acceptance: None,
-        awaits_review: None,
-        semantic_stage_zh: "等待你回复",
-    },
-    WaitingSemanticRule {
         status: TaskStatus::Blocked,
         has_live_reviewer: None,
         has_live_child: None,
+        has_live_delegated_peer: None,
+        has_live_outgoing_ticket: None,
         has_user_question: None,
         has_human_permission_request: Some(true),
         awaits_manager_acceptance: None,
@@ -434,6 +474,12 @@ pub fn resolve_waiting_semantic_stage(facts: WaitingSemanticFacts) -> Option<&'s
             && rule
                 .has_live_child
                 .is_none_or(|value| value == facts.has_live_child)
+            && rule
+                .has_live_delegated_peer
+                .is_none_or(|value| value == facts.has_live_delegated_peer)
+            && rule
+                .has_live_outgoing_ticket
+                .is_none_or(|value| value == facts.has_live_outgoing_ticket)
             && rule
                 .has_user_question
                 .is_none_or(|value| value == facts.has_user_question)
