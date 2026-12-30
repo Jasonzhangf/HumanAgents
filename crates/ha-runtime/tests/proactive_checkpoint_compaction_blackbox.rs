@@ -572,7 +572,7 @@ async fn atomic_checkpoint_save_runs_llm_summary_persists_structured_ckpt_and_re
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("rcc".into()),
-        rcc_base_url: Some(base_url),
+        rcc_base_url: Some(base_url.clone()),
         model: Some("gpt-5.4".into()),
         ..Default::default()
     }));
@@ -793,7 +793,7 @@ async fn mandatory_human_reply_gate_allows_one_fast_check_then_blocks_silent_exe
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("rcc".into()),
-        rcc_base_url: Some(base_url),
+        rcc_base_url: Some(base_url.clone()),
         model: Some("gpt-5.4".into()),
         ..Default::default()
     }));
@@ -876,5 +876,323 @@ async fn mandatory_human_reply_gate_allows_one_fast_check_then_blocks_silent_exe
         "journal must record the user.reply message"
     );
 
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+fn mock_responses_tool_sse_with_usage(
+    call_id: &str,
+    name: &str,
+    args: Value,
+    resp_id: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+) -> String {
+    let args_str = serde_json::to_string(&args).unwrap();
+    format!(
+        "event: response.output_item.done\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "call_id": call_id,
+                "name": name,
+                "arguments": args_str,
+            }
+        }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": input_tokens + output_tokens
+                }
+            }
+        })
+    )
+}
+
+fn mock_responses_text_sse_with_usage(
+    text: &str,
+    resp_id: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+) -> String {
+    format!(
+        "event: response.output_text.delta\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({ "type": "response.output_text.delta", "delta": text }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": input_tokens + output_tokens
+                }
+            }
+        })
+    )
+}
+
+#[tokio::test]
+async fn atomic_checkpoint_compaction_with_inflated_summary_usage_and_cold_reopen_succeeds() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dummy_rt, dir) = make_temp_runtime("inflated-summary-usage");
+    drop(_dummy_rt);
+    std::fs::write(
+        dir.join("node.json"),
+        r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+    )
+    .expect("seed node.json");
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).expect("create ws");
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let (base_url, captured, srv) = spawn_mock_responses_server(move |_idx, body| {
+        let s = body.to_string();
+        if s.contains("COLD-REOPEN-STALE-GOAL") {
+            return mock_responses_tool_sse_with_usage(
+                "call-reopen-end",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "reopened ok" }),
+                "resp-reopen-1",
+                37_500,
+                120,
+            );
+        }
+        if !s.contains("INFLATED-SUMMARY-TEST-GOAL") {
+            return mock_responses_tool_sse(
+                "other-end",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "idle" }),
+                "resp-other",
+            );
+        }
+        match step.fetch_add(1, Ordering::SeqCst) {
+            0 => mock_responses_tool_sse_with_usage(
+                "call-save-inflated",
+                "checkpoint.op",
+                json!({ "action": "save", "title": "mid-run", "conclusion": "checkpoint saved" }),
+                "resp-inf-1",
+                164_199,
+                200,
+            ),
+            1 => mock_responses_text_sse_with_usage(
+                r#"{"title":"Mid-Run Checkpoint","conclusion":"Progress saved","verifiedFacts":["step 1 done"],"artifacts":[],"nextGoal":"Finish run"}"#,
+                "resp-inf-2",
+                334_302,
+                500,
+            ),
+            _ => mock_responses_tool_sse_with_usage(
+                "call-end-inflated",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "done after inflated summary" }),
+                "resp-inf-3",
+                37_200,
+                150,
+            ),
+        }
+    })
+    .await;
+
+    let mut cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url.clone()),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    cfg.context_window_tokens = 262_144;
+    cfg.compact_threshold_percent = 75;
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "InflatedProj").expect("create proj");
+    let holder = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Implicit);
+
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Inflated Summary Task".into(),
+                directive: "INFLATED-SUMMARY-TEST-GOAL: verify post-compaction continuation".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some(ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit)),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder.clone()),
+                session_id: Some("inflated-s1".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    rt.enqueue(&tid).expect("enqueue");
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let final_snap = loop {
+        let snap = rt.get_task(&tid).expect("task exists").snapshot;
+        if (!snap.checkpoints.is_empty()
+            && matches!(
+                snap.status,
+                ha_types::TaskStatus::Succeeded
+                    | ha_types::TaskStatus::Failed
+                    | ha_types::TaskStatus::Waiting
+                    | ha_types::TaskStatus::ReadyForReview
+            ))
+            || snap.status == ha_types::TaskStatus::Failed
+        {
+            break snap;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for inflated-summary turn, status={:?}, ckpts={}",
+            snap.status,
+            snap.checkpoints.len()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+
+    let journal_text = std::fs::read_to_string(rt.store.journal_path(&tid)).unwrap_or_default();
+    let req_count = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|b| b.to_string().contains("INFLATED-SUMMARY-TEST-GOAL"))
+        .count();
+    assert!(
+        req_count >= 3,
+        "expected >= 3 LLM requests (save -> summary@334k -> continue), got {req_count}; status={:?}, journal_tail={}",
+        final_snap.status,
+        &journal_text[journal_text.len().saturating_sub(1200)..]
+    );
+    assert!(
+        journal_text.contains("\"turn.compacted\""),
+        "journal must record turn.compacted"
+    );
+    assert!(
+        !journal_text.contains("context.budget"),
+        "journal must not fail with context.budget after compaction; tail={}",
+        &journal_text[journal_text.len().saturating_sub(1200)..]
+    );
+
+    // Cold-boot reopen simulation: stale 334,302 record already persisted in usage.jsonl
+    // + committed checkpoint + no LiveTurnContext on a fresh KernelRuntime.
+    drop(rt);
+    let mut cfg2 = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url.clone()),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    cfg2.context_window_tokens = 262_144;
+    cfg2.compact_threshold_percent = 75;
+    let rt2 = KernelRuntime::new(cfg2, false);
+    let created2 = rt2
+        .create_task(
+            TaskCreateInput {
+                title: "Cold Reopen Task".into(),
+                directive: "COLD-REOPEN-STALE-GOAL: recover with stale usage.jsonl".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some(ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit)),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder.clone()),
+                session_id: Some("cold-reopen-s1".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create cold reopen task");
+    let tid2 = created2.snapshot.task_id;
+    ha_operators::checkpoint_op::commit_checkpoint(
+        &rt2.store,
+        &tid2,
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: "continued".into(),
+            summary: "Prior checkpoint before crash".into(),
+            turn_count: 1,
+            compressed: None,
+            recovery_state: None,
+        },
+    )
+    .expect("commit checkpoint");
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    rt2.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {
+        ts: chrono::Utc::now().to_rfc3339(),
+        ts_ms: now_ms,
+        provider_id: "rcc".into(),
+        key_id: "no-key".into(),
+        model: "gpt-5.4".into(),
+        project_id: proj.id.clone(),
+        agent_key: holder.clone(),
+        agent_category: "subagent".into(),
+        work_role: "worker".into(),
+        task_id: Some(tid2.clone()),
+        ok: true,
+        error_code: None,
+        input_tokens: 334_302,
+        output_tokens: 1_885,
+        cached_input_tokens: 330_517,
+        total_tokens: 336_187,
+        latency_ms: 59_714,
+        cache_slot: None,
+        sticky_turn_state_hit: None,
+    });
+    // Simulate a fresh daemon boot where only disk usage.jsonl exists (in-memory cache empty).
+    drop(rt2);
+    let mut cfg3 = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    cfg3.context_window_tokens = 262_144;
+    cfg3.compact_threshold_percent = 75;
+    let rt3 = KernelRuntime::new(cfg3, false);
+    rt3.enqueue(&tid2).expect("enqueue cold reopen task");
+    let deadline2 = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let reopen_snap = loop {
+        let snap = rt3.get_task(&tid2).expect("reopen task exists").snapshot;
+        if matches!(
+            snap.status,
+            ha_types::TaskStatus::Succeeded
+                | ha_types::TaskStatus::Failed
+                | ha_types::TaskStatus::Waiting
+                | ha_types::TaskStatus::ReadyForReview
+        ) {
+            break snap;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline2,
+            "timed out waiting for cold-reopen turn, status={:?}",
+            snap.status
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+    let reopen_journal = std::fs::read_to_string(rt3.store.journal_path(&tid2)).unwrap_or_default();
+    let reopen_reqs = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|b| b.to_string().contains("COLD-REOPEN-STALE-GOAL"))
+        .count();
+    assert!(
+        reopen_reqs >= 1,
+        "expected cold-reopen task to reach mock server without budget crash; status={:?}, journal_tail={}",
+        reopen_snap.status,
+        &reopen_journal[reopen_journal.len().saturating_sub(1200)..]
+    );
+    assert!(
+        !reopen_journal.contains("context.budget"),
+        "cold-reopen task must not fail with context.budget; tail={}",
+        &reopen_journal[reopen_journal.len().saturating_sub(1200)..]
+    );
+    srv.abort();
     drop(std::fs::remove_dir_all(&dir));
 }

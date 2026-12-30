@@ -140,18 +140,69 @@ impl KernelRuntime {
         self.config.data_root.join("stats").join("usage.jsonl")
     }
 
+    /// Marks a task's live input-token cache as cleared so stale pre-reset records
+    /// in `usage.jsonl` cannot be resurrected on subsequent cold cache lookups.
+    pub(crate) fn clear_latest_task_usage_input_tokens(&self, task_id: &str) {
+        let cutoff_ms = Utc::now().timestamp_millis();
+        self.latest_usage_reset_ms
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(task_id.to_string())
+            .and_modify(|v| *v = (*v).max(cutoff_ms))
+            .or_insert(cutoff_ms);
+        let mut cache = self
+            .latest_usage_input_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        for ((tid, _), val) in cache.iter_mut() {
+            if tid == task_id {
+                *val = None;
+            }
+        }
+    }
+
+    /// Refreshes projected `last_request_input_tokens` right after a checkpoint rotation
+    /// compacts the context window so UI telemetry reflects the post-compaction size.
+    pub(crate) fn update_task_live_context_after_compaction(
+        &self,
+        task_id: &str,
+        compacted_tokens: usize,
+    ) {
+        let mut updated = false;
+        {
+            let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = stats_map.get_mut(task_id) {
+                entry.last_request_input_tokens = compacted_tokens as u64;
+                entry.last_request_cached_input_tokens = 0;
+                updated = true;
+            }
+        }
+        if updated {
+            self.bump_tasks_version();
+        }
+    }
+
     /// Read the newest successful usage record for one exact task and agent: O(1) in-memory
     /// hot lookup first, falling back to a bounded 4 MiB ledger tail scan only on cold miss.
     pub fn latest_task_usage_input_tokens(&self, task_id: &str, agent_key: &str) -> Option<u64> {
         let key = (task_id.to_string(), agent_key.to_string());
-        if let Some(&cached) = self
+        match self
             .latest_usage_input_tokens
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
+            .copied()
         {
-            return Some(cached);
+            Some(Some(cached)) => return Some(cached),
+            Some(None) => return None,
+            None => {}
         }
+        let min_ts_ms = self
+            .latest_usage_reset_ms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+            .copied();
         use std::io::{Read, Seek, SeekFrom};
         const TAIL_BYTES: u64 = 4 * 1024 * 1024;
         let mut file = std::fs::File::open(self.usage_ledger_path()).ok()?;
@@ -171,6 +222,7 @@ impl KernelRuntime {
                     && record.input_tokens > 0
                     && record.task_id.as_deref() == Some(task_id)
                     && record.agent_key == agent_key
+                    && !min_ts_ms.is_some_and(|cutoff| record.ts_ms <= cutoff)
                 {
                     matched = Some(record.input_tokens);
                 }
@@ -181,7 +233,12 @@ impl KernelRuntime {
             self.latest_usage_input_tokens
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(key, tokens);
+                .insert(key, Some(tokens));
+        } else if min_ts_ms.is_some() {
+            self.latest_usage_input_tokens
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, None);
         }
         found
     }
@@ -253,15 +310,23 @@ impl KernelRuntime {
     }
 
     pub fn record_model_usage(&self, rec: &UsageLedgerRecord) {
+        self.record_model_usage_for_context(rec, true);
+    }
+
+    pub fn record_model_usage_for_context(
+        &self,
+        rec: &UsageLedgerRecord,
+        update_live_context_tokens: bool,
+    ) {
         if rec.ok {
             let _ignored = self.record_successful_request();
         }
         if let Some(tid) = parse_gate::first_non_empty(&[rec.task_id.as_deref()]) {
-            if rec.ok && rec.input_tokens > 0 {
+            if update_live_context_tokens && rec.ok && rec.input_tokens > 0 {
                 self.latest_usage_input_tokens
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert((tid.to_string(), rec.agent_key.clone()), rec.input_tokens);
+                    .insert((tid.to_string(), rec.agent_key.clone()), Some(rec.input_tokens));
             }
             {
                 let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
@@ -279,7 +344,7 @@ impl KernelRuntime {
                     .cached_input_tokens
                     .saturating_add(rec.cached_input_tokens);
                 entry.total_tokens = entry.total_tokens.saturating_add(rec.total_tokens);
-                if rec.ok {
+                if rec.ok && update_live_context_tokens {
                     entry.last_request_input_tokens = rec.input_tokens;
                     entry.last_request_output_tokens = rec.output_tokens;
                     entry.last_request_cached_input_tokens = rec.cached_input_tokens;

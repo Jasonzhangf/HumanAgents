@@ -210,3 +210,150 @@ async fn shared_main_turn_end_below_watermark_retains_live_turn_context() {
     );
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn clear_live_turn_context_does_not_resurrect_stale_usage_from_disk_ledger() {
+    let (rt, dir) = make_temp_runtime("no-disk-resurrect");
+    let agent_key = "proj-ctx:explicit";
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "disk ledger reset".into(),
+                directive: "do work".into(),
+                project_id: Some("proj-ctx".into()),
+                creator_id: Some(agent_key.into()),
+                initial_owner: Some(agent_key.into()),
+                agent_key: Some(agent_key.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id;
+    let ctx = make_sample_live_ctx(agent_key, 0);
+    rt.save_live_turn_context(&tid, ctx.clone());
+
+    let mk_rec = |in_tok: u64, ts_ms: i64| ha_operators::stats_op::UsageLedgerRecord {
+        ts: chrono::DateTime::from_timestamp_millis(ts_ms)
+            .unwrap()
+            .to_rfc3339(),
+        ts_ms,
+        provider_id: "rcc-10000".into(),
+        key_id: "no-key".into(),
+        model: "omlx.DeepSeek-V4.1-Flash".into(),
+        project_id: "proj-ctx".into(),
+        agent_key: agent_key.into(),
+        agent_category: "main".into(),
+        work_role: "explicit".into(),
+        task_id: Some(tid.clone()),
+        ok: true,
+        error_code: None,
+        input_tokens: in_tok,
+        output_tokens: 500,
+        cached_input_tokens: 0,
+        total_tokens: in_tok + 500,
+        latency_ms: 100,
+        cache_slot: None,
+        sticky_turn_state_hit: None,
+    };
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    rt.record_model_usage(&mk_rec(334_302, now_ms - 1_000));
+    assert_eq!(
+        rt.latest_task_usage_input_tokens(&tid, agent_key),
+        Some(334_302)
+    );
+
+    ha_operators::task_ops::task_close_op(
+        &rt.store,
+        &tid,
+        agent_key,
+        &[
+            ha_types::TaskAuthorityRole::Executor,
+            ha_types::TaskAuthorityRole::Creator,
+        ],
+        "succeeded",
+        Some("done"),
+    )
+    .unwrap();
+    rt.finalize_turn(&tid, Some(ctx));
+
+    assert_eq!(
+        rt.latest_task_usage_input_tokens(&tid, agent_key),
+        None,
+        "clear_live_turn_context must not resurrect stale pre-reset input_tokens from usage.jsonl"
+    );
+
+    rt.record_model_usage(&mk_rec(37_000, now_ms + 1_000));
+    assert_eq!(
+        rt.latest_task_usage_input_tokens(&tid, agent_key),
+        Some(37_000)
+    );
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn auxiliary_compaction_usage_does_not_overwrite_live_context_tokens() {
+    let (rt, dir) = make_temp_runtime("aux-usage-isolation");
+    let agent_key = "proj-ctx:explicit";
+    let created = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "aux usage isolation".into(),
+                directive: "do work".into(),
+                project_id: Some("proj-ctx".into()),
+                creator_id: Some(agent_key.into()),
+                initial_owner: Some(agent_key.into()),
+                agent_key: Some(agent_key.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let tid = created.snapshot.task_id;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mk_rec = |in_tok: u64, ts_ms: i64| ha_operators::stats_op::UsageLedgerRecord {
+        ts: chrono::DateTime::from_timestamp_millis(ts_ms)
+            .unwrap()
+            .to_rfc3339(),
+        ts_ms,
+        provider_id: "rcc-10000".into(),
+        key_id: "no-key".into(),
+        model: "omlx.DeepSeek-V4.1-Flash".into(),
+        project_id: "proj-ctx".into(),
+        agent_key: agent_key.into(),
+        agent_category: "main".into(),
+        work_role: "explicit".into(),
+        task_id: Some(tid.clone()),
+        ok: true,
+        error_code: None,
+        input_tokens: in_tok,
+        output_tokens: 500,
+        cached_input_tokens: 0,
+        total_tokens: in_tok + 500,
+        latency_ms: 100,
+        cache_slot: None,
+        sticky_turn_state_hit: None,
+    };
+
+    rt.record_model_usage(&mk_rec(120_000, now_ms));
+    rt.record_model_usage_for_context(&mk_rec(334_302, now_ms + 100), false);
+
+    assert_eq!(
+        rt.latest_task_usage_input_tokens(&tid, agent_key),
+        Some(120_000),
+        "auxiliary compaction call must not overwrite live context token cache"
+    );
+    let task_stats = rt
+        .get_task(&tid)
+        .expect("task exists")
+        .live_stats;
+    assert_eq!(task_stats.input_tokens, 454_302);
+    assert_eq!(task_stats.model_calls, 2);
+    assert_eq!(task_stats.last_request_input_tokens, 120_000);
+    drop(std::fs::remove_dir_all(&dir));
+}
