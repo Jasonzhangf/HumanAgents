@@ -445,16 +445,6 @@ impl KernelRuntime {
     }
 }
 
-pub(crate) fn extract_panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic payload".to_string()
-    }
-}
-
 #[cfg(test)]
 mod storm_tests {
     use super::*;
@@ -683,7 +673,7 @@ mod storm_tests {
         let Err(payload) = caught else {
             panic!("expected catch_unwind Err");
         };
-        let msg = extract_panic_payload_message(payload.as_ref());
+        let msg = crate::runtime_fault::format_panic_payload(payload.as_ref());
         assert_eq!(msg, "synthetic UTF-8 slice bug");
         rt.isolate_task_panic_failure(&panic_tid, &msg);
         rt.finalize_turn(&panic_tid, None);
