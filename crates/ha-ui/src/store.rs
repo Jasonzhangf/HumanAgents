@@ -3165,6 +3165,8 @@ impl UiV2AppStore {
             .agent_key
             .as_deref()
             .map(ha_types::ConsoleAgentRole::from_agent_key);
+        let is_live_memory =
+            own_role == Some(ha_types::ConsoleAgentRole::Memory) && snap.status.is_live();
         let is_internal_bg_role = matches!(
             own_role,
             Some(
@@ -3184,10 +3186,12 @@ impl UiV2AppStore {
                 .flatten()
                 .map(|k| ha_types::project_id_from_agent_key(k.trim()))
                 .any(|p| !p.is_empty() && !ha_types::is_global_project(p));
-            if non_global_proj || non_global_actor || is_internal_bg_role {
+            if non_global_proj || non_global_actor || (is_internal_bg_role && !is_live_memory) {
                 return false;
             }
-            return is_direct_actor_match || self.task_has_ancestor_owned_by(snap, ak);
+            return is_direct_actor_match
+                || is_live_memory
+                || self.task_has_ancestor_owned_by(snap, ak);
         }
         if ak.ends_with(":tech_master") {
             return self.task_belongs_to_tech_master_session(snap, ak);
@@ -3201,7 +3205,7 @@ impl UiV2AppStore {
             if !belongs_proj {
                 return false;
             }
-            if is_direct_actor_match {
+            if is_direct_actor_match || is_live_memory {
                 return true;
             }
             return !self.is_isolated_tech_master_task(snap) && !is_internal_bg_role;
