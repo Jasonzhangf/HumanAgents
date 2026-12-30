@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/symbols-0239-main-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0239",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/chip-change-receipt-0239-symbols-wildcard.json",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/code_intel/nncode.rs",
+    "crates/ha-operators/tests/nncode_code_intel_backend_blackbox.rs",
+    "crates/ha-operators/tests/nncode_p4zero_blackbox.rs",
+    "scripts/nncode-symbols-probe.py"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test nncode_code_intel_backend_blackbox symbols_",
+    "exit_code": 101,
+    "stdout_tail": "99_code_op_real_single_language_symbols_not_found_trace' (273785350) panicked at crates/ha-operators/tests/nncode_code_intel_backend_blackbox.rs:53:34:\ncalled `Result::unwrap()` on an `Err` value: PoisonError { .. }\n\n---- symbols_wildcard_precedes_binary_resolution stdout ----\n\nthread 'symbols_wildcard_precedes_binary_resolution' (273785353) panicked at crates/ha-operators/tests/nncode_code_intel_backend_blackbox.rs:847:13:\nnn-code binary missing: /Volumes/extension/tmp/humanagent/symbols-wildcard-722d1635ae9849beaf5f90f97fbf7a08/missing (from NN_CODE_BIN); code.* backend is Fail-Closed\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- symbols_exact_and_list_reach_backend stdout ----\n\nthread 'symbols_exact_and_list_reach_backend' (273785352) panicked at crates/ha-operators/tests/nncode_code_intel_backend_blackbox.rs:53:34:\ncalled `Result::unwrap()` on an `Err` value: PoisonError { .. }\n\n\nfailures:\n    bug0199_code_op_real_single_language_symbols_not_found_trace\n    symbols_exact_and_list_reach_backend\n    symbols_wildcard_precedes_binary_resolution\n\ntest result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "his enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 52s\n     Running tests/nncode_code_intel_backend_blackbox.rs (target/debug/deps/nncode_code_intel_backend_blackbox-42c95e8b4df1040a)\nerror: test failed, to rerun pass `-p ha-operators --test nncode_code_intel_backend_blackbox`\n",
+    "ran_at": "2026-12-30T17:16:16Z"
+  },
+  "blackbox_repro": {
+    "cmd": "python3 scripts/nncode-symbols-probe.py --live-post",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "no-config\\\" \\\"-F\\\" \\\"-w\\\" \\\"--\\\" \\\"*\\\" \\\"src/lib.rs\\\"\",\"commandSummary\":\"literal_word resolvedScopes=[\\\"src/lib.rs\\\"] languageGlobs=[] rgExitCode=1 skippedExtensions=[]\",\"declarationsOnly\":false,\"hiddenIncluded\":true,\"languageGlobs\":[],\"mode\":\"literal_word\",\"resolvedScopes\":[\"src/lib.rs\"],\"respectsGitignore\":false,\"rgExitCode\":1,\"skippedExtensions\":[],\"steps\":[{\"op\":\"RG_EXACT\",\"params\":{\"executionTrace\":{\"args\":[\"--json\",\"--line-number\",\"--column\",\"--no-messages\",\"--no-config\",\"-F\",\"-w\",\"--\",\"*\",\"src/lib.rs\"],\"backend\":\"rg\",\"hiddenIncluded\":true,\"languageGlobs\":[],\"mode\":\"literal_word\",\"resolvedScopes\":[\"src/lib.rs\"],\"respectsGitignore\":false,\"rgExitCode\":1},\"pattern\":\"*\",\"scope\":\"src/lib.rs\",\"symbol\":\"*\"},\"rgExitCode\":1,\"scope\":\"src/lib.rs\"}]},\"language\":\"rust\",\"looseCount\":0,\"looseMatches\":[],\"provenanceCommand\":\"nn-code trace --run-id nn-code-1798650988636-a7b36f93\",\"queryKind\":\"symbols\",\"rc\":1,\"runId\":\"nn-code-1798650988636-a7b36f93\",\"status\":\"not_found\",\"subcmd\":\"symbols\",\"symbol\":\"*\",\"terminalReason\":null,\"unverifiedCandidates\":[],\"unverifiedTruncated\":false,\"verifiedCount\":0,\"verifiedMatches\":[]}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n",
+    "ran_at": "2026-12-30T17:16:28Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test nncode_code_intel_backend_blackbox symbols_",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest bug0199_single_language_symbols_not_found_preserves_trace ... ok\ntest symbols_wildcard_precedes_binary_resolution ... ok\ntest symbols_exact_and_list_reach_backend ... ok\ntest bug0199_code_op_real_single_language_symbols_not_found_trace ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 1.34s\n\n",
+    "stderr_tail": "5\n   |\n36 | pub(crate) enum AcceptancePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 35s\n     Running tests/nncode_code_intel_backend_blackbox.rs (target/debug/deps/nncode_code_intel_backend_blackbox-42c95e8b4df1040a)\n",
+    "ran_at": "2026-12-30T17:27:38Z"
+  },
+  "blackbox_green": {
+    "cmd": "python3 scripts/nncode-symbols-probe.py --live-post",
+    "exit_code": 0,
+    "stdout_tail": "t\"}\n{\"elapsed_us\": 220201, \"ok\": true, \"output_bytes\": 631, \"query\": \"alpha\", \"sample\": 9, \"sqlite_end_bytes\": 528384, \"sqlite_start_bytes\": 483328, \"wal_end_bytes\": 0, \"wal_sampled_peak_bytes\": 222512, \"wal_start_bytes\": 0, \"arm\": \"post\", \"interval\": 5, \"phase\": \"hot\"}\n{\"summary\": true, \"arm\": \"post\", \"query\": \"*\", \"phase\": \"cold\", \"n\": 5, \"median_us\": 2866, \"max_us\": 13608, \"p95_us\": 13608, \"total_output_bytes\": 765}\n{\"summary\": true, \"arm\": \"post\", \"query\": \"*\", \"phase\": \"hot\", \"n\": 45, \"median_us\": 3021, \"max_us\": 27510, \"p95_us\": 23075, \"total_output_bytes\": 6885}\n{\"summary\": true, \"arm\": \"post\", \"query\": \"?\", \"phase\": \"cold\", \"n\": 5, \"median_us\": 1363, \"max_us\": 6213, \"p95_us\": 6213, \"total_output_bytes\": 765}\n{\"summary\": true, \"arm\": \"post\", \"query\": \"?\", \"phase\": \"hot\", \"n\": 45, \"median_us\": 1141, \"max_us\": 5286, \"p95_us\": 2914, \"total_output_bytes\": 6885}\n{\"summary\": true, \"arm\": \"post\", \"query\": \"alpha\", \"phase\": \"cold\", \"n\": 5, \"median_us\": 230220, \"max_us\": 258586, \"p95_us\": 258586, \"total_output_bytes\": 3155}\n{\"summary\": true, \"arm\": \"post\", \"query\": \"alpha\", \"phase\": \"hot\", \"n\": 45, \"median_us\": 229153, \"max_us\": 428563, \"p95_us\": 412548, \"total_output_bytes\": 28391}\n",
+    "stderr_tail": "       file_writer: bool,\n    |                 ^^^^^^^^^^^\n422 |                 touches_high_risk: bool,\n    |                 ^^^^^^^^^^^^^^^^^\n\n\nwarning: variants `DenyDelegatedChildren` and `Deny` are never constructed\n  --> crates/ha-operators/src/subjects/s5_turn_verification/review_op/acceptance_rules.rs:39:5\n   |\n36 | pub(crate) enum AcceptancePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\n\n",
+    "ran_at": "2026-12-30T17:28:16Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 622,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 35,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T17:29:26Z",
+  "bug_bound_at": "2026-12-30T17:21:01Z",
+  "verified_at": "2026-12-30T17:29:26Z"
+}

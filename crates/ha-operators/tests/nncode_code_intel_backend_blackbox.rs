@@ -836,3 +836,42 @@ fn bug0213_real_code_op_literal_search_preserves_diagnostic_hint() {
         assert_eq!(actual.get("diagnosticHint"), expected.get("diagnosticHint"));
     });
 }
+
+#[test]
+fn symbols_wildcard_precedes_binary_resolution() {
+    let f = Fixture::new("symbols-wildcard");
+    with_nn_code_bin(Some(&f.root.join("missing")), || {
+        for name in ["*", "foo*", "fo?o"] {
+            let out = nncode::execute(&["symbols".into(), "--symbol".into(), name.into()], None);
+            let err = out.result.unwrap_err();
+            assert!(
+                err.contains("list: true") && err.contains("action: \"files\""),
+                "{err}"
+            );
+            assert_eq!(out.status, "rejected");
+        }
+    });
+}
+
+#[test]
+fn symbols_exact_and_list_reach_backend() {
+    let f = Fixture::new("symbols-exact");
+    let args = f.root.join("args");
+    let bin = f.write_script(
+        "nn-code",
+        &FAKE_ACHIEVED_SEARCH
+            .replace("__ARGS__", args.to_str().unwrap())
+            .replace("__ENV__", f.root.join("env").to_str().unwrap()),
+    );
+    with_nn_code_bin(Some(&bin), || {
+        for argv in [
+            vec!["symbols", "--symbol", "alpha"],
+            vec!["symbols", "--symbol", "^a.[b]+$"],
+            vec!["symbols", "--list"],
+        ] {
+            let cli = argv.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            assert!(nncode::execute(&cli, None).ok);
+            assert_eq!(fs::read_to_string(&args).unwrap(), argv.join("\n") + "\n");
+        }
+    });
+}
