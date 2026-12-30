@@ -382,11 +382,6 @@ const TOOL_PREFIX_ICON_TABLE: &[ToolPrefixIconRule] = &[
     ToolPrefixIconRule { prefix: "turn.", icon: IconId::ToolSubagent },
     ToolPrefixIconRule { prefix: "remote.", icon: IconId::ToolBash },
     ToolPrefixIconRule { prefix: "exec", icon: IconId::ToolBash },
-    ToolPrefixIconRule { prefix: "gov.", icon: IconId::ToolGuard },
-    ToolPrefixIconRule { prefix: "media.", icon: IconId::ToolMedia },
-    ToolPrefixIconRule { prefix: "mobile.", icon: IconId::ToolBrowser },
-    ToolPrefixIconRule { prefix: "desktop.", icon: IconId::ToolBrowser },
-    ToolPrefixIconRule { prefix: "evo.", icon: IconId::SysOta },
     ToolPrefixIconRule { prefix: "tool.call", icon: IconId::ToolBash },
 ];
 

@@ -835,8 +835,6 @@ struct TelemetryWire {
     wait_detail: Option<String>,
     #[serde(alias = "wait_fire_at", deserialize_with = "wire_string")]
     wait_fire_at: Option<String>,
-    #[serde(alias = "waiting_on_timer")]
-    waiting_on_timer: Option<bool>,
     #[serde(alias = "progress_note", deserialize_with = "wire_string")]
     progress_note: Option<String>,
     #[serde(alias = "created_at", deserialize_with = "wire_string")]
@@ -875,12 +873,6 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
         clean_default(clean_opt(outer_wire.wait_detail).or_else(|| clean_opt(snapshot.wait_detail)));
     let wait_fire_at =
         clean_default(clean_opt(outer_wire.wait_fire_at).or_else(|| clean_opt(snapshot.wait_fire_at)));
-    let waiting_on_timer = outer_wire
-        .waiting_on_timer
-        .or(snapshot.waiting_on_timer)
-        .unwrap_or(false)
-        || !wait_fire_at.is_empty()
-        || semantic_stage == "等待定时唤醒";
     let progress_note = clean_default(
         clean_opt(snapshot.progress_note).or_else(|| clean_opt(stats.last_step_label)),
     );
@@ -923,7 +915,6 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
             semantic_stage,
             wait_detail,
             wait_fire_at,
-            waiting_on_timer,
             progress_note,
             started_at,
             last_activity_at,

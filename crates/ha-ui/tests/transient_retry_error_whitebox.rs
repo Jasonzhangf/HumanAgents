@@ -177,7 +177,7 @@ fn recovered_task_clears_transient_retry_error_from_live_stream() {
             "data": { "outcome": "ready_for_review" }
         }
     ]);
-    let html = render_with_journal("ready_for_review", journal);
+    let html = render_with_journal("running", journal);
     assert!(
         !html.contains(TRANSIENT_ERR),
         "recovered task must clear transient retry error from live stream headline and steps: {html}"
