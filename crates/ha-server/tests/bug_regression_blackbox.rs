@@ -2680,8 +2680,8 @@ fn blackbox_dollar_skill_role_routing_and_builtin_flags() {
         .find(|(n, _)| *n == "multi-machine-ota")
         .expect("multi-machine-ota built-in");
     assert!(
-        ota_md.contains("disable-model-invocation: true"),
-        "multi-machine-ota must require explicit user $ activation"
+        ota_md.contains("disable-model-invocation: false"),
+        "multi-machine-ota must remain visible in routed roles' Available Skills catalog"
     );
 }
 

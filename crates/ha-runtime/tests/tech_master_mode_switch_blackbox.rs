@@ -78,7 +78,8 @@ async fn interactive_mode_switching_isolates_streams_updates_snapshot_and_merges
     let normal2 = rt
         .create_task(mk_input(None, "切回普通交互"), true, CreateTrustLevel::Internal)
         .unwrap();
-    assert_eq!(normal2.snapshot.task_id, normal_tid);
+    assert_ne!(normal2.snapshot.task_id, normal_tid);
+    assert_eq!(normal2.snapshot.session_id.as_deref(), Some("main"));
     assert_eq!(normal2.snapshot.interactive_mode, None);
 
     let tm2 = rt
@@ -88,7 +89,8 @@ async fn interactive_mode_switching_isolates_streams_updates_snapshot_and_merges
             CreateTrustLevel::Internal,
         )
         .unwrap();
-    assert_eq!(tm2.snapshot.task_id, tm_tid);
+    assert_ne!(tm2.snapshot.task_id, tm_tid);
+    assert_eq!(tm2.snapshot.session_id.as_deref(), Some("main"));
     assert_eq!(tm2.snapshot.interactive_mode, Some(InteractiveMode::TechMaster));
 
     // 2. LiveTurnContext carries interactive_mode and task.updated can toggle/clear it cleanly

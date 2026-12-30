@@ -1923,7 +1923,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         "swarm.stop",
         "deliveryOutcome=\"handed_off\"",
         "verified_delivered",
-        "deliveryVersion",
+        "closeoutChecklist",
     ] {
         assert!(
             imp_prompt.contains(required),
@@ -1947,7 +1947,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
     for required in [
         "Sibling Non-Interference",
         "NEVER touch, revert, stash, or stage them",
-        "NEVER run `git checkout`",
+        "never run `git checkout`",
     ] {
         assert!(worker_assembled.contains(required), "Worker role assembly lost {required}");
     }

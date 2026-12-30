@@ -1272,8 +1272,10 @@ pub fn admit_task_create_via_chip(
         });
 
     let fallback_task_id = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let mut normalized_input = input.clone();
+    crate::session_task_tags::normalize_interactive_root_session_input(&mut normalized_input);
     let req = TaskCreateAdmissionRequest {
-        input: Box::new(input.clone()),
+        input: Box::new(normalized_input),
         trust: trust_port,
         auto_dispatch,
         pending_cross_ticket,
@@ -1291,11 +1293,30 @@ pub fn admit_task_create_via_chip(
 /// Authoritative S4 runtime Task creation entrypoint backed by `S4_TASK_CREATE_ADMISSION`.
 pub fn create_task_via_chip(
     rt: &Arc<KernelRuntime>,
-    input: TaskCreateInput,
+    mut input: TaskCreateInput,
     auto_dispatch: bool,
     trust: CreateTrustLevel,
 ) -> Result<ProjectedTask, KernelError> {
-    let admitted = admit_task_create_via_chip(rt, &input, auto_dispatch, trust, false)?;
+    crate::session_task_tags::normalize_interactive_root_session_input(&mut input);
+    let bypass_control_reuse = auto_dispatch
+        && crate::session_task_tags::should_bypass_control_plane_reuse(&input)
+        && {
+            let st = rt.read_scheduler();
+            crate::session_task_tags::has_live_interactive_root_task(&st.tasks, &input)
+        };
+    let mut admitted = admit_task_create_via_chip(
+        rt,
+        &input,
+        if bypass_control_reuse { false } else { auto_dispatch },
+        trust,
+        false,
+    )?;
+    if bypass_control_reuse {
+        admitted.auto_dispatch = true;
+        if !matches!(admitted.route, ha_types::TaskCreateRoute::CreateNew) {
+            admitted.route = ha_types::TaskCreateRoute::CreateNew;
+        }
+    }
     rt.persist_admitted_task_create(input, &admitted)
 }
 

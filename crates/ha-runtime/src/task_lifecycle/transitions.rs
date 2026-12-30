@@ -1119,7 +1119,9 @@ impl KernelRuntime {
         if let Some((evict_tid, old_ctx)) = evicted {
             let evict_path = self.live_turn_context_path(&evict_tid);
             if let Ok(raw) = serde_json::to_string(&old_ctx) {
-                let _ = ha_store::write_file_atomic(&evict_path, &raw);
+                if let Err(err) = ha_store::write_file_atomic(&evict_path, &raw) {
+                    eprintln!("[live-turn] failed to evict context for {evict_tid}: {err:?}");
+                }
             }
         }
     }

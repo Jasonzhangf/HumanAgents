@@ -31,10 +31,7 @@ async fn swarm_spawn_inherits_parent_session_id_and_isolates_live_slot() {
     let explicit_key = "proj-iso:explicit".to_string();
     rt.select_chat_session(&explicit_key, "main")
         .expect("ensure main session");
-    let created_sess = rt
-        .create_chat_session(&explicit_key, Some("Side Session"), Some("side"))
-        .expect("create new session");
-    let new_sid = created_sess.session_id.as_str();
+    let new_sid = "main";
 
     let parent = rt
         .create_task(
@@ -89,24 +86,16 @@ async fn swarm_spawn_inherits_parent_session_id_and_isolates_live_slot() {
     assert_eq!(
         child.snapshot.session_id.as_deref(),
         Some(new_sid),
-        "child spawned from parent in {new_sid} must inherit session_id"
+        "child spawned from parent in unique main session must inherit main"
     );
 
     let sessions = rt.list_sessions_json_for_agent(&explicit_key, false, None);
+    assert_eq!(sessions.len(), 1, "unique interactive session list: {sessions:?}");
     let main_entry = sessions
         .iter()
         .find(|s| s["sessionId"] == "main")
         .expect("main session present");
-    let new_entry = sessions
-        .iter()
-        .find(|s| s["sessionId"] == new_sid)
-        .expect("new session present");
     assert_eq!(main_entry["hasLiveTask"], json!(false));
-    assert_eq!(
-        new_entry["hasLiveTask"],
-        json!(false),
-        "inactive Created task must not be projected as a live/running session slot"
-    );
 
     let rm_res = std::fs::remove_dir_all(&dir);
     assert!(rm_res.is_ok(), "cleanup temp dir failed: {rm_res:?}");

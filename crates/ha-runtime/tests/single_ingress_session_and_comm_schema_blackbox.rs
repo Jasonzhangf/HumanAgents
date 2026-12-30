@@ -64,35 +64,37 @@ async fn single_external_ingress_stays_on_unique_main_across_side_sessions() {
         .expect("create old main task");
     assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
-    // 2. Explicit/TechMaster keep a unique main session. /side creates a sub-session,
-    //    while /new-style main creation is rejected by policy.
+    // 2. Explicit/TechMaster keep exactly one active main session: both /side and /new-style
+    //    separate session creation are rejected, and stale client session ids resolve to main.
     let new_err = rt
         .create_chat_session(&exp_a, Some("Not Allowed"), Some("new"))
         .expect_err("/new-style separate main session must be rejected");
-    assert!(new_err.to_string().contains("唯一主会话"), "unexpected error: {new_err}");
-    let side_sess = rt
+    assert!(new_err.to_string().contains("唯一活跃会话"), "unexpected error: {new_err}");
+    let side_err = rt
         .create_chat_session(&exp_a, Some("Side Session"), Some("side"))
-        .expect("create side sub-session");
-    let side_sid = side_sess.session_id.as_str();
-    assert_ne!(side_sid, "main");
+        .expect_err("side sub-session creation must be rejected for unique-session roles");
+    assert!(side_err.to_string().contains("唯一活跃会话"), "unexpected error: {side_err}");
+    assert_eq!(
+        rt.resolve_effective_session_id(&exp_a, Some("sess-stale-legacy")),
+        "main",
+        "stale requested sessionId must not split interactive deliveries off main"
+    );
     assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
     let sessions = rt.list_sessions_json_for_agent(&exp_a, false, None);
+    assert_eq!(
+        sessions.len(),
+        1,
+        "interactive agent must expose only the single active main session: {sessions:?}"
+    );
     let main_entry = sessions.iter().find(|s| s["sessionId"] == "main").unwrap();
-    let side_entry = sessions.iter().find(|s| s["sessionId"] == side_sid).unwrap();
     assert_eq!(main_entry["acceptsExternalIngress"], json!(true));
-    assert_eq!(side_entry["acceptsExternalIngress"], json!(false));
-    assert_eq!(side_entry["isSubSession"], json!(true));
 
-    // 3. Reviving/selecting a side session never steals ingress from the unique main session.
-    let _selected = rt
-        .select_chat_session(&exp_a, side_sid)
-        .expect("select side session");
-    let revived = rt
-        .revive_chat_session(&exp_a, side_sid, true)
-        .expect("revive side session");
-    assert_eq!(revived["transferredExternalIngress"], json!(false));
-    assert_eq!(revived["externalIngressSessionId"], json!("main"));
+    // 3. Reviving a legacy side session never resurrects it as an active session.
+    let revive_err = rt
+        .revive_chat_session(&exp_a, "sess-legacy-side", true)
+        .expect_err("legacy sub-session revive must be rejected");
+    assert!(revive_err.to_string().contains("唯一活跃会话"), "unexpected error: {revive_err}");
     assert_eq!(rt.resolve_external_ingress_session_id(&exp_a), "main");
 
     // 4. External role-addressed comm.send from proj-b -> proj-a:explicit routes to main

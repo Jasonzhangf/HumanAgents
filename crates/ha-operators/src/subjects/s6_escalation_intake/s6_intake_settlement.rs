@@ -249,7 +249,7 @@ fn validate_session_slash_preconditions(
                     mux::mux2_lazy(
                         cmp::eq(disposition, SlashPlanDisposition::RejectUnsupportedSide),
                         (agent_key, req, disposition),
-                        |_| Err("非 CEO 角色请直接使用 /new 开启新会话。".to_string()),
+                        |_| Err("当前角色保持唯一活跃会话（main），不支持 /side 旁路子会话；请直接在当前主会话继续，或用 /new 重置主会话。".to_string()),
                         |(agent_key, req, disposition)| {
                             Ok(ValidatedSessionSlash(Box::new(ValidatedSessionSlashBody {
                                 agent_key,

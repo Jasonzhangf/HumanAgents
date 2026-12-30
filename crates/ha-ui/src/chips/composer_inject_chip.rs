@@ -768,17 +768,9 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
             )
         })
         .collect();
-    let side_button = mux::mux2(
-        vm.is_ceo_agent,
-        r#"<button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:var(--text-muted);">开启旁路子会话（不改主会话焦点）</span></button>"#,
-        mux::mux2(
-            vm.is_multi_session_agent,
-            r#"<button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:var(--text-muted);">开启旁路子会话（不改主会话焦点）</span></button>"#,
-            "",
-        ),
-    );
+    // Interactive roles own exactly one active `main` session; `/side` sub-sessions are retired.
     let slash_builtins_html = format!(
-        r#"{side_button}<button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">新建主会话（旧主会话归档为历史）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空当前会话上下文与排队/MCP/附图/引用</span></button>"#
+        r#"<button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">重置主会话（旧上下文归档为历史）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空当前会话上下文与排队/MCP/附图/引用</span></button>"#
     );
     let slash_popup_html = format!(
         r#"<div class="slash-popup group-box" style="margin-bottom:8px;max-height:240px;overflow-y:auto;">{slash_builtins_html}</div>"#

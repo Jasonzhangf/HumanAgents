@@ -198,7 +198,8 @@ async fn cross_project_ticket_routes_to_unique_main_session_without_spawning_sub
         )
         .expect("human follow-up on main")
         .snapshot;
-    assert_eq!(human_follow_up.task_id, main_tid);
+    assert_ne!(human_follow_up.task_id, main_tid);
+    assert_eq!(human_follow_up.session_id.as_deref(), Some("main"));
     assert!(
         human_follow_up.ticket_id.is_none(),
         "human message on main must clear stale foreign ticket_id, got {:?}",

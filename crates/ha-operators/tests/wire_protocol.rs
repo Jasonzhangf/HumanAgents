@@ -316,6 +316,7 @@ async fn only_a_valid_turn_can_refresh_its_header() {
     assert!(headers.contains("x-routecodex-session-id: shared"));
     assert!(!headers.contains("x-codex-turn-state:"));
     req.endpoint.protocol = ProviderProtocol::CodexResponses;
+    req.cache_key = None;
     req.session_id = Some("sibling".into());
     let (headers, ()) = tokio::join!(
         serve(&listener, END, ""),

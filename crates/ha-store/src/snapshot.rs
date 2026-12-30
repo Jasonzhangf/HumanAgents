@@ -625,6 +625,10 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         str_field(d, "title").filter(|x| !x.trim().is_empty()),
         |v| s.title = v,
     );
+    on_some(
+        str_field(d, "sessionId").filter(|x| !x.trim().is_empty()),
+        |v| s.session_id = Some(v),
+    );
     on_some(str_field(d, "progressNote"), |v| s.progress_note = Some(v));
     on_some(
         str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()),

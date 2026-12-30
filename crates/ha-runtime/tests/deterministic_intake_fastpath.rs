@@ -116,6 +116,7 @@ fn seed_active_root_task(
     task_id: &str,
     agent_key: &str,
     session_id: &str,
+    goal_tag: &str,
 ) {
     let project_id = ha_types::project_id_from_agent_key(agent_key).to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -130,21 +131,31 @@ fn seed_active_root_task(
         "ownerEpoch": 1,
         "status": "running",
         "createdAt": now,
-        "updatedAt": now
+        "updatedAt": now,
+        "activeGoalPatchSeq": 1,
+        "goalPatches": [{
+            "patchSeq": 1,
+            "mode": "append",
+            "text": format!("Task tag {goal_tag}"),
+            "ts": now,
+            "goalId": goal_tag,
+            "goalStatus": "active"
+        }]
     }))
     .expect("deserialize seeded root task");
     rt.insert_task_snapshot_for_test(snap);
 }
 
 #[tokio::test]
-async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_back_on_ambiguity() {
+async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_routes_by_tag_and_falls_back_on_new_or_ambiguous() {
     let root = TempDataRoot::new("intake");
-    let reply = r#"{"kind":"route_task","taskId":"task-root-2","action":"amend","directive":"add caching","sessionTitle":"多任务路由"}"#
+    let reply = r#"{"kind":"route_task","taskId":"task-root-1","action":"amend","directive":"LLM classified","sessionTitle":"多任务路由"}"#
         .to_string();
     let (base_url, llm_hits) = spawn_counting_intake_server(reply).await;
     let rt = build_real_provider_runtime(&root, &base_url);
     let agent_key = "demo:explicit";
-    let session_id = "sess-q2";
+    let session_id = "main";
+    let future_cutoff = (10u64, "2099-01-01T00:00:00Z");
 
     // (a1) Idle fresh session (0 competing active tasks) -> deterministic Dispatch, 0 LLM calls.
     let idle = rt
@@ -164,11 +175,7 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
         })
         .await
         .expect("idle session intake must succeed");
-    assert_eq!(
-        llm_hits.load(Ordering::SeqCst),
-        0,
-        "idle session must make 0 LLM intake calls"
-    );
+    assert_eq!(llm_hits.load(Ordering::SeqCst), 0);
     match idle.action {
         PreparedIntakeAction::Settlement(settled) => {
             assert!(matches!(
@@ -183,7 +190,7 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
     }
 
     // (a2) Bound active root task (explicit task_id) -> 0 LLM calls.
-    seed_active_root_task(&rt, "task-root-1", agent_key, session_id);
+    seed_active_root_task(&rt, "task-root-1", agent_key, session_id, "goal:A");
     let bound_explicit = rt
         .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
             text: "Also include unit tests",
@@ -201,11 +208,7 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
         })
         .await
         .expect("bound active root task intake must succeed");
-    assert_eq!(
-        llm_hits.load(Ordering::SeqCst),
-        0,
-        "bound active root task must make 0 LLM intake calls"
-    );
+    assert_eq!(llm_hits.load(Ordering::SeqCst), 0);
     match bound_explicit.action {
         PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
             IntakeSettlementAction::SteerExistingTask { task_id, .. }
@@ -220,9 +223,9 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
         g.fail("test cleanup");
     }
 
-    // (a3) Single active root task on bound session (ClassifyNewOrSteer fast path) -> Amend, 0 LLM calls.
-    let future_cutoff = (10u64, "2099-01-01T00:00:00Z");
-    let bound_session = rt
+    // (a3) Single active root without binding must be LLM-classified so a genuinely new
+    // requirement can dispatch a fresh parallel task (1 LLM call), while a follow-up routes back.
+    let classified = rt
         .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
             text: "Refine error message",
             agent_key: Some(agent_key),
@@ -238,27 +241,23 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
             confirm_transfer_ingress: false,
         })
         .await
-        .expect("bound single-task session intake must succeed");
-    assert_eq!(
-        llm_hits.load(Ordering::SeqCst),
-        0,
-        "single-task bound session must make 0 LLM intake calls"
-    );
-    match bound_session.action {
+        .expect("single-task session intake must succeed");
+    assert_eq!(llm_hits.load(Ordering::SeqCst), 1);
+    match classified.action {
         PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
             IntakeSettlementAction::AmendExistingTask { task_id, .. } => {
                 assert_eq!(task_id, "task-root-1");
             }
             other => panic!("expected AmendExistingTask, got {other:?}"),
         },
-        _ => panic!("expected Settlement::AmendExistingTask for bound single-task session"),
+        _ => panic!("expected Settlement::AmendExistingTask for single-task session"),
     }
-    if let Some(g) = bound_session.guard {
+    if let Some(g) = classified.guard {
         g.fail("test cleanup");
     }
 
-    // (b) Genuine multi-task ambiguity (2 competing active root tasks, no explicit task_id) -> LLM fallback (1 call).
-    seed_active_root_task(&rt, "task-root-2", agent_key, session_id);
+    // (b) Two competing active root tasks with tags; untagged message -> LLM fallback (+1 call).
+    seed_active_root_task(&rt, "task-root-2", agent_key, session_id, "goal:B");
     let ambiguous = rt
         .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
             text: "Actually add caching to the other task",
@@ -276,21 +275,50 @@ async fn deterministic_fastpath_skips_llm_on_idle_and_bound_root_task_and_falls_
         })
         .await
         .expect("ambiguous multi-task intake should fall back cleanly to LLM");
-    assert_eq!(
-        llm_hits.load(Ordering::SeqCst),
-        1,
-        "genuine multi-task ambiguity must invoke LLM intake router fallback exactly once"
-    );
+    assert_eq!(llm_hits.load(Ordering::SeqCst), 2);
     match ambiguous.action {
         PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
             IntakeSettlementAction::AmendExistingTask { task_id, .. } => {
-                assert_eq!(task_id, "task-root-2");
+                assert_eq!(task_id, "task-root-1");
             }
             other => panic!("expected AmendExistingTask from LLM fallback, got {other:?}"),
         },
         _ => panic!("expected Settlement from LLM fallback"),
     }
     if let Some(g) = ambiguous.guard {
+        g.fail("test cleanup");
+    }
+
+    // (c) Explicit tag mention routes deterministically to the tagged parallel task (0 LLM calls),
+    // even though the other task is the most recently updated/default one.
+    let tagged = rt
+        .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
+            text: "请处理 #B 的验收",
+            agent_key: Some(agent_key),
+            session_id: Some(session_id),
+            task_id: None,
+            images: Vec::new(),
+            provider_id: Some("test-mock"),
+            model_override: None,
+            mode: Some("classify"),
+            interactive_mode: None,
+            delivery_event_id: Some("ev-tag-b-1"),
+            cutoff: Some(future_cutoff),
+            confirm_transfer_ingress: false,
+        })
+        .await
+        .expect("tagged intake must succeed");
+    assert_eq!(llm_hits.load(Ordering::SeqCst), 2);
+    match tagged.action {
+        PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
+            IntakeSettlementAction::AmendExistingTask { task_id, .. } => {
+                assert_eq!(task_id, "task-root-2");
+            }
+            other => panic!("expected AmendExistingTask routed by tag B, got {other:?}"),
+        },
+        _ => panic!("expected Settlement routed by tag"),
+    }
+    if let Some(g) = tagged.guard {
         g.fail("test cleanup");
     }
 }
