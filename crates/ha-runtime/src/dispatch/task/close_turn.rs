@@ -740,8 +740,26 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     };
     let post_plan = s5_turn_end_post_commit_plan().run(
         &post_ctx,
-        TurnEndPostCommitRequest { effect: admitted.effect, check_board_lost_wakeup: admitted.check_board_lost_wakeup, post_review_ok_board_message: admitted.post_review_ok_board_message, emit_user_chat: admitted.emit_user_chat, has_inflight_delegations: ctx.rt.has_inflight_delegations(ctx.task_id), },
+        TurnEndPostCommitRequest {
+            effect: admitted.effect,
+            check_board_lost_wakeup: admitted.check_board_lost_wakeup,
+            post_review_ok_board_message: admitted.post_review_ok_board_message,
+            emit_user_chat: admitted.emit_user_chat,
+            has_inflight_delegations: ctx.rt.has_inflight_delegations(ctx.task_id),
+            is_user_facing_interactive_role: ha_operators::stats_op::is_user_facing_role(
+                ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+            ),
+        },
     )?;
+
+    if post_plan.fold_context_on_standby {
+        if let Err(err) = ctx
+            .rt
+            .fold_task_standby_checkpoint(ctx.task_id, ctx.holder, &committed)
+        {
+            eprintln!("[close_turn] standby context fold failed for {}: {err}", ctx.task_id);
+        }
+    }
 
     if post_plan.ensure_checkpoint_index {
         let ckpt_batch_size = ctx

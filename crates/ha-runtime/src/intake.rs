@@ -1146,12 +1146,16 @@ impl KernelRuntime {
             } => {
                 self.store.append(&chat_path, "chat.compact", chat_entry_data)?;
                 for write_spec in shared_task_writes {
-                    self.clear_live_turn_context(&write_spec.task_id);
-                    self.store.append(
-                        &self.store.journal_path(&write_spec.task_id),
-                        "turn.compacted",
-                        write_spec.entry_data,
-                    )?;
+                    self.commit_context_fold_boundary(
+                        &write_spec.task_id,
+                        Some(agent_key),
+                        ha_operators::subjects::s5_turn_context_plan::FoldCommitReceipt {
+                            event_kind: ha_operators::subjects::s5_turn_context_plan::context_op::layers::FOLD_EVENT,
+                            payload: write_spec.entry_data,
+                        },
+                        Some(0),
+                    )
+                    .map_err(|e| KernelError::Invalid(e.to_string()))?;
                 }
                 self.bump_tasks_version();
                 if let Some(obj) = chat_broadcast.as_object_mut() {

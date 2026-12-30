@@ -150,33 +150,57 @@ fn render_c3() -> String {
 #[test]
 fn presentation_decision_table_covers_all_modes() {
     assert_eq!(
-        resolve_live_task_presentation(true, true, false, false),
+        resolve_live_task_presentation(true, true, true, false, false),
         LiveTaskPresentation::ForegroundExpanded
     );
     assert_eq!(
-        resolve_live_task_presentation(false, true, true, false),
+        resolve_live_task_presentation(true, false, false, false, false),
+        LiveTaskPresentation::HiddenIdle
+    );
+    assert_eq!(
+        resolve_live_task_presentation(false, false, false, false, false),
+        LiveTaskPresentation::HiddenIdle
+    );
+    assert_eq!(
+        resolve_live_task_presentation(false, false, false, false, true),
+        LiveTaskPresentation::HiddenIdle
+    );
+    assert_eq!(
+        resolve_live_task_presentation(false, true, true, true, false),
         LiveTaskPresentation::AttentionExpanded
     );
     assert_eq!(
-        resolve_live_task_presentation(false, false, true, false),
+        resolve_live_task_presentation(false, false, false, true, false),
         LiveTaskPresentation::AttentionExpanded
     );
     assert_eq!(
-        resolve_live_task_presentation(false, true, false, false),
+        resolve_live_task_presentation(false, true, true, false, false),
         LiveTaskPresentation::HiddenDuringForeground
     );
     assert_eq!(
-        resolve_live_task_presentation(false, true, false, true),
+        resolve_live_task_presentation(false, true, true, false, true),
         LiveTaskPresentation::HiddenDuringForeground
     );
     assert_eq!(
-        resolve_live_task_presentation(false, false, false, true),
+        resolve_live_task_presentation(false, true, false, false, true),
         LiveTaskPresentation::ExpandedFromTile
     );
     assert_eq!(
-        resolve_live_task_presentation(false, false, false, false),
+        resolve_live_task_presentation(false, true, false, false, false),
         LiveTaskPresentation::CompactTile
     );
+    // Exhaustive disjointness check across all 32 boolean combinations.
+    for actor in [false, true] {
+        for working in [false, true] {
+            for outputting in [false, true] {
+                for attn in [false, true] {
+                    for expanded in [false, true] {
+                        let _ = resolve_live_task_presentation(actor, working, outputting, attn, expanded);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

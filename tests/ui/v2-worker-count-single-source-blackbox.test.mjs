@@ -307,13 +307,11 @@ test('WASM UI right pane mirrors left sidebar waiting state with section header,
   const c2 = callWasm(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   const c3 = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   assert.doesNotMatch(c2, /等待 \d|dot wait/, `left sidebar must hide internal waiting badges and wait dot: ${c2}`);
-  assert.match(c3, /v2-live-section-head/, `right pane must separate active/waiting cards with section header`);
-  assert.match(c3, /等待中（2）/, `right pane section header must show 等待中（2）`);
-  assert.match(c3, /v2-live-breathe-dot is-wait/, `waiting cards must use amber is-wait dot`);
-  assert.match(c3, /v2-live-inline-status is-wait[^>]*>等待定时唤醒</, `waiting card must show semantic stage pill`);
+  assert.doesNotMatch(c3, /等待中（2）/, `live bottom dock must NOT show 等待中（2） for idle waiting tasks`);
+  assert.doesNotMatch(c3, /data-live-tile-task="w-timer"|data-live-tile-task="w-exp"/, `waiting tasks must not appear as live capsules`);
   const interTab = (c3.split('data-session-subview="interactive"')[1] || '').split('</button>')[0];
-  assert.match(interTab, /dot wait/, `interactive tab dot must be wait when only waiting tasks exist: ${interTab}`);
-  assert.doesNotMatch(interTab, /dot live/, `interactive tab dot must NOT be hardcoded live: ${interTab}`);
+  assert.match(interTab, /dot idle/, `interactive tab dot must be idle when only waiting tasks exist: ${interTab}`);
+  assert.doesNotMatch(interTab, /dot live|dot wait/, `interactive tab dot must NOT be live or wait: ${interTab}`);
   const boardTab = (c3.split('data-session-subview="board"')[1] || '').split('</button>')[0];
   assert.match(boardTab, /session-view-count">2</, `Board tab count must show 2 active online tasks: ${boardTab}`);
 });

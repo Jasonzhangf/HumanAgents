@@ -130,9 +130,14 @@ fn turn_end_idle_never_routes_to_commit_admitted_close_or_conclusion_card() {
                     post_review_ok_board_message: false,
                     emit_user_chat: true,
                     has_inflight_delegations: false,
+                    is_user_facing_interactive_role: true,
                 },
             )
             .expect("post commit plan");
+        assert!(
+            plan.fold_context_on_standby,
+            "interactive Idle turn.end must fold context on standby"
+        );
         assert_eq!(
             plan.user_delivery_mode,
             TurnEndUserDeliveryMode::PlainStandbyNote,
@@ -161,9 +166,14 @@ fn turn_end_idle_never_routes_to_commit_admitted_close_or_conclusion_card() {
                 post_review_ok_board_message: false,
                 emit_user_chat: true,
                 has_inflight_delegations: false,
+                is_user_facing_interactive_role: true,
             },
         )
         .expect("close post commit plan");
+    assert!(
+        !close_plan.fold_context_on_standby,
+        "Close turn.end must NOT fold context as standby"
+    );
     assert_eq!(close_plan.route, TurnEndPostCommitRoute::CommitAdmittedClose);
     assert_eq!(
         close_plan.user_delivery_mode,

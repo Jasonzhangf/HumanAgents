@@ -2010,6 +2010,7 @@ fn render_live_inline_turn_html(
 pub enum LiveTaskPresentation {
     ForegroundExpanded,
     AttentionExpanded,
+    HiddenIdle,
     HiddenDuringForeground,
     ExpandedFromTile,
     CompactTile,
@@ -2017,7 +2018,8 @@ pub enum LiveTaskPresentation {
 
 #[derive(Debug, Clone, Copy)]
 pub struct LiveTaskPresentationRule {
-    pub is_foreground_main: Option<bool>,
+    pub is_current_session_actor: Option<bool>,
+    pub is_working: Option<bool>,
     pub is_interactive_outputting: Option<bool>,
     pub needs_attention: Option<bool>,
     pub is_user_expanded: Option<bool>,
@@ -2027,35 +2029,48 @@ pub struct LiveTaskPresentationRule {
 // @table:decisions object=UiV2LiveTaskPresentation kind=live_task_presentation module=borderless_stream_chip
 pub const LIVE_TASK_PRESENTATION_TABLE: &[LiveTaskPresentationRule] = &[
     LiveTaskPresentationRule {
-        is_foreground_main: Some(true),
-        is_interactive_outputting: None,
-        needs_attention: None,
-        is_user_expanded: None,
-        mode: LiveTaskPresentation::ForegroundExpanded,
-    },
-    LiveTaskPresentationRule {
-        is_foreground_main: Some(false),
+        is_current_session_actor: None,
+        is_working: None,
         is_interactive_outputting: None,
         needs_attention: Some(true),
         is_user_expanded: None,
         mode: LiveTaskPresentation::AttentionExpanded,
     },
     LiveTaskPresentationRule {
-        is_foreground_main: Some(false),
+        is_current_session_actor: Some(true),
+        is_working: Some(true),
+        is_interactive_outputting: None,
+        needs_attention: Some(false),
+        is_user_expanded: None,
+        mode: LiveTaskPresentation::ForegroundExpanded,
+    },
+    LiveTaskPresentationRule {
+        is_current_session_actor: None,
+        is_working: Some(false),
+        is_interactive_outputting: None,
+        needs_attention: Some(false),
+        is_user_expanded: None,
+        mode: LiveTaskPresentation::HiddenIdle,
+    },
+    LiveTaskPresentationRule {
+        is_current_session_actor: Some(false),
+        is_working: Some(true),
         is_interactive_outputting: Some(true),
         needs_attention: Some(false),
         is_user_expanded: None,
         mode: LiveTaskPresentation::HiddenDuringForeground,
     },
     LiveTaskPresentationRule {
-        is_foreground_main: Some(false),
+        is_current_session_actor: Some(false),
+        is_working: Some(true),
         is_interactive_outputting: Some(false),
         needs_attention: Some(false),
         is_user_expanded: Some(true),
         mode: LiveTaskPresentation::ExpandedFromTile,
     },
     LiveTaskPresentationRule {
-        is_foreground_main: Some(false),
+        is_current_session_actor: Some(false),
+        is_working: Some(true),
         is_interactive_outputting: Some(false),
         needs_attention: Some(false),
         is_user_expanded: Some(false),
@@ -2064,22 +2079,24 @@ pub const LIVE_TASK_PRESENTATION_TABLE: &[LiveTaskPresentationRule] = &[
 ];
 
 pub fn resolve_live_task_presentation(
-    is_foreground_main: bool,
+    is_current_session_actor: bool,
+    is_working: bool,
     is_interactive_outputting: bool,
     needs_attention: bool,
     is_user_expanded: bool,
 ) -> LiveTaskPresentation {
     appsdk_table_engine::find_rule(LIVE_TASK_PRESENTATION_TABLE, |r| {
-        r.is_foreground_main.is_none_or(|v| v == is_foreground_main)
+        r.is_current_session_actor
+            .is_none_or(|v| v == is_current_session_actor)
+            && r.is_working.is_none_or(|v| v == is_working)
             && r.is_interactive_outputting
                 .is_none_or(|v| v == is_interactive_outputting)
             && r.needs_attention.is_none_or(|v| v == needs_attention)
             && r.is_user_expanded.is_none_or(|v| v == is_user_expanded)
     })
-    .ok()
-    .flatten()
-    .map(|r| r.mode)
-    .unwrap_or(LiveTaskPresentation::CompactTile)
+    .expect("LIVE_TASK_PRESENTATION_TABLE must be disjoint")
+    .expect("LIVE_TASK_PRESENTATION_TABLE must be exhaustive")
+    .mode
 }
 
 fn is_interactive_session_role(agent_key: &str) -> bool {
@@ -2099,14 +2116,13 @@ fn is_memory_agent_task(task: &TaskSnapshot) -> bool {
     })
 }
 
-fn is_foreground_interactive_task(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> bool {
+fn is_current_session_actor_task(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> bool {
     let primary_actor = task
         .agent_key
         .as_deref()
         .or(task.current_owner.as_deref());
     task.parent_task_id.is_none()
         && task.subagent_role.is_none()
-        && session_task_is_working(vm, task)
         && primary_actor
             .is_some_and(|k| k == vm.active_agent_key && is_interactive_session_role(k))
 }
@@ -2131,16 +2147,25 @@ fn live_task_needs_inline_attention(vm: &StreamCanvasViewModel<'_>, task: &TaskS
     let detail = vm.task_details.get(&task.task_id);
     let waiting_question =
         task.status == ha_types::TaskStatus::Waiting && detail.is_some_and(|d| d.waiting_question.is_some());
+    let has_waiting_ask_step = detail.is_some_and(|d| {
+        d.live_steps
+            .iter()
+            .any(|s| s.kind == "ask_user" && s.status == "waiting")
+    });
     let has_transient_error = task.status.is_live()
         && task.status != ha_types::TaskStatus::ReadyForReview
         && detail.is_some_and(|d| d.live_steps.iter().any(|s| s.status == "transient_error"));
-    let has_human_ask = task.pending_ask.is_some() || waiting_question;
+    let has_detail_error = detail
+        .and_then(|d| d.error_text.as_deref())
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_human_ask = task.pending_ask.is_some() || waiting_question || has_waiting_ask_step;
     has_human_ask
         || (!is_memory_agent_task(task)
             && (matches!(
                 task.status,
                 ha_types::TaskStatus::Failed | ha_types::TaskStatus::Blocked
             ) || task.error.is_some()
+                || has_detail_error
                 || vm.task_anomalies.contains_key(&task.task_id)
                 || has_transient_error))
 }
@@ -2478,29 +2503,31 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                 );
             }
             let max_tiles = 12usize;
-            let (foreground_cards, tile_items, expanded_from_tiles, all_working, all_waiting, tile_working, tile_waiting) = ordered
+            let (foreground_cards, tile_items, expanded_from_tiles, all_working, tile_working) = ordered
                 .into_iter()
                 .fold(
-                    (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize, 0usize, 0usize),
-                    |(mut fg, mut tiles, mut exp, mut all_w, mut all_wt, mut tile_w, mut tile_wt), (task, depth, ptitle, is_last, has_kids)| {
-                        let is_fg = is_foreground_interactive_task(vm, task);
+                    (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize),
+                    |(mut fg, mut tiles, mut exp, mut all_w, mut tile_w), (task, depth, ptitle, is_last, has_kids)| {
+                        let is_current_actor = is_current_session_actor_task(vm, task);
+                        let task_w = session_task_is_working(vm, task);
                         let needs_attn = live_task_needs_inline_attention(vm, task);
                         let is_user_expanded = vm.folds.is_open(&format!("live_tile:{}", task.task_id))
                             || vm.folds.is_open(&format!("live_stream:{}", task.task_id));
                         let mode = resolve_live_task_presentation(
-                            is_fg,
+                            is_current_actor,
+                            task_w,
                             is_outputting,
                             needs_attn,
                             is_user_expanded,
                         );
-                        let task_w = session_task_is_working(vm, task);
-                        let task_wt = session_task_is_waiting(vm, task);
-                        let is_shown = mode != LiveTaskPresentation::HiddenDuringForeground;
+                        let is_shown = !matches!(
+                            mode,
+                            LiveTaskPresentation::HiddenDuringForeground
+                                | LiveTaskPresentation::HiddenIdle
+                        );
                         all_w += usize::from(is_shown && task_w);
-                        all_wt += usize::from(is_shown && task_wt);
                         let is_tile = mode == LiveTaskPresentation::CompactTile;
                         tile_w += usize::from(is_tile && task_w);
-                        tile_wt += usize::from(is_tile && task_wt);
                         let show_fg = matches!(
                             mode,
                             LiveTaskPresentation::ForegroundExpanded
@@ -2519,44 +2546,24 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                                 )
                             }),
                         );
-                        (fg, tiles, exp, all_w, all_wt, tile_w, tile_wt)
+                        (fg, tiles, exp, all_w, tile_w)
                     },
                 );
             let section_head_html = mux::mux2_lazy(
                 foreground_cards.is_empty()
                     && tile_items.is_empty()
                     && expanded_from_tiles.is_empty(),
-                (all_working, all_waiting),
+                all_working,
                 |_| String::new(),
-                |(all_w, all_wt)| {
-                    mux::priority_mux_lazy(
-                        (all_w, all_wt),
-                        [
-                            (
-                                all_w > 0 && all_wt > 0,
-                                |(w, wt)| {
-                                    format!(
-                                        r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）· 等待中（{wt}）</span></div>"#
-                                    )
-                                },
-                            ),
-                            (
-                                all_w > 0,
-                                |(w, _)| {
-                                    format!(
-                                        r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）</span></div>"#
-                                    )
-                                },
-                            ),
-                            (
-                                all_wt > 0,
-                                |(_, wt)| {
-                                    format!(
-                                        r#"<div class="v2-live-section-head"><span class="dot wait" aria-hidden="true"></span><span>等待中（{wt}）</span></div>"#
-                                    )
-                                },
-                            ),
-                        ],
+                |all_w| {
+                    mux::mux2_lazy(
+                        all_w > 0,
+                        all_w,
+                        |w| {
+                            format!(
+                                r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）</span></div>"#
+                            )
+                        },
                         |_| String::from(r#"<div class="v2-live-section-head"><span class="dot alert" aria-hidden="true"></span><span>待处理任务</span></div>"#),
                     )
                 },
@@ -2573,19 +2580,11 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                         (),
                         |_| {
                             let summary_text = mux::priority_mux_lazy(
-                                (tile_working, tile_waiting, tile_total),
+                                (tile_working, tile_total),
                                 [
                                     (
-                                        tile_working > 0 && tile_waiting > 0,
-                                        |(tw, twt, _)| format!("后台并行 {tw} · 等待 {twt} 个任务 · 点击胶囊查看详情"),
-                                    ),
-                                    (
-                                        tile_working == 0 && tile_waiting > 0,
-                                        |(_, twt, _)| format!("当前等待 {twt} 个任务 · 点击胶囊查看详情"),
-                                    ),
-                                    (
                                         tile_total > 1,
-                                        |(_, _, tot)| format!("正在并行执行 {tot} 个任务 · 点击胶囊查看详情"),
+                                        |(_, tot)| format!("正在并行执行 {tot} 个任务 · 点击胶囊查看详情"),
                                     ),
                                 ],
                                 |_| "后台任务进行中 · 点击胶囊查看详情".to_string(),
@@ -4121,39 +4120,21 @@ fn session_subview_counts(vm: &StreamCanvasViewModel<'_>) -> (usize, usize) {
     let working_count = vm
         .session_worker_tasks
         .iter()
-        .filter(|t| session_task_is_overview_live(vm, t))
+        .filter(|t| session_task_is_working(vm, t))
         .count();
     let orchestrator_count = vm
         .session_worker_tasks
         .iter()
-        .filter(|t| t.parent_task_id.is_none() && session_task_is_overview_live(vm, t))
+        .filter(|t| t.parent_task_id.is_none() && session_task_is_working(vm, t))
         .count();
     (orchestrator_count, working_count)
 }
 
 fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
     let (orchestrator_count, working_count) = session_subview_counts(vm);
-    let live_working = vm
-        .session_worker_tasks
-        .iter()
-        .filter(|t| session_task_is_working(vm, t))
-        .count();
-    let live_waiting = vm
-        .session_worker_tasks
-        .iter()
-        .filter(|t| session_task_is_waiting(vm, t))
-        .count();
-    let interactive_dot = mux::priority_mux(
-        [
-            (
-                live_working > 0 || vm.session_has_live_task,
-                r#"<span class="dot live" aria-hidden="true"></span>"#,
-            ),
-            (
-                live_waiting > 0,
-                r#"<span class="dot wait" aria-hidden="true"></span>"#,
-            ),
-        ],
+    let interactive_dot = mux::mux2(
+        working_count > 0 || vm.session_has_live_task,
+        r#"<span class="dot live" aria-hidden="true"></span>"#,
         r#"<span class="dot idle" aria-hidden="true"></span>"#,
     );
     let interactive_tab_label = mux::mux2(
@@ -5778,7 +5759,7 @@ mod tests {
 
         let html = render_borderless_stream_chip(&store).unwrap();
         assert!(html.contains("编排总览"), "{html}");
-        assert!(html.contains(r#"<span class="session-view-count">2</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="session-view-count">1</span>"#), "{html}");
         // Orchestrator overview only counts/rows genuinely live work; the Workers
         // pane retains closed tasks for review in its own tab.
         let orch_start = html.find(r#"data-session-pane="orchestrator""#).expect("orchestrator pane");
