@@ -268,7 +268,7 @@ async fn both_protocols_ignore_pre_response_empty_events_and_cancel_at_deadline(
 async fn both_protocols_allow_long_stream_after_a_valid_first_response() {
     for protocol in [ProviderProtocol::Responses, ProviderProtocol::Anthropic] {
         let (events, response_write_succeeded) =
-            run_http_case(protocol, true, 80, "", 10, 140, "").await;
+            run_http_case(protocol, true, 300, "", 10, 500, "").await;
         assert!(has_first_response(&events));
         assert!(!events.iter().any(|event| matches!(event, ModelEvent::Error { code, .. } if code == "provider.first_response_timeout")));
         assert!(response_write_succeeded);
