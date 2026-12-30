@@ -1147,7 +1147,6 @@ impl KernelRuntime {
                             let mut sched = self.write_scheduler();
                             sched.tasks.insert(tid.clone(), Arc::new(fresh));
                         }
-                        self.reconcile_plan_steps_on_terminal(&tid, "failed");
                         self.bump_tasks_version();
                         // Keep the terminal failed task + WAL as an audit trail and refresh the
                         // in-memory snapshot immediately so APIs/projections reflect Failed/Closed.
@@ -1321,37 +1320,6 @@ impl KernelRuntime {
             }
         }
         // Single-Owner Boot Reconciliation:
-        let terminal_open_plans: Vec<(String, &'static str)> = {
-            let st = self.read_scheduler();
-            st.tasks
-                .values()
-                .filter(|t| {
-                    !t.archived
-                        && (t.stage == Some(TaskStage::Closed) || t.status.is_terminal())
-                        && t.plan_steps.iter().any(|s| {
-                            matches!(
-                                s.status,
-                                ha_types::PlanStepStatus::Pending
-                                    | ha_types::PlanStepStatus::InProgress
-                                    | ha_types::PlanStepStatus::Edited
-                            )
-                        })
-                })
-                .map(|t| {
-                    let outcome = if t.status == TaskStatus::Succeeded {
-                        "succeeded"
-                    } else if t.status == TaskStatus::Stopped {
-                        "stopped"
-                    } else {
-                        "failed"
-                    };
-                    (t.task_id.clone(), outcome)
-                })
-                .collect()
-        };
-        for (tid, outcome) in terminal_open_plans {
-            self.reconcile_plan_steps_on_terminal(&tid, outcome);
-        }
         drop(self.reconcile_global_ticket_and_bug_states());
         let _reclaimed = self.reclaim_stale_claimed_inbox_items();
     }

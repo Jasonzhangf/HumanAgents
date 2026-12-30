@@ -356,6 +356,14 @@ impl TaskSnapshotAcc {
         let Some(()) = (!(!self.has_any || !self.has_created)).then_some(()) else {
             return None;
         };
+        let is_terminal =
+            self.snap.stage == Some(TaskStage::Closed) || self.snap.status.is_terminal();
+        when(is_terminal, || {
+            reconcile_snapshot_plan_steps_on_terminal(
+                &mut self.snap.plan_steps,
+                self.snap.status == TaskStatus::Succeeded,
+            );
+        });
         self.snap.participants = self.participant_map.into_values().collect();
         Some((self.snap, self.last_patrol_wakeup, self.last_review_wakeup))
     }
@@ -1077,6 +1085,7 @@ fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             retryable: false,
             recovery_class: Some(ha_types::ErrorRecoveryClass::RequiresUserDecision),
         });
+        reconcile_snapshot_plan_steps_on_terminal(&mut s.plan_steps, false);
     });
     when(approved, || {
         apply_journal_status(
@@ -1112,13 +1121,17 @@ fn reduce_unarchived(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
 }
 
 fn reduce_plan_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    on_some(
-        entry
-            .data
-            .get("steps")
-            .and_then(|v| serde_json::from_value::<Vec<ha_types::PlanStep>>(v.clone()).ok()),
-        |parsed| acc.snap.plan_steps = parsed,
-    );
+    let is_locked_terminal =
+        acc.snap.stage == Some(TaskStage::Closed) || acc.snap.status.is_terminal();
+    when(!is_locked_terminal, || {
+        on_some(
+            entry
+                .data
+                .get("steps")
+                .and_then(|v| serde_json::from_value::<Vec<ha_types::PlanStep>>(v.clone()).ok()),
+            |parsed| acc.snap.plan_steps = parsed,
+        );
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2791,6 +2804,88 @@ mod tests {
                 PlanStepStatus::Skipped,
                 PlanStepStatus::Skipped,
                 PlanStepStatus::Removed,
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_reconciles_plan_steps_on_approval_rejection_and_locks_post_close_plan_update() {
+        let mk_entry = |seq: u64, kind: &str, data: serde_json::Value| JournalEntry {
+            seq,
+            ts: format!("2026-12-30T00:00:0{seq}Z"),
+            kind: kind.into(),
+            data: data
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        let open_plan = serde_json::json!({
+            "steps": [
+                { "id": "s1", "title": "A", "status": "done" },
+                { "id": "s2", "title": "B", "status": "in_progress" },
+                { "id": "s3", "title": "C", "status": "pending" }
+            ]
+        });
+
+        // 1. Approval rejection folds open plan steps to Skipped in the single WAL reducer.
+        let rejected = JsonlStore::task_snapshot_from_entries(
+            "task-reject-plan",
+            &[
+                mk_entry(1, "task.created", serde_json::json!({ "title": "Subtask" })),
+                mk_entry(2, "task.plan_updated", open_plan.clone()),
+                mk_entry(3, "task.blocked", serde_json::json!({ "reason": "need approval" })),
+                mk_entry(4, "task.approval_resolved", serde_json::json!({ "decision": "rejected", "reason": "denied" })),
+            ],
+        )
+        .expect("fold rejected");
+        let rejected_statuses: Vec<_> = rejected.plan_steps.iter().map(|s| s.status).collect();
+        assert_eq!(
+            rejected_statuses,
+            vec![
+                PlanStepStatus::Done,
+                PlanStepStatus::Skipped,
+                PlanStepStatus::Skipped,
+            ]
+        );
+
+        // 2. Late task.plan_updated after task.closed stays locked and never resurrects in_progress.
+        let post_close = JsonlStore::task_snapshot_from_entries(
+            "task-post-close-plan",
+            &[
+                mk_entry(1, "task.created", serde_json::json!({ "title": "Closed" })),
+                mk_entry(2, "task.closed", serde_json::json!({ "outcome": "failed" })),
+                mk_entry(3, "task.plan_updated", open_plan.clone()),
+            ],
+        )
+        .expect("fold post-close");
+        assert!(
+            post_close.plan_steps.is_empty(),
+            "late task.plan_updated after task.closed must remain locked: {:?}",
+            post_close.plan_steps
+        );
+
+        // 3. Terminal Succeeded + Executing snapshot (via checkpoint) locks late plan updates
+        //    and never leaks open plan steps out of into_output.
+        let succeeded_exec = JsonlStore::task_snapshot_from_entries(
+            "task-succeeded-exec-plan",
+            &[
+                mk_entry(1, "task.created", serde_json::json!({ "title": "Main", "stage": "executing" })),
+                mk_entry(2, "task.plan_updated", open_plan.clone()),
+                mk_entry(3, "checkpoint", serde_json::json!({ "checkpointId": "ck-1", "outcome": "succeeded", "summary": "done" })),
+                mk_entry(4, "task.plan_updated", open_plan),
+            ],
+        )
+        .expect("fold succeeded executing");
+        assert_eq!(succeeded_exec.status, TaskStatus::Succeeded);
+        let succeeded_statuses: Vec<_> = succeeded_exec.plan_steps.iter().map(|s| s.status).collect();
+        assert_eq!(
+            succeeded_statuses,
+            vec![
+                PlanStepStatus::Done,
+                PlanStepStatus::Done,
+                PlanStepStatus::Done,
             ]
         );
     }

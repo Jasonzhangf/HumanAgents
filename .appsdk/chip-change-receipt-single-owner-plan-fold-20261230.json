@@ -1,0 +1,41 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/refactor-single-owner-plan-fold-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0228",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-store/src/snapshot.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-store --lib -- replay_reconciles_plan_steps_on_approval_rejection_and_locks_post_close_plan_update",
+    "exit_code": 101,
+    "stdout_tail": "test snapshot::tests::replay_reconciles_plan_steps_on_approval_rejection_and_locks_post_close_plan_update ... FAILED\nleft: [Done, InProgress, Pending]\nright: [Done, Skipped, Skipped]\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 23 filtered out",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T09:00:46Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test finalize_live_turn_context -- reject_and_close_task_reconciles_open_plan_steps update_task_plan_steps_is_non_blocking_noop_on_closed_or_failed_task boot_recovery_reconciles_existing_terminal_task_open_plan_steps",
+    "exit_code": 101,
+    "stdout_tail": "test boot_recovery_reconciles_existing_terminal_task_open_plan_steps ... FAILED\ntest update_task_plan_steps_is_non_blocking_noop_on_closed_or_failed_task ... FAILED\ntest reject_and_close_task_reconciles_open_plan_steps ... FAILED\ntest result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 7 filtered out",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T09:00:46Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-store --lib",
+    "exit_code": 0,
+    "stdout_tail": "test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T09:04:55Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test finalize_live_turn_context && cargo test -p ha-runtime --test boot_quarantine_and_sweep",
+    "exit_code": 0,
+    "stdout_tail": "finalize_live_turn_context: ok. 10 passed; 0 failed; finished in 0.26s\nboot_quarantine_and_sweep: ok. 10 passed; 0 failed; finished in 0.38s",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T09:06:23Z"
+  },
+  "updated_at": "2026-12-30T09:07:00Z",
+  "bug_bound_at": "2026-12-30T09:00:46Z",
+  "verified_at": "2026-12-30T09:07:00Z"
+}
