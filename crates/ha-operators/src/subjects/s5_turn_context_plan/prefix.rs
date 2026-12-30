@@ -172,6 +172,7 @@ pub struct TurnContextPrefixContext<'a> {
     pub persona_prompt: Option<String>,
     pub mail_history: &'a [JournalEntry],
     pub cached_live: Option<CachedLiveTurnContext>,
+    pub recent_session_handoff: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -270,6 +271,16 @@ pub(super) fn format_folded_directive_with_goal_patches(
     crate::goal_patch_op::format_folded_directive(base_directive, patches, through_seq)
 }
 
+fn match_optional_pair_append(first: Option<String>, second: Option<String>) -> Option<String> {
+    let both = logic::and(first.is_some(), second.is_some());
+    mux::mux2_lazy(
+        both,
+        (first, second),
+        |(a, b)| Some(format!("{}\n\n{}", a.unwrap_or_default(), b.unwrap_or_default())),
+        |(a, b)| a.or(b),
+    )
+}
+
 fn compose_frozen_prefix_and_handoff(
     ctx: &TurnContextPrefixContext<'_>,
     resolved: ResolvedTurnDirectivePort,
@@ -357,7 +368,29 @@ fn compose_frozen_prefix_and_handoff(
         },
     )?;
     let has_handoff = cmp::is_some(&handoff);
-    history
+    let own_terminal_handoff = logic::not(has_handoff)
+        .then(|| {
+            lineage
+                .active_spine
+                .last()
+                .copied()
+                .filter(|ck| cmp::ne(ck.outcome.as_str(), "continued"))
+                .map(|ck| {
+                    crate::context_op::render_recent_session_delivery_handoff(
+                        &ctx.snap.task_id,
+                        ck,
+                        ctx.journal_entries,
+                    )
+                })
+        })
+        .flatten();
+    let effective_recent_handoff = own_terminal_handoff.or_else(|| {
+        logic::not(has_handoff)
+            .then(|| ctx.recent_session_handoff.clone())
+            .flatten()
+    });
+    let checkpoints_message = match_optional_pair_append(history, effective_recent_handoff);
+    checkpoints_message
         .into_iter()
         .for_each(|message| layers.put(Layer::Checkpoints, message, vec![]));
     let directive_msg_idx = prefix_rules

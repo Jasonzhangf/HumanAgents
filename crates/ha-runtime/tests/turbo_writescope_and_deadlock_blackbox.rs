@@ -479,6 +479,7 @@ async fn granted_write_scope_persists_across_runtime_restart() {
         persona_prompt: None,
         mail_history: &[],
         cached_live: None,
+        recent_session_handoff: None,
     };
     let prefix_plan = s5_turn_context_prefix_and_resume_plan()
         .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })

@@ -164,6 +164,7 @@ fn prefix_and_tail_circuits_respect_custom_history_recent_inputs_and_abandoned_c
         persona_prompt: None,
         mail_history: &[],
         cached_live: None,
+        recent_session_handoff: None,
     };
     let prefix_plan = s5_turn_context_prefix_and_resume_plan()
         .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })

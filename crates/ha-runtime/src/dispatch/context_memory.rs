@@ -1132,20 +1132,30 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             &verified_facts,
             &artifacts,
         );
-    let merged_file_changes =
+    let (child_file_changes, extra_changed_paths, child_lookups) =
+        ctx.rt.collect_subtree_checkpoint_evidence(ctx.task_id, &snap);
+    let mut combined_changes = Vec::with_capacity(ctx.turn_file_changes.len() + child_file_changes.len());
+    combined_changes.extend_from_slice(ctx.turn_file_changes);
+    combined_changes.extend(child_file_changes);
+    let merged_file_changes = ha_operators::checkpoint_op::merge_changed_file_paths_into_records(
         ha_operators::checkpoint_op::merge_checkpoint_file_changes_from_spine(
             &lineage.active_spine,
-            ctx.turn_file_changes,
-        );
+            &combined_changes,
+        ),
+        &extra_changed_paths,
+    );
     let span_lookups = ha_operators::checkpoint_op::extract_lookup_history_from_journal(
         &entries,
         journal_from_seq,
         journal_to_seq,
     );
+    let mut combined_lookups = Vec::with_capacity(child_lookups.len() + span_lookups.len());
+    combined_lookups.extend(child_lookups);
+    combined_lookups.extend(span_lookups);
     let merged_lookups =
         ha_operators::checkpoint_op::merge_checkpoint_lookup_history_from_spine(
             &lineage.active_spine,
-            &span_lookups,
+            &combined_lookups,
         );
 
     let fp = resolve_task_cwd_path(ctx.rt, &snap)
