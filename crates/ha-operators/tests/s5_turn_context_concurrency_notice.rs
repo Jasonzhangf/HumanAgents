@@ -310,7 +310,6 @@ fn swarm_roster_notice_lists_members_scopes_tags_and_board_mention_protocol() {
                 role_label: "leader".into(),
                 title: "Coordinate DAG".into(),
                 write_scope: vec![],
-                status_label: "waiting".into(),
                 is_self: false,
                 is_leader: true,
             },
@@ -319,7 +318,6 @@ fn swarm_roster_notice_lists_members_scopes_tags_and_board_mention_protocol() {
                 role_label: "worker".into(),
                 title: "Edit UI".into(),
                 write_scope: vec!["crates/ha-ui/src/a.rs".into()],
-                status_label: "running".into(),
                 is_self: true,
                 is_leader: false,
             },
@@ -328,7 +326,6 @@ fn swarm_roster_notice_lists_members_scopes_tags_and_board_mention_protocol() {
                 role_label: "worker".into(),
                 title: "Edit API".into(),
                 write_scope: vec!["crates/ha-server/src/b.rs".into()],
-                status_label: "running".into(),
                 is_self: false,
                 is_leader: false,
             },
@@ -376,4 +373,8 @@ fn swarm_roster_notice_lists_members_scopes_tags_and_board_mention_protocol() {
     ] {
         assert!(joined.contains(expected), "missing `{expected}` in context:\n{joined}");
     }
+    assert!(
+        !joined.contains("status="),
+        "<swarm-roster> must stay static and omit dynamic status= to prevent duplicate context emission:\n{joined}"
+    );
 }

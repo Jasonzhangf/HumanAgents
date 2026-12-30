@@ -5142,8 +5142,8 @@ mod tests {
         );
         assert!(
             board_tab_html.contains("ha-board-page")
-                && board_tab_html.contains("data-board-notes=\"panel\""),
-            "board subview must reuse render_board_panel swimlanes and notes panel"
+                && board_tab_html.contains("ha-board-stats"),
+            "board subview must reuse render_board_panel vertical layout and stats: {board_tab_html}"
         );
         store
             .apply_action(UiV2Action::SetSessionSubview {

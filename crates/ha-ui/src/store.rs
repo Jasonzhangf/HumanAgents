@@ -952,6 +952,7 @@ pub struct TaskLiveTelemetry {
     pub last_request_cached_input_tokens: u64,
     pub last_request_latency_ms: u64,
     pub total_latency_ms: u64,
+    pub context_window_tokens: u64,
 }
 
 impl TaskLiveTelemetry {
@@ -1143,6 +1144,10 @@ pub enum UiV2Action {
     RefreshStats,
     SetSessionSubview {
         subview: String,
+    },
+    BoardUiControl {
+        op: String,
+        value: String,
     },
     FocusWorker {
         task_id: String,
@@ -1434,6 +1439,10 @@ impl UiV2Action {
             }),
             "set_session_subview" => Ok(Self::SetSessionSubview {
                 subview: str_field("subview"),
+            }),
+            "board_ui_control" => Ok(Self::BoardUiControl {
+                op: str_field("op"),
+                value: str_field("value"),
             }),
             "set_stats_range" => Ok(Self::SetStatsRange {
                 range: str_field("range"),
@@ -1798,6 +1807,10 @@ pub struct UiV2AppStore {
     pub swarm_board_root_task_id: Option<String>,
     pub swarm_board_notes: Vec<SwarmBoardNoteEntry>,
     pub swarm_board_latest_by_task: BTreeMap<String, SwarmBoardNoteEntry>,
+    pub board_selected_root_task_id: Option<String>,
+    pub board_selected_node_id: Option<String>,
+    pub board_project_filter: String,
+    pub board_comm_filter: String,
     pub scroll_anchor: ScrollAnchorState,
     pub hosts: Vec<DiscoveredHostNode>,
     pub node_metrics: Vec<NodeMetricRow>,
@@ -1965,6 +1978,11 @@ impl UiV2AppStore {
         crate::ops::is_task_runtime_actively_working(snap, self.task_runtime_status_for(&snap.task_id))
     }
 
+    /// Single-source predicate shared by Board header, task cards, and member cards.
+    pub fn is_task_board_live_working(&self, snap: &TaskSnapshot) -> bool {
+        self.is_task_actually_working(snap)
+    }
+
     pub fn is_task_online(&self, snap: &TaskSnapshot) -> bool {
         crate::ops::is_task_runtime_online(snap, self.task_runtime_status_for(&snap.task_id))
     }
@@ -2044,6 +2062,10 @@ impl UiV2AppStore {
             swarm_board_root_task_id: None,
             swarm_board_notes: Vec::new(),
             swarm_board_latest_by_task: BTreeMap::new(),
+            board_selected_root_task_id: None,
+            board_selected_node_id: None,
+            board_project_filter: String::new(),
+            board_comm_filter: "all".to_string(),
             scroll_anchor: ScrollAnchorState::default(),
             hosts: Vec::new(),
             node_metrics: Vec::new(),
@@ -2550,6 +2572,10 @@ impl UiV2AppStore {
             swarm_board_root_task_id: None,
             swarm_board_notes: Vec::new(),
             swarm_board_latest_by_task: BTreeMap::new(),
+            board_selected_root_task_id: None,
+            board_selected_node_id: None,
+            board_project_filter: String::new(),
+            board_comm_filter: "all".to_string(),
             scroll_anchor: ScrollAnchorState::default(),
             hosts,
             node_metrics: Vec::new(),
@@ -4337,6 +4363,9 @@ impl UiV2AppStore {
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
                 self.active_drill_task_id = None;
+                self.board_selected_root_task_id = None;
+                self.board_selected_node_id = None;
+                self.board_project_filter.clear();
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
                 self.editing_turn_draft.clear();
@@ -4378,6 +4407,9 @@ impl UiV2AppStore {
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
                 self.active_drill_task_id = None;
+                self.board_selected_root_task_id = None;
+                self.board_selected_node_id = None;
+                self.board_project_filter.clear();
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
                 self.editing_turn_draft.clear();
@@ -4436,6 +4468,9 @@ impl UiV2AppStore {
                 self.session_subview = "interactive".to_string();
                 self.active_worker_focus.clear();
                 self.active_drill_task_id = None;
+                self.board_selected_root_task_id = None;
+                self.board_selected_node_id = None;
+                self.board_project_filter.clear();
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
                 self.editing_turn_draft.clear();
@@ -4800,6 +4835,79 @@ impl UiV2AppStore {
                     _ => "interactive".to_string(),
                 };
                 self.active_worker_focus.clear();
+            }
+            UiV2Action::BoardUiControl { op, value } => {
+                self.close_transient_popovers();
+                let clean_val = value.trim();
+                match op.trim() {
+                    "open_root" if !clean_val.is_empty() => {
+                        self.board_selected_root_task_id = Some(clean_val.to_string());
+                        self.board_selected_node_id = None;
+                        self.board_comm_filter = "all".to_string();
+                        self.folds.close("board_only_selected_card");
+                        self.folds.close("board_comm_focus_selected");
+                        self.folds.close("board_comm_collapsed");
+                        self.folds.close("board_comm_expanded");
+                        self.active_center_tab = "board".to_string();
+                        self.drawer.active_panel_tab = "board".to_string();
+                        self.drawer.drawer_kind = DrawerKind::ProjectOrGlobalPanel;
+                        live_sync::queue_swarm_board_for_root_task(self, clean_val);
+                    }
+                    "open_root_embedded" if !clean_val.is_empty() => {
+                        self.board_selected_root_task_id = Some(clean_val.to_string());
+                        self.board_selected_node_id = None;
+                        self.board_comm_filter = "all".to_string();
+                        self.folds.close("board_only_selected_card");
+                        self.folds.close("board_comm_focus_selected");
+                        self.folds.close("board_comm_collapsed");
+                        self.folds.close("board_comm_expanded");
+                        live_sync::queue_swarm_board_for_root_task(self, clean_val);
+                    }
+                    "back" => {
+                        self.board_selected_root_task_id = None;
+                        self.board_selected_node_id = None;
+                        self.folds.close("board_only_selected_card");
+                        self.folds.close("board_comm_focus_selected");
+                        live_sync::queue_project_swarm_board(self);
+                    }
+                    "select_node" => {
+                        if clean_val.is_empty()
+                            || self.board_selected_node_id.as_deref() == Some(clean_val)
+                        {
+                            self.board_selected_node_id = None;
+                            self.folds.close("board_only_selected_card");
+                            self.folds.close("board_comm_focus_selected");
+                        } else {
+                            self.board_selected_node_id = Some(clean_val.to_string());
+                        }
+                    }
+                    "jump_node" if !clean_val.is_empty() => {
+                        self.board_selected_node_id = Some(clean_val.to_string());
+                        self.folds.close("board_only_selected_card");
+                    }
+                    "clear_node" => {
+                        self.board_selected_node_id = None;
+                        self.folds.close("board_only_selected_card");
+                        self.folds.close("board_comm_focus_selected");
+                    }
+                    "set_project" => {
+                        self.board_project_filter = if clean_val == "all" {
+                            String::new()
+                        } else {
+                            clean_val.to_string()
+                        };
+                        self.board_selected_root_task_id = None;
+                        self.board_selected_node_id = None;
+                    }
+                    "set_comm_filter" => {
+                        self.board_comm_filter = if clean_val == "coord" {
+                            "coord".to_string()
+                        } else {
+                            "all".to_string()
+                        };
+                    }
+                    _ => {}
+                }
             }
             UiV2Action::FocusWorker { task_id } => {
                 self.close_transient_popovers();

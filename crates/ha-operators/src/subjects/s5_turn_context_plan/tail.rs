@@ -354,7 +354,6 @@ pub struct SwarmRosterMemberInfo {
     pub role_label: String,
     pub title: String,
     pub write_scope: Vec<String>,
-    pub status_label: String,
     pub is_self: bool,
     pub is_leader: bool,
 }
@@ -388,8 +387,8 @@ pub fn format_swarm_roster_notice(roster: &SwarmRosterContext) -> String {
             m.write_scope.join(", "),
         );
         lines.push(format!(
-            "- `{}` [{}]{} status={} | title={} | scope=[{}]",
-            m.task_id, m.role_label, tag_suffix, m.status_label, m.title, scope_text
+            "- `{}` [{}]{} | title={} | scope=[{}]",
+            m.task_id, m.role_label, tag_suffix, m.title, scope_text
         ));
     }
     lines.push(

@@ -53,8 +53,9 @@ test('shipped V2 WASM top entry is Session/Board, Board is reachable, and sideba
   assert.equal(opened.ok, true);
   const board = opened.payload.shellHtml;
   assert.ok(board.includes('data-center-stage-tab="board"'), 'Board mounts directly in center stage');
-  assert.ok(board.includes('ha-board-page') && board.includes('ha-board-grid'), 'Board renders its full-width lanes');
-  assert.equal((board.match(/class="ha-board-lane"/g) || []).length, 5, 'Board renders five lanes');
+  assert.ok(board.includes('ha-board-page') && board.includes('ha-board-stats'), 'Board renders full-width header and stats bar');
+  assert.ok(board.includes('ha-board-lanes') || board.includes('ha-board-empty'), 'Board renders vertical lanes or empty notice with zero-count groups auto-hidden');
+  assert.ok(!board.includes('class="ha-board-grid"'), 'legacy 5-column horizontal grid is replaced');
 });
 
 test('shipped V2 WASM session keeps interactive pane default and exposes workers behind second layer', async () => {

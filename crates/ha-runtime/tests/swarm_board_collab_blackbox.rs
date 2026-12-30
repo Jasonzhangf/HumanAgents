@@ -153,3 +153,190 @@ fn board_question_mentions_wake_both_sibling_worker_and_implicit_leader() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn board_direct_mention_wakes_regardless_of_kind_while_routine_without_direct_mention_stays_silent() {
+    use ha_operators::project_center_op::{
+        evaluate_swarm_board_wake, SwarmBoardWakeAction, SwarmBoardWakeFacts,
+    };
+
+    // Direct @mention wakes idle target or defers live-steer on active target regardless of kind.
+    assert_eq!(
+        evaluate_swarm_board_wake(SwarmBoardWakeFacts {
+            is_interrupt_kind: false,
+            is_self_author: false,
+            is_closed: false,
+            is_actively_running: false,
+            is_explicitly_mentioned: true,
+            is_broadcast_all: false,
+            wake_on_any: false,
+        })
+        .expect("direct mention idle"),
+        SwarmBoardWakeAction::DeliverMentionWake
+    );
+    assert_eq!(
+        evaluate_swarm_board_wake(SwarmBoardWakeFacts {
+            is_interrupt_kind: false,
+            is_self_author: false,
+            is_closed: false,
+            is_actively_running: true,
+            is_explicitly_mentioned: true,
+            is_broadcast_all: false,
+            wake_on_any: false,
+        })
+        .expect("direct mention running"),
+        SwarmBoardWakeAction::DeferRequeueIfRunning
+    );
+    // Routine kind without direct mention stays silent even with @all or wake_on_any.
+    assert_eq!(
+        evaluate_swarm_board_wake(SwarmBoardWakeFacts {
+            is_interrupt_kind: false,
+            is_self_author: false,
+            is_closed: false,
+            is_actively_running: false,
+            is_explicitly_mentioned: false,
+            is_broadcast_all: true,
+            wake_on_any: true,
+        })
+        .expect("routine broadcast"),
+        SwarmBoardWakeAction::Ignore
+    );
+
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from(ha_types::test_tmp_root())
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = temp_root.join(format!("ha-board-mention-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("mkdir temp data root");
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).expect("mkdir ws");
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("board-mention", ws_dir.to_str().unwrap(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+    let implicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit Root".into(),
+                directive: "Delegate".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create root")
+        .snapshot;
+    let lead = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit Lead".into(),
+                directive: "Lead".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                parent_task_id: Some(root.task_id.clone()),
+                workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create lead")
+        .snapshot;
+    let worker_a = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker A".into(),
+                directive: "A".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                parent_task_id: Some(lead.task_id.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create worker_a")
+        .snapshot;
+    let worker_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Worker B".into(),
+                directive: "B".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                parent_task_id: Some(lead.task_id.clone()),
+                subagent_role: Some(SubagentRole::Worker),
+                workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create worker_b")
+        .snapshot;
+
+    // 1. Silent progress broadcast with @all must NOT wake anyone.
+    let silent = rt
+        .post_swarm_board_message(
+            &root.task_id,
+            (Some(&worker_a.task_id), "Worker A", "worker"),
+            ("progress", "@all 常规进度更新"),
+            &[],
+        )
+        .expect("post silent progress");
+    let silent_woken: Vec<String> = silent["wokenTaskIds"]
+        .as_array()
+        .expect("wokenTaskIds")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        silent_woken.is_empty(),
+        "routine progress @all must stay silent, got {silent_woken:?}"
+    );
+
+    // 2. Direct @mention inside kind=handoff / note MUST wake target & lead.
+    let handoff = rt
+        .post_swarm_board_message(
+            &root.task_id,
+            (Some(&worker_a.task_id), "Worker A", "worker"),
+            ("handoff", &format!("@{} @leader 接口已落盘，可开始联调", worker_b.task_id)),
+            &[],
+        )
+        .expect("post handoff mention");
+    let handoff_woken: Vec<String> = handoff["wokenTaskIds"]
+        .as_array()
+        .expect("wokenTaskIds")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    assert!(
+        handoff_woken.contains(&worker_b.task_id) && handoff_woken.contains(&lead.task_id),
+        "direct @mention in handoff must wake worker_b and lead, got {handoff_woken:?}"
+    );
+    assert!(!handoff_woken.contains(&worker_a.task_id));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

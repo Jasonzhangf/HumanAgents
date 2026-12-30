@@ -140,22 +140,36 @@ fn board_panel_hydrates_worker_notes_filters_note_only_and_refreshes_on_sse() {
         }
     }));
 
+    let layer1_html = call_abi(json!({ "cmd": "render_surface", "surface": "c6" }))["payload"]["html"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        layer1_html.contains("ha-board-card-note")
+            && layer1_html.contains("踩坑记录：嵌套 data.tasksVersion 必须优先读取"),
+        "Layer 1 root row must display latest note: {layer1_html}"
+    );
+
+    // Drill into Layer 2 task control view (Comm Board -> Shared DAG -> standalone member cards).
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "board_ui_control", "op": "open_root", "value": "task-w1" }
+    }));
     let board_html = call_abi(json!({ "cmd": "render_surface", "surface": "c6" }))["payload"]["html"]
         .as_str()
         .unwrap_or("")
         .to_string();
     assert!(
-        board_html.contains("ha-board-card-note")
-            && board_html.contains("踩坑记录：嵌套 data.tasksVersion 必须优先读取"),
-        "worker card must display latest note: {board_html}"
-    );
-    assert!(
         board_html.contains(r#"data-board-notes="panel""#)
-            && board_html.contains("常规进展：已完成接口摸底"),
-        "board notes panel must show all entries by default: {board_html}"
+            && board_html.contains("常规进展：已完成接口摸底")
+            && board_html.contains(r#"data-ha-dag="1""#)
+            && board_html.contains("ha-member-card")
+            && board_html.contains("ha-telemetry-strip")
+            && board_html.contains("ha-card-notes"),
+        "Layer 2 must render top Team Comm Board, shared DAG, and standalone member cards with telemetry & notes: {board_html}"
     );
 
-    // Filter to note-only entries.
+    // Filter embedded member card notes to note-only entries.
     call_abi(json!({
         "cmd": "dispatch_action",
         "action": { "act": "toggle_fold", "fold_key": "board_notes_only" }
@@ -165,9 +179,13 @@ fn board_panel_hydrates_worker_notes_filters_note_only_and_refreshes_on_sse() {
         .unwrap_or("")
         .to_string();
     assert!(
-        filtered_html.contains("踩坑记录：嵌套 data.tasksVersion 必须优先读取")
-            && !filtered_html.contains("常规进展：已完成接口摸底"),
-        "note-only filter must keep kind=note and hide kind=progress: {filtered_html}"
+        filtered_html.contains("踩坑记录：嵌套 data.tasksVersion 必须优先读取"),
+        "note-only filter must keep kind=note inside member card: {filtered_html}"
+    );
+    let card_slice = filtered_html.split("ha-member-card").nth(1).unwrap_or("");
+    assert!(
+        !card_slice.contains("常规进展：已完成接口摸底"),
+        "note-only filter must hide kind=progress inside member card: {card_slice}"
     );
 
     // SSE swarm.board_message triggers refresh while Board is active.

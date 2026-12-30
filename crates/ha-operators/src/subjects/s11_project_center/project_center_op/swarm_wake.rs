@@ -156,18 +156,9 @@ pub struct SwarmBoardWakeRule {
 
 // @table:decisions object=SwarmBoard kind=board_wake module=project-center
 pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
+    // 1. Author never self-wakes.
     SwarmBoardWakeRule {
-        is_interrupt_kind: Some(false),
-        is_self_author: None,
-        is_closed: None,
-        is_actively_running: None,
-        is_explicitly_mentioned: None,
-        is_broadcast_all: None,
-        wake_on_any: None,
-        action: SwarmBoardWakeAction::Ignore,
-    },
-    SwarmBoardWakeRule {
-        is_interrupt_kind: Some(true),
+        is_interrupt_kind: None,
         is_self_author: Some(true),
         is_closed: None,
         is_actively_running: None,
@@ -176,8 +167,9 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::Ignore,
     },
+    // 2. Closed/archived/failed member never wakes.
     SwarmBoardWakeRule {
-        is_interrupt_kind: Some(true),
+        is_interrupt_kind: None,
         is_self_author: Some(false),
         is_closed: Some(true),
         is_actively_running: None,
@@ -186,6 +178,40 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::Ignore,
     },
+    // 3. Explicit direct @mention on active member always defers live-steer regardless of kind.
+    SwarmBoardWakeRule {
+        is_interrupt_kind: None,
+        is_self_author: Some(false),
+        is_closed: Some(false),
+        is_actively_running: Some(true),
+        is_explicitly_mentioned: Some(true),
+        is_broadcast_all: None,
+        wake_on_any: None,
+        action: SwarmBoardWakeAction::DeferRequeueIfRunning,
+    },
+    // 4. Explicit direct @mention on idle member always wakes regardless of kind.
+    SwarmBoardWakeRule {
+        is_interrupt_kind: None,
+        is_self_author: Some(false),
+        is_closed: Some(false),
+        is_actively_running: Some(false),
+        is_explicitly_mentioned: Some(true),
+        is_broadcast_all: None,
+        wake_on_any: None,
+        action: SwarmBoardWakeAction::DeliverMentionWake,
+    },
+    // 5. Routine kinds without direct @mention stay silent (even with @all or wake_on_any).
+    SwarmBoardWakeRule {
+        is_interrupt_kind: Some(false),
+        is_self_author: Some(false),
+        is_closed: Some(false),
+        is_actively_running: None,
+        is_explicitly_mentioned: Some(false),
+        is_broadcast_all: None,
+        wake_on_any: None,
+        action: SwarmBoardWakeAction::Ignore,
+    },
+    // 6. Interrupt kinds with no direct mention, no @all, and no wake_on_any stay silent.
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -196,16 +222,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: Some(false),
         action: SwarmBoardWakeAction::Ignore,
     },
-    SwarmBoardWakeRule {
-        is_interrupt_kind: Some(true),
-        is_self_author: Some(false),
-        is_closed: Some(false),
-        is_actively_running: Some(true),
-        is_explicitly_mentioned: Some(true),
-        is_broadcast_all: None,
-        wake_on_any: None,
-        action: SwarmBoardWakeAction::DeferRequeueIfRunning,
-    },
+    // 7. Interrupt @all broadcast on active member defers live-steer.
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -216,6 +233,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::DeferRequeueIfRunning,
     },
+    // 8. Interrupt with wake_on_any on active member defers live-steer.
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -226,16 +244,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: Some(true),
         action: SwarmBoardWakeAction::DeferRequeueIfRunning,
     },
-    SwarmBoardWakeRule {
-        is_interrupt_kind: Some(true),
-        is_self_author: Some(false),
-        is_closed: Some(false),
-        is_actively_running: Some(false),
-        is_explicitly_mentioned: Some(true),
-        is_broadcast_all: None,
-        wake_on_any: None,
-        action: SwarmBoardWakeAction::DeliverMentionWake,
-    },
+    // 9. Interrupt @all broadcast on idle member wakes.
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -246,6 +255,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::DeliverAnyWake,
     },
+    // 10. Interrupt with wake_on_any on idle member wakes.
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
