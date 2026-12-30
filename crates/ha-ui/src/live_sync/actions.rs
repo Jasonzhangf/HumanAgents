@@ -1778,11 +1778,12 @@ pub fn ingest_sse_event(
         // A stale-version frame must never roll back an already newer authoritative task state.
         let inline_stale_version =
             inline_tasks_version.is_some_and(|v| v < store.sse_store.last_tasks_version());
-        on_some(
-            val.get("task")
-                .or_else(|| val.get("data").and_then(|d| d.get("task"))),
-            |task_val| {
-                when(!inline_stale_version, || {
+        let inline_task_val = val
+            .get("task")
+            .or_else(|| val.get("data").and_then(|d| d.get("task")));
+        let has_inline_task = inline_task_val.is_some();
+        on_some(inline_task_val, |task_val| {
+            when(!inline_stale_version, || {
                 on_some(extract_task_live_telemetry(task_val), |(tid, tele)| {
                     merge_task_live_telemetry(store, tid, tele);
                 });
@@ -1802,9 +1803,15 @@ pub fn ingest_sse_event(
                     recompute_project_task_counts(store);
                     store.reconcile_interactive_mode_from_live_tasks();
                 });
+            });
+        });
+        when(!has_inline_task && !inline_stale_version, || {
+            on_some(val.get("data"), |data_val| {
+                on_some(extract_task_live_telemetry(data_val), |(tid, tele)| {
+                    merge_task_live_telemetry(store, tid, tele);
                 });
-            },
-        );
+            });
+        });
         when(!inline_stale_version, || {
         on_some(
             val.get("planSteps")
@@ -2126,16 +2133,15 @@ pub fn ingest_sse_event(
                     &format!("api/tasks/{enc_tid}"),
                 );
             });
-            push_get_effect(
-                store,
-                "state_snapshot",
-                "api/state/snapshot?activeLimit=150",
-            );
-            push_get_effect(
-                store,
-                "runtime_status",
-                "api/runtime/status?includeTasks=true&limit=150",
-            );
+            let needs_snapshot = kind == "task.auto_recovery"
+                || ev_tid.is_some_and(|id| !store.sse_store.tasks().contains_key(id));
+            when(needs_snapshot, || {
+                push_get_effect(
+                    store,
+                    "state_snapshot",
+                    "api/state/snapshot?activeLimit=150",
+                );
+            });
         });
         let is_session_updated = !is_snapshot_event && kind == "session.updated";
         when(is_session_updated, || {

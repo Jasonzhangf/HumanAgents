@@ -1033,8 +1033,13 @@ impl KernelRuntime {
                                 }),
                             );
                         }
-                        // Keep the terminal failed task + WAL as an audit trail instead of
-                        // purging it silently; it will hydrate as Failed/Closed below.
+                        if let Some(fresh) = self.store.rebuild_task_snapshot(&tid) {
+                            let mut sched = self.write_scheduler();
+                            sched.tasks.insert(tid.clone(), Arc::new(fresh));
+                        }
+                        self.bump_tasks_version();
+                        // Keep the terminal failed task + WAL as an audit trail and refresh the
+                        // in-memory snapshot immediately so APIs/projections reflect Failed/Closed.
                         continue;
                     }
                     if self.remove_task_entry(&tid) {

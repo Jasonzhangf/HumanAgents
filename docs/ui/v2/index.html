@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="5bb6a3669322e782" />
+  <meta name="ha-ui-build-id" content="5b2bbb7c6080b142" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -73,8 +73,8 @@
     const STREAM_RESUME_STALE_MS = 8000;
     const RELAY_DIRECT_UPGRADE_INTERVAL_MS = 30000;
     const SSE_GET_DEBOUNCE_MS = 300;
-    const SSE_SNAPSHOT_DEBOUNCE_MS = 600;
-    const SSE_JOURNAL_DEBOUNCE_MS = 320;
+    const SSE_SNAPSHOT_DEBOUNCE_MS = 1200;
+    const SSE_JOURNAL_DEBOUNCE_MS = 1000;
     const SSE_CHAT_THROTTLE_MS = 180;
     const LOW_PRIORITY_BOOT_TAGS = new Set([
       'bugs', 'memory', 'safety_guard', 'daemon_permissions', 'qqbot_status',
@@ -3004,7 +3004,6 @@
       if (action && action.act === 'ingest_http_response' && String(action.tag || '').startsWith('chat_older:')) {
         olderChatLoading = false;
       }
-      const isBackgroundSse = Boolean(action && action.act === 'ingest_sse_event');
       const isBackgroundAction = Boolean(
         action && (
           action.act === 'ingest_sse_event'
@@ -3014,7 +3013,7 @@
       );
       if (isBackgroundAction) {
         const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: false, include_shell_diff: false });
-        const out = processWasmResponse(res, isBackgroundSse, false);
+        const out = processWasmResponse(res, isBackgroundAction, false);
         const urgentHttp = Boolean(
           action
           && action.act === 'ingest_http_response'
