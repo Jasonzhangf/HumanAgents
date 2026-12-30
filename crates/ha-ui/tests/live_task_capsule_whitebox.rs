@@ -455,24 +455,10 @@ fn memory_agent_renders_as_orange_capsule_alongside_expanded_foreground_explicit
             && !html.contains(r#"data-live-turn-task="task-mem-running""#),
         "memory tasks must NOT auto-expand inline: {html}"
     );
-    let blocked_pos = html
-        .find(r#"data-live-tile-task="task-mem-blocked""#)
-        .expect("blocked memory task must render as capsule");
-    let blocked_start = html[..blocked_pos]
-        .rfind("<button")
-        .expect("blocked capsule button start");
-    let blocked_end = blocked_pos
-        + html[blocked_pos..]
-            .find("</button>")
-            .expect("blocked capsule button end");
-    let blocked_slice = &html[blocked_start..blocked_end];
     assert!(
-        blocked_slice.contains("v2-live-capsule-row is-memory"),
-        "blocked memory task must use is-memory capsule class: {blocked_slice}"
-    );
-    assert!(
-        blocked_slice.contains("v2-live-breathe-dot is-memory"),
-        "blocked memory task must use orange memory dot: {blocked_slice}"
+        !html.contains(r#"data-live-tile-task="task-mem-blocked""#)
+            && !html.contains(r#"data-live-turn-task="task-mem-blocked""#),
+        "blocked non-working memory task must remain hidden in live dock: {html}"
     );
 
     let running_pos = html
@@ -939,48 +925,17 @@ fn waiting_interactive_task_defaults_to_capsule_and_expands_on_click() {
         .unwrap()
         .to_string();
     assert!(
-        c3.contains(r#"data-live-tile-task="t-exp-wait""#),
-        "waiting :explicit task must default to Tier 1 capsule: {c3}"
+        !c3.contains(r#"data-live-tile-task="t-exp-wait""#)
+            && !c3.contains(r#"data-live-tile-task="t-bg-wait""#),
+        "idle/waiting tasks must NOT appear as live capsules in the bottom dock: {c3}"
     );
     assert!(
-        c3.contains(r#"data-live-tile-task="t-bg-wait""#),
-        "waiting :implicit task must default to Tier 1 capsule: {c3}"
-    );
-    assert!(
-        c3.contains("v2-live-tile v2-live-capsule-row is-wait") && c3.contains("v2-live-capsule-pill"),
-        "waiting capsules must carry is-wait pill styling: {c3}"
-    );
-    assert!(
-        c3.contains("后台待命（1）· 定时（1）") && !c3.contains("等待中（2）"),
-        "section header must separate 后台待命（1）· 定时（1） above capsule-only views: {c3}"
-    );
-    assert!(
-        c3.contains("等待后台编排：恢复采集") && c3.contains("晚报备稿") && c3.contains("约 12 分钟后触发"),
-        "waiting capsules must show wait detail and timer countdown: {c3}"
+        !c3.contains("等待中（2）"),
+        "waiting tasks must NOT produce a 等待中（2） section header in the live dock: {c3}"
     );
     assert!(
         !c3.contains(r#"class="v2-live-inline-card"#),
         "neither waiting task should render as expanded inline card by default: {c3}"
-    );
-
-    // Click waiting :explicit capsule -> expands to Tier 2 card with wait banner and collapse control.
-    call_abi(json!({
-        "cmd": "dispatch_action",
-        "action": { "act": "toggle_fold", "fold_key": "live_tile:t-exp-wait" }
-    }));
-    let expanded = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(
-        expanded.contains(r#"data-live-turn-task="t-exp-wait""#)
-            && expanded.contains(r#"class="v2-live-wait-banner""#)
-            && expanded.contains("收起 ▴"),
-        "clicking waiting :explicit capsule must expand to Tier 2 card with wait banner and 收起 ▴: {expanded}"
-    );
-    assert!(
-        expanded.contains(r#"data-live-tile-task="t-bg-wait""#),
-        "sibling waiting capsule must stay collapsed: {expanded}"
     );
 
     // Actively running :explicit task still remains ForegroundExpanded.
@@ -1043,8 +998,8 @@ fn waiting_interactive_task_defaults_to_capsule_and_expands_on_click() {
         "actively running :explicit task must remain ForegroundExpanded: {running_html}"
     );
     assert!(
-        running_html.contains(r#"data-live-tile-task="t-bg-wait""#),
-        "background waiting task must stay a capsule alongside running foreground task: {running_html}"
+        !running_html.contains(r#"data-live-tile-task="t-bg-wait""#),
+        "background waiting task must stay hidden as idle alongside running foreground task: {running_html}"
     );
 }
 
@@ -1144,8 +1099,8 @@ fn transient_live_tile_folds_never_persist_hydrate_or_survive_session_switch() {
                     "agentKey": "proj-a:implicit",
                     "sessionId": "main",
                     "ownerEpoch": 1,
-                    "status": "waiting",
-                    "runtimeStatus": "idle",
+                    "status": "running",
+                    "runtimeStatus": "busy",
                     "createdAt": "2026-12-30T08:00:00Z",
                     "updatedAt": "2026-12-30T09:50:00Z"
                 }]

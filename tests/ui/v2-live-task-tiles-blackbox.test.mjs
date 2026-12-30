@@ -252,27 +252,42 @@ test('WASM UI renders blocked handed-off global:memory task as orange capsule ra
       status_code: 200,
       content_type: 'application/json',
       body: JSON.stringify({
-        tasks: [{
-          taskId: 'task-bb-mem',
-          projectId: 'proj-bb',
-          agentKey: 'global:memory',
-          currentOwner: 'proj-bb:explicit',
-          creatorId: 'global:memory',
-          title: '[用户情绪与纠偏即时复盘] 黑盒样本',
-          status: 'blocked',
-          stage: 'blocked_escalated',
-          createdAt: '2026-12-30T01:00:00Z',
-          updatedAt: '2026-12-30T01:05:00Z',
-        }],
+        tasks: [
+          {
+            taskId: 'task-bb-mem',
+            projectId: 'proj-bb',
+            agentKey: 'global:memory',
+            currentOwner: 'proj-bb:explicit',
+            creatorId: 'global:memory',
+            title: '[用户情绪与纠偏即时复盘] 黑盒样本',
+            status: 'blocked',
+            stage: 'blocked_escalated',
+            createdAt: '2026-12-30T01:00:00Z',
+            updatedAt: '2026-12-30T01:05:00Z',
+          },
+          {
+            taskId: 'task-bb-mem-run',
+            projectId: 'proj-bb',
+            agentKey: 'global:memory',
+            currentOwner: 'global:memory',
+            creatorId: 'global:memory',
+            title: '[记忆复盘] 运行样本',
+            status: 'running',
+            stage: 'executing',
+            createdAt: '2026-12-30T01:01:00Z',
+            updatedAt: '2026-12-30T01:06:00Z',
+          },
+        ],
       }),
     },
   });
 
   const html = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   assert.ok(!html.includes('data-live-turn-task="task-bb-mem"'), 'blocked memory task must NOT expand inline');
-  assert.ok(html.includes('v2-live-capsule-row is-memory'), 'blocked memory task must render with .v2-live-capsule-row.is-memory');
-  assert.ok(html.includes('data-live-tile-task="task-bb-mem"'), 'blocked memory task must render as clickable capsule tile');
-  assert.ok(html.includes('v2-live-breathe-dot is-memory'), 'blocked memory task must render orange memory dot');
+  assert.ok(!html.includes('data-live-tile-task="task-bb-mem"'), 'blocked non-working memory task must stay hidden in live dock');
+  assert.ok(html.includes('v2-live-capsule-row is-memory'), 'running memory task must render with .v2-live-capsule-row.is-memory');
+  assert.ok(html.includes('data-live-tile-task="task-bb-mem-run"'), 'running memory task must render as clickable capsule tile');
+  assert.ok(html.includes('v2-live-breathe-dot is-memory'), 'running memory task must render orange memory dot');
 });
 
 test('WASM UI ignores stale live_tile folds on hydration, collapses waiting interactive tasks to amber capsules, and expands on click', async () => {
@@ -364,20 +379,9 @@ test('WASM UI ignores stale live_tile folds on hydration, collapses waiting inte
   });
 
   const html = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.ok(html.includes('data-live-tile-task="t-exp-wait"'), 'waiting :explicit task must default to Tier 1 capsule');
-  assert.ok(html.includes('data-live-tile-task="t-bg-wait"'), 'stale live_tile fold in ui_state must not force-expand capsule');
-  assert.ok(html.includes('v2-live-tile v2-live-capsule-row is-wait'), 'waiting capsules must include is-wait class');
-  assert.ok(html.includes('v2-live-capsule-pill'), 'waiting capsules must render .v2-live-capsule-pill');
-  assert.ok(html.includes('后台待命（1）· 定时（1）'), 'waiting capsule-only view must separate 后台待命（1）· 定时（1） in section head');
-
-  callWasm(ex, {
-    cmd: 'dispatch_action',
-    action: { act: 'toggle_fold', fold_key: 'live_tile:t-exp-wait' },
-  });
-  const expanded = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.ok(expanded.includes('data-live-turn-task="t-exp-wait"'), 'clicking waiting capsule expands Tier 2 card');
-  assert.ok(expanded.includes('v2-live-wait-banner'), 'expanded Tier 2 waiting card shows wait banner');
-  assert.ok(expanded.includes('收起 ▴'), 'expanded Tier 2 waiting card shows collapse button');
+  assert.ok(!html.includes('data-live-tile-task="t-exp-wait"'), 'waiting :explicit task must be idle and never self-duplicate as a capsule');
+  assert.ok(!html.includes('data-live-tile-task="t-bg-wait"'), 'waiting background task must not render as a live capsule in the bottom dock');
+  assert.ok(!html.includes('等待中（2）'), 'waiting tasks must not render 等待中（2） section head in the live dock');
 
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   assert.ok(css.includes('.v2-live-tile.is-wait .v2-live-capsule-pill'), 'styles.css must define .v2-live-tile.is-wait .v2-live-capsule-pill');

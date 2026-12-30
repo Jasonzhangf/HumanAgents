@@ -119,6 +119,41 @@ pub const TURN_END_EFFECT_CHOREOGRAPHY_TABLE: &[TurnEndEffectChoreographyRow] = 
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnEndContextFoldRow {
+    pub effect: CloseTurnEffectKind,
+    pub is_user_facing_interactive_role: bool,
+    pub fold_context: bool,
+}
+
+// @table:decisions object=TurnEndContextFold module=s5_close_turn_execution_plan
+pub const TURN_END_CONTEXT_FOLD_TABLE: &[TurnEndContextFoldRow] = &[
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Wait,     is_user_facing_interactive_role: true,  fold_context: true },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Idle,     is_user_facing_interactive_role: true,  fold_context: true },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Close,    is_user_facing_interactive_role: true,  fold_context: false },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Return,   is_user_facing_interactive_role: true,  fold_context: false },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Rollback, is_user_facing_interactive_role: true,  fold_context: false },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Wait,     is_user_facing_interactive_role: false, fold_context: false },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Idle,     is_user_facing_interactive_role: false, fold_context: false },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Close,    is_user_facing_interactive_role: false, fold_context: false },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Return,   is_user_facing_interactive_role: false, fold_context: false },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Rollback, is_user_facing_interactive_role: false, fold_context: false },
+];
+
+pub fn should_fold_context_on_turn_end(
+    effect: CloseTurnEffectKind,
+    is_user_facing_interactive_role: bool,
+) -> bool {
+    appsdk_table_engine::find_rule(TURN_END_CONTEXT_FOLD_TABLE, |r| {
+        logic::and(
+            cmp::eq(r.effect, effect),
+            cmp::eq(r.is_user_facing_interactive_role, is_user_facing_interactive_role),
+        )
+    })
+    .expect("unique table rule")
+    .is_some_and(|r| r.fold_context)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEndUserDeliveryMode {
     None,
     PlainStandbyNote,
@@ -671,6 +706,7 @@ pub struct TurnEndPostCommitRequest {
     pub post_review_ok_board_message: bool,
     pub emit_user_chat: bool,
     pub has_inflight_delegations: bool,
+    pub is_user_facing_interactive_role: bool,
 }
 
 pub struct TurnEndPostCommitContext<'a> {
@@ -685,12 +721,14 @@ pub struct PostCommitChoreographyPort {
     pub req: TurnEndPostCommitRequest,
     pub ensure_checkpoint_index: bool,
     pub route: TurnEndPostCommitRoute,
+    pub fold_context_on_standby: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedTurnEndPostCommitPlan {
     pub ensure_checkpoint_index: bool,
     pub route: TurnEndPostCommitRoute,
+    pub fold_context_on_standby: bool,
     pub wait_or_idle_broadcast: Option<Value>,
     pub board_catchup_since_seq: Option<u64>,
     pub review_ok_board_message: Option<String>,
@@ -713,10 +751,13 @@ fn adjudicate_post_commit_effect_choreography(
             req.effect
         )
     })?;
+    let fold_context_on_standby =
+        should_fold_context_on_turn_end(req.effect, req.is_user_facing_interactive_role);
     Ok(PostCommitChoreographyPort {
         req,
         ensure_checkpoint_index: row.ensure_checkpoint_index,
         route: row.route,
+        fold_context_on_standby,
     })
 }
 
@@ -814,6 +855,7 @@ fn synthesize_board_catchup_and_review_ok_notices(
     Ok(AdmittedTurnEndPostCommitPlan {
         ensure_checkpoint_index: port.ensure_checkpoint_index,
         route: port.route,
+        fold_context_on_standby: port.fold_context_on_standby,
         wait_or_idle_broadcast,
         board_catchup_since_seq,
         review_ok_board_message,

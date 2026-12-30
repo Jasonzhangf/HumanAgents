@@ -2211,6 +2211,59 @@ impl KernelRuntime {
         Ok(())
     }
 
+    /// Single-exit context fold commit boundary:
+    /// 1) appends `turn.compacted` (`FOLD_EVENT`) to the task WAL,
+    /// 2) clears in-memory live turn context,
+    /// 3) resets projected `last_request_input_tokens` telemetry,
+    /// 4) invalidates external CLI backend sessions (`agy`/`pi`) across task & holder scopes.
+    pub(crate) fn commit_context_fold_boundary(
+        &self,
+        task_id: &str,
+        holder_agent: Option<&str>,
+        receipt: FoldCommitReceipt,
+        compacted_tokens: Option<usize>,
+    ) -> Result<(), RetryError> {
+        self.persist_fold_receipt(task_id, receipt)?;
+        self.clear_live_turn_context(task_id);
+        self.update_task_live_context_after_compaction(task_id, compacted_tokens.unwrap_or(0));
+        self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Task(task_id));
+        if let Some(holder) = holder_agent.map(str::trim).filter(|s| !s.is_empty()) {
+            self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Agent(holder));
+        }
+        Ok(())
+    }
+
+    /// Shared standby fold exit for interactive sessions parking into `Waiting` / `Idle`
+    /// with a committed `TurnTerminal` checkpoint (`turn.end` and external-CLI plain-text yield).
+    pub(crate) fn fold_task_standby_checkpoint(
+        &self,
+        task_id: &str,
+        holder_agent: &str,
+        committed: &TaskSnapshot,
+    ) -> Result<(), RetryError> {
+        let Some(ckpt_id) = committed.active_checkpoint_id.as_deref() else {
+            return Ok(());
+        };
+        let before_tokens = self
+            .snapshot_task_live_stats(task_id)
+            .map(|s| s.last_request_input_tokens as usize)
+            .unwrap_or(0);
+        let after_tokens = committed
+            .checkpoint
+            .as_ref()
+            .map(|c| (c.summary.len() + c.detail.len()).div_ceil(4))
+            .unwrap_or(0);
+        let receipt = build_fold_commit_receipt_pure(
+            committed,
+            committed.checkpoints.len(),
+            false,
+            before_tokens,
+            after_tokens,
+            Some(ckpt_id),
+        );
+        self.commit_context_fold_boundary(task_id, Some(holder_agent), receipt, Some(after_tokens))
+    }
+
     pub(crate) fn prepare_step_context_budget(
         &self,
         task_id: &str,
@@ -2533,8 +2586,9 @@ impl KernelRuntime {
             .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
         self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(fresh_snap.clone()));
         budget.require_final(after)?;
-        self.persist_fold_receipt(
+        self.commit_context_fold_boundary(
             task_id,
+            Some(holder),
             build_fold_commit_receipt_pure(
                 &fresh_snap,
                 next_layout.history_boundary,
@@ -2543,9 +2597,8 @@ impl KernelRuntime {
                 after,
                 rot.through.as_deref(),
             ),
+            Some(after),
         )?;
-        self.clear_live_turn_context(task_id);
-        self.update_task_live_context_after_compaction(task_id, after);
         if is_atomic_save {
             self.broadcast_update(
                 "task.updated",

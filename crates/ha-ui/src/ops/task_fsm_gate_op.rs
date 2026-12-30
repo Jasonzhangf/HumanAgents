@@ -202,8 +202,8 @@ pub const SPACE_PROJECT_HEADER_STATE_TABLE: &[SpaceProjectHeaderStateRule] = &[
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: true,  has_working: true,  has_waiting: true,  priority_rank: 1, dot_cls: "live",  state_cls: " is-live",  static_label: "运行中", label_mode: SpaceProjectLabelMode::RunningCount, badge_kind: SpaceProjectBadgeKind::StatusSpan },
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: true,  has_waiting: false, priority_rank: 1, dot_cls: "live",  state_cls: " is-live",  static_label: "运行中", label_mode: SpaceProjectLabelMode::RunningCount, badge_kind: SpaceProjectBadgeKind::StatusSpan },
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: true,  has_waiting: true,  priority_rank: 1, dot_cls: "live",  state_cls: " is-live",  static_label: "运行中", label_mode: SpaceProjectLabelMode::RunningCount, badge_kind: SpaceProjectBadgeKind::StatusSpan },
-    SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: true,  has_working: false, has_waiting: true,  priority_rank: 2, dot_cls: "wait",  state_cls: " is-wait",  static_label: "后台待命", label_mode: SpaceProjectLabelMode::WaitingCount, badge_kind: SpaceProjectBadgeKind::ApprovalsButton },
-    SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: false, has_waiting: true,  priority_rank: 2, dot_cls: "wait",  state_cls: " is-wait",  static_label: "后台待命", label_mode: SpaceProjectLabelMode::WaitingCount, badge_kind: SpaceProjectBadgeKind::StatusSpan },
+    SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: true,  has_working: false, has_waiting: true,  priority_rank: 0, dot_cls: "alert", state_cls: " is-alert", static_label: "待确认", label_mode: SpaceProjectLabelMode::Static,       badge_kind: SpaceProjectBadgeKind::ApprovalsButton },
+    SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: false, has_waiting: true,  priority_rank: 3, dot_cls: "idle",  state_cls: "",           static_label: "",       label_mode: SpaceProjectLabelMode::Static,       badge_kind: SpaceProjectBadgeKind::Hidden },
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: true,  has_working: false, has_waiting: false, priority_rank: 0, dot_cls: "alert", state_cls: " is-alert", static_label: "待确认", label_mode: SpaceProjectLabelMode::Static,       badge_kind: SpaceProjectBadgeKind::ApprovalsButton },
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: false, has_waiting: false, priority_rank: 3, dot_cls: "idle",  state_cls: "",           static_label: "",       label_mode: SpaceProjectLabelMode::Static,       badge_kind: SpaceProjectBadgeKind::Hidden },
 ];
@@ -227,7 +227,7 @@ pub fn resolve_space_project_header_state(
     let state_text = match rule.label_mode {
         SpaceProjectLabelMode::Static => rule.static_label.to_string(),
         SpaceProjectLabelMode::RunningCount => format!("运行 {working_count}"),
-        SpaceProjectLabelMode::WaitingCount => format!("后台待命 {waiting_count}"),
+        SpaceProjectLabelMode::WaitingCount => format!("等待 {waiting_count}"),
     };
     SpaceProjectHeaderState {
         priority_rank: rule.priority_rank,
@@ -274,7 +274,7 @@ pub const SPACE_ROLE_HEADER_STATE_TABLE: &[SpaceRoleHeaderStateRule] = &[
     SpaceRoleHeaderStateRule { has_direct_alert: true,  is_working: true,  has_waiting: true,  edge_cls: "edge-alert", dot_cls: "alert", state_cls: " is-alert", label: "待确认", badge_kind: SpaceRoleBadgeKind::AlertJumpButton },
     SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: true,  has_waiting: false, edge_cls: "edge-live",  dot_cls: "live",  state_cls: " is-live",  label: "运行中", badge_kind: SpaceRoleBadgeKind::StatusPill },
     SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: true,  has_waiting: true,  edge_cls: "edge-live",  dot_cls: "live",  state_cls: " is-live",  label: "运行中", badge_kind: SpaceRoleBadgeKind::StatusPill },
-    SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: false, has_waiting: true,  edge_cls: "edge-wait",  dot_cls: "wait",  state_cls: " is-wait",  label: "等待中", badge_kind: SpaceRoleBadgeKind::StatusPill },
+    SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: false, has_waiting: true,  edge_cls: "edge-done",  dot_cls: "idle",  state_cls: "",           label: "",       badge_kind: SpaceRoleBadgeKind::Hidden },
     SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: false, has_waiting: false, edge_cls: "edge-done",  dot_cls: "idle",  state_cls: "",           label: "",       badge_kind: SpaceRoleBadgeKind::Hidden },
 ];
 
@@ -940,11 +940,11 @@ mod tests {
         assert_eq!(
             wait_proj,
             SpaceProjectHeaderState {
-                priority_rank: 2,
-                dot_cls: "wait",
-                state_cls: " is-wait",
-                state_text: "后台待命 3".to_string(),
-                badge_kind: SpaceProjectBadgeKind::StatusSpan,
+                priority_rank: 3,
+                dot_cls: "idle",
+                state_cls: "",
+                state_text: "".to_string(),
+                badge_kind: SpaceProjectBadgeKind::Hidden,
             }
         );
         let run_proj = resolve_space_project_header_state(false, false, 2, 1);
@@ -1004,11 +1004,11 @@ mod tests {
         assert_eq!(
             resolve_space_role_header_state(false, false, true),
             SpaceRoleHeaderState {
-                edge_cls: "edge-wait",
-                dot_cls: "wait",
-                state_cls: " is-wait",
-                label: "等待中",
-                badge_kind: SpaceRoleBadgeKind::StatusPill,
+                edge_cls: "edge-done",
+                dot_cls: "idle",
+                state_cls: "",
+                label: "",
+                badge_kind: SpaceRoleBadgeKind::Hidden,
             }
         );
         assert_eq!(
@@ -1054,9 +1054,6 @@ mod tests {
                     } else if is_working {
                         assert_eq!(got.badge_kind, SpaceRoleBadgeKind::StatusPill);
                         assert_eq!(got.label, "运行中");
-                    } else if has_waiting {
-                        assert_eq!(got.badge_kind, SpaceRoleBadgeKind::StatusPill);
-                        assert_eq!(got.label, "等待中");
                     } else {
                         assert_eq!(got.badge_kind, SpaceRoleBadgeKind::Hidden);
                         assert_eq!(got.label, "");
@@ -1105,17 +1102,6 @@ mod tests {
                             assert_eq!(got.priority_rank, 1);
                             assert_eq!(got.state_text, format!("运行 {working_count}"));
                             assert_eq!(got.badge_kind, SpaceProjectBadgeKind::StatusSpan);
-                        } else if waiting_count > 0 {
-                            assert_eq!(got.priority_rank, 2);
-                            assert_eq!(got.state_text, format!("后台待命 {waiting_count}"));
-                            assert_eq!(
-                                got.badge_kind,
-                                if has_pending_approvals {
-                                    SpaceProjectBadgeKind::ApprovalsButton
-                                } else {
-                                    SpaceProjectBadgeKind::StatusSpan
-                                }
-                            );
                         } else if has_pending_approvals {
                             assert_eq!(got.priority_rank, 0);
                             assert_eq!(got.state_text, "待确认");
@@ -1844,54 +1830,6 @@ impl GlobalWorkerProjectGroup {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnlineHoldCategory {
-    HumanTodo,
-    ScheduledTimer,
-    BackgroundStandby,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct OnlineHoldCategoryRule {
-    pub is_human_todo: Option<bool>,
-    pub is_scheduled_timer: Option<bool>,
-    pub category: OnlineHoldCategory,
-}
-
-// @table:decisions object=UiV2OnlineHoldCategory kind=online_hold_category module=task_fsm_gate_op
-pub const ONLINE_HOLD_CATEGORY_TABLE: &[OnlineHoldCategoryRule] = &[
-    OnlineHoldCategoryRule {
-        is_human_todo: Some(true),
-        is_scheduled_timer: None,
-        category: OnlineHoldCategory::HumanTodo,
-    },
-    OnlineHoldCategoryRule {
-        is_human_todo: Some(false),
-        is_scheduled_timer: Some(true),
-        category: OnlineHoldCategory::ScheduledTimer,
-    },
-    OnlineHoldCategoryRule {
-        is_human_todo: Some(false),
-        is_scheduled_timer: Some(false),
-        category: OnlineHoldCategory::BackgroundStandby,
-    },
-];
-
-pub fn classify_online_hold_category(
-    task: &TaskSnapshot,
-    is_timer: bool,
-) -> OnlineHoldCategory {
-    let is_human = is_human_decision_required(task);
-    appsdk_table_engine::find_rule(ONLINE_HOLD_CATEGORY_TABLE, |r| {
-        r.is_human_todo.is_none_or(|v| v == is_human)
-            && r.is_scheduled_timer.is_none_or(|v| v == is_timer)
-    })
-    .ok()
-    .flatten()
-    .map(|r| r.category)
-    .unwrap_or(OnlineHoldCategory::BackgroundStandby)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalWorkersDistribution {
     pub running_total: usize,
@@ -1905,8 +1843,6 @@ pub struct GlobalWorkersDistribution {
     ceo_running: usize,
     project_waiting_map: std::collections::BTreeMap<String, usize>,
     ceo_waiting: usize,
-    project_timer_map: std::collections::BTreeMap<String, usize>,
-    ceo_timer: usize,
     pub working_task_ids: std::collections::BTreeSet<String>,
 }
 
@@ -1927,14 +1863,6 @@ impl GlobalWorkersDistribution {
         self.ceo_waiting
     }
 
-    pub fn project_timer_task_count(&self, project_id: &str) -> usize {
-        self.project_timer_map.get(project_id).copied().unwrap_or(0)
-    }
-
-    pub fn ceo_timer_task_count(&self) -> usize {
-        self.ceo_timer
-    }
-
     pub fn is_task_working(&self, task_id: &str) -> bool {
         self.working_task_ids.contains(task_id)
     }
@@ -1945,7 +1873,7 @@ impl GlobalWorkersDistribution {
 }
 
 /// Single-owner projection of all online tasks split strictly into genuinely executing
-/// (`running`) Workers versus non-executing (`HumanTodo`, `ScheduledTimer`, `BackgroundStandby`).
+/// (`running`) Workers versus non-executing (`waiting` / `queued` / `blocked`) tasks.
 /// Prefers the backend's `AuthoritativeStatusProjection` (`S11_BOARD_PROJECTION`) when present
 /// so incomplete task slices never undercount active workers.
 /// Guarantees `running_total == ceo_running_count() + sum(project_running_count())`.
@@ -1961,9 +1889,6 @@ pub fn build_global_workers_distribution(
         std::collections::BTreeMap::new();
     let mut ceo_waiting = 0usize;
     let mut project_waiting_map: std::collections::BTreeMap<String, usize> =
-        std::collections::BTreeMap::new();
-    let mut ceo_timer = 0usize;
-    let mut project_timer_map: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
     let mut working_task_ids: std::collections::BTreeSet<String> =
         std::collections::BTreeSet::new();
@@ -2166,23 +2091,10 @@ pub fn build_global_workers_distribution(
             }
             push_item(&mut running_buckets, proj_id, proj_name, is_global, item);
         } else {
-            let is_timer = store.is_task_waiting_on_timer(&task.task_id);
-            match classify_online_hold_category(task, is_timer) {
-                OnlineHoldCategory::HumanTodo => {}
-                OnlineHoldCategory::ScheduledTimer => {
-                    if is_global {
-                        ceo_timer += 1;
-                    } else {
-                        *project_timer_map.entry(proj_id.clone()).or_insert(0) += 1;
-                    }
-                }
-                OnlineHoldCategory::BackgroundStandby => {
-                    if is_global {
-                        ceo_waiting += 1;
-                    } else {
-                        *project_waiting_map.entry(proj_id.clone()).or_insert(0) += 1;
-                    }
-                }
+            if is_global {
+                ceo_waiting += 1;
+            } else {
+                *project_waiting_map.entry(proj_id.clone()).or_insert(0) += 1;
             }
             match st.status_key {
                 "blocked" => blocked_total += 1,
@@ -2232,8 +2144,6 @@ pub fn build_global_workers_distribution(
         ceo_running,
         project_waiting_map,
         ceo_waiting,
-        project_timer_map,
-        ceo_timer,
         working_task_ids,
     }
 }
@@ -2253,7 +2163,7 @@ fn render_gw_group_html(grp: &GlobalWorkerProjectGroup, is_running_section: bool
         parts.push(format!("排队 {}", grp.queued));
     }
     if grp.waiting > 0 {
-        parts.push(format!("后台待命 {}", grp.waiting));
+        parts.push(format!("等待 {}", grp.waiting));
     }
     let summary = parts.join(" · ");
     let badge_lbl = if is_running_section {

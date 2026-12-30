@@ -628,10 +628,8 @@ fn waiting_delegated_task_shows_wait_state_and_never_marks_session_completed() {
         .find(|b| b.contains(r#"data-select-project="proj-b""#))
         .expect("proj-b block in sidebar");
     assert!(
-        proj_b_blk.contains("后台待命 1")
-            && !proj_b_blk.contains("等待 ")
-            && !proj_b_blk.contains("dot wait"),
-        "proj-b with waiting delegated task must show calm 后台待命 1 without yellow 等待 / dot wait: {proj_b_blk}"
+        !proj_b_blk.contains("等待 ") && !proj_b_blk.contains("dot wait"),
+        "left sidebar must hide internal waiting badges and wait dot: {proj_b_blk}"
     );
     assert!(
         !proj_b_blk.contains("已完成") && !proj_b_blk.contains("dot unread"),
@@ -715,26 +713,18 @@ fn right_pane_waiting_parity_header_dot_status_pill_tab_dot_and_board_count() {
         .find(|b| b.contains(r#"data-select-project="proj-a""#))
         .expect("proj-a block");
     assert!(
-        proj_a_blk.contains("定时 1")
-            && proj_a_blk.contains("后台待命 1")
-            && !proj_a_blk.contains("等待 ")
+        !proj_a_blk.contains("等待 ")
             && !proj_a_blk.contains("dot wait")
             && !proj_a_blk.contains("已完成"),
-        "left sidebar must separate 定时 1 and 后台待命 1 without yellow 等待 / dot wait or false 已完成: {proj_a_blk}"
+        "left sidebar must stay quiet for internal waiting without falsely marking 已完成: {proj_a_blk}"
     );
 
     let c3 = render_surface("c3");
     assert!(
-        c3.contains(r#"data-live-tile-task="t-news-timer""#) && c3.contains(r#"data-live-tile-task="t-news-exp""#),
-        "right pane waiting tasks must default to compact capsules until clicked: {c3}"
-    );
-    assert!(
-        c3.contains("v2-live-breathe-dot is-wait"),
-        "waiting capsules must render amber is-wait dot (not grey is-idle): {c3}"
-    );
-    assert!(
-        c3.contains("等待定时唤醒"),
-        "waiting capsule must render explicit semantic stage 等待定时唤醒: {c3}"
+        !c3.contains("等待中（2）")
+            && !c3.contains(r#"data-live-tile-task="t-w-timer""#)
+            && !c3.contains(r#"data-live-tile-task="t-w-peer""#),
+        "waiting tasks are task-level state and must NOT appear in live bottom dock: {c3}"
     );
     let interactive_tab = c3
         .split(r#"data-session-subview="interactive""#)
@@ -742,8 +732,8 @@ fn right_pane_waiting_parity_header_dot_status_pill_tab_dot_and_board_count() {
         .and_then(|s| s.split("</button>").next())
         .expect("interactive tab");
     assert!(
-        interactive_tab.contains("dot wait") && !interactive_tab.contains("dot live"),
-        "interactive tab dot must be dot wait when 0 running and 2 waiting: {interactive_tab}"
+        interactive_tab.contains("dot idle") && !interactive_tab.contains("dot live") && !interactive_tab.contains("dot wait"),
+        "interactive tab dot must be dot idle when 0 running and 2 waiting: {interactive_tab}"
     );
     let board_tab = c3
         .split(r#"data-session-subview="board""#)
@@ -828,31 +818,13 @@ fn waiting_card_and_capsule_render_wait_detail_countdown_and_clear_on_resume() {
 
     let c3 = render_surface("c3");
     assert!(
-        c3.contains(r#"data-live-tile-task="t-w-timer""#)
-            && c3.contains("v2-live-capsule-pill")
-            && c3.contains("只读核对上海 19:45 自然晚报备稿"),
-        "waiting timer capsule must render waitDetail directly inside capsule pill: {c3}"
+        !c3.contains(r#"data-live-tile-task="t-w-timer""#)
+            && !c3.contains(r#"data-live-tile-task="t-w-peer""#),
+        "waiting tasks must stay hidden as idle in live bottom dock: {c3}"
     );
     assert!(
-        c3.contains("约 12 分钟后触发"),
-        "waiting capsule for timer must render relative countdown: {c3}"
-    );
-    assert!(
-        c3.contains("等待后台编排：恢复 Ego 后台采集"),
-        "compact waiting capsule must show peer waitDetail: {c3}"
-    );
-    dispatch(json!({
-        "cmd": "dispatch_action",
-        "now_ms": 1798630800000i64,
-        "action": { "act": "toggle_fold", "fold_key": "live_tile:t-w-timer" }
-    }));
-    let c3_expanded = render_surface("c3");
-    assert!(
-        c3_expanded.contains(r#"class="v2-live-wait-banner""#)
-            && c3_expanded.contains("只读核对上海 19:45 自然晚报备稿")
-            && c3_expanded.contains("约 12 分钟后触发")
-            && c3_expanded.contains("收起 ▴"),
-        "expanded Tier 2 waiting card must render v2-live-wait-banner, countdown, and 收起 ▴: {c3_expanded}"
+        c3.contains("只读核对上海 19:45 自然晚报备稿") || c3.contains("t-w-timer"),
+        "waiting task details must remain accessible in overview/board pane: {c3}"
     );
 
     // Transition to running -> stale waitDetail/waitFireAt must clear!
