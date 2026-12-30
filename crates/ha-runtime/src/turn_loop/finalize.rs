@@ -160,6 +160,17 @@ impl KernelRuntime {
                 );
             // Result producers own the commit. Cleanup must never manufacture
             // a result for a wait, rollback, interrupted or already closed turn.
+            let terminal_outcome = if ended_terminally {
+                if rebuilt.status == ha_types::TaskStatus::Succeeded {
+                    Some("succeeded")
+                } else if rebuilt.status == ha_types::TaskStatus::Stopped {
+                    Some("stopped")
+                } else {
+                    Some("failed")
+                }
+            } else {
+                None
+            };
             let mut to_store = rebuilt;
             if ended_terminally {
                 Self::slim_cold_task_snapshot(&mut to_store);
@@ -168,6 +179,9 @@ impl KernelRuntime {
             self.write_scheduler()
                 .tasks
                 .insert(task_id.to_string(), Arc::new(to_store));
+            if let Some(outcome) = terminal_outcome {
+                self.reconcile_plan_steps_on_terminal(task_id, outcome);
+            }
             self.bump_tasks_version();
             if !retain_live_turn_ctx {
                 // Terminal turns OR checkpoints at/above the 45% context watermark clear live

@@ -695,3 +695,139 @@ fn sse_nested_tasks_version_prevents_plan_row_jitter_from_stale_polls_and_events
         "stale HTTP and SSE payloads must NOT drop the 3-step plan to 2 rows: {html}"
     );
 }
+
+#[test]
+fn concurrent_task_capsule_renders_always_visible_telemetry_row_below() {
+    assert_eq!(
+        call_abi(json!({
+            "cmd": "boot",
+            "viewport_width_px": 1440,
+            "form_factor": "desktop",
+            "live_sync": true
+        }))["ok"],
+        true
+    );
+
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "globalProjects": [{
+                    "id": "global",
+                    "name": "全局总控",
+                    "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }]
+                }],
+                "workspaces": [{
+                    "id": "ws-tele",
+                    "name": "telemetry",
+                    "cwd": "/srv/telemetry",
+                    "projects": [{
+                        "id": "proj-tele",
+                        "name": "telemetry",
+                        "cwd": "/srv/telemetry",
+                        "agents": [
+                            { "key": "proj-tele:explicit", "role": "explicit", "name": "交互" },
+                            { "key": "proj-tele:implicit", "role": "implicit", "name": "后台编排" }
+                        ]
+                    }]
+                }]
+            }).to_string()
+        }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-tele" }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "chat:proj-tele:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "messages": [
+                    { "seq": 1, "kind": "chat.message", "data": { "role": "user", "content": "看遥测" } },
+                    { "seq": 2, "kind": "chat.message", "data": { "role": "assistant", "content": "已派发后台任务。" } }
+                ],
+                "hasMoreBefore": false
+            }).to_string()
+        }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "tasks": [{
+                    "taskId": "task-capsule-tele",
+                    "projectId": "proj-tele",
+                    "agentKey": "proj-tele:implicit",
+                    "currentOwner": "proj-tele:implicit",
+                    "sessionId": "main",
+                    "title": "后台胶囊遥测任务",
+                    "status": "running",
+                    "stage": "executing",
+                    "createdAt": "2026-12-30T06:00:00Z",
+                    "updatedAt": "2026-12-30T08:00:00Z",
+                    "lastExecutionAt": "2026-12-30T07:59:30Z",
+                    "liveStats": {
+                        "model": "omlx.DeepSeek-V4.1-Flash",
+                        "lastRequestInputTokens": 100000,
+                        "lastRequestOutputTokens": 2000,
+                        "lastRequestCachedInputTokens": 95000,
+                        "lastExecutionAt": "2026-12-30T07:59:30Z"
+                    },
+                    "planSteps": [
+                        { "id": "s1", "title": "盘点入口", "status": "done" },
+                        { "id": "s2", "title": "补遥测行", "status": "in_progress" }
+                    ]
+                }]
+            }).to_string()
+        }
+    }));
+
+    let tier1 = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        tier1.contains("v2-live-capsule-main"),
+        "Tier 1 capsule must wrap main row in .v2-live-capsule-main: {tier1}"
+    );
+    assert!(
+        tier1.contains("v2-live-capsule-pill") && tier1.contains("width:50%") && tier1.contains(">50%<"),
+        "Tier 1 capsule must preserve progress pill & percentage: {tier1}"
+    );
+    assert!(
+        tier1.contains("v2-live-capsule-telemetry"),
+        "Tier 1 capsule must render always-visible .v2-live-capsule-telemetry row below: {tier1}"
+    );
+    assert!(
+        tier1.contains(r#"data-live-activity-at="2026-12-30T07:59:30Z""#) && tier1.contains("距上次执行"),
+        "telemetry row must include last execution time: {tier1}"
+    );
+    assert!(
+        tier1.contains("缓存命中 95.0%") || tier1.contains("缓存命中 95%"),
+        "telemetry row must include cache hit rate: {tier1}"
+    );
+    assert!(
+        tier1.contains("单次请求 102.0K tok"),
+        "telemetry row must include latest single request size: {tier1}"
+    );
+    assert!(
+        tier1.contains("模型 omlx.DeepSeek-V4.1-Flash"),
+        "telemetry row must include model name: {tier1}"
+    );
+    assert!(
+        !tier1.contains("v2-live-capsule-telemetry") || !tier1.contains("v2-live-meta-detail"),
+        "capsule telemetry items must never use hover/compact-hidden v2-live-meta-detail: {tier1}"
+    );
+}
