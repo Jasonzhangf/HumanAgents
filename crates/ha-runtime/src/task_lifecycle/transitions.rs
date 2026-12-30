@@ -1239,10 +1239,7 @@ impl KernelRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
-        self.latest_usage_input_tokens
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(tid, _), _| tid != task_id);
+        self.clear_latest_task_usage_input_tokens(task_id);
         let ltc_path = self.live_turn_context_path(task_id);
         if let Err(err) =
             ha_types::with_path_lock(&ltc_path, || ha_store::remove_file_if_exists(&ltc_path))
