@@ -2,7 +2,7 @@
   "schema": "appsdk-chip-change-receipt/v1",
   "repo_root": "/Volumes/extension/playground/humanagent/fix-worker-count-single-source-20261229",
   "phase": "verified_green",
-  "bug_id": "BUG-proj-787818a8-0222",
+  "bug_id": "BUG-proj-787818a8-0223",
   "root_cause_layer": "chip_operator",
   "covered_files": [
     ".appsdk/bug-ledger-ids.json",

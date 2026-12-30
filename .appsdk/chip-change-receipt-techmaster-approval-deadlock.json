@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-techmaster-approval-deadlock-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0222",
+  "root_cause_layer": "permission",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/fsm/approval_policy_op.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/escalation_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-tm-approval cargo test -p ha-config --lib tech_master_prompt_and_tool_surface_enforce_pure_technical_contract",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest tests::tech_master_prompt_and_tool_surface_enforce_pure_technical_contract ... FAILED\n\nfailures:\n\n---- tests::tech_master_prompt_and_tool_surface_enforce_pure_technical_contract stdout ----\n\nthread 'tests::tech_master_prompt_and_tool_surface_enforce_pure_technical_contract' (260167012) panicked at crates/ha-config/src/lib.rs:928:13:\nTECH_MASTER missing `approval.approve`\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::tech_master_prompt_and_tool_surface_enforce_pure_technical_contract\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-fix-tm-approval/debug/deps/ha_config-8969328632645d72)\nerror: test failed, to rerun pass `-p ha-config --lib`\n",
+    "ran_at": "2026-12-30T06:35:53Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-tm-approval cargo test -p ha-runtime --test turbo_writescope_and_deadlock_blackbox tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_hint_uses_v2_tool",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_hint_uses_v2_tool ... FAILED\n\nfailures:\n\n---- tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_hint_uses_v2_tool stdout ----\n\nthread 'tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_hint_uses_v2_tool' (260168622) panicked at crates/ha-runtime/tests/turbo_writescope_and_deadlock_blackbox.rs:517:5:\ntriage hint must instruct escalate.op(action=\"approve\"), got: TURBO 模式自主裁决与零静默失败铁律：\n1. 非关键路径默认可读可写，仅拦截关键路径的批量删除与危险操作（关键路径允许单文件删除）；\n2. 所有只读与项目内工程动作在你能自主判断与处理时一律不问用户：符合目标则立刻 `approval.approve`，不符合则立刻 `approval.reject`；\n3. 裁决完成后直接落地并收口（仍有在途委派时调用 `turn.end` 待命，本裁决任务已无后续动作时调用 `task.close` 关闭），随后简洁知会用户进度；\n4. 严禁因“禁止重复提问/不要问用户”而把你无法解决的阻塞静默吞掉或停摆！当你也无法解决该阻塞（或涉及高危不可逆操作、外部凭据/人工决策缺失）时，必须立刻调用 `approval.escalate(taskId=..., note=...)` 或 `ask.user` 继续向上升级（直达人类审批）。\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_hint_uses_v2_tool\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "--- method in this implementation\n...\n289 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:915:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n915 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-techmaster-approval-deadlock-20261229/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.10s\n     Running tests/turbo_writescope_and_deadlock_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fix-tm-approval/debug/deps/turbo_writescope_and_deadlock_blackbox-8ca7717b5ca45d51)\nerror: test failed, to rerun pass `-p ha-runtime --test turbo_writescope_and_deadlock_blackbox`\n",
+    "ran_at": "2026-12-30T06:35:56Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-tm-approval cargo test -p ha-config --lib tech_master_prompt_and_tool_surface_enforce_pure_technical_contract",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest tests::tech_master_prompt_and_tool_surface_enforce_pure_technical_contract ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/fix-techmaster-approval-deadlock-20261229/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.57s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-fix-tm-approval/debug/deps/ha_config-8969328632645d72)\n",
+    "ran_at": "2026-12-30T06:46:23Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-tm-approval cargo test -p ha-runtime --test turbo_writescope_and_deadlock_blackbox tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_hint_uses_v2_tool",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_hint_uses_v2_tool ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.13s\n\n",
+    "stderr_tail": " used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:289:19\n    |\n 36 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n289 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:915:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n915 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.40s\n     Running tests/turbo_writescope_and_deadlock_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fix-tm-approval/debug/deps/turbo_writescope_and_deadlock_blackbox-8ca7717b5ca45d51)\n",
+    "ran_at": "2026-12-30T06:46:38Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 621,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T06:46:42Z",
+  "bug_bound_at": "2026-12-30T06:35:57Z",
+  "verified_at": "2026-12-30T06:46:42Z"
+}
