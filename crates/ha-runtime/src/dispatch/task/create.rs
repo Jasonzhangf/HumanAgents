@@ -50,6 +50,10 @@ struct SteeredSpawnPayload {
     steered: bool,
     delivery_mode: &'static str,
     task_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goal_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
     task: ProjectedTask,
 }
 
@@ -59,6 +63,10 @@ struct CoalescedSpawnPayload {
     ok: bool,
     reused: bool,
     task_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goal_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
     conflict_bug_id: String,
     agent_key: String,
 }
@@ -72,6 +80,10 @@ struct CreatedSpawnPayload {
     swarm_role: &'static str,
     canonical_dispatch_kind: &'static str,
     inherited_bug_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goal_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
     swarm_slots: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     write_scope_stripped_for_readonly_role: Option<bool>,
@@ -110,6 +122,44 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 .or_else(|| ctx.call.arguments.get("clone_context"))
                 .and_then(Value::as_bool)
                 .filter(|b| *b);
+            let parent_goal_id = ctx
+                .call
+                .arguments
+                .get("goalId")
+                .or_else(|| ctx.call.arguments.get("goal_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    let any_shard_has_goal = shard_calls.iter().any(|sc| {
+                        sc.arguments.contains_key("goalId")
+                            || sc.arguments.contains_key("goal_id")
+                    });
+                    if !any_shard_has_goal {
+                        ctx.rt.preview_next_portfolio_goal_id(ctx.task_id)
+                    } else {
+                        None
+                    }
+                });
+            let parent_tags = ctx.call.arguments.get("tags").cloned();
+            if let Some(ref gid) = parent_goal_id {
+                for sc in &mut shard_calls {
+                    if !sc.arguments.contains_key("goalId")
+                        && !sc.arguments.contains_key("goal_id")
+                    {
+                        sc.arguments
+                            .insert("goalId".into(), Value::String(gid.clone()));
+                    }
+                }
+            }
+            if let Some(ref tags_val) = parent_tags {
+                for sc in &mut shard_calls {
+                    if !sc.arguments.contains_key("tags") {
+                        sc.arguments.insert("tags".into(), tags_val.clone());
+                    }
+                }
+            }
             if let Some(true) = parent_clone_ctx {
                 for sc in &mut shard_calls {
                     if !sc.arguments.contains_key("cloneContext")
@@ -248,6 +298,11 @@ async fn execute_single_swarm_spawn_with_snap(
     ctx: KernelToolCtx<'_>,
     preloaded_snap: Option<&mut std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>>>,
 ) -> Result<SwarmSpawnPayload, String> {
+    let explicit_goal_id = ctx
+        .args
+        .opt_str_any(&["goalId", "goal_id"])
+        .map(str::to_string);
+    let explicit_tags = ctx.args.opt_str_vec("tags");
     let clone_context_requested = ctx
         .args
         .bool_or("cloneContext", ctx.args.bool_or("clone_context", false));
@@ -398,10 +453,23 @@ async fn execute_single_swarm_spawn_with_snap(
                 .steer_task(&target_task_id, &directive, Vec::new())
                 .await
                 .map_err(|e| e.to_string())?;
+            let (registered_goal_id, registered_tags) = ctx
+                .rt
+                .auto_register_dispatched_task_goal_tag(
+                    ctx.task_id,
+                    explicit_goal_id.as_deref(),
+                    &explicit_tags,
+                    &steered.snapshot.title,
+                    std::slice::from_ref(&target_task_id),
+                    explicit_goal_id.is_none(),
+                )
+                .await;
             Ok(SwarmSpawnPayload::Steered(Box::new(SteeredSpawnPayload {
                 steered: true,
                 delivery_mode: "steer",
                 task_id: target_task_id,
+                goal_id: registered_goal_id,
+                tags: registered_tags,
                 task: steered,
             })))
         }
@@ -441,10 +509,24 @@ async fn execute_single_swarm_spawn_with_snap(
                     },
                 })
                 .map_err(|e| e.to_string())?;
+            let title_hint = ctx.args.str_or("title", "");
+            let (registered_goal_id, registered_tags) = ctx
+                .rt
+                .auto_register_dispatched_task_goal_tag(
+                    ctx.task_id,
+                    explicit_goal_id.as_deref(),
+                    &explicit_tags,
+                    title_hint,
+                    std::slice::from_ref(&plan.live_task_id),
+                    false,
+                )
+                .await;
             Ok(SwarmSpawnPayload::Coalesced(CoalescedSpawnPayload {
                 ok: true,
                 reused: true,
                 task_id: plan.live_task_id,
+                goal_id: registered_goal_id,
+                tags: registered_tags,
                 conflict_bug_id: plan.conflict_bug_id,
                 agent_key: plan.assignee_agent_key,
             }))
@@ -480,7 +562,16 @@ async fn execute_single_swarm_spawn_with_snap(
             let same_project = !plan.mint_cross_project_ticket
                 && plan.task_input.project_id.as_deref() == ctx.snap.project_id.as_deref();
             if child_sid_empty && same_project {
-                if let Some(parent_sid) = ctx
+                if ha_types::is_sole_main_session_agent_key(ctx.holder)
+                    || plan
+                        .task_input
+                        .agent_key
+                        .as_deref()
+                        .is_some_and(ha_types::is_sole_main_session_agent_key)
+                {
+                    plan.task_input.session_id =
+                        Some(ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                } else if let Some(parent_sid) = ctx
                     .snap
                     .session_id
                     .as_deref()
@@ -889,6 +980,25 @@ async fn execute_single_swarm_spawn_with_snap(
             } else {
                 None
             };
+            let skip_auto_mint =
+                plan.swarm_role_label == "reviewer" || plan.swarm_role_label == "auditor";
+            let mut linked_ids = vec![snapshot.task_id.clone()];
+            if let Some(ref btid) = bound_ticket_id {
+                if !btid.trim().is_empty() {
+                    linked_ids.push(btid.clone());
+                }
+            }
+            let (registered_goal_id, registered_tags) = ctx
+                .rt
+                .auto_register_dispatched_task_goal_tag(
+                    ctx.task_id,
+                    explicit_goal_id.as_deref(),
+                    &explicit_tags,
+                    &snapshot.title,
+                    &linked_ids,
+                    skip_auto_mint,
+                )
+                .await;
             created_task.snapshot.canonical_dispatch_kind = None;
             Ok(SwarmSpawnPayload::Created(Box::new(CreatedSpawnPayload {
                 task: created_task,
@@ -896,6 +1006,8 @@ async fn execute_single_swarm_spawn_with_snap(
                 swarm_role: plan.swarm_role_label,
                 canonical_dispatch_kind: plan.admission.wire_name,
                 inherited_bug_ids: plan.bug_ids,
+                goal_id: registered_goal_id,
+                tags: registered_tags,
                 swarm_slots,
                 write_scope_stripped_for_readonly_role: plan
                     .write_scope_stripped_for_readonly

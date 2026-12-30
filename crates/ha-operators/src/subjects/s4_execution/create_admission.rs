@@ -404,8 +404,17 @@ fn control_plane_reuse_route(
     target_proj: Option<&str>,
     pending_cross_ticket: bool,
 ) -> Result<Option<TaskCreateRoute>, KernelError> {
-    let target_sid = ha_types::normalize_session_id(inp.session_id.as_deref());
-    let is_for_target = |t: &&Arc<TaskSnapshot>| {
+    let sole_main = ha_types::is_sole_main_session_agent_key(target_key);
+    let target_sid = mux::mux2_owned(
+        sole_main,
+        ha_types::DEFAULT_MAIN_SESSION_ID.to_string(),
+        ha_types::normalize_session_id(inp.session_id.as_deref()),
+    );
+    let is_human_create = logic::and(
+        cmp::eq(inp.creator_id.as_deref(), Some("user")),
+        inp.task_category.unwrap_or(TaskCategory::Standard).is_standard(),
+    );
+    let matches_base = |t: &&Arc<TaskSnapshot>| {
         !t.archived
             && !t.is_design_member()
             && !t.is_memory_background()
@@ -413,28 +422,52 @@ fn control_plane_reuse_route(
             && t.subagent_role.is_none()
             && t.parent_task_id.is_none()
             && t.agent_key.as_deref() == Some(target_key)
-            && cmp::eq(t.interactive_mode, inp.interactive_mode)
-            && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
+            && logic::or(
+                sole_main,
+                cmp::eq(
+                    ha_types::normalize_session_id(t.session_id.as_deref()),
+                    target_sid.clone(),
+                ),
+            )
             && target_proj
                 .map(|p| t.project_id.as_deref() == Some(p))
                 .unwrap_or(true)
     };
+    let is_exact_mode = |t: &&Arc<TaskSnapshot>| {
+        matches_base(t) && cmp::eq(t.interactive_mode, inp.interactive_mode)
+    };
     let existing_main = existing_tasks
         .values()
-        .filter(|t| is_for_target(t) && t.stage != Some(TaskStage::Closed))
+        .filter(|t| is_exact_mode(t) && t.stage != Some(TaskStage::Closed))
         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .or_else(|| {
+            logic::not(is_human_create)
+                .then(|| {
+                    existing_tasks
+                        .values()
+                        .filter(|t| matches_base(t) && t.stage != Some(TaskStage::Closed))
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                })
+                .flatten()
+        })
         .or_else(|| {
             existing_tasks
                 .values()
-                .filter(is_for_target)
+                .filter(is_exact_mode)
                 .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        })
+        .or_else(|| {
+            logic::not(is_human_create)
+                .then(|| {
+                    existing_tasks
+                        .values()
+                        .filter(matches_base)
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                })
+                .flatten()
         });
     existing_main
         .map(|existing| -> Result<TaskCreateRoute, KernelError> {
-            let is_human_create = logic::and(
-                cmp::eq(inp.creator_id.as_deref(), Some("user")),
-                inp.task_category.unwrap_or(TaskCategory::Standard).is_standard(),
-            );
             let reuse_src = mux::mux2_owned(
                 is_human_create,
                 "chat_reuse",

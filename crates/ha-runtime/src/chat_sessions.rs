@@ -10,6 +10,7 @@
 use crate::KernelRuntime;
 use ha_types::{
     atomic_fs::atomic_write_str_creating_parent, effective_session_slot_key, is_main_session_id,
+    is_sole_main_session_agent_key, is_sole_main_session_policy, is_user_facing_session_agent_key,
     lookup_chat_session_role_policy_by_key, normalize_session_id, project_id_from_agent_key,
     validate_session_id, ChatSessionDefaultEntryMode, ChatSessionRecord, KernelError,
     DEFAULT_MAIN_SESSION_ID,
@@ -322,8 +323,9 @@ impl KernelRuntime {
             let ledger = self.chat_sessions.read();
             for rec in ledger.sessions.values() {
                 if !rec.archived
-                    && !is_main_session_id(&rec.session_id)
-                    && crate::session_task_tags::is_interactive_role(&rec.agent_key)
+                    && (!is_user_facing_session_agent_key(&rec.agent_key)
+                        || (!is_main_session_id(&rec.session_id)
+                            && crate::session_task_tags::is_interactive_role(&rec.agent_key)))
                 {
                     stale.push((rec.agent_key.clone(), rec.session_id.clone()));
                 }
@@ -345,6 +347,11 @@ impl KernelRuntime {
                         ledger
                             .last_active_by_agent
                             .insert(agent_key.clone(), DEFAULT_MAIN_SESSION_ID.to_string());
+                    }
+                    if ledger.external_ingress_by_agent.get(agent_key).map(String::as_str)
+                        == Some(sid.as_str())
+                    {
+                        ledger.external_ingress_by_agent.remove(agent_key);
                     }
                 }
                 Ok(())
@@ -413,6 +420,7 @@ impl KernelRuntime {
     }
 
     fn live_session_slots_for_agent(&self, agent_key: &str) -> HashSet<String> {
+        let sole_main = is_sole_main_session_agent_key(agent_key);
         let st = self.read_scheduler();
         st.tasks
             .values()
@@ -423,7 +431,13 @@ impl KernelRuntime {
                     && (t.agent_key.as_deref() == Some(agent_key)
                         || t.current_owner.as_deref() == Some(agent_key))
             })
-            .map(|t| normalize_session_id(t.session_id.as_deref()))
+            .map(|t| {
+                if sole_main {
+                    DEFAULT_MAIN_SESSION_ID.to_string()
+                } else {
+                    normalize_session_id(t.session_id.as_deref())
+                }
+            })
             .collect()
     }
 
@@ -448,6 +462,9 @@ impl KernelRuntime {
         include_archived: bool,
         limit: Option<usize>,
     ) -> Vec<ChatSessionRecord> {
+        if !is_user_facing_session_agent_key(agent_key) {
+            return Vec::new();
+        }
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
         let main_path = self.chat_path_for_session(Some(agent_key), Some(DEFAULT_MAIN_SESSION_ID));
         let main_key = session_ledger_key(agent_key, DEFAULT_MAIN_SESSION_ID);
@@ -536,6 +553,7 @@ impl KernelRuntime {
                 .sessions
                 .values()
                 .filter(|r| pid_filter.is_none_or(|p| r.project_id == p))
+                .filter(|r| is_user_facing_session_agent_key(&r.agent_key))
                 .filter(|r| {
                     !ha_types::ConsoleAgentRole::is_retired_standalone_agent_key(&r.agent_key)
                         || self_tm_key.as_deref() == Some(r.agent_key.as_str())
@@ -1379,9 +1397,16 @@ impl KernelRuntime {
         role: &str,
         content: &str,
     ) {
-        let sid = normalize_session_id(Some(session_id));
-        let key = session_ledger_key(agent_key, &sid);
+        if !is_user_facing_session_agent_key(agent_key) {
+            return;
+        }
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
+        let sid = if is_sole_main_session_policy(policy) {
+            DEFAULT_MAIN_SESSION_ID.to_string()
+        } else {
+            normalize_session_id(Some(session_id))
+        };
+        let key = session_ledger_key(agent_key, &sid);
         let now = chrono::Utc::now().to_rfc3339();
         let preview = sanitize_single_line(content, MAX_PREVIEW_CHARS);
         let auto_title = if role == "user" {
@@ -1455,9 +1480,15 @@ impl KernelRuntime {
     pub(crate) fn resolve_task_session_id(&self, task_id: Option<&str>) -> Option<String> {
         let tid = parse_gate::first_non_empty(&[task_id.as_deref()])?;
         let st = self.read_scheduler();
-        st.tasks
-            .get(tid)
-            .and_then(|t| t.session_id.clone())
+        let snap = st.tasks.get(tid)?;
+        if snap
+            .agent_key
+            .as_deref()
+            .is_some_and(is_sole_main_session_agent_key)
+        {
+            return Some(DEFAULT_MAIN_SESSION_ID.to_string());
+        }
+        snap.session_id.clone()
     }
 
     fn find_body_hit_snippet(
@@ -1515,6 +1546,7 @@ impl KernelRuntime {
             ledger
                 .sessions
                 .values()
+                .filter(|rec| is_user_facing_session_agent_key(&rec.agent_key))
                 .filter(|rec| pid_filter.is_none_or(|p| rec.project_id == p))
                 .cloned()
                 .collect()
@@ -2046,8 +2078,8 @@ mod tests {
             "waiting/idle task must NOT mark session as hasLiveTask: {slots:?}"
         );
         assert!(
-            slots.contains("sess-active"),
-            "running task must mark session as hasLiveTask: {slots:?}"
+            slots.contains("main"),
+            "running task on sole-main-session explicit agent must mark main as hasLiveTask: {slots:?}"
         );
     }
 
