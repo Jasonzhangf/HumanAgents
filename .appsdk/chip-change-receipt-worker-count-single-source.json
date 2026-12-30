@@ -1,0 +1,83 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-worker-count-single-source-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0222",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-worker-count-single-source.json",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ha_ui.wasm",
+    "clients/harmony/entry/src/main/resources/rawfile/web/index.html",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ui-version.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/index.html",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-runtime/src/projection.rs",
+    "crates/ha-runtime/tests/worker_count_projection_sse_whitebox.rs",
+    "crates/ha-types/src/ontology/s11_projection.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
+    "crates/ha-ui/src/store.rs",
+    "crates/ha-ui/tests/worker_count_single_source_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/index.html",
+    "docs/ui/v2/ui-version.json",
+    "tests/ui/v2-worker-count-single-source-blackbox.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test worker_count_single_source_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "running 5 tests\ntest activity_event_for_stuck_idle_task_queues_snapshot_while_working_task_stays_quiet ... FAILED\ntest session_with_pending_approval_and_running_worker_renders_both_badges ... FAILED\ntest authoritative_projection_supersedes_incomplete_active_tasks_across_all_surfaces ... FAILED\ntest inline_running_task_without_runtime_status_clears_stale_idle_poison ... FAILED\ntest sse_projection_updates_counts_in_realtime_and_blocks_stale_http_rollback ... FAILED\ntest result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+    "stderr_tail": "ha-runtime whitebox also failed (exit 101): task_lifecycle_sse_broadcasts_attach_inline_task_version_and_projection panicked at crates/ha-runtime/tests/worker_count_projection_sse_whitebox.rs:50:9",
+    "ran_at": "2026-12-30T06:32:49Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-worker-count-single-source-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "✖ WASM UI uses authoritative projection as single source for global, project, and drawer worker counts (30.531583ms)\nexpected: /3 Workers/",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T06:32:49Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test worker_count_single_source_whitebox --test sse_activity_storm_whitebox && cargo test -p ha-runtime --test worker_count_projection_sse_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "worker_count_single_source_whitebox: test result: ok. 5 passed; 0 failed\nsse_activity_storm_whitebox: test result: ok. 1 passed; 0 failed\nha_ui lib: test result: ok. 173 passed; 0 failed\nworker_count_projection_sse_whitebox: test result: ok. 1 passed; 0 failed",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T06:37:35Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-worker-count-single-source-blackbox.test.mjs tests/ui/v2-sse-activity-storm-blackbox.test.mjs tests/ui/v2-wasm-behavior-blackbox.test.mjs tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "tests 15\nsuites 0\npass 15\nfail 0\ncancelled 0\nskipped 0\ntodo 0",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T06:40:16Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 621,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T06:40:30Z",
+  "bug_bound_at": "2026-12-30T06:32:49Z",
+  "verified_at": "2026-12-30T06:40:30Z"
+}

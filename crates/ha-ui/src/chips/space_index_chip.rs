@@ -232,6 +232,45 @@ fn session_rows_for_agent(
     rows
 }
 
+fn visible_session_worker_sum(
+    sessions: &[SessionRowVm],
+    tech_master_sessions: &[SessionRowVm],
+    history_expanded: bool,
+) -> usize {
+    let mut filtered: Vec<&SessionRowVm> = sessions
+        .iter()
+        .chain(tech_master_sessions.iter())
+        .filter(|r| !r.archived)
+        .collect();
+    filtered.sort_by(|a, b| {
+        session_row_rank(b)
+            .cmp(&session_row_rank(a))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    let online_sum: usize = filtered
+        .iter()
+        .copied()
+        .filter(|r| !r.is_history)
+        .map(|r| r.worker_count)
+        .sum();
+    let history: Vec<&SessionRowVm> = filtered
+        .iter()
+        .copied()
+        .filter(|r| r.is_history)
+        .collect();
+    let visible_len = mux::mux2(
+        history_expanded || history.len() <= HISTORY_COLLAPSED_LIMIT,
+        history.len(),
+        HISTORY_COLLAPSED_LIMIT,
+    );
+    let history_sum: usize = history
+        .iter()
+        .take(visible_len)
+        .map(|r| r.worker_count)
+        .sum();
+    online_sum.saturating_add(history_sum)
+}
+
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
     let online_hosts_count = store.hosts.iter().filter(|h| h.online).count().max(1);
     let dist = crate::ops::build_global_workers_distribution(store);
@@ -286,12 +325,9 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             },
             |_| Vec::new(),
         );
-        let shown_session_workers: usize = sessions
-            .iter()
-            .chain(tech_master_sessions.iter())
-            .filter(|r| !r.archived && r.pending_count == 0)
-            .map(|r| r.worker_count)
-            .sum();
+        let history_expanded = store.expanded_history_projects.contains(&proj.id);
+        let shown_session_workers =
+            visible_session_worker_sum(&sessions, &tech_master_sessions, history_expanded);
         let unlisted_worker_count = worker_count.saturating_sub(shown_session_workers);
         let upgrade_pending_count = mux::mux2(proj.is_self_source, upgrade_pending_global, 0);
         let name = store.project_display_name(Some(&proj.id), None);
@@ -309,7 +345,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             || pending_count > 0
             || upgrade_pending_count > 0
             || unreviewed_count > 0;
-        let history_expanded = store.expanded_history_projects.contains(&proj.id);
         let scheduled_count = store.project_scheduled_count(&proj.id);
         projects.push(ProjectSessionsVm {
             id: proj.id.clone(),
@@ -451,7 +486,7 @@ fn emit_project_menu_html(proj: &ProjectSessionsVm) -> String {
 }
 
 fn render_session_worker_badge(row: &SessionRowVm) -> String {
-    mux::mux2_lazy(
+    let pending_badge = mux::mux2_lazy(
         row.pending_count > 0,
         (),
         |_| {
@@ -460,24 +495,24 @@ fn render_session_worker_badge(row: &SessionRowVm) -> String {
                 row.pending_count
             )
         },
+        |_| String::new(),
+    );
+    let worker_badge = mux::mux2_lazy(
+        row.worker_count > 0,
+        (),
         |_| {
-            mux::mux2_lazy(
-                row.worker_count > 0,
-                (),
-                |_| {
-                    let text = mux::mux2_owned(
-                        row.worker_count == 1,
-                        "1 worker".to_string(),
-                        format!("{} workers", row.worker_count),
-                    );
-                    format!(
-                        r#"<span class="worker-badge is-live"><span class="dot live" aria-hidden="true"></span>{text}</span>"#
-                    )
-                },
-                |_| String::new(),
+            let text = mux::mux2_owned(
+                row.worker_count == 1,
+                "1 worker".to_string(),
+                format!("{} workers", row.worker_count),
+            );
+            format!(
+                r#"<span class="worker-badge is-live"><span class="dot live" aria-hidden="true"></span>{text}</span>"#
             )
         },
-    )
+        |_| String::new(),
+    );
+    format!("{pending_badge}{worker_badge}")
 }
 
 fn render_session_right_slot(row: &SessionRowVm) -> String {
