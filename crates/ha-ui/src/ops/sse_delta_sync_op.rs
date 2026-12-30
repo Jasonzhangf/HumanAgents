@@ -105,10 +105,7 @@ impl SseDeltaStore {
             }
         }
         if let Some(existing) = self.tasks.get(&incoming.task_id) {
-            if incoming.owner_epoch < existing.owner_epoch
-                || (incoming.owner_epoch == existing.owner_epoch
-                    && incoming.turn_count < existing.turn_count)
-            {
+            if is_stale_task_snapshot(existing, incoming) {
                 return SseMergeOutcome::StaleTaskEpoch;
             }
             preserve_non_empty_plan_steps(existing, incoming);
@@ -262,8 +259,15 @@ impl SseDeltaStore {
         if !self.admit_tasks_version(tasks_version) {
             return SseMergeOutcome::StaleTasksVersion;
         }
-        self.tasks.clear();
+        let prev_tasks = std::mem::take(&mut self.tasks);
         for mut snap in snapshots {
+            if let Some(existing) = prev_tasks.get(&snap.task_id) {
+                if is_stale_task_snapshot(existing, &snap) {
+                    snap = existing.clone();
+                } else {
+                    preserve_non_empty_plan_steps(existing, &mut snap);
+                }
+            }
             let id = snap.task_id.clone();
             self.reconcile_optimistic_overlay(&id, tasks_version);
             if let Some(overlay) = self.optimistic_overlays.get(&id) {
@@ -287,6 +291,9 @@ impl SseDeltaStore {
         }
         for mut snap in snapshots {
             if let Some(existing) = self.tasks.get(&snap.task_id) {
+                if is_stale_task_snapshot(existing, &snap) {
+                    continue;
+                }
                 preserve_non_empty_plan_steps(existing, &mut snap);
             }
             let id = snap.task_id.clone();
@@ -313,6 +320,9 @@ impl SseDeltaStore {
             incoming.iter().map(|s| s.task_id.clone()).collect();
         for mut snap in incoming {
             if let Some(existing) = self.tasks.get(&snap.task_id) {
+                if is_stale_task_snapshot(existing, &snap) {
+                    continue;
+                }
                 preserve_non_empty_plan_steps(existing, &mut snap);
             }
             let id = snap.task_id.clone();
@@ -339,12 +349,32 @@ fn apply_optimistic_overlay(task: &mut TaskSnapshot, overlay: &OptimisticTaskOve
     }
 }
 
+fn active_plan_step_count(steps: &[ha_types::PlanStep]) -> usize {
+    steps
+        .iter()
+        .filter(|s| s.status != ha_types::PlanStepStatus::Removed)
+        .count()
+}
+
+fn is_stale_task_snapshot(existing: &TaskSnapshot, incoming: &TaskSnapshot) -> bool {
+    incoming.owner_epoch < existing.owner_epoch
+        || (incoming.owner_epoch == existing.owner_epoch
+            && (incoming.turn_count < existing.turn_count
+                || (incoming.turn_count == existing.turn_count
+                    && !incoming.updated_at.is_empty()
+                    && !existing.updated_at.is_empty()
+                    && incoming.updated_at < existing.updated_at)))
+}
+
 fn preserve_non_empty_plan_steps(existing: &TaskSnapshot, incoming: &mut TaskSnapshot) {
-    if incoming.plan_steps.is_empty()
-        && !existing.plan_steps.is_empty()
+    let existing_active = active_plan_step_count(&existing.plan_steps);
+    let incoming_active = active_plan_step_count(&incoming.plan_steps);
+    let not_newer = incoming.owner_epoch <= existing.owner_epoch
         && incoming.turn_count <= existing.turn_count
-        && incoming.updated_at <= existing.updated_at
-    {
+        && (incoming.updated_at.is_empty()
+            || existing.updated_at.is_empty()
+            || incoming.updated_at <= existing.updated_at);
+    if existing_active > 0 && incoming_active < existing_active && not_newer {
         incoming.plan_steps = existing.plan_steps.clone();
     }
 }
@@ -577,5 +607,56 @@ mod tests {
             SseMergeOutcome::StaleTasksVersion
         );
         assert_eq!(store.get_task("t-ver").unwrap().status, ha_types::TaskStatus::Running);
+    }
+
+    #[test]
+    fn mid_turn_stale_and_truncated_plan_snapshots_do_not_oscillate_rows() {
+        let mut store = SseDeltaStore::new();
+        let mk_plan = |updated_at: &str, count: usize| -> TaskSnapshot {
+            let steps: Vec<_> = (1..=count)
+                .map(|i| json!({ "id": format!("s{i}"), "title": format!("步骤{i}"), "status": "pending" }))
+                .collect();
+            serde_json::from_value(json!({
+                "taskId": "t-jitter",
+                "title": "Jitter",
+                "directive": "run",
+                "ownerEpoch": 3,
+                "status": "running",
+                "turnCount": 7,
+                "createdAt": "2026-12-29T00:00:00Z",
+                "updatedAt": updated_at,
+                "planSteps": steps
+            }))
+            .unwrap()
+        };
+
+        let fresh_3 = mk_plan("2026-12-29T01:00:05Z", 3);
+        assert_eq!(
+            store.upsert_task_snapshot(Some(10), fresh_3),
+            SseMergeOutcome::Applied
+        );
+
+        let stale_2 = mk_plan("2026-12-29T01:00:02Z", 2);
+        assert_eq!(
+            store.upsert_task_snapshot(Some(11), stale_2.clone()),
+            SseMergeOutcome::StaleTaskEpoch
+        );
+        assert_eq!(active_plan_step_count(&store.get_task("t-jitter").unwrap().plan_steps), 3);
+
+        store.merge_tasks(Some(50), [stale_2.clone()]);
+        assert_eq!(active_plan_step_count(&store.get_task("t-jitter").unwrap().plan_steps), 3);
+
+        store.reconcile_active_tasks(Some(51), [stale_2.clone()]);
+        assert_eq!(active_plan_step_count(&store.get_task("t-jitter").unwrap().plan_steps), 3);
+
+        store.replace_all_tasks(Some(52), [stale_2]);
+        assert_eq!(active_plan_step_count(&store.get_task("t-jitter").unwrap().plan_steps), 3);
+
+        let same_ts_truncated_2 = mk_plan("2026-12-29T01:00:05Z", 2);
+        store.merge_tasks(Some(53), [same_ts_truncated_2.clone()]);
+        assert_eq!(active_plan_step_count(&store.get_task("t-jitter").unwrap().plan_steps), 3);
+
+        store.replace_all_tasks(Some(54), [same_ts_truncated_2]);
+        assert_eq!(active_plan_step_count(&store.get_task("t-jitter").unwrap().plan_steps), 3);
     }
 }

@@ -202,8 +202,8 @@ fn steady_state_renders_compact_tiles_expand_collapse_hide_on_foreground_and_ref
         "worker must render as compact tile: {steady}"
     );
     assert!(
-        steady.contains("78%"),
-        "leader compact capsule should show plan progress 78% ((2*100 + 1*35)/3): {steady}"
+        steady.contains("66%"),
+        "leader compact capsule should show exact plan progress 66% (2*100/3): {steady}"
     );
     assert!(
         !steady.contains("v2-live-plan-list"),
