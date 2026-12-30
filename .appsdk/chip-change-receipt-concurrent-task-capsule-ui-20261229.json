@@ -1,0 +1,62 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/feat-concurrent-task-capsule-ui-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0216",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test live_task_capsule_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "worker-tab is-active\" data-session-subview=\"workers\"><span class=\"dot live\" aria-hidden=\"true\"></span>概览</button><button type=\"button\" class=\"session-worker-tab\" data-focus-worker=\"task-capsule-1\"><span class=\"dot live\" aria-hidden=\"true\"></span><span>迁移 Direct 协议路径</span></button></div><div class=\"session-tree-list\"><div class=\"session-tree-group\" data-tree-root=\"task-capsule-1\" data-has-children=\"false\"><button type=\"button\" class=\"session-overview-row\" data-focus-worker=\"task-capsule-1\"><span class=\"dot live\" aria-hidden=\"true\"></span><span class=\"session-overview-main\"><span class=\"session-tree-head-line\"><span class=\"session-overview-title\">迁移 Direct 协议路径</span><span class=\"session-overview-role\">Leader</span></span><span class=\"session-overview-note\">迁移 Direct 协议路径</span></span><span class=\"session-overview-right\"><span class=\"session-overview-status\">运行中</span></span></button></div></div></div></div></div></div></div>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    concurrent_task_capsule_supports_three_tier_progressive_disclosure\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "ro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 19s\n     Running tests/live_task_capsule_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/live_task_capsule_whitebox-c6d7de938c535b1e)\nerror: test failed, to rerun pass `-p ha-ui --test live_task_capsule_whitebox`\n",
+    "ran_at": "2026-12-30T01:35:36Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-live-task-tiles-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: WASM UI renders compact bottom tiles for stabilized tasks, hides them during foreground output, expands on click, and restores on reply\nnot ok 1 - WASM UI renders compact bottom tiles for stabilized tasks, hides them during foreground output, expands on click, and restores on reply\n  ---\n  duration_ms: 30.634708\n  type: 'test'\n  location: '/Volumes/extension/playground/humanagent/feat-concurrent-task-capsule-ui-20261229/tests/ui/v2-live-task-tiles-blackbox.test.mjs:25:1'\n  failureType: 'testCodeFailure'\n  error: 'Tier 1 must render capsule pill'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/feat-concurrent-task-capsule-ui-20261229/tests/ui/v2-live-task-tiles-blackbox.test.mjs:106:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 115.431333\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T01:35:36Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test live_task_capsule_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest concurrent_task_capsule_supports_three_tier_progressive_disclosure ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "ing: function `render_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.04s\n     Running tests/live_task_capsule_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/live_task_capsule_whitebox-c6d7de938c535b1e)\n",
+    "ran_at": "2026-12-30T01:37:42Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-live-task-tiles-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: WASM UI renders compact bottom tiles for stabilized tasks, hides them during foreground output, expands on click, and restores on reply\nok 1 - WASM UI renders compact bottom tiles for stabilized tasks, hides them during foreground output, expands on click, and restores on reply\n  ---\n  duration_ms: 32.644458\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 122.782833\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T01:37:43Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 619,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T01:37:46Z",
+  "bug_bound_at": "2026-12-30T01:36:08Z",
+  "verified_at": "2026-12-30T01:37:46Z"
+}
