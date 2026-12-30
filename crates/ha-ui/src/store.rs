@@ -1856,6 +1856,8 @@ pub struct UiV2AppStore {
     pub task_live_telemetry: BTreeMap<String, TaskLiveTelemetry>,
     pub task_runtime_status: BTreeMap<String, ha_types::AgentRuntimeStatus>,
     pub agent_runtime_status: BTreeMap<String, ha_types::AgentRuntimeStatus>,
+    pub authoritative_projection: Option<ha_types::AuthoritativeStatusProjection>,
+    pub authoritative_projection_version: u64,
     pub pending_submission: Option<PendingSubmissionEntry>,
     pub tickets: Vec<TicketLedgerRow>,
     pub patrol_items: Vec<PatrolStatusRow>,
@@ -1940,7 +1942,26 @@ impl UiV2AppStore {
         self.task_runtime_status.get(task_id).copied()
     }
 
+    pub fn authoritative_reasoning_task_ids(&self) -> Option<std::collections::BTreeSet<&str>> {
+        let proj = self.authoritative_projection.as_ref()?;
+        if proj.tasks_version < self.sse_store.last_tasks_version() {
+            return None;
+        }
+        let mut set = std::collections::BTreeSet::new();
+        for p in proj.projects.values() {
+            for rt in &p.reasoning_tasks {
+                if let Some(tid) = rt.task_id.as_deref().filter(|s| !s.is_empty()) {
+                    set.insert(tid);
+                }
+            }
+        }
+        Some(set)
+    }
+
     pub fn is_task_actually_working(&self, snap: &TaskSnapshot) -> bool {
+        if let Some(active_ids) = self.authoritative_reasoning_task_ids() {
+            return !snap.archived && active_ids.contains(snap.task_id.as_str());
+        }
         crate::ops::is_task_runtime_actively_working(snap, self.task_runtime_status_for(&snap.task_id))
     }
 
@@ -2081,6 +2102,8 @@ impl UiV2AppStore {
             task_live_telemetry: BTreeMap::new(),
             task_runtime_status: BTreeMap::new(),
             agent_runtime_status: BTreeMap::new(),
+            authoritative_projection: None,
+            authoritative_projection_version: 0,
             pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
@@ -2585,6 +2608,8 @@ impl UiV2AppStore {
             task_live_telemetry: BTreeMap::new(),
             task_runtime_status: BTreeMap::new(),
             agent_runtime_status: BTreeMap::new(),
+            authoritative_projection: None,
+            authoritative_projection_version: 0,
             pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
@@ -3407,6 +3432,14 @@ impl UiV2AppStore {
         let target = project_id.trim();
         if target.is_empty() {
             return false;
+        }
+        if self
+            .authoritative_projection
+            .as_ref()
+            .and_then(|p| p.projects.get(target))
+            .is_some_and(|p| !p.reasoning_tasks.is_empty())
+        {
+            return true;
         }
         if self
             .projects
