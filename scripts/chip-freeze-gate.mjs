@@ -3,6 +3,8 @@
 // which resolves controlled files from live `chip-netlist` file_index and
 // enforces the Red -> Bug -> Green receipt lifecycle. No hardcoded regex.
 
+import { runFeatureGate } from './chip-feature-gate.mjs';
+
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -120,7 +122,12 @@ export function candidateCommitMessage(root, range) {
 }
 
 export function runChipChangeGate(opts = {}) {
-  const res = spawnSync(gateBin(), buildCheckArgs(opts), { encoding: 'utf8' });
+  const feature = runFeatureGate({ root: opts.root || REPO_ROOT, base: opts.base,
+    range: opts.range || '', files: opts.files || [], message: opts.message || '',
+    messageFile: opts.messageFile || '', staged: opts.stamped || false });
+  if (feature) return feature;
+  const bugOpts = { ...opts, message: opts.message || candidateCommitMessage(opts.root || REPO_ROOT, opts.range) };
+  const res = spawnSync(gateBin(), buildCheckArgs(bugOpts), { encoding: 'utf8' });
   return {
     status: res.status ?? 1,
     stdout: res.stdout || '',
@@ -154,9 +161,10 @@ if (isMainModule) {
     const range = o.base ? `${o.base}...HEAD` : '';
     const res = runChipChangeGate({
       stamped: o.stamped,
+      base: o.base,
       range,
       files: o.files,
-      message: o.message || candidateCommitMessage(REPO_ROOT, range),
+      message: o.message,
       messageFile: o.messageFile,
       receipt: o.receipt,
     });

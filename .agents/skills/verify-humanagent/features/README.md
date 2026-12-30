@@ -33,6 +33,10 @@ Each feature file uses an H1 title, one intro paragraph, and exactly four H2 sec
 3. `Driving it with verify-humanagent.sh`
 4. `Gotchas`
 
+## Repository tooling (separate from daemon journeys)
+
+- [Repository tooling hooks and CI](./repository-tooling.md) covers actual hook message forwarding, failure propagation, canonical committed-range CI selection, and the boundary between wiring tests and exact-tree Feature proof. It does not use daemon launch/doctor or change the Git index.
+
 ## Features
 
 - [Daemon health and CLI](./daemon-health-and-cli.md) covers `/api/health`, single-node host isolation, CLI workspace/project/status subcommands, and PID-only cleanup.
