@@ -1487,6 +1487,51 @@ impl KernelRuntime {
             )
         });
 
+        let swarm_roster = {
+            let root_id = self.resolve_swarm_root_task_id(task_id);
+            let members = self.collect_swarm_member_tasks(&root_id);
+            if members.len() >= 2 || policy_subagent_role.is_some() {
+                let leader_task_id = members
+                    .iter()
+                    .find(|m| {
+                        m.subagent_role.is_none()
+                            && m.agent_key
+                                .as_deref()
+                                .is_some_and(ha_operators::fsm::is_implicit_agent_key)
+                    })
+                    .or_else(|| members.iter().find(|m| m.task_id == root_id))
+                    .map(|m| m.task_id.clone())
+                    .unwrap_or_else(|| root_id.clone());
+                let member_infos = members
+                    .into_iter()
+                    .take(16)
+                    .map(|m| {
+                        let role_label = ha_operators::runtime_policy_tables::swarm_member_role_tag(
+                            m.policy_subagent_role(),
+                        )
+                        .to_string();
+                        let is_self = m.task_id == task_id;
+                        let is_leader = m.task_id == leader_task_id;
+                        ha_operators::subjects::s5_turn_context_plan::SwarmRosterMemberInfo {
+                            task_id: m.task_id,
+                            role_label,
+                            title: m.title,
+                            write_scope: m.write_scope,
+                            is_self,
+                            is_leader,
+                        }
+                    })
+                    .collect();
+                Some(ha_operators::subjects::s5_turn_context_plan::SwarmRosterContext {
+                    root_task_id: root_id,
+                    leader_task_id,
+                    members: member_infos,
+                })
+            } else {
+                None
+            }
+        };
+
         let resumed_live = prefix_plan.resumed_live;
         let tail_ctx = TurnContextTailContext {
                     policy: &context_policy,
@@ -1497,6 +1542,7 @@ impl KernelRuntime {
                     active_failed_provider_children: &active_failed_provider_children,
                     manager_diagnosis: manager_diag.as_ref(),
                     project_swarm_policy,
+                    swarm_roster: swarm_roster.as_ref(),
                     sandbox_mode: self.current_sandbox_mode(),
                     prefix_plan,
                     saved_tail,

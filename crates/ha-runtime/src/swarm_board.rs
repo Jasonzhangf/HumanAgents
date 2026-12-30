@@ -67,6 +67,7 @@ fn is_valid_board_mention_token(token: &str) -> bool {
         token,
         "all"
             | "leader"
+            | "lead"
             | "coordinator"
             | "implicit"
             | "worker"
@@ -82,7 +83,7 @@ fn is_valid_board_mention_token(token: &str) -> bool {
     if token.contains(':') && token.len() > 3 {
         return true;
     }
-    for prefix in ["w", "reviewer", "auditor"] {
+    for prefix in ["w", "lead", "reviewer", "auditor"] {
         if let Some(rest) = token.strip_prefix(prefix) {
             if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
                 return true;
@@ -164,6 +165,12 @@ pub(crate) fn assign_swarm_member_aliases(
     members: &[TaskSnapshot],
     root_task_id: &str,
 ) -> BTreeMap<String, String> {
+    let lead_total = members
+        .iter()
+        .filter(|m| {
+            m.task_id != root_task_id && matches!(role_tag_for_member(m, root_task_id), "lead" | "leader")
+        })
+        .count();
     let reviewer_total = members
         .iter()
         .filter(|m| m.task_id != root_task_id && role_tag_for_member(m, root_task_id) == "reviewer")
@@ -172,6 +179,7 @@ pub(crate) fn assign_swarm_member_aliases(
         .iter()
         .filter(|m| m.task_id != root_task_id && role_tag_for_member(m, root_task_id) == "auditor")
         .count();
+    let mut lead_idx = 0usize;
     let mut worker_idx = 0usize;
     let mut reviewer_idx = 0usize;
     let mut auditor_idx = 0usize;
@@ -182,6 +190,14 @@ pub(crate) fn assign_swarm_member_aliases(
             continue;
         }
         let alias = match role_tag_for_member(m, root_task_id) {
+            "lead" | "leader" => {
+                lead_idx += 1;
+                if lead_total <= 1 {
+                    "lead".to_string()
+                } else {
+                    format!("lead{lead_idx}")
+                }
+            }
             "reviewer" => {
                 reviewer_idx += 1;
                 if reviewer_total <= 1 {
@@ -221,11 +237,13 @@ fn task_matches_mention_list(
         .as_deref()
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
+    let is_leader_like = t.task_id == root_task_id || role_tag == "leader" || role_tag == "lead";
     mentions.iter().any(|m| {
         m == &id_low
             || alias_opt.is_some_and(|a| m.eq_ignore_ascii_case(a))
             || m == role_tag
-            || (t.task_id == root_task_id && (m == "leader" || m == "coordinator" || m == "implicit"))
+            || (is_leader_like
+                && matches!(m.as_str(), "leader" | "lead" | "coordinator" | "implicit"))
             || (!agent_low.is_empty() && m == &agent_low)
     })
 }
@@ -236,11 +254,6 @@ fn entry_matches_member(
     root_task_id: &str,
     alias_opt: Option<&str>,
 ) -> bool {
-    let kind = entry
-        .data
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("progress");
     let from_tid = entry
         .data
         .get("fromTaskId")
@@ -249,6 +262,11 @@ fn entry_matches_member(
     if from_tid == t.task_id {
         return false;
     }
+    let kind = entry
+        .data
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("progress");
     let mentions: Vec<String> = entry
         .data
         .get("mentions")
@@ -260,15 +278,10 @@ fn entry_matches_member(
                 .collect()
         })
         .unwrap_or_default();
+    let direct_mention = task_matches_mention_list(t, root_task_id, alias_opt, &mentions);
     let is_all = mentions.iter().any(|m| m == "all");
-    let explicitly_mentioned = task_matches_mention_list(t, root_task_id, alias_opt, &mentions);
-    if is_all || explicitly_mentioned {
-        return true;
-    }
-    if !is_board_interrupt_kind(kind) {
-        return false;
-    }
-    t.wake_on_board.as_deref() == Some("any")
+    let wake_any = t.wake_on_board.as_deref() == Some("any");
+    direct_mention || (is_board_interrupt_kind(kind) && (is_all || wake_any))
 }
 
 impl KernelRuntime {
@@ -1307,4 +1320,3 @@ impl KernelRuntime {
         )
     }
 }
-

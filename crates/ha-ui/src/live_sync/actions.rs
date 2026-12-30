@@ -1751,7 +1751,8 @@ pub fn ingest_http_response(
     on_some(tag.strip_prefix("design:"), |_proj_id| {
         hydrate_design_list(store, &val)
     });
-    on_some(tag.strip_prefix("swarm_board:"), |proj_id| {
+    on_some(tag.strip_prefix("swarm_board:"), |rest| {
+        let proj_id = rest.split(':').next().unwrap_or(rest);
         hydrate_swarm_board(store, proj_id, &val)
     });
     on_some(tag.strip_prefix("fs_read:"), |raw_path| {
@@ -1884,13 +1885,26 @@ pub fn ingest_sse_event(
         let has_inline_task = inline_task_val.is_some();
         on_some(inline_task_val, |task_val| {
             when(!inline_stale_version, || {
+                let explicit_rt = extract_task_runtime_status(task_val);
                 on_some(extract_task_live_telemetry(task_val), |(tid, tele)| {
                     merge_task_live_telemetry(store, tid, tele);
                 });
-                on_some(extract_task_runtime_status(task_val), |(tid, rt)| {
-                    store.task_runtime_status.insert(tid, rt);
+                on_some(explicit_rt.as_ref(), |(tid, rt)| {
+                    store.task_runtime_status.insert(tid.clone(), *rt);
                 });
                 on_some(project_task_snapshot_value(task_val), |snap| {
+                    on_some(
+                        crate::ops::resolve_inline_task_runtime_status(
+                            explicit_rt.as_ref().map(|(_, rt)| *rt),
+                            snap.status,
+                            snap.archived,
+                        ),
+                        |resolved_rt| {
+                            store
+                                .task_runtime_status
+                                .insert(snap.task_id.clone(), resolved_rt);
+                        },
+                    );
                     inline_task_id = Some(snap.task_id.clone());
                     inline_task_status = Some(snap.status);
                     inline_needs_human_decision = crate::ops::is_human_decision_required(&snap);
@@ -1903,6 +1917,11 @@ pub fn ingest_sse_event(
                     recompute_project_task_counts(store);
                     store.reconcile_interactive_mode_from_live_tasks();
                 });
+            });
+        });
+        when(!inline_stale_version, || {
+            when(hydrate_projection_runtime_statuses(store, &val), || {
+                recompute_project_task_counts(store);
             });
         });
         when(!has_inline_task && !inline_stale_version, || {
@@ -2234,7 +2253,13 @@ pub fn ingest_sse_event(
                 );
             });
             let needs_snapshot = kind == "task.auto_recovery"
-                || ev_tid.is_some_and(|id| !store.sse_store.tasks().contains_key(id));
+                || ev_tid.is_some_and(|id| {
+                    store
+                        .sse_store
+                        .tasks()
+                        .get(id)
+                        .is_none_or(|t| !store.is_task_actually_working(t))
+                });
             when(needs_snapshot, || {
                 push_get_effect(
                     store,
@@ -2491,8 +2516,18 @@ pub fn ingest_sse_event(
             || push_get_effect(store, "ota_status", "api/daemon/update/status"),
         );
         when(
-            tail_ok && kind == "swarm.board_message" && store.active_center_tab == "board",
-            || queue_project_swarm_board(store),
+            tail_ok
+                && kind == "swarm.board_message"
+                && (store.active_center_tab == "board" || store.session_subview == "board"),
+            || {
+                let selected_root = store.board_selected_root_task_id.clone();
+                on_some(selected_root.as_deref(), |rid| {
+                    queue_swarm_board_for_root_task(store, rid);
+                });
+                when(selected_root.is_none(), || {
+                    queue_project_swarm_board(store);
+                });
+            },
         );
         when(tail_ok && kind == "system.power_mode", || {
             let pm_en = val

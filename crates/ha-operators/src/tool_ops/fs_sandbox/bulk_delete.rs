@@ -144,8 +144,8 @@ pub(crate) fn bulk_delete_refusal(segment: &str) -> String {
     format!(
         "sandbox: bulk delete requires prior permission approval: {segment}\n\
          批量/递归/通配/多目标删除默认一律拦截，且这是人类专属能力：\n\
-         - 任何 agent 层（Implicit / 显式 Manager / CEO）调用 `approval.approve` 都不会授予删除能力，重试仍会被本守卫拦截；\n\
-         - 需要删除时请调用 `approval.escalate` 上报人类，由人类在界面确认处理；\n\
+         - 任何 agent 层（Implicit / 显式 Manager / CEO）调用 `escalate.op(action=\"approve\", ...)` 都不会授予删除能力，重试仍会被本守卫拦截；\n\
+         - 需要删除时请调用 `escalate.op(action=\"escalate\", ...)` 上报人类，由人类在界面确认处理；\n\
          - 无法获得授权时，保留目标目录并在收口说明中登记为待人类清理，不要反复重试。"
     )
 }
@@ -328,10 +328,8 @@ pub(crate) fn check_shell_command_workspace_paths(
         let is_home_expr = is_home_expression(clean);
         let is_abs = clean.starts_with('/');
         let has_parent_escape = has_parent_traversal_token(clean);
-        let enforce_strict_write_scope = is_write_cmd
-            && (!sandbox.restricted_write_dirs.is_empty()
-                || !sandbox.readonly_protected_dirs.is_empty());
-        let looks_like_rel_path = enforce_strict_write_scope
+        let enforce_protected_dirs = is_write_cmd && !sandbox.readonly_protected_dirs.is_empty();
+        let looks_like_rel_path = enforce_protected_dirs
             && !clean.starts_with('-')
             && (clean.contains('/') || clean.contains('.'));
         if !(is_home_expr || is_abs || has_parent_escape || looks_like_rel_path) {

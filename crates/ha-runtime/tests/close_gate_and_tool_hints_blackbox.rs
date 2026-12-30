@@ -487,11 +487,20 @@ async fn lead_closeout_nudges_once_for_uncleaned_child_worker_browser_resource()
         )
         .await
         .unwrap();
-    assert!(!first.ok, "expected Lead closeout nudge on uncleaned child resource, got: {}", first.output);
     assert!(
-        first.output.contains(&worker.task_id) && first.output.contains("ego-browser:child-qa"),
-        "nudge must identify child worker and resource: {}",
+        first.ok,
+        "Lead closeout must not hard-block on uncleaned child resource (advisory reminder only): {}",
         first.output
+    );
+    let rebuilt_lead = rt.store.rebuild_task_snapshot(&lead.task_id).expect("rebuild lead snap");
+    let lead_note = rebuilt_lead
+        .checkpoints
+        .last()
+        .and_then(|c| c.note.as_deref())
+        .unwrap_or("");
+    assert!(
+        lead_note.contains(&worker.task_id) && lead_note.contains("ego-browser:child-qa"),
+        "advisory closeout note must identify child worker and resource: {lead_note}"
     );
 
     // Second attempt with explicit retention note passes cleanly.

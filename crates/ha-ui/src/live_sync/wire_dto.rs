@@ -593,6 +593,8 @@ struct TaskSnapshotWire {
     closed_at: Option<String>,
     #[serde(alias = "depends_on", deserialize_with = "wire_vec_value")]
     depends_on: Option<Vec<Value>>,
+    #[serde(alias = "write_scope", alias = "writeScope", deserialize_with = "wire_vec_value")]
+    write_scope: Option<Vec<Value>>,
     #[serde(alias = "session_id", deserialize_with = "wire_string")]
     session_id: Option<String>,
     #[serde(alias = "workspace_cwd", deserialize_with = "wire_string")]
@@ -739,7 +741,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         accepted_delivery_event_id: None,
         accepted_delivery_version: None,
         manager_rejection_reason: None,
-        write_scope: Vec::new(),
+        write_scope: depends_on_names(wire.write_scope),
         enabled_mcp_servers: Vec::new(),
         images: Vec::new(),
         agent_key,
@@ -817,6 +819,8 @@ struct LiveStatsWire {
     last_request_latency_ms: Option<u64>,
     #[serde(alias = "total_latency_ms", deserialize_with = "wire_u64")]
     total_latency_ms: Option<u64>,
+    #[serde(alias = "context_window_tokens", alias = "contextWindowTokens", deserialize_with = "wire_u64")]
+    context_window_tokens: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -917,6 +921,7 @@ pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, Task
             last_request_cached_input_tokens: stats.last_request_cached_input_tokens.unwrap_or(0),
             last_request_latency_ms: stats.last_request_latency_ms.unwrap_or(0),
             total_latency_ms: stats.total_latency_ms.unwrap_or(0),
+            context_window_tokens: stats.context_window_tokens.unwrap_or(0),
         },
     ))
 }
@@ -2269,6 +2274,7 @@ mod tests {
                 "subagent_role": "tech_master",
                 "stage": "in_progress",
                 "depends_on": ["t-0", 7, " "],
+                "writeScope": ["crates/ha-ui/src/a.rs", " ", 42],
                 "review_receipts": [{ "receipt_id": "r-1", "verdict": "pass" }],
                 "error": { "message": "boom", "retryable": true },
                 "pending_ask": { "question": "Proceed?", "options": ["yes"] }
@@ -2284,6 +2290,7 @@ mod tests {
         assert_eq!(snap.turn_count, 2);
         assert!(snap.archived);
         assert_eq!(snap.depends_on, vec!["t-0".to_string()]);
+        assert_eq!(snap.write_scope, vec!["crates/ha-ui/src/a.rs".to_string()]);
         assert_eq!(snap.review_receipts.len(), 1);
         assert_eq!(snap.review_receipts[0].reviewer_task_id, "t-1");
         assert_eq!(snap.error.as_ref().map(|e| e.message.as_str()), Some("boom"));

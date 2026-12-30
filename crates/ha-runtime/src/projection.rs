@@ -512,8 +512,9 @@ impl KernelRuntime {
             "unregistered runtime event `{kind}` missing from ha_config::RUNTIME_EVENTS_TABLE"
         );
         let static_kind = row.map(|r| r.event).unwrap_or("unknown");
-        let payload = if matches!(static_kind, "task.updated" | "task.model_switched") {
-            self.enrich_task_updated_payload(payload)
+        let bumps_version = row.is_some_and(|r| r.bumps_tasks_version);
+        let payload = if bumps_version || static_kind == "task.model_switched" {
+            self.enrich_task_updated_payload(payload, bumps_version)
         } else {
             payload
         };
@@ -529,43 +530,57 @@ impl KernelRuntime {
         self.broadcast_update_typed(static_kind, scope, &payload);
     }
 
-    /// Single canonical `task.updated` envelope: every broadcast (regardless of which call site
-    /// produced the legacy fragment fields) is enriched in one choke point with the authoritative
-    /// projected `task` snapshot and the monotonic `tasksVersion` that this broadcast will assign.
-    /// UI can therefore apply the delta inline instead of refetching full HTTP snapshots.
-    fn enrich_task_updated_payload(&self, mut payload: Value) -> Value {
-        // Projection takes scheduler/workspace/exec read locks; if the caller still holds a
-        // scheduler write guard, degrade to the legacy fragment instead of dead-locking.
-        match self.scheduler_state.try_read() {
-            Ok(guard) => drop(guard),
-            Err(_) => return payload,
+    /// Single canonical task-lifecycle SSE envelope: every broadcast registered with
+    /// `bumps_tasks_version = true` (plus `task.model_switched`) is enriched in one choke point
+    /// with the authoritative projected `task` snapshot, exact monotonic `tasksVersion`, and
+    /// `projection` (`AuthoritativeStatusProjection` from `S11_BOARD_PROJECTION`) so UI updates
+    /// worker counts in real time from a single authoritative source.
+    fn enrich_task_updated_payload(&self, mut payload: Value, bumps_version: bool) -> Value {
+        // Projection takes workspace/scheduler/exec read locks; probe non-blockingly and drop
+        // each guard immediately so callers holding any write lock degrade without deadlocking.
+        if self.workspaces_state.try_read().is_err()
+            || self.scheduler_state.try_read().is_err()
+            || self.exec_pool_state.try_read().is_err()
+        {
+            return payload;
         }
         let Some(obj) = payload.as_object_mut() else {
             return payload;
         };
-        let Some(tid) = obj
+        if let Some(tid) = obj
             .get("taskId")
             .or_else(|| obj.get("task_id"))
             .and_then(Value::as_str)
             .map(str::to_string)
-        else {
-            return payload;
-        };
-        if !obj.contains_key("task") {
-            if let Some(projected) = self.get_task(&tid) {
-                if let Ok(task_val) = serde_json::to_value(&projected) {
-                    obj.insert("task".into(), task_val);
+        {
+            if !obj.contains_key("task") {
+                if let Some(projected) = self.get_task(&tid) {
+                    if let Ok(task_val) = serde_json::to_value(&projected) {
+                        obj.insert("task".into(), task_val);
+                    }
                 }
             }
         }
+        let next_tasks_version = if bumps_version {
+            self.tasks_version().saturating_add(1)
+        } else {
+            self.tasks_version()
+        };
         if !obj.contains_key("tasksVersion") {
-            // `broadcast_update_typed` bumps `tasks_version` exactly once for `task.updated`
-            // (registered with `bumps_tasks_version = true`), so the envelope carries the exact
-            // watermark the subsequent HTTP snapshot will report.
-            obj.insert(
-                "tasksVersion".into(),
-                Value::from(self.tasks_version().saturating_add(1)),
-            );
+            // `broadcast_update_typed` bumps `tasks_version` exactly once for events registered
+            // with `bumps_tasks_version = true`, so the envelope carries the exact watermark the
+            // subsequent HTTP snapshot will report.
+            obj.insert("tasksVersion".into(), Value::from(next_tasks_version));
+        }
+        if !obj.contains_key("projection") {
+            let mut proj = self.authoritative_status_projection();
+            proj.tasks_version = obj
+                .get("tasksVersion")
+                .and_then(Value::as_u64)
+                .unwrap_or(next_tasks_version);
+            if let Ok(proj_val) = serde_json::to_value(&proj) {
+                obj.insert("projection".into(), proj_val);
+            }
         }
         payload
     }

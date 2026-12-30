@@ -38,6 +38,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.task_live_telemetry.clear();
     store.task_runtime_status.clear();
     store.agent_runtime_status.clear();
+    store.authoritative_projection = None;
+    store.authoritative_projection_version = 0;
     store.user_explicit_mode_agents.clear();
     store.provider_ui_picker_target_worker = false;
     store.pending_submission = None;
@@ -793,6 +795,35 @@ pub fn queue_project_swarm_board(store: &mut UiV2AppStore) {
     );
 }
 
+pub fn queue_swarm_board_for_root_task(store: &mut UiV2AppStore, root_task_id: &str) {
+    let Some(()) = store.live_sync_enabled.then_some(()) else {
+        return;
+    };
+    let root = root_task_id.trim();
+    let Some(()) = (!root.is_empty()).then_some(()) else {
+        return;
+    };
+    let pid = store
+        .sse_store
+        .tasks()
+        .get(root)
+        .and_then(|t| t.project_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| store.active_project_id.trim())
+        .to_string();
+    let Some(()) = (!pid.is_empty() && pid != "global").then_some(()) else {
+        return;
+    };
+    let enc_pid = urlencode_component(&pid);
+    let enc_root = urlencode_component(root);
+    push_get_effect(
+        store,
+        &format!("swarm_board:{pid}:{root}"),
+        &format!("api/projects/{enc_pid}/swarm-board?rootTaskId={enc_root}&limit=100&includeRoster=true"),
+    );
+}
+
 pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_agent_key: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_session_hydration(store, explicit_agent_key);
@@ -804,9 +835,7 @@ pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_
         &format!("design:{project_id}"),
         &format!("design/list?projectId={enc_pid}"),
     );
-    when(store.active_center_tab == "board", || {
-        queue_project_swarm_board(store);
-    });
+    queue_project_swarm_board(store);
 }
 
 pub fn on_session_selected(store: &mut UiV2AppStore, agent_key: &str) {

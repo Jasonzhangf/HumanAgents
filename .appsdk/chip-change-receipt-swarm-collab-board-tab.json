@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/swarm-collab-board-tab-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0226",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/tail.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-stage2-swarm-board cargo test -p ha-operators --test s5_turn_context_concurrency_notice swarm_roster_notice_lists_members_scopes_tags_and_board_mention_protocol",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "d `swarm_roster`\n   --> crates/ha-operators/tests/s5_turn_context_concurrency_notice.rs:137:9\n    |\n137 |         swarm_roster: None,\n    |         ^^^^^^^^^^^^ `TurnContextTailContext<'_>` does not have this field\n    |\n    = note: all struct fields are already assigned\n\nerror[E0560]: struct `TurnContextTailContext<'_>` has no field named `swarm_roster`\n   --> crates/ha-operators/tests/s5_turn_context_concurrency_notice.rs:214:13\n    |\n214 |             swarm_roster: None,\n    |             ^^^^^^^^^^^^ `TurnContextTailContext<'_>` does not have this field\n    |\n    = note: all struct fields are already assigned\n\nerror[E0560]: struct `TurnContextTailContext<'_>` has no field named `swarm_roster`\n   --> crates/ha-operators/tests/s5_turn_context_concurrency_notice.rs:348:9\n    |\n348 |         swarm_roster: Some(&roster),\n    |         ^^^^^^^^^^^^ `TurnContextTailContext<'_>` does not have this field\n    |\n    = note: all struct fields are already assigned\n\nSome errors have detailed explanations: E0432, E0560.\nFor more information about an error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"s5_turn_context_concurrency_notice\") due to 5 previous errors\n",
+    "ran_at": "2026-12-30T07:43:37Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-stage2-swarm-board cargo test -p ha-runtime --test swarm_board_collab_blackbox board_question_mentions_wake_both_sibling_worker_and_implicit_leader",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "  --> crates/ha-runtime/src/turn_loop/context.rs:11:5\n   |\n11 |     prepare_rotated_checkpoint_draft_input_pure,\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `projection::ChatDeliveryAppendInput`\n    --> crates/ha-runtime/src/lib.rs:1016:16\n     |\n1016 | pub(crate) use projection::ChatDeliveryAppendInput;\n     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nerror[E0560]: struct `TurnContextTailContext<'_>` has no field named `swarm_roster`\n    --> crates/ha-runtime/src/turn_loop/context.rs:1550:21\n     |\n1550 |                     swarm_roster: swarm_roster.as_ref(),\n     |                     ^^^^^^^^^^^^ `TurnContextTailContext<'_>` does not have this field\n     |\n     = note: all struct fields are already assigned\n\nSome errors have detailed explanations: E0422, E0560.\nFor more information about an error, try `rustc --explain E0422`.\nwarning: `ha-runtime` (lib) generated 3 warnings\nerror: could not compile `ha-runtime` (lib) due to 3 previous errors; 3 warnings emitted\nwarning: build failed, waiting for other jobs to finish...\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n",
+    "ran_at": "2026-12-30T07:43:53Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-stage2-swarm-board cargo test -p ha-operators --test s5_turn_context_concurrency_notice swarm_roster_notice_lists_members_scopes_tags_and_board_mention_protocol",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest swarm_roster_notice_lists_members_scopes_tags_and_board_mention_protocol ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "             -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.20s\n     Running tests/s5_turn_context_concurrency_notice.rs (/Volumes/extension/tmp/humanagent/target-stage2-swarm-board/debug/deps/s5_turn_context_concurrency_notice-c43779a934e4fc69)\n",
+    "ran_at": "2026-12-30T07:44:11Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-stage2-swarm-board cargo test -p ha-runtime --test swarm_board_collab_blackbox board_question_mentions_wake_both_sibling_worker_and_implicit_leader",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest board_question_mentions_wake_both_sibling_worker_and_implicit_leader ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s\n\n",
+    "stderr_tail": "c_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:289:19\n    |\n 36 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n289 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:915:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n915 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.58s\n     Running tests/swarm_board_collab_blackbox.rs (/Volumes/extension/tmp/humanagent/target-stage2-swarm-board/debug/deps/swarm_board_collab_blackbox-7440d7ff07f83b6c)\n",
+    "ran_at": "2026-12-30T07:44:30Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 621,
+    "circuits": 0,
+    "chips": 0,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 0,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 122,
+    "reuse_errors": 2,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T07:44:32Z",
+  "bug_bound_at": "2026-12-30T07:43:53Z",
+  "verified_at": "2026-12-30T07:44:32Z"
+}

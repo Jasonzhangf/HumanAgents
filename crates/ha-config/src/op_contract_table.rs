@@ -1240,7 +1240,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("taskId", Str, "Defaults to current task.")])
         .with_group(G::Checkpoint).with_hot(R::NONE),
     kr_mut("checkpoint.save", R::EXEC_WRITERS, perm("explicit", "active_task_only", SRC),
-        "Atomically summarize the settled milestone via structured LLM turn, persist checkpoint (facts, outcomes, auto-captured lookup history), compact live context, and resume reasoning.",
+        "Proactively summarize a settled sub-phase, large code/log read, or search-to-conclusion insight via structured LLM turn, persist checkpoint (facts, outcomes, auto-captured lookup history), compact live context while keeping the latest ~10 paired steps, and resume reasoning.",
         &[
             opt("title", Str, "Optional concise <= 50-char title hint."),
             opt("conclusion", Str, "Optional distilled conclusion hint."),
@@ -1253,7 +1253,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("compact", Bool, "Default true: atomic LLM structured summary & context compaction; pass false for archive-only snapshot."),
         ])
         .with_group(G::Checkpoint).with_hot(R::NONE)
-        .with_l2("In a live turn with compact!=false, calling checkpoint.save atomically runs a structured JSON summary turn, merges lookup history/file diffs/tags/workspace fingerprint, persists AgentSave checkpoint, compacts live context, and resumes reasoning cleanly. Pass compact=false for archive-only snapshot."),
+        .with_l2("Call proactively on demand—after sub-phases, large code/log reads, or search-to-conclusion insights—with compact!=false: atomically runs a structured JSON summary turn, merges lookup history/file diffs/tags/workspace fingerprint, persists AgentSave checkpoint, compacts live context while retaining the latest ~10 complete tool-paired steps, and resumes reasoning seamlessly. Pass compact=false for archive-only snapshot."),
     kr_mut("checkpoint.load", R::EXEC_WRITERS, perm("explicit", "active_task_only", SRC),
         "Rewind reasoning spine to an earlier Active checkpoint.",
         &[req("checkpointId", Str, "Target Active checkpointId."), req("reason", Str, "Why current path is a dead end."), req("lessonLearned", Str, "Conclusion proved by abandoned branch."), opt("reclaimChildren", Bool, "Required true if branch has live child tasks.")])
@@ -1688,7 +1688,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY))
-        .with_l2("On any milestone, settled sub-phase, or clear verified conclusion (independent of watermark), call action='save' (optional reason/title/goalId/tags hints; compact defaults to true): runtime atomically runs a structured JSON summary turn, captures seq-indexed lookup history & workspace fingerprint, persists AgentSave checkpoint, compacts live context, and resumes reasoning (pass compact=false for archive-only). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads; pass taskId='task-...' for sibling/prior tasks instead of scraping ~/.humanagent/tasks/). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files). Tags/goalId persist on save/close; search supports tags, goalId ('A'->'goal:A'), tagMatch any|all, onlyCompleted (incl. cold), sort asc|desc; kernel auto-adds proj/task/ticket/goal/status tags."),
+        .with_l2("Call action='save' proactively on demand—after finishing a sub-phase, reading large code/log blocks, or converging from search to conclusions/insights (pass reason/goalId/tags; omit title/conclusion or pass compact=true to compact immediately; compact defaults to true): runtime atomically runs a structured JSON summary turn, captures seq-indexed lookup history & workspace fingerprint, persists AgentSave checkpoint, compacts live context while keeping the latest ~10 complete tool-paired steps, and resumes reasoning cleanly (pass compact=false for archive-only). Inspect full checkpoint detail with action='read' (full=true) and query the journal stream by taskId/checkpointId/keyword/seq/fromSeq/toSeq/kinds with action='trace' (pairedResultSeq returned for tool.call seq reads; pass taskId='task-...' for sibling/prior tasks instead of scraping ~/.humanagent/tasks/). Use action='rollback' (alias 'load') with checkpointId, reason, and lessonLearned to branch cleanly from an ancestor checkpoint (does not auto-reset workspace files). Tags/goalId persist on save/close; search supports tags, goalId ('A'->'goal:A'), tagMatch any|all, onlyCompleted (incl. cold), sort asc|desc; kernel auto-adds proj/task/ticket/goal/status tags."),
     kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Ledger ops.",
         &[

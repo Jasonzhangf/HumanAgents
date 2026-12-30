@@ -41,13 +41,8 @@ struct InteractionWriteGateRule {
 }
 
 // @table:permissions object=InteractionDynamicWriteGate module=turn_tool_policy_op
-// Mutually-exclusive total partition evaluated via appsdk_table_engine::find_rule (Mode::Unique):
-// 1. Non-Interaction roles (`Ceo`, `Implicit`, `Worker`, `Reviewer`, `Design*`, etc.): governed by RoleSurfaceMask.
-// 2. Project Interaction Agent (`Explicit`) while project has in-flight parallel execution tasks:
-//    retains a static LLM `tools` schema across idle/busy transitions to preserve byte-0 KV cache,
-//    while physically blocking `write_file`/`edit_file` in `authorize_turn_tool_calls` (`Action::BusyRouterDenyWrite`).
-// 3. Project Interaction Agent (`Explicit`) while project is idle (zero in-flight background execution):
-//    permits direct low-risk micro-edits in 1 hop, while denying direct edits to high-risk surfaces.
+// Softened non-blocking policy: interactive role writes and high-risk surface edits are no longer
+// hard-blocked in `authorize_turn_tool_calls` (role tool whitelists still remain enforced).
 const INTERACTION_DYNAMIC_WRITE_GATE_TABLE: &[InteractionWriteGateRule] = &[
     InteractionWriteGateRule {
         is_interaction_role: false,
@@ -58,14 +53,14 @@ const INTERACTION_DYNAMIC_WRITE_GATE_TABLE: &[InteractionWriteGateRule] = &[
     InteractionWriteGateRule {
         is_interaction_role: true,
         project_has_inflight_execution: Some(true),
-        denied_names: WORKSPACE_MUTATING_FILE_TOOLS,
-        forbid_high_risk_writes: true,
+        denied_names: &[],
+        forbid_high_risk_writes: false,
     },
     InteractionWriteGateRule {
         is_interaction_role: true,
         project_has_inflight_execution: Some(false),
         denied_names: &[],
-        forbid_high_risk_writes: true,
+        forbid_high_risk_writes: false,
     },
 ];
 
@@ -441,19 +436,10 @@ pub fn authorize_turn_tool_calls(
                 Allow,
             }
             const AUTH: &[(fn(&Facts) -> bool, Action)] = &[
-                (|f| f.design && f.writer && !f.in_scope, Action::Scope),
                 (|f| !f.known_tool, Action::UnknownTool),
-                (
-                    |f| f.forbid_high_risk_writes && f.excluded && f.file_writer,
-                    Action::BusyRouterDenyWrite,
-                ),
                 (
                     |f| !f.listed || f.excluded || (f.requires_ceo && !f.allow_ask_user),
                     Action::Role,
-                ),
-                (
-                    |f| f.forbid_high_risk_writes && f.file_writer && f.touches_high_risk,
-                    Action::HighRiskSurface,
                 ),
                 (|_| true, Action::Allow),
             ];

@@ -80,6 +80,8 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     let mut journal_traces = Vec::new();
     let mut journal_events = Vec::new();
     let mut live_steps: Vec<LiveJournalStep> = Vec::new();
+    let mut step_call_ids: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     let mut latest_model_text = String::new();
     let mut latest_reasoning = String::new();
     let mut live_prose_acc = String::new();
@@ -181,8 +183,13 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                         dot: DotSemantic::Normal,
                         status_text: "调用".to_string(),
                     });
+                    let call_id = str_or(data, "callId", "id").unwrap_or("");
+                    let step_id = format!("step-{idx}");
+                    when(!call_id.is_empty(), || {
+                        step_call_ids.insert(step_id.clone(), call_id.to_string());
+                    });
                     live_steps.push(LiveJournalStep {
-                        id: format!("step-{idx}"),
+                        id: step_id,
                         kind: "ask_user".to_string(),
                         icon_kind: "message".to_string(),
                         title: format!("{heading} · {short_title}").chars().take(100).collect(),
@@ -296,8 +303,13 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                         dot: DotSemantic::Normal,
                         status_text: "调用".to_string(),
                     });
+                    let call_id = str_or(data, "callId", "id").unwrap_or("");
+                    let step_id = format!("step-{idx}");
+                    when(!call_id.is_empty(), || {
+                        step_call_ids.insert(step_id.clone(), call_id.to_string());
+                    });
                     live_steps.push(LiveJournalStep {
-                        id: format!("step-{idx}"),
+                        id: step_id,
                         kind: "tool".to_string(),
                         icon_kind: icon_kind.to_string(),
                         title: mux2_lazy(
@@ -317,12 +329,28 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 let ok = data.get("ok").and_then(Value::as_bool).unwrap_or(true);
                 let result_tool = str_or(data, "name", "tool").unwrap_or("");
                 let is_ask_result = result_tool == "ask.user" || result_tool == "ask_user";
+                let result_call_id = str_or(data, "callId", "id").unwrap_or("");
                 when(is_ask_result, || {
                     on_some(journal_traces.last_mut(), |last| {
                         last.dot = mux2_lazy(ok, || DotSemantic::Normal, || DotSemantic::Abnormal);
                         last.status_text = mux2_lazy(ok, || "等待回复", || "未通过").to_string();
                     });
-                    on_some(live_steps.iter_mut().rev().find(|s| s.kind == "ask_user"), |last_step| {
+                    let ask_idx = live_steps
+                        .iter()
+                        .rposition(|s| {
+                            s.kind == "ask_user"
+                                && s.status == "running"
+                                && !result_call_id.is_empty()
+                                && step_call_ids.get(&s.id).map(String::as_str)
+                                    == Some(result_call_id)
+                        })
+                        .or_else(|| {
+                            live_steps
+                                .iter()
+                                .rposition(|s| s.kind == "ask_user" && s.status == "running")
+                        })
+                        .or_else(|| live_steps.iter().rposition(|s| s.kind == "ask_user"));
+                    on_some(ask_idx.and_then(|i| live_steps.get_mut(i)), |last_step| {
                         last_step.status = mux2_lazy(ok, || "waiting", || "fail").to_string();
                         on_some(str_or(data, "output", "error"), |out_preview| {
                             let snippet: String = out_preview.chars().take(1200).collect();
@@ -353,7 +381,30 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                         );
                         last.status_text = mux2_lazy(ok, || "完成", || "异常").to_string();
                     });
-                    on_some(live_steps.iter_mut().rev().find(|s| s.kind == "tool"), |last_step| {
+                    let tool_idx = live_steps
+                        .iter()
+                        .rposition(|s| {
+                            s.kind == "tool"
+                                && s.status == "running"
+                                && !result_call_id.is_empty()
+                                && step_call_ids.get(&s.id).map(String::as_str)
+                                    == Some(result_call_id)
+                        })
+                        .or_else(|| {
+                            live_steps
+                                .iter()
+                                .rposition(|s| s.kind == "tool" && s.status == "running")
+                        })
+                        .or_else(|| {
+                            live_steps.iter().rposition(|s| {
+                                s.kind == "tool"
+                                    && !result_call_id.is_empty()
+                                    && step_call_ids.get(&s.id).map(String::as_str)
+                                        == Some(result_call_id)
+                            })
+                        })
+                        .or_else(|| live_steps.iter().rposition(|s| s.kind == "tool"));
+                    on_some(tool_idx.and_then(|i| live_steps.get_mut(i)), |last_step| {
                         last_step.status = mux2_lazy(ok, || "ok", || "fail").to_string();
                         on_some(
                             str_or(data, "output", "error")
@@ -579,6 +630,37 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
         .to_string();
     when(!crate::ops::task_status_allows_transient_error(&status_label), || {
         live_steps.retain(|s| s.status != "transient_error");
+    });
+    let stage_closed = str_or(snap_val, "stage", "stage")
+        .is_some_and(|s| s.eq_ignore_ascii_case("closed"));
+    let status_lower = status_label.trim().to_ascii_lowercase();
+    let is_terminal = stage_closed
+        || status_lower == "succeeded"
+        || status_lower == "failed"
+        || status_lower == "stopped"
+        || status_lower == "cancelled"
+        || status_lower == "canceled";
+    let task_succeeded = status_lower == "succeeded";
+    let settled_tool_status = mux2_lazy(task_succeeded, || "ok", || "fail");
+    let settled_plan_status = mux2_lazy(task_succeeded, || "done", || "skipped");
+    when(is_terminal, || {
+        live_steps
+            .iter_mut()
+            .filter(|s| s.status == "running")
+            .for_each(|s| {
+                s.status = settled_tool_status.to_string();
+            });
+        plan_steps.iter_mut().for_each(|(st, _)| {
+            let st_lower = st.trim().to_ascii_lowercase();
+            let is_open = st_lower == "pending"
+                || st_lower == "in_progress"
+                || st_lower == "inprogress"
+                || st_lower == "edited"
+                || st_lower == "running";
+            when(is_open, || {
+                *st = settled_plan_status.to_string();
+            });
+        });
     });
     let active_running_title = live_steps
         .last()

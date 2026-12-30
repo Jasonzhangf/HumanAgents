@@ -16,8 +16,8 @@ use std::ops::{Deref, DerefMut};
 
 /// Global summary slice inside `AuthoritativeStatusProjection`.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct GlobalStatusProjection {
     pub live_count: usize,
     pub waiting_count: usize,
@@ -27,19 +27,22 @@ pub struct GlobalStatusProjection {
 /// Navigation for an active inference, independent of the bounded task list.
 /// An intake runs in the agent session before it has a task.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReasoningTarget {
     pub agent_key: String,
+    #[serde(default)]
     pub task_id: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub subagent_role: Option<SubagentRole>,
 }
 
 /// Per-project status slice inside `AuthoritativeStatusProjection`.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProjectStatusProjection {
     pub live_count: usize,
     pub waiting_count: usize,
@@ -49,8 +52,8 @@ pub struct ProjectStatusProjection {
 
 /// Per-agent status slice inside `AuthoritativeStatusProjection`.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AgentStatusProjection {
     pub live_count: usize,
     pub reasoning_count: usize,
@@ -64,8 +67,8 @@ pub struct AgentStatusProjection {
 /// Board, and Global Dashboard all consume this exact projection without client-side
 /// re-aggregation or secondary overrides.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AuthoritativeStatusProjection {
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub tasks_version: u64,

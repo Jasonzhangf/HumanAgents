@@ -85,6 +85,7 @@ fn answer_input_must_not_overwrite_latest_instruction_in_s5_tail() {
         active_failed_provider_children: &failed_children,
         manager_diagnosis: None,
         project_swarm_policy: None,
+        swarm_roster: None,
         sandbox_mode: ha_types::SandboxMode::Turbo,
         prefix_plan,
         saved_tail: None,

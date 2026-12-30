@@ -113,7 +113,7 @@ pub fn evaluate_swarm_model_switch(
 
 /// Classifies whether a Swarm Board `kind` is interrupt-grade (`question` | `blocker` | `status`).
 /// Routine informational kinds (`note` | `progress` | `brief` | `handoff` | `review_ok`) record
-/// silently on the board without waking sleeping members or scheduling mid-turn requeues.
+/// silently on the board unless an explicit `@mention` targets a member.
 pub fn is_board_interrupt_kind(kind: &str) -> bool {
     let normalized = kind.trim().to_ascii_lowercase();
     let value = normalized.as_str();
@@ -157,6 +157,7 @@ pub struct SwarmBoardWakeRule {
 
 // @table:decisions object=SwarmBoard kind=board_wake module=project-center
 pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
+    // 1. Author never self-wakes (64 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(true),
@@ -167,6 +168,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::Ignore,
     },
+    // 2. Closed/archived/failed member explicitly mentioned escalates to @leader (16 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(false),
@@ -177,6 +179,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::EscalateClosedMentionToLeader,
     },
+    // 3. Closed/archived/failed member without explicit mention stays silent (16 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(false),
@@ -187,6 +190,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::Ignore,
     },
+    // 4. Explicit direct @mention on active member always defers live-steer regardless of kind (8 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(false),
@@ -197,6 +201,7 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::DeferRequeueIfRunning,
     },
+    // 5. Explicit direct @mention on idle member always wakes regardless of kind (8 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: None,
         is_self_author: Some(false),
@@ -207,36 +212,18 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: None,
         action: SwarmBoardWakeAction::DeliverMentionWake,
     },
-    SwarmBoardWakeRule {
-        is_interrupt_kind: None,
-        is_self_author: Some(false),
-        is_closed: Some(false),
-        is_actively_running: Some(true),
-        is_explicitly_mentioned: Some(false),
-        is_broadcast_all: Some(true),
-        wake_on_any: None,
-        action: SwarmBoardWakeAction::DeferRequeueIfRunning,
-    },
-    SwarmBoardWakeRule {
-        is_interrupt_kind: None,
-        is_self_author: Some(false),
-        is_closed: Some(false),
-        is_actively_running: Some(false),
-        is_explicitly_mentioned: Some(false),
-        is_broadcast_all: Some(true),
-        wake_on_any: None,
-        action: SwarmBoardWakeAction::DeliverAnyWake,
-    },
+    // 6. Routine kinds without direct @mention stay silent even with @all or wake_on_any (8 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(false),
         is_self_author: Some(false),
         is_closed: Some(false),
         is_actively_running: None,
         is_explicitly_mentioned: Some(false),
-        is_broadcast_all: Some(false),
+        is_broadcast_all: None,
         wake_on_any: None,
         action: SwarmBoardWakeAction::Ignore,
     },
+    // 7. Interrupt kinds with no direct mention, no @all, and no wake_on_any stay silent (2 combinations).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -247,6 +234,18 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: Some(false),
         action: SwarmBoardWakeAction::Ignore,
     },
+    // 8. Interrupt @all broadcast on active member defers live-steer (2 combinations).
+    SwarmBoardWakeRule {
+        is_interrupt_kind: Some(true),
+        is_self_author: Some(false),
+        is_closed: Some(false),
+        is_actively_running: Some(true),
+        is_explicitly_mentioned: Some(false),
+        is_broadcast_all: Some(true),
+        wake_on_any: None,
+        action: SwarmBoardWakeAction::DeferRequeueIfRunning,
+    },
+    // 9. Interrupt with wake_on_any on active member defers live-steer (1 combination).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),
@@ -257,6 +256,18 @@ pub const SWARM_BOARD_WAKE_TABLE: &[SwarmBoardWakeRule] = &[
         wake_on_any: Some(true),
         action: SwarmBoardWakeAction::DeferRequeueIfRunning,
     },
+    // 10. Interrupt @all broadcast on idle member wakes (2 combinations).
+    SwarmBoardWakeRule {
+        is_interrupt_kind: Some(true),
+        is_self_author: Some(false),
+        is_closed: Some(false),
+        is_actively_running: Some(false),
+        is_explicitly_mentioned: Some(false),
+        is_broadcast_all: Some(true),
+        wake_on_any: None,
+        action: SwarmBoardWakeAction::DeliverAnyWake,
+    },
+    // 11. Interrupt with wake_on_any on idle member wakes (1 combination).
     SwarmBoardWakeRule {
         is_interrupt_kind: Some(true),
         is_self_author: Some(false),

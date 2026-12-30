@@ -138,9 +138,16 @@ fn maybe_nudge_pre_close_checklist(
                     "warn: failed to persist {PRE_CLOSE_PROMPTED_EVENT_KIND} for {}: {err}",
                     ctx.task_id
                 );
-                return Ok(());
             }
-            Err(message)
+            // Advisory only: never hard-block closeout on resource checklist nudges.
+            let existing = closeout.note.take().unwrap_or_default();
+            let merged = if existing.trim().is_empty() {
+                message
+            } else {
+                format!("{}\n\n{message}", existing.trim())
+            };
+            closeout.note = append_open_resources_handoff_note(Some(merged), &ledger);
+            Ok(())
         }
     }
 }
@@ -226,7 +233,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         return Err(err_text(
             AgentErrorCode::ErpReviewReceiptMissing,
             &format!(
-                "拒绝以 succeeded 正式结案：本任务派发的实施子任务已完成验证交付，但以下关联 Bug/Feature 仍未收口（{}）。请先调用 bug.update(bugId=\"...\", status=\"resolved\", resolution=\"...\") 关闭已验收单据后再调用 task.close；若确需暂停请改用 outcome=\"stopped\"。",
+                "拒绝以 succeeded 正式结案：本任务派发的实施子任务已完成验证交付，但以下关联 Bug/Feature 仍未收口（{}）。请先调用 ledger.op(action=\"bug_update\", bugId=\"...\", status=\"resolved\", resolution=\"...\") 关闭已验收单据后再调用 task.close；若确需暂停请改用 outcome=\"stopped\"。",
                 open_verified_bugs.join(", ")
             ),
         ));
@@ -545,6 +552,19 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         )
         && ctx.snap.subagent_role.is_none()
     {
+        let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+        let caller_profile = ha_operators::fsm::approval_policy_op::resolve_role_profile_id(
+            caller_role,
+            ctx.snap.policy_subagent_role(),
+            ctx.snap.is_design_member(),
+            !ctx.snap.write_scope.is_empty(),
+        );
+        let caller_policy = ha_operators::fsm::approval_policy_op::lookup_swarm_role_policy(
+            caller_profile,
+        );
+        let caller_can_approve = caller_policy.scope.can_approve_internal;
+        let caller_can_stop = caller_policy.dispatch.can_create_subtasks
+            || caller_policy.scope.can_approve_internal;
         let unresolved_approvals: Vec<String> = {
             let st = ctx.rt.read_scheduler();
             let mut items: Vec<String> = st
@@ -578,7 +598,11 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         });
                     let matches_approver =
                         ap.current_approver == ctx.holder && !handled_by_live_implicit_parent;
-                    (is_direct_child || matches_approver).then(|| {
+                    // Anti-deadlock guard: only hard-block turn.end when the current holder
+                    // actually has authority to resolve or stop this blocked item.
+                    let can_resolve = (is_direct_child && (caller_can_approve || caller_can_stop))
+                        || (matches_approver && caller_can_approve);
+                    can_resolve.then(|| {
                         format!(
                             "- `{}`「{}」（approvalId=`{}`）",
                             t.task_id, t.title, ap.approval_id

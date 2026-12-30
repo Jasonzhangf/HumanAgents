@@ -494,6 +494,7 @@ async fn granted_write_scope_persists_across_runtime_restart() {
         active_failed_provider_children: &failed_children,
         manager_diagnosis: None,
         project_swarm_policy: None,
+        swarm_roster: None,
         sandbox_mode: SandboxMode::Turbo,
         prefix_plan,
         saved_tail: None,
@@ -614,5 +615,96 @@ async fn tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_
         call_res.ok,
         "TechMaster escalate.op(action=approve) must succeed on blocked global:memory task: {}",
         call_res.output
+    );
+}
+
+#[tokio::test]
+async fn turn_end_does_not_deadlock_unprivileged_holder_on_unresolvable_internal_approval() {
+    let tmp = TempRunDir::new("turn_end_antideadlock");
+    let (rt, proj_id, explicit_key, _implicit_key) = build_runtime(&tmp, "antideadlock");
+    let mem_key = "global:memory".to_string();
+
+    let parent = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Unprivileged holder".into(),
+                directive: "consolidate".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(mem_key.clone()),
+                agent_key: Some(mem_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Child blocked on internal approval".into(),
+                directive: "subtask".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(mem_key.clone()),
+                initial_owner: Some(mem_key.clone()),
+                agent_key: Some(mem_key.clone()),
+                parent_task_id: Some(parent.task_id.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let approval = ha_types::PendingApproval {
+        approval_id: "apr-unres-1".into(),
+        kind: ha_types::ApprovalKind::Feedback,
+        reason: "needs explicit approval".into(),
+        requested_by: mem_key.clone(),
+        origin_initiator: explicit_key.clone(),
+        current_approver: mem_key.clone(),
+        escalation_chain: vec![mem_key.clone(), explicit_key.clone()],
+        requires_human: false,
+        blocked_capability: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let mut fields = BTreeMap::new();
+    fields.insert("reason".into(), json!(approval.reason));
+    fields.insert("question".into(), json!(approval.reason));
+    fields.insert("askedBy".into(), json!(approval.requested_by));
+    fields.insert("proxyAgent".into(), json!(approval.current_approver));
+    fields.insert("approval".into(), serde_json::to_value(&approval).unwrap());
+    rt.store
+        .append(&rt.store.journal_path(&child.task_id), "task.blocked", fields)
+        .unwrap();
+    let rebuilt_child = rt.store.rebuild_task_snapshot(&child.task_id).unwrap();
+    rt.cache_task_snapshot(&child.task_id, rebuilt_child);
+
+    let res = rt
+        .handle_kernel_tool(
+            &parent.task_id,
+            &parent,
+            &mem_key,
+            &ToolCall {
+                call_id: "c-mem-end".into(),
+                name: "turn.end".into(),
+                arguments: BTreeMap::from([
+                    ("outcome".into(), json!("succeeded")),
+                    ("summary".into(), json!("yield without deadlock")),
+                ]),
+            },
+            &[],
+        )
+        .await
+        .expect("turn.end returns");
+    assert!(
+        res.ok,
+        "unprivileged holder lacking can_approve_internal/can_create_subtasks must NOT deadlock on turn.end: {}",
+        res.output
     );
 }

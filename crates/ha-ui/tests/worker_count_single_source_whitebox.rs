@@ -1,0 +1,638 @@
+use ha_ui::dispatch_ui_command_json;
+use serde_json::{json, Value};
+
+fn dispatch(cmd: Value) -> Value {
+    let raw = dispatch_ui_command_json(&cmd.to_string());
+    serde_json::from_str(&raw).expect("valid WasmUiResponse JSON")
+}
+
+fn http_effect_tags(res: &Value) -> Vec<String> {
+    res["payload"]["httpEffects"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|ef| ef["tag"].as_str().unwrap_or("").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn seed_workspaces() {
+    assert_eq!(
+        dispatch(json!({ "cmd": "boot", "viewport_width_px": 1440, "live_sync": true }))["ok"],
+        true
+    );
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "workspaces": [
+                    {
+                        "id": "ws-a",
+                        "name": "Alpha",
+                        "cwd": "/srv/a",
+                        "projects": [{
+                            "id": "proj-a",
+                            "name": "Alpha",
+                            "cwd": "/srv/a",
+                            "agents": [{ "key": "proj-a:explicit", "role": "explicit", "name": "交互" }]
+                        }]
+                    },
+                    {
+                        "id": "ws-b",
+                        "name": "Beta",
+                        "cwd": "/srv/b",
+                        "projects": [{
+                            "id": "proj-b",
+                            "name": "Beta",
+                            "cwd": "/srv/b",
+                            "agents": [{ "key": "proj-b:explicit", "role": "explicit", "name": "交互" }]
+                        }]
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-a" }
+    }));
+}
+
+fn render_surface(surface: &str) -> String {
+    let res = dispatch(json!({ "cmd": "render_surface", "surface": surface }));
+    assert_eq!(res["ok"], true, "render_surface({surface}) failed: {res}");
+    res["payload"]["html"].as_str().unwrap_or("").to_string()
+}
+
+#[test]
+fn authoritative_projection_supersedes_incomplete_active_tasks_across_all_surfaces() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 200,
+                "projection": {
+                    "tasksVersion": 200,
+                    "global": { "liveCount": 3, "waitingCount": 0, "activeProjectCount": 1 },
+                    "projects": {
+                        "proj-a": {
+                            "liveCount": 3,
+                            "waitingCount": 0,
+                            "isBusy": true,
+                            "reasoningTasks": [
+                                { "agentKey": "proj-a:implicit", "taskId": "t-1", "title": "W1", "subagentRole": "worker" },
+                                { "agentKey": "proj-a:implicit", "taskId": "t-2", "title": "W2", "subagentRole": "worker" },
+                                { "agentKey": "proj-a:implicit", "taskId": "t-hidden", "title": "Hidden worker", "subagentRole": "worker" }
+                            ]
+                        }
+                    },
+                    "agents": {
+                        "proj-a:implicit": {
+                            "liveCount": 3,
+                            "reasoningCount": 3,
+                            "waitingCount": 0,
+                            "runtimeStatus": "busy",
+                            "activeTaskIds": ["t-1", "t-2", "t-hidden"]
+                        }
+                    }
+                },
+                "activeTasks": [
+                    {
+                        "taskId": "t-1", "title": "W1", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "subagentRole": "worker", "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:00:01Z"
+                    },
+                    {
+                        "taskId": "t-2", "title": "W2", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "subagentRole": "worker", "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:00:01Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    let c1 = render_surface("c1");
+    let c2 = render_surface("c2");
+    assert!(
+        c1.contains("3 Workers"),
+        "topbar must show authoritative 3 Workers: {c1}"
+    );
+    assert!(
+        c2.contains("后台 +1") || c2.contains("3 workers"),
+        "sidebar must account for authoritative worker absent from activeTasks: {c2}"
+    );
+
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_preview", "kind": "global_workers", "target": "" }
+    }));
+    let drawer_c1 = render_surface("c1");
+    assert!(
+        drawer_c1.contains("Hidden worker"),
+        "global workers drawer must list authoritative worker absent from activeTasks"
+    );
+}
+
+#[test]
+fn sse_projection_updates_counts_in_realtime_and_blocks_stale_http_rollback() {
+    seed_workspaces();
+    let initial = json!({
+        "ok": true,
+        "tasksVersion": 100,
+        "projection": {
+            "tasksVersion": 100,
+            "global": { "liveCount": 1, "waitingCount": 0, "activeProjectCount": 1 },
+            "projects": {
+                "proj-a": {
+                    "liveCount": 1, "waitingCount": 0, "isBusy": true,
+                    "reasoningTasks": [
+                        { "agentKey": "proj-a:implicit", "taskId": "t-1", "title": "W1", "subagentRole": "worker" }
+                    ]
+                }
+            },
+            "agents": {}
+        },
+        "activeTasks": [
+            {
+                "taskId": "t-1", "title": "W1", "directive": "d",
+                "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                "subagentRole": "worker", "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:00:01Z"
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": initial.to_string()
+        }
+    }));
+    assert!(render_surface("c1").contains("1 Workers"));
+
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 201,
+            "data_json": json!({
+                "seq": 201,
+                "kind": "task.started",
+                "data": {
+                    "taskId": "t-2",
+                    "tasksVersion": 101,
+                    "projection": {
+                        "tasksVersion": 101,
+                        "global": { "liveCount": 2, "waitingCount": 0, "activeProjectCount": 2 },
+                        "projects": {
+                            "proj-a": {
+                                "liveCount": 1, "waitingCount": 0, "isBusy": true,
+                                "reasoningTasks": [
+                                    { "agentKey": "proj-a:implicit", "taskId": "t-1", "title": "W1", "subagentRole": "worker" }
+                                ]
+                            },
+                            "proj-b": {
+                                "liveCount": 1, "waitingCount": 0, "isBusy": true,
+                                "reasoningTasks": [
+                                    { "agentKey": "proj-b:implicit", "taskId": "t-2", "title": "W2 Beta", "subagentRole": "worker" }
+                                ]
+                            }
+                        },
+                        "agents": {}
+                    }
+                }
+            }).to_string()
+        }
+    }));
+    assert!(
+        render_surface("c1").contains("2 Workers"),
+        "SSE task.started projection must immediately update topbar to 2 Workers"
+    );
+
+    // Slow stale HTTP snapshot (version 100) must not roll back projection (101).
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": initial.to_string()
+        }
+    }));
+    assert!(
+        render_surface("c1").contains("2 Workers"),
+        "stale HTTP snapshot must not roll back newer SSE projection"
+    );
+}
+
+#[test]
+fn inline_running_task_without_runtime_status_clears_stale_idle_poison() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 10,
+                "activeTasks": [
+                    {
+                        "taskId": "t-wake", "title": "Wake", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "subagentRole": "worker", "ownerEpoch": 1, "status": "waiting", "runtimeStatus": "idle",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:00:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    assert!(!render_surface("c1").contains("1 Workers"));
+
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 11,
+            "data_json": json!({
+                "seq": 11,
+                "kind": "task.updated",
+                "tasksVersion": 11,
+                "task": {
+                    "taskId": "t-wake", "title": "Wake", "directive": "d",
+                    "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                    "subagentRole": "worker", "ownerEpoch": 1, "status": "running",
+                    "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:00:02Z"
+                }
+            }).to_string()
+        }
+    }));
+    assert!(
+        render_surface("c1").contains("1 Workers"),
+        "stale Idle must be cleared when inline SSE promotes task to running without runtimeStatus"
+    );
+}
+
+#[test]
+fn activity_event_for_stuck_idle_task_queues_snapshot_while_working_task_stays_quiet() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 50,
+                "activeTasks": [
+                    {
+                        "taskId": "t-stuck", "title": "Stuck", "directive": "d",
+                        "projectId": "proj-b", "agentKey": "proj-b:implicit", "sessionId": "main",
+                        "subagentRole": "worker", "ownerEpoch": 1, "status": "waiting", "runtimeStatus": "idle",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:00:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    let ev = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 51,
+            "data_json": json!({
+                "seq": 51,
+                "kind": "tool.started",
+                "data": { "taskId": "t-stuck" }
+            }).to_string()
+        }
+    }));
+    let tags = http_effect_tags(&ev);
+    assert!(
+        tags.iter().any(|t| t == "state_snapshot"),
+        "tool.started on a task stuck in waiting/Idle must self-heal via state_snapshot, got: {tags:?}"
+    );
+}
+
+#[test]
+fn session_with_pending_approval_and_running_worker_renders_both_badges() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "agent_sessions:proj-a:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "agentKey": "proj-a:explicit",
+                "sessions": [{
+                    "sessionId": "main",
+                    "title": "主会话",
+                    "isMain": true,
+                    "hasLiveTask": true,
+                    "acceptsExternalIngress": true,
+                    "lastMessagePreview": "busy",
+                    "updatedAt": "2026-12-30T03:10:00Z",
+                    "archived": false
+                }]
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 60,
+                "activeTasks": [
+                    {
+                        "taskId": "t-main-w", "title": "Main Worker", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "subagentRole": "worker", "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:01:00Z"
+                    },
+                    {
+                        "taskId": "t-main-ap", "title": "Approve Me", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:explicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "waiting", "runtimeStatus": "idle",
+                        "pendingApproval": { "id": "ap-1", "kind": "permission", "reason": "need ok", "requiresHuman": true },
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:02:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    let c2 = render_surface("c2");
+    assert!(
+        c2.contains("1 待审批") && c2.contains("1 worker"),
+        "session with pending approval AND running worker must render BOTH badges: {c2}"
+    );
+    assert!(
+        !c2.contains("后台 +1"),
+        "when the running worker is rendered on the main session row, header must NOT duplicate it as 后台 +1: {c2}"
+    );
+}
+
+#[test]
+fn stale_projection_does_not_double_count_finished_task_when_tasks_version_advances() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 50,
+                "projection": {
+                    "tasksVersion": 50,
+                    "global": { "liveCount": 1, "waitingCount": 0, "activeProjectCount": 1 },
+                    "projects": {
+                        "proj-a": {
+                            "liveCount": 1, "waitingCount": 0, "isBusy": true,
+                            "reasoningTasks": [
+                                { "agentKey": "proj-a:implicit", "taskId": "t-old", "title": "Old Task", "subagentRole": "worker" }
+                            ]
+                        }
+                    },
+                    "agents": {}
+                },
+                "activeTasks": [
+                    {
+                        "taskId": "t-old", "title": "Old Task", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "subagentRole": "worker", "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:00:01Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    assert!(render_surface("c1").contains("1 Workers"));
+
+    // Simulate a newer projectionless runtime_status landing at v55: t-old succeeded, t-new is running.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 55,
+                "tasksHasMore": true,
+                "tasks": [
+                    {
+                        "taskId": "t-old", "title": "Old Task", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "subagentRole": "worker", "ownerEpoch": 2, "status": "succeeded", "runtimeStatus": "offline",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:00:10Z"
+                    },
+                    {
+                        "taskId": "t-new", "title": "New Task", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "subagentRole": "worker", "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "createdAt": "2026-12-30T03:00:05Z", "updatedAt": "2026-12-30T03:00:10Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    let c1 = render_surface("c1");
+    assert!(
+        c1.contains("1 Workers"),
+        "stale v50 projection must NOT double-count succeeded t-old alongside running t-new at v55: {c1}"
+    );
+}
+
+#[test]
+fn non_self_source_tech_master_worker_belongs_to_shared_explicit_session() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "agent_sessions:proj-a:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "agentKey": "proj-a:explicit",
+                "sessions": [{
+                    "sessionId": "main",
+                    "title": "主会话",
+                    "isMain": true,
+                    "hasLiveTask": false,
+                    "acceptsExternalIngress": true,
+                    "lastMessagePreview": "working",
+                    "updatedAt": "2026-12-30T03:10:00Z",
+                    "archived": false
+                }]
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 70,
+                "activeTasks": [
+                    {
+                        "taskId": "t-exp", "title": "Root Explicit", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:explicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:01:00Z"
+                    },
+                    {
+                        "taskId": "t-tm-w", "title": "TM Child Worker", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:tech_master", "sessionId": "main",
+                        "parentTaskId": "t-exp", "subagentRole": "worker",
+                        "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "createdAt": "2026-12-30T03:00:01Z", "updatedAt": "2026-12-30T03:01:01Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_session_subview", "subview": "workers" }
+    }));
+
+    let c2 = render_surface("c2");
+    assert!(
+        c2.contains("2 workers"),
+        "shared explicit session row on non-self-source project must count its tech_master worker: {c2}"
+    );
+    assert!(
+        !c2.contains("后台 +1"),
+        "shared tech_master worker must NOT show as phantom 后台 +1: {c2}"
+    );
+    let c3 = render_surface("c3");
+    assert!(
+        c3.contains("TM Child Worker"),
+        "right pane Workers tab must include shared tech_master worker: {c3}"
+    );
+}
+
+#[test]
+fn waiting_delegated_task_shows_wait_state_and_never_marks_session_completed() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "agent_sessions:proj-b:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "agentKey": "proj-b:explicit",
+                "sessions": [{
+                    "sessionId": "main",
+                    "title": "Beta 主会话",
+                    "isMain": true,
+                    "hasLiveTask": false,
+                    "acceptsExternalIngress": true,
+                    "lastMessagePreview": "delegated",
+                    "updatedAt": "2026-12-30T03:10:00Z",
+                    "archived": false
+                }]
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 80,
+                "activeTasks": [
+                    {
+                        "taskId": "t-b-run", "title": "Beta Lead", "directive": "d",
+                        "projectId": "proj-b", "agentKey": "proj-b:implicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:01:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    // Delegated task pauses into Waiting/Idle while proj-a stays selected.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 81,
+                "activeTasks": [
+                    {
+                        "taskId": "t-b-run", "title": "Beta Lead", "directive": "d",
+                        "projectId": "proj-b", "agentKey": "proj-b:implicit", "sessionId": "main",
+                        "ownerEpoch": 2, "status": "waiting", "runtimeStatus": "idle",
+                        "createdAt": "2026-12-30T03:00:00Z", "updatedAt": "2026-12-30T03:02:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    let c2 = render_surface("c2");
+    let proj_b_blk = c2
+        .split(r#"<div class="proj-node "#)
+        .find(|b| b.contains(r#"data-select-project="proj-b""#))
+        .expect("proj-b block in sidebar");
+    assert!(
+        proj_b_blk.contains("等待 1"),
+        "proj-b with waiting delegated task must show 等待 1 in left sidebar: {proj_b_blk}"
+    );
+    assert!(
+        !proj_b_blk.contains("已完成") && !proj_b_blk.contains("dot unread"),
+        "proj-b with waiting delegated task must NOT show 已完成 / unread dot: {proj_b_blk}"
+    );
+}

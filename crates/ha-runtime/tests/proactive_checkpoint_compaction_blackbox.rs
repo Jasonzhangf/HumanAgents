@@ -114,7 +114,7 @@ async fn checkpoint_save_retains_recent_steps_and_project_goal_across_reset_and_
         tool_calls: Vec::new(),
         tool_call_id: None,
     }];
-    for idx in 1..=6 {
+    for idx in 1..=12 {
         let (a, t) = assistant_step(
             &format!("call-{idx}"),
             "read_file",
@@ -152,7 +152,7 @@ async fn checkpoint_save_retains_recent_steps_and_project_goal_across_reset_and_
     assert!(save_res.ok, "checkpoint.save failed: {}", save_res.output);
     let save_payload: Value = serde_json::from_str(&save_res.output).expect("valid json");
     assert_eq!(save_payload["saved"], true);
-    assert_eq!(save_payload["retainedSteps"], 3);
+    assert_eq!(save_payload["retainedSteps"], 10);
     assert_eq!(save_payload["goalAnchorPreserved"], true);
     let saved_ckpt_id = save_payload["checkpointId"]
         .as_str()
@@ -174,7 +174,7 @@ async fn checkpoint_save_retains_recent_steps_and_project_goal_across_reset_and_
             &reset,
         )
         .expect("rebuild after checkpoint.save");
-    assert_eq!(layout.retained_steps, 3);
+    assert_eq!(layout.retained_steps, 10);
     let joined = rebuilt_msgs
         .iter()
         .map(|m| m.content.as_str())
@@ -193,14 +193,15 @@ async fn checkpoint_save_retains_recent_steps_and_project_goal_across_reset_and_
         joined.contains("<active-goal-anchor>") && joined.contains(followup_goal),
         "latest user goal anchor missing: {joined}"
     );
-    let retained_call_ids: Vec<&str> = rebuilt_msgs
+    let expected_call_ids: Vec<String> = (3..=12).map(|i| format!("call-{i}")).collect();
+    let retained_call_ids: Vec<String> = rebuilt_msgs
         .iter()
         .filter(|m| m.role == MessageRole::Assistant)
-        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.as_str()))
+        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.clone()))
         .collect();
-    assert_eq!(retained_call_ids, vec!["call-4", "call-5", "call-6"]);
+    assert_eq!(retained_call_ids, expected_call_ids);
 
-    // 2. Fresh KernelRuntime simulating restart/OTA reloads the exact same goal + last 3 steps.
+    // 2. Fresh KernelRuntime simulating restart/OTA reloads the exact same goal + last 10 steps.
     let restarted = runtime_at_dir(dir.clone());
     let (restarted_msgs, restarted_layout) = restarted
         .rebuild_context_after_checkpoint_branch_for_plugin(
@@ -211,13 +212,13 @@ async fn checkpoint_save_retains_recent_steps_and_project_goal_across_reset_and_
             &reset,
         )
         .expect("assemble after restart");
-    assert_eq!(restarted_layout.retained_steps, 3);
-    let restarted_call_ids: Vec<&str> = restarted_msgs
+    assert_eq!(restarted_layout.retained_steps, 10);
+    let restarted_call_ids: Vec<String> = restarted_msgs
         .iter()
         .filter(|m| m.role == MessageRole::Assistant)
-        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.as_str()))
+        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.clone()))
         .collect();
-    assert_eq!(restarted_call_ids, vec!["call-4", "call-5", "call-6"]);
+    assert_eq!(restarted_call_ids, expected_call_ids);
     assert!(restarted_msgs.iter().any(|m| m.content.contains(followup_goal)));
 
     // 3. Branch rollback (checkpoint.load) onto an earlier active checkpoint keeps 0 abandoned steps.
@@ -1194,5 +1195,184 @@ async fn atomic_checkpoint_compaction_with_inflated_summary_usage_and_cold_reope
         &reopen_journal[reopen_journal.len().saturating_sub(1200)..]
     );
     srv.abort();
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn atomic_checkpoint_save_retains_latest_10_paired_steps_and_excludes_save_trigger() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dummy_rt, dir) = make_temp_runtime("atomic-retain-10");
+    drop(_dummy_rt);
+    std::fs::write(
+        dir.join("node.json"),
+        r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+    )
+    .expect("seed node.json");
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).expect("create ws");
+    for idx in 1..=12 {
+        std::fs::write(
+            ws_dir.join(format!("note-{idx}.txt")),
+            format!("FACT-MARKER-{idx}"),
+        )
+        .expect("write fixture file");
+    }
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let (base_url, captured, srv) = spawn_mock_responses_server(move |_idx, body| {
+        let s = body.to_string();
+        if !s.contains("ATOMIC-RETAIN-10-GOAL") {
+            return mock_responses_tool_sse(
+                "other-end",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "idle" }),
+                "resp-other",
+            );
+        }
+        let n = step.fetch_add(1, Ordering::SeqCst);
+        match n {
+            0..=11 => {
+                let idx = n + 1;
+                mock_responses_tool_sse(
+                    &format!("call-{idx}"),
+                    "read_file",
+                    json!({ "path": format!("note-{idx}.txt") }),
+                    &format!("resp-read-{idx}"),
+                )
+            }
+            12 => mock_responses_tool_sse(
+                "call-save",
+                "checkpoint.op",
+                json!({ "action": "save", "reason": "sub-phase complete", "tags": ["p1"] }),
+                "resp-save-10",
+            ),
+            13 => mock_responses_text_sse(
+                r#"{"title":"Sub-phase 10","conclusion":"Read all 12 note files","verifiedFacts":["note-1..note-12 verified"],"artifacts":["note-12.txt"],"nextGoal":"Finalize turn"}"#,
+                "resp-summary-10",
+            ),
+            _ => mock_responses_tool_sse(
+                "call-end-10",
+                "turn.end",
+                json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "done after retaining 10 steps" }),
+                "resp-end-10",
+            ),
+        }
+    })
+    .await;
+
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url.clone()),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "Retain10Proj").expect("create proj");
+    let holder = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Implicit);
+
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Atomic Retain 10 Task".into(),
+                directive: "ATOMIC-RETAIN-10-GOAL: read 12 files, save checkpoint, retain 10".into(),
+                project_id: Some(proj.id.clone()),
+                creator_id: Some(ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit)),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder.clone()),
+                session_id: Some("atomic-10-s1".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    rt.enqueue(&tid).expect("enqueue");
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let final_snap = loop {
+        let snap = rt.get_task(&tid).expect("task exists").snapshot;
+        if !snap.checkpoints.is_empty()
+            && matches!(
+                snap.status,
+                ha_types::TaskStatus::Succeeded
+                    | ha_types::TaskStatus::Failed
+                    | ha_types::TaskStatus::Waiting
+                    | ha_types::TaskStatus::ReadyForReview
+            )
+        {
+            break snap;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for atomic retain-10 turn, status={:?}, ckpts={}",
+            snap.status,
+            snap.checkpoints.len()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
+    srv.abort();
+
+    let agent_save = final_snap
+        .checkpoints
+        .iter()
+        .find(|c| c.kind == ha_types::CheckpointKind::AgentSave)
+        .expect("must persist AgentSave checkpoint");
+    let retained_steps = agent_save
+        .recovery_state
+        .as_ref()
+        .and_then(|v| v.get("compactTail"))
+        .and_then(|v| v.get("retainedSteps"))
+        .and_then(Value::as_u64);
+    assert_eq!(
+        retained_steps,
+        Some(10),
+        "AgentSave checkpoint must record compactTail.retainedSteps == 10, got {:?}",
+        agent_save.recovery_state
+    );
+
+    let reqs = captured.lock().unwrap().clone();
+    let test_reqs: Vec<&Value> = reqs
+        .iter()
+        .filter(|b| b.to_string().contains("ATOMIC-RETAIN-10-GOAL"))
+        .collect();
+    assert!(
+        test_reqs.len() >= 15,
+        "expected >= 15 requests (12 reads + save + summary + resume), got {}",
+        test_reqs.len()
+    );
+    let resumed_body = test_reqs[14].to_string();
+    assert!(
+        resumed_body.contains("Read all 12 note files")
+            && resumed_body.contains("note-1..note-12 verified"),
+        "resumed turn must carry structured checkpoint handoff"
+    );
+    for idx in 3..=12 {
+        let needle = format!("\"call_id\":\"call-{idx}\"");
+        assert!(
+            resumed_body.contains(&needle),
+            "resumed turn must retain paired tool call {needle}"
+        );
+        let marker = format!("FACT-MARKER-{idx}");
+        assert!(
+            resumed_body.contains(&marker),
+            "resumed turn must retain paired tool result {marker}"
+        );
+    }
+    for evicted in 1..=2 {
+        let needle = format!("\"call_id\":\"call-{evicted}\"");
+        assert!(
+            !resumed_body.contains(&needle),
+            "resumed turn must NOT retain evicted live tool call {needle}"
+        );
+    }
+    assert!(
+        !resumed_body.contains("\"call_id\":\"call-save\"")
+            && !resumed_body.contains("atomicCompactionScheduled"),
+        "resumed turn must NOT retain trailing checkpoint.save trigger call or result"
+    );
+
     drop(std::fs::remove_dir_all(&dir));
 }

@@ -118,9 +118,11 @@ pub async fn runtime_status(
     let limit = q.limit;
     let body = tokio::task::spawn_blocking(move || {
         let mut v = rt.runtime_status_without_tasks();
-        let tasks_version = rt.tasks_version();
+        let projection = rt.authoritative_status_projection();
+        let tasks_version = projection.tasks_version;
         if let Some(obj) = v.as_object_mut() {
             obj.insert("tasksVersion".into(), json!(tasks_version));
+            obj.insert("projection".into(), json!(projection));
             if include_tasks {
                 let (sliced, total, has_more) =
                     rt.list_tasks_sliced(None, status_group.as_deref(), offset, limit);

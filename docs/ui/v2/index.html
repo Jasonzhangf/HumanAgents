@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="fd3803eb7bc1e43e" />
+  <meta name="ha-ui-build-id" content="3e038f0953437826" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1767,7 +1767,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh', 'data-board-root', 'data-board-back', 'data-board-node', 'data-board-jump-node', 'data-board-clear-node', 'data-board-proj', 'data-board-comm-filter', 'data-dag-node-id'];
     let globalSearchDebounceTimer = 0;
     function inferShellTier(widthPx) {
       const w = Number(widthPx) || window.innerWidth || 1280;
@@ -2619,9 +2619,72 @@
         bindStreamFeedResizeFollower();
         tickLiveTimers();
         syncLiveAutoscroll();
+        if (typeof drawHaDagEdges === 'function') requestAnimationFrame(drawHaDagEdges);
       }
       return domTouched;
     }
+
+    function drawHaDagEdges() {
+      const canvases = document.querySelectorAll('.ha-dag-canvas[data-ha-dag="1"]');
+      canvases.forEach((canvas) => {
+        const svg = canvas.querySelector('.ha-dag-svg');
+        if (!svg) return;
+        const cRect = canvas.getBoundingClientRect();
+        if (!cRect.width || !cRect.height) return;
+        svg.setAttribute('viewBox', `0 0 ${cRect.width} ${cRect.height}`);
+        svg.setAttribute('width', String(cRect.width));
+        svg.setAttribute('height', String(cRect.height));
+        svg.querySelectorAll('path').forEach((p) => p.remove());
+        const nodes = new Map();
+        canvas.querySelectorAll('[data-dag-node-id]').forEach((el) => {
+          nodes.set(el.getAttribute('data-dag-node-id'), el);
+        });
+        const selEl = canvas.querySelector('.ha-dag-node.is-selected');
+        const selId = selEl ? selEl.getAttribute('data-dag-node-id') : '';
+        const rootId = canvas.getAttribute('data-dag-root') || '';
+        const markerId = 'ha-dep-arrow-' + rootId;
+        const addCurve = (fromId, toId, kind) => {
+          const a = nodes.get(fromId);
+          const b = nodes.get(toId);
+          if (!a || !b) return;
+          const r1 = a.getBoundingClientRect();
+          const r2 = b.getBoundingClientRect();
+          const x1 = r1.right - cRect.left;
+          const y1 = r1.top - cRect.top + r1.height * (kind === 'dep' ? 0.68 : 0.36);
+          const x2 = r2.left - cRect.left - (kind === 'dep' ? 2 : 0);
+          const y2 = r2.top - cRect.top + r2.height * (kind === 'dep' ? 0.68 : 0.36);
+          const dx = Math.max(24, (x2 - x1) * 0.5);
+          const incident = !selId || fromId === selId || toId === selId;
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+          path.setAttribute('fill', 'none');
+          if (kind === 'parent') {
+            path.setAttribute('stroke', incident ? 'var(--text-muted)' : 'var(--edge-strong)');
+            path.setAttribute('stroke-width', selId && incident ? '1.8' : '1.25');
+            path.setAttribute('opacity', incident ? '0.92' : '0.26');
+          } else {
+            path.setAttribute('stroke', 'var(--status-warning)');
+            path.setAttribute('stroke-width', selId && incident ? '2' : '1.45');
+            path.setAttribute('stroke-dasharray', '5 4');
+            path.setAttribute('opacity', incident ? '1' : '0.24');
+            path.setAttribute('marker-end', `url(#${markerId})`);
+          }
+          svg.appendChild(path);
+        };
+        canvas.querySelectorAll('[data-dag-node-id]').forEach((el) => {
+          const id = el.getAttribute('data-dag-node-id') || '';
+          const pid = el.getAttribute('data-dag-parent') || '';
+          if (pid) addCurve(pid, id, 'parent');
+          const deps = (el.getAttribute('data-dag-deps') || '').split(',').map((s) => s.trim()).filter(Boolean);
+          deps.forEach((d) => addCurve(d, id, 'dep'));
+        });
+      });
+    }
+    window.addEventListener('resize', () => {
+      if (document.querySelector('.ha-dag-canvas[data-ha-dag="1"]')) {
+        requestAnimationFrame(drawHaDagEdges);
+      }
+    });
 
     function flushBackgroundShellDiff() {
       bgRenderRafId = 0;
@@ -3564,7 +3627,7 @@
       }
 
       const btn = ev.target.closest(
-        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-archive-chat-session], [data-delete-chat-session], [data-restore-chat-session], [data-mobile-exec-tab], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh], input[data-triage-chk], .live-del-row[data-task-card]',
+        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-ctx-live-step], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], [data-android-cmd], [data-search-scope], [data-search-kind], [data-search-hit-session], [data-archive-chat-session], [data-delete-chat-session], [data-restore-chat-session], [data-mobile-exec-tab], [data-stats-range], [data-stats-scope], [data-stats-tab], [data-stats-refresh], [data-board-root], [data-board-back], [data-board-node], [data-board-jump-node], [data-board-clear-node], [data-board-proj], [data-board-comm-filter], input[data-triage-chk], .live-del-row[data-task-card]',
       );
       if (!btn) return;
       if (Date.now() < suppressSessionClickUntil && btn.classList && btn.classList.contains('session-row')) {
@@ -3606,6 +3669,55 @@
       if (ds.mobileExecTab) {
         ev.preventDefault();
         return void dispatchAction({ act: 'set_mobile_exec_tab', tab: ds.mobileExecTab }, true);
+      }
+      if (ds.boardRoot) {
+        ev.preventDefault();
+        const inEmbeddedBoard = Boolean(btn.closest && btn.closest('[data-session-pane="board"]'));
+        return void dispatchAction({
+          act: 'board_ui_control',
+          op: inEmbeddedBoard ? 'open_root_embedded' : 'open_root',
+          value: ds.boardRoot,
+        }, true);
+      }
+      if (ds.boardBack) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'board_ui_control', op: 'back', value: '' }, true);
+      }
+      if (ds.boardNode) {
+        ev.preventDefault();
+        const tid = ds.boardNode;
+        dispatchAction({ act: 'board_ui_control', op: 'select_node', value: tid }, true);
+        requestAnimationFrame(() => {
+          const card = document.getElementById('ha-member-card-' + tid);
+          if (card && typeof card.scrollIntoView === 'function') {
+            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        });
+        return;
+      }
+      if (ds.boardJumpNode) {
+        ev.preventDefault();
+        const tid = ds.boardJumpNode;
+        dispatchAction({ act: 'board_ui_control', op: 'jump_node', value: tid }, true);
+        requestAnimationFrame(() => {
+          const card = document.getElementById('ha-member-card-' + tid);
+          if (card && typeof card.scrollIntoView === 'function') {
+            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        });
+        return;
+      }
+      if (ds.boardClearNode) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'board_ui_control', op: 'clear_node', value: '' }, true);
+      }
+      if (ds.boardProj) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'board_ui_control', op: 'set_project', value: ds.boardProj }, true);
+      }
+      if (ds.boardCommFilter) {
+        ev.preventDefault();
+        return void dispatchAction({ act: 'board_ui_control', op: 'set_comm_filter', value: ds.boardCommFilter }, true);
       }
 
       if (ds.androidCmd) {

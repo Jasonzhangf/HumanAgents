@@ -270,14 +270,24 @@ impl KernelRuntime {
         task_id: &str,
         incoming: Vec<ha_types::PlanStep>,
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
-        let prev_steps = {
+        let (is_locked_terminal, prev_steps) = {
             let st = self.read_scheduler();
-            st.tasks
+            let snap = st
+                .tasks
                 .get(task_id)
-                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?
-                .plan_steps
-                .clone()
+                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?;
+            let locked = snap.stage == Some(ha_types::TaskStage::Closed)
+                || matches!(
+                    snap.status,
+                    ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
+                );
+            (locked, snap.plan_steps.clone())
         };
+        if is_locked_terminal {
+            return self
+                .get_task(task_id)
+                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()));
+        }
         let (merged, any_done) = merge_task_plan_steps_chronological(prev_steps, incoming);
         let mut data = BTreeMap::new();
         if let Ok(v) = serde_json::to_value(&merged) {

@@ -37,7 +37,7 @@ use crate::ops::{
     build_raw_media_url, build_task_tree_nodes, classify_task_timeline_bucket, escape_html,
     is_task_currently_active, project_task_board_lane, render_safe_markdown_html,
     resolve_task_role_badge, task_effective_dot_css_class, task_effective_status_short_label,
-    task_status_short_label, ui_task_needs_human_attention,
+    ui_task_needs_human_attention,
     ui_l0_dom_projection, ui_l0_view_guard, BoardLaneId, DrawerKind, PrimaryScene,
     TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
     UI_V2_CHIP_POLICY_TABLE,
@@ -703,149 +703,1152 @@ fn board_desc_text(task: &TaskSnapshot) -> String {
     )
 }
 
-fn count_active_workers_under(
-    task_id: &str,
-    tasks: &[&TaskSnapshot],
-    store: &UiV2AppStore,
-) -> usize {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut frontier = vec![task_id.to_string()];
-    let mut count = 0usize;
-    while let Some(parent) = frontier.pop() {
-        for t in tasks {
-            let is_child = t.parent_task_id.as_deref() == Some(parent.as_str())
-                && seen.insert(t.task_id.clone());
-            mux::mux2_lazy(
-                is_child,
-                (),
-                |_| {
-                    let working = is_task_currently_active(t) && store.is_task_actually_working(t);
-                    mux::mux2_lazy(working, (), |_| count += 1, |_| ());
-                    frontier.push(t.task_id.clone());
-                },
-                |_| (),
-            );
-        }
-    }
-    count
+fn format_tok_compact(n: u64) -> String {
+    mux::priority_mux_lazy(
+        n,
+        [
+            (n == 0, |_| "0".to_string()),
+            (n == 131_072, |_| "128K".to_string()),
+            (n == 65_536, |_| "64K".to_string()),
+            (n == 262_144, |_| "256K".to_string()),
+            (n == 1_048_576, |_| "1.0M".to_string()),
+            (n >= 1_000_000, |v| {
+                let m = (v as f64) / 1_000_000.0;
+                mux::mux2_owned(m >= 10.0, format!("{m:.0}M"), format!("{m:.1}M").replace(".0M", "M"))
+            }),
+            (n >= 1_000, |v| {
+                let k = (v as f64) / 1_000.0;
+                mux::mux2_owned(k >= 100.0, format!("{k:.0}K"), format!("{k:.1}K").replace(".0K", "K"))
+            }),
+        ],
+        |v| v.to_string(),
+    )
 }
 
-fn render_board_task_card(
+fn task_tree_root_id<'a>(
+    task: &'a TaskSnapshot,
+    by_id: &BTreeMap<&'a str, &'a TaskSnapshot>,
+) -> &'a str {
+    let mut cur = task.task_id.as_str();
+    let mut seen = std::collections::BTreeSet::new();
+    seen.insert(cur);
+    (0..16).for_each(|_| {
+        let next = by_id
+            .get(cur)
+            .and_then(|t| t.parent_task_id.as_deref())
+            .filter(|pid| by_id.contains_key(*pid) && seen.insert(*pid));
+        next.into_iter().for_each(|pid| cur = pid);
+    });
+    cur
+}
+
+fn build_scoped_root_groups<'a>(
+    scoped_tasks: &'a [&'a TaskSnapshot],
+) -> Vec<(&'a TaskSnapshot, Vec<&'a TaskSnapshot>)> {
+    let by_id: BTreeMap<&str, &TaskSnapshot> = scoped_tasks
+        .iter()
+        .map(|t| (t.task_id.as_str(), *t))
+        .collect();
+    let mut grouped: BTreeMap<&str, Vec<&TaskSnapshot>> = BTreeMap::new();
+    scoped_tasks.iter().copied().for_each(|t| {
+        let root_id = task_tree_root_id(t, &by_id);
+        grouped.entry(root_id).or_default().push(t);
+    });
+    let mut out: Vec<(&TaskSnapshot, Vec<&TaskSnapshot>)> = grouped
+        .into_iter()
+        .filter_map(|(rid, mut members)| {
+            members.sort_by(|a, b| {
+                let a_root = a.task_id == rid;
+                let b_root = b.task_id == rid;
+                b_root
+                    .cmp(&a_root)
+                    .then_with(|| a.created_at.cmp(&b.created_at))
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            let root = by_id.get(rid).copied().or_else(|| members.first().copied())?;
+            Some((root, members))
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.0.updated_at
+            .cmp(&a.0.updated_at)
+            .then_with(|| a.0.task_id.cmp(&b.0.task_id))
+    });
+    out
+}
+
+fn classify_root_group_bucket(
     store: &UiV2AppStore,
-    task: &TaskSnapshot,
-    scoped_tasks: &[&TaskSnapshot],
-) -> String {
-    let tid = escape_html(&task.task_id);
-    let title = escape_html(task.title.trim());
-    let desc = escape_html(&board_desc_text(task));
-    let rt = store.task_runtime_status.get(&task.task_id).copied();
-    let dot_cls = task_effective_dot_css_class(task, rt);
-    let status_lbl = escape_html(task_effective_status_short_label(task, rt));
-    let (_, role_badge) = resolve_task_role_badge(task);
-    let note_html = mux::mux_opt_lazy(
-        store
-            .swarm_board_latest_by_task
-            .get(&task.task_id)
-            .filter(|n| !n.text.trim().is_empty()),
-        |note| {
-            let clipped: String = note.text.trim().chars().take(120).collect();
-            let tag_lbl = mux::mux2(note.kind == "note", "笔记", "进展");
-            format!(
-                r#"<span class="ha-board-card-note"><span class="ha-board-note-tag">{tag_lbl}</span>{}</span>"#,
-                escape_html(&clipped),
+    root: &TaskSnapshot,
+    members: &[&TaskSnapshot],
+) -> BoardLaneBucket {
+    let has_attention = members.iter().any(|t| {
+        let b = classify_board_lane_bucket(t);
+        b == BoardLaneBucket::Attention || ui_task_needs_human_attention(t)
+    });
+    let has_running = members.iter().any(|t| {
+        store.is_task_board_live_working(t)
+            || classify_board_lane_bucket(t) == BoardLaneBucket::Running
+    });
+    let has_waiting = members.iter().any(|t| {
+        let b = classify_board_lane_bucket(t);
+        b == BoardLaneBucket::Waiting
+    });
+    mux::priority_mux(
+        [
+            (has_attention, BoardLaneBucket::Attention),
+            (has_running, BoardLaneBucket::Running),
+            (has_waiting, BoardLaneBucket::Waiting),
+        ],
+        classify_board_lane_bucket(root),
+    )
+}
+
+fn task_plan_progress(task: &TaskSnapshot) -> (usize, usize) {
+    let total = task
+        .plan_steps
+        .iter()
+        .filter(|s| s.status != ha_types::PlanStepStatus::Removed)
+        .count();
+    let done = task
+        .plan_steps
+        .iter()
+        .filter(|s| s.status == ha_types::PlanStepStatus::Done)
+        .count();
+    (done, total)
+}
+
+fn tree_plan_progress(members: &[&TaskSnapshot]) -> (usize, usize, usize) {
+    let (done_steps, total_steps) = members.iter().fold((0usize, 0usize), |(d, tot), t| {
+        let (td, tt) = task_plan_progress(t);
+        (d.saturating_add(td), tot.saturating_add(tt))
+    });
+    let (done, total) = mux::mux2(
+        total_steps > 0,
+        (done_steps, total_steps),
+        {
+            let completed_nodes = members
+                .iter()
+                .filter(|t| classify_board_lane_bucket(t) == BoardLaneBucket::Done)
+                .count();
+            (completed_nodes, members.len())
+        },
+    );
+    let pct = mux::mux2(
+        total > 0,
+        done.saturating_mul(100) / total.max(1),
+        0usize,
+    );
+    (done, total, pct)
+}
+
+fn tree_org_summary(store: &UiV2AppStore, members: &[&TaskSnapshot]) -> (String, usize, usize, usize) {
+    let (leads, workers, reviewers, running, waiting, blocked) = members.iter().fold(
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize),
+        |(l, w, r, run, wait, blk), t| {
+            let role = resolve_task_role_badge(t).1;
+            let is_lead = role == "Leader" || role == "Lead" || role == "编排";
+            let is_rev = role == "Reviewer" || role == "审查" || role == "审计";
+            let is_wrk = !is_lead && !is_rev && t.subagent_role.is_some();
+            let is_run = store.is_task_board_live_working(t);
+            let is_blk = t.status == ha_types::TaskStatus::Blocked
+                || ui_task_needs_human_attention(t);
+            let is_wait = !is_run && !is_blk && is_task_currently_active(t);
+            (
+                l + usize::from(is_lead),
+                w + usize::from(is_wrk),
+                r + usize::from(is_rev),
+                run + usize::from(is_run),
+                wait + usize::from(is_wait),
+                blk + usize::from(is_blk),
             )
         },
-        String::new,
     );
-    let workers = count_active_workers_under(&task.task_id, scoped_tasks, store);
-    let worker_html = mux::mux2_lazy(
-        workers > 0,
-        workers,
-        |n| {
-            format!(
-                r#"<span class="ha-board-worker-badge"><span class="dot {dot_cls}" aria-hidden="true"></span>{n} workers</span>"#
-            )
+    let mut parts: Vec<String> = Vec::new();
+    mux::mux2_lazy(leads > 0, &mut parts, |p| p.push(format!("{leads} Lead")), |_| ());
+    mux::mux2_lazy(workers > 0, &mut parts, |p| p.push(format!("{workers} Workers")), |_| ());
+    mux::mux2_lazy(reviewers > 0, &mut parts, |p| p.push(format!("{reviewers} Reviewer")), |_| ());
+    mux::mux2_lazy(
+        parts.is_empty(),
+        &mut parts,
+        |p| p.push(format!("{} 成员", members.len())),
+        |_| (),
+    );
+    (parts.join(" · "), running, waiting, blocked)
+}
+
+fn task_wait_or_blocker_text(
+    task: &TaskSnapshot,
+    by_id: &BTreeMap<&str, &TaskSnapshot>,
+    store: &UiV2AppStore,
+) -> (String, bool) {
+    let is_blk = task.status == ha_types::TaskStatus::Blocked
+        || ui_task_needs_human_attention(task);
+    let ask_txt = task
+        .waiting_question
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let clipped: String = s.chars().take(48).collect();
+            format!("等审批: {clipped}")
+        });
+    let err_txt = is_blk
+        .then(|| {
+            task.error
+                .as_ref()
+                .map(|e| e.message.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let clipped: String = s.chars().take(48).collect();
+                    format!("阻塞: {clipped}")
+                })
+        })
+        .flatten();
+    let pending_deps: Vec<String> = task
+        .depends_on
+        .iter()
+        .filter_map(|dep_id| by_id.get(dep_id.as_str()).copied())
+        .filter(|dep| classify_board_lane_bucket(dep) != BoardLaneBucket::Done)
+        .map(|dep| dep.title.trim().chars().take(18).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let dep_txt = (!pending_deps.is_empty()).then(|| format!("等 {}", pending_deps.join(", ")));
+    let active_kids = by_id
+        .values()
+        .filter(|t| {
+            t.parent_task_id.as_deref() == Some(task.task_id.as_str())
+                && is_task_currently_active(t)
+                && !store.is_task_board_live_working(task)
+        })
+        .count();
+    let kid_txt = (active_kids > 0 && !store.is_task_board_live_working(task))
+        .then(|| format!("等 {active_kids} 个子任务"));
+    let text = ask_txt
+        .or(err_txt)
+        .or(dep_txt)
+        .or(kid_txt)
+        .unwrap_or_default();
+    (text, is_blk)
+}
+
+fn bucket_dot_class(bucket: BoardLaneBucket) -> &'static str {
+    mux::priority_mux(
+        [
+            (bucket == BoardLaneBucket::Attention, "alert"),
+            (bucket == BoardLaneBucket::Running, "live"),
+            (bucket == BoardLaneBucket::Waiting, "wait"),
+        ],
+        "done",
+    )
+}
+
+fn render_board_root_row(
+    store: &UiV2AppStore,
+    root: &TaskSnapshot,
+    members: &[&TaskSnapshot],
+    bucket: BoardLaneBucket,
+    show_project_chip: bool,
+) -> String {
+    let rid = escape_html(&root.task_id);
+    let title = escape_html(root.title.trim());
+    let dot_cls = bucket_dot_class(bucket);
+    let (org_text, running_n, waiting_n, blocked_n) = tree_org_summary(store, members);
+    let (done_steps, total_steps, pct) = tree_plan_progress(members);
+    let mut bd_parts: Vec<String> = Vec::new();
+    mux::mux2_lazy(running_n > 0, &mut bd_parts, |p| p.push(format!("运行 {running_n}")), |_| ());
+    mux::mux2_lazy(waiting_n > 0, &mut bd_parts, |p| p.push(format!("等待 {waiting_n}")), |_| ());
+    mux::mux2_lazy(blocked_n > 0, &mut bd_parts, |p| p.push(format!("阻塞 {blocked_n}")), |_| ());
+    let breakdown = mux::mux2_owned(
+        bd_parts.is_empty(),
+        mux::mux2(bucket == BoardLaneBucket::Done, "全部完成", "已就绪").to_string(),
+        bd_parts.join(" · "),
+    );
+    let proj_chip = mux::mux2_lazy(
+        show_project_chip,
+        (),
+        |_| {
+            let pname = store.project_display_name(root.project_id.as_deref(), root.agent_key.as_deref());
+            format!(r#"<span class="ha-proj-chip">{}</span>"#, escape_html(&pname))
         },
         |_| String::new(),
     );
+    let latest_note = members
+        .iter()
+        .filter_map(|t| store.swarm_board_latest_by_task.get(&t.task_id))
+        .max_by_key(|n| n.seq);
+    let desc_text = board_desc_text(root);
+    let note_preview = mux::mux_opt_lazy(
+        latest_note.filter(|n| !n.text.trim().is_empty()),
+        |note| {
+            let clipped: String = note.text.trim().chars().take(90).collect();
+            let (tag_lbl, _) = board_note_kind_meta(&note.kind);
+            let author = escape_html(&note.from_name);
+            format!(
+                r#"<div class="ha-latest-note-meta"><span>{author}</span></div><span class="ha-board-card-note"><span class="ha-board-note-tag">{tag_lbl}</span>{}</span>"#,
+                escape_html(&clipped),
+            )
+        },
+        || format!(r#"<span class="ha-latest-note-text">{}</span>"#, escape_html(&desc_text)),
+    );
+    let bar_mod = mux::priority_mux(
+        [
+            (bucket == BoardLaneBucket::Attention, "is-attention"),
+            (bucket == BoardLaneBucket::Waiting, "is-waiting"),
+            (bucket == BoardLaneBucket::Done, "is-done"),
+        ],
+        "is-running",
+    );
     format!(
-        r#"<button type="button" class="ha-board-card" data-drill-task="{tid}"><span class="ha-board-card-title">{title}</span><span class="ha-board-card-desc">{desc}</span>{note_html}<span class="ha-board-card-foot"><span class="ha-board-role">{role_badge}</span><span class="ha-board-status"><span class="dot {dot_cls}" aria-hidden="true"></span>{status_lbl}</span>{worker_html}</span></button>"#,
-        role_badge = escape_html(role_badge),
+        r#"<button type="button" class="ha-board-root-row" data-board-root="{rid}"><div class="ha-task-seg"><div class="ha-task-top-line">{proj_chip}<span class="ha-board-card-title">{title}</span></div><div class="ha-task-reason"><span class="dot {dot_cls}" aria-hidden="true"></span><span class="ha-task-reason-text">{}</span></div></div><div class="ha-task-seg"><div class="ha-org-line"><span class="ha-org-pill">{org_text}</span><span class="ha-org-breakdown">{breakdown}</span></div><div class="ha-progress-wrap"><div class="ha-progress-track"><div class="ha-progress-fill {bar_mod}" style="width:{pct}%"></div></div><span class="ha-progress-label tabular">{done_steps}/{total_steps} · {pct}%</span></div></div><div class="ha-task-right"><div class="ha-latest-note">{note_preview}</div><span class="ha-enter-link">进入总控 ›</span></div></button>"#,
+        escape_html(&desc_text),
     )
 }
 
 fn render_board_lane(
     store: &UiV2AppStore,
+    bucket_key: &str,
     label: &str,
     dot_cls: &str,
-    tasks: &[&TaskSnapshot],
-    scoped_tasks: &[&TaskSnapshot],
+    groups: &[(&TaskSnapshot, Vec<&TaskSnapshot>)],
+    bucket: BoardLaneBucket,
+    show_project_chip: bool,
 ) -> String {
-    let mut cards = String::new();
-    for task in tasks {
-        cards.push_str(&render_board_task_card(store, task, scoped_tasks));
-    }
-    let body = mux::mux2_lazy(
-        tasks.is_empty(),
+    let is_done = bucket == BoardLaneBucket::Done;
+    let done_open = store.folds.is_open("board_done_open");
+    let show_body = !is_done || done_open;
+    let cards: String = mux::mux2_lazy(
+        show_body,
         (),
-        |_| format!(r#"<div class="ha-board-empty">{}</div>"#, render_empty_lane_notice("暂无任务")),
-        |_| format!(r#"<div class="ha-board-cards">{cards}</div>"#),
+        |_| {
+            groups
+                .iter()
+                .map(|(root, members)| render_board_root_row(store, root, members, bucket, show_project_chip))
+                .collect()
+        },
+        |_| String::new(),
     );
-    format!(
-        r#"<section class="ha-board-lane"><header class="ha-board-lane-head"><span class="dot {dot_cls}" aria-hidden="true"></span><span>{label}</span>{count_pill}</header>{body}</section>"#,
-        label = escape_html(label),
-        count_pill = render_count_pill(&tasks.len().to_string(), DotSemantic::None),
+    let head = mux::mux2_lazy(
+        is_done,
+        (),
+        |_| {
+            let glyph = mux::mux2(done_open, "▾", "▸");
+            let hint = mux::mux2(done_open, "点击折叠", "默认折叠，点击展开");
+            format!(
+                r#"<button type="button" class="ha-board-lane-head ha-board-lane-head-btn" data-toggle-fold="board_done_open" aria-expanded="{done_open}"><span>{glyph}</span><span class="dot {dot_cls}" aria-hidden="true"></span><span>{}</span>{count_pill}<span class="ha-board-lane-hint">{hint}</span></button>"#,
+                escape_html(label),
+                count_pill = render_count_pill(&groups.len().to_string(), DotSemantic::None),
+            )
+        },
+        |_| {
+            format!(
+                r#"<header class="ha-board-lane-head"><span class="dot {dot_cls}" aria-hidden="true"></span><span>{}</span>{count_pill}<span class="ha-board-lane-hint">按顶层主任务聚合 · 点击进入 DAG 与独立成员卡片</span></header>"#,
+                escape_html(label),
+                count_pill = render_count_pill(&groups.len().to_string(), DotSemantic::None),
+            )
+        },
+    );
+    let body = mux::mux2_lazy(
+        show_body,
+        (),
+        |_| format!(r#"<div class="ha-board-cards">{cards}</div>"#),
+        |_| String::new(),
+    );
+    format!(r#"<section class="ha-board-lane" data-board-lane="{bucket_key}">{head}{body}</section>"#)
+}
+
+fn render_mentions_interactive(text: &str, members: &[&TaskSnapshot]) -> String {
+    let find_target = |tok: &str| -> Option<&str> {
+        let low = tok.to_ascii_lowercase();
+        members
+            .iter()
+            .find(|m| {
+                let role_low = resolve_task_role_badge(m).1.to_ascii_lowercase();
+                m.task_id.eq_ignore_ascii_case(tok)
+                    || ((low == "leader" || low == "lead")
+                        && (role_low == "leader" || role_low == "lead" || role_low == "编排"))
+                    || m.title.eq_ignore_ascii_case(tok)
+            })
+            .map(|m| m.task_id.as_str())
+    };
+    let mut parts = text.split('@');
+    let first = parts.next().map(escape_html).unwrap_or_default();
+    let rest: String = parts
+        .map(|seg| {
+            let tok_len = seg
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+                .count();
+            let (tok, tail) = seg.split_at(tok_len);
+            let head = mux::mux2_lazy(
+                tok.is_empty(),
+                (),
+                |_| "@".to_string(),
+                |_| {
+                    mux::mux_opt_lazy(
+                        find_target(tok),
+                        |tid| {
+                            format!(
+                                r#"<button type="button" class="ha-mention-btn" data-board-jump-node="{}">@{}</button>"#,
+                                escape_html(tid),
+                                escape_html(tok),
+                            )
+                        },
+                        || format!(r#"<span class="ha-mention-btn">@{}</span>"#, escape_html(tok)),
+                    )
+                },
+            );
+            format!("{head}{}", escape_html(tail))
+        })
+        .collect();
+    format!("{first}{rest}")
+}
+
+fn compute_dag_waves<'a>(members: &[&'a TaskSnapshot]) -> BTreeMap<usize, Vec<&'a TaskSnapshot>> {
+    let by_id: BTreeMap<&str, &TaskSnapshot> = members
+        .iter()
+        .map(|t| (t.task_id.as_str(), *t))
+        .collect();
+    let mut depth: BTreeMap<&str, usize> = members
+        .iter()
+        .map(|t| (t.task_id.as_str(), 0usize))
+        .collect();
+    let max_iters = members.len().min(24);
+    (0..max_iters).for_each(|_| {
+        members.iter().for_each(|t| {
+            let tid = t.task_id.as_str();
+            let p_depth = t
+                .parent_task_id
+                .as_deref()
+                .filter(|p| by_id.contains_key(*p))
+                .and_then(|pid| depth.get(pid).copied())
+                .map(|d| d.saturating_add(1).min(12))
+                .unwrap_or(0);
+            let d_depth = t
+                .depends_on
+                .iter()
+                .filter(|dep| by_id.contains_key(dep.as_str()))
+                .filter_map(|dep| depth.get(dep.as_str()).copied())
+                .map(|d| d.saturating_add(1).min(12))
+                .max()
+                .unwrap_or(0);
+            let best = p_depth.max(d_depth);
+            depth
+                .get_mut(tid)
+                .into_iter()
+                .for_each(|cur| *cur = (*cur).max(best));
+        });
+    });
+    let mut cols: BTreeMap<usize, Vec<&TaskSnapshot>> = BTreeMap::new();
+    members.iter().copied().for_each(|t| {
+        let w = depth.get(t.task_id.as_str()).copied().unwrap_or(0);
+        cols.entry(w).or_default().push(t);
+    });
+    cols
+}
+
+fn dag_wave_label(wave: usize, nodes: &[&TaskSnapshot]) -> String {
+    let all_rev = !nodes.is_empty()
+        && nodes.iter().all(|t| {
+            let r = resolve_task_role_badge(t).1;
+            r == "Reviewer" || r == "审查" || r == "审计"
+        });
+    let all_lead = !nodes.is_empty()
+        && nodes.iter().all(|t| {
+            let r = resolve_task_role_badge(t).1;
+            r == "Leader" || r == "Lead" || r == "编排"
+        });
+    let any_dep = nodes.iter().any(|t| !t.depends_on.is_empty());
+    mux::priority_mux_lazy(
+        wave,
+        [
+            (wave == 0, |_| "入口 · Root".to_string()),
+            (all_rev, |_| "终审 · Reviewer".to_string()),
+            (all_lead, |_| "编排 · Lead".to_string()),
+            (any_dep, |w| format!("汇聚 · Wave {w}")),
+        ],
+        |w| format!("并行 · Wave {w}"),
     )
 }
 
-fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
-    let pick = |bucket: BoardLaneBucket| -> Vec<&TaskSnapshot> {
-        scoped_tasks
-            .iter()
-            .copied()
-            .filter(move |t| classify_board_lane_bucket(t) == bucket)
-            .collect()
-    };
-    let attn_tasks = pick(BoardLaneBucket::Attention);
-    let run_tasks = pick(BoardLaneBucket::Running);
-    let wait_tasks = pick(BoardLaneBucket::Waiting);
-    let done_tasks = pick(BoardLaneBucket::Done);
-    let working_count = scoped_tasks
+/// Shared pure SVG+HTML DAG renderer reused by BOTH Board Layer 2 and Graph panel.
+fn render_shared_dag_html(
+    store: &UiV2AppStore,
+    root_id: &str,
+    members: &[&TaskSnapshot],
+    selected_node_id: Option<&str>,
+    click_attr: &str,
+) -> String {
+    let by_id: BTreeMap<&str, &TaskSnapshot> = members
         .iter()
-        .filter(|t| store.is_task_actually_working(t))
-        .count();
-    let scope_label = mux::mux2_owned(
-        is_global_panel_scope(store),
-        "全部项目".to_string(),
-        store.project_display_name(Some(&store.active_project_id), None),
+        .map(|t| (t.task_id.as_str(), *t))
+        .collect();
+    let cols = compute_dag_waves(members);
+    let connected: std::collections::BTreeSet<&str> = selected_node_id
+        .map(|sid| {
+            let mut set = std::collections::BTreeSet::new();
+            set.insert(sid);
+            members.iter().for_each(|t| {
+                let is_sel = t.task_id == sid;
+                mux::mux2_lazy(
+                    is_sel,
+                    &mut set,
+                    |s| {
+                        t.parent_task_id.as_deref().into_iter().for_each(|p| {
+                            s.insert(p);
+                        });
+                        t.depends_on.iter().for_each(|d| {
+                            s.insert(d.as_str());
+                        });
+                    },
+                    |s| {
+                        let child_of_sel = t.parent_task_id.as_deref() == Some(sid);
+                        let dep_on_sel = t.depends_on.iter().any(|d| d == sid);
+                        mux::mux2_lazy(
+                            child_of_sel || dep_on_sel,
+                            s,
+                            |s2| {
+                                s2.insert(t.task_id.as_str());
+                            },
+                            |_| (),
+                        );
+                    },
+                );
+            });
+            set
+        })
+        .unwrap_or_default();
+    let marker_id = format!("ha-dep-arrow-{}", escape_html(root_id));
+    let cols_html: String = cols
+        .iter()
+        .map(|(wave, nodes)| {
+            let wlabel = dag_wave_label(*wave, nodes);
+            let nodes_html: String = nodes
+                .iter()
+                .map(|t| {
+                    let tid = escape_html(&t.task_id);
+                    let click_val = mux::mux2(click_attr == "data-board-root", root_id, t.task_id.as_str());
+                    let parent_attr = t
+                        .parent_task_id
+                        .as_deref()
+                        .filter(|p| by_id.contains_key(*p))
+                        .unwrap_or("");
+                    let deps_csv: String = t
+                        .depends_on
+                        .iter()
+                        .filter(|d| by_id.contains_key(d.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let is_sel = selected_node_id == Some(t.task_id.as_str());
+                    let is_dim = selected_node_id.is_some() && !connected.contains(t.task_id.as_str());
+                    let sel_cls = mux::mux2(is_sel, " is-selected", "");
+                    let dim_cls = mux::mux2(is_dim, " is-dimmed", "");
+                    let role = escape_html(resolve_task_role_badge(t).1);
+                    let rt = store.task_runtime_status.get(&t.task_id).copied();
+                    let dot_cls = task_effective_dot_css_class(t, rt);
+                    let status_lbl = escape_html(task_effective_status_short_label(t, rt));
+                    let (done, total) = task_plan_progress(t);
+                    let (eff_done, eff_total, pct) = mux::mux2(
+                        total > 0,
+                        (done, total, done.saturating_mul(100) / total.max(1)),
+                        {
+                            let d = usize::from(classify_board_lane_bucket(t) == BoardLaneBucket::Done);
+                            (d, 1, d.saturating_mul(100))
+                        },
+                    );
+                    let scope_html = mux::mux2_lazy(
+                        t.write_scope.is_empty(),
+                        (),
+                        |_| r#"<div class="ha-node-scope is-readonly">只读探测</div>"#.to_string(),
+                        |_| {
+                            let extra = mux::mux2_owned(
+                                t.write_scope.len() > 1,
+                                format!(" +{}", t.write_scope.len() - 1),
+                                String::new(),
+                            );
+                            format!(
+                                r#"<div class="ha-node-scope" title="{}">{}{extra}</div>"#,
+                                escape_html(&t.write_scope.join(", ")),
+                                escape_html(&t.write_scope[0]),
+                            )
+                        },
+                    );
+                    let (wait_txt, is_blk) = task_wait_or_blocker_text(t, &by_id, store);
+                    let wait_html = mux::mux2_lazy(
+                        wait_txt.is_empty(),
+                        (),
+                        |_| String::new(),
+                        |_| {
+                            let wcls = mux::mux2(is_blk, "ha-node-wait is-blocker", "ha-node-wait");
+                            format!(r#"<div class="{wcls}">{}</div>"#, escape_html(&wait_txt))
+                        },
+                    );
+                    let fill_mod = mux::priority_mux(
+                        [
+                            (is_blk, "is-blocked"),
+                            (classify_board_lane_bucket(t) == BoardLaneBucket::Done, "is-done"),
+                            (store.is_task_board_live_working(t), "is-running"),
+                        ],
+                        "is-waiting",
+                    );
+                    format!(
+                        r#"<button type="button" class="ha-dag-node{sel_cls}{dim_cls}" {click_attr}="{}" data-dag-node-id="{tid}" data-dag-parent="{}" data-dag-deps="{}"><div class="ha-node-top"><span class="ha-role-badge">{role}</span><span class="ha-node-status"><span class="dot {dot_cls}" aria-hidden="true"></span>{status_lbl}</span></div><div class="ha-node-name">{}</div><div class="ha-progress-wrap"><div class="ha-progress-track"><div class="ha-progress-fill {fill_mod}" style="width:{pct}%"></div></div><span class="ha-progress-label tabular">{eff_done}/{eff_total}</span></div>{scope_html}{wait_html}</button>"#,
+                        escape_html(click_val),
+                        escape_html(parent_attr),
+                        escape_html(&deps_csv),
+                        escape_html(t.title.trim()),
+                    )
+                })
+                .collect();
+            format!(
+                r#"<div class="ha-dag-col"><div class="ha-dag-col-label"><span>{}</span><span>{}</span></div>{nodes_html}</div>"#,
+                escape_html(&wlabel),
+                nodes.len(),
+            )
+        })
+        .collect();
+    format!(
+        r#"<div class="ha-dag-scroll"><div class="ha-dag-canvas" data-ha-dag="1" data-dag-root="{}"><svg class="ha-dag-svg" aria-hidden="true"><defs><marker id="{marker_id}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><polygon points="0 0.7, 6.5 3.5, 0 6.3" fill="var(--status-warning)"></polygon></marker></defs></svg>{cols_html}</div></div>"#,
+        escape_html(root_id),
+    )
+}
+
+fn render_member_telemetry_strip(store: &UiV2AppStore, task_id: &str) -> String {
+    let tele = store.task_live_telemetry.get(task_id);
+    let default_win = store.provider_model.context_limit_tokens as u64;
+    let model = tele
+        .map(|t| t.model.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("auto");
+    let win_tokens = tele
+        .map(|t| t.context_window_tokens)
+        .filter(|v| *v > 0)
+        .unwrap_or(default_win);
+    let win_lbl = mux::mux2_owned(win_tokens > 0, format_tok_compact(win_tokens), "--".to_string());
+    let has_run = tele.is_some_and(|t| t.step_count > 0 || t.last_request_input_tokens > 0 || t.input_tokens > 0);
+    mux::mux2_lazy(
+        has_run,
+        (),
+        |_| {
+            let t = tele.unwrap();
+            let ctx_tok = mux::mux2(t.last_request_input_tokens > 0, t.last_request_input_tokens, t.input_tokens);
+            let ctx_pct = mux::mux2(win_tokens > 0, ctx_tok.saturating_mul(100) / win_tokens.max(1), 0u64);
+            let single_tok = t.last_request_input_tokens.saturating_add(t.last_request_output_tokens);
+            let single_lbl = mux::mux2_owned(
+                single_tok > 0,
+                format!("{} tok", format_tok_compact(single_tok)),
+                "--".to_string(),
+            );
+            let hit_pct = mux::mux2(
+                t.input_tokens > 0,
+                Some((t.cached_input_tokens as f64) * 100.0 / (t.input_tokens as f64)),
+                mux::mux2(
+                    t.last_request_input_tokens > 0,
+                    Some((t.last_request_cached_input_tokens as f64) * 100.0 / (t.last_request_input_tokens as f64)),
+                    None,
+                ),
+            );
+            let (hit_lbl, hit_cls) = mux::mux_opt_lazy(
+                hit_pct,
+                |p| {
+                    let cls = mux::priority_mux([(p >= 80.0, "is-hit-high"), (p < 60.0, "is-hit-low")], "");
+                    (format!("{p:.1}%"), cls)
+                },
+                || ("--".to_string(), "is-muted"),
+            );
+            let spd_lbl = mux::mux_opt_lazy(
+                t.token_speed_tps(),
+                crate::store::format_token_speed_label,
+                || "--".to_string(),
+            );
+            format!(
+                r#"<div class="ha-telemetry-strip"><div class="ha-tel-item"><span class="ha-tel-label">模型</span><span class="ha-tel-val" title="{model_esc}">{model_esc}</span></div><div class="ha-tel-item"><span class="ha-tel-label">缓存命中率</span><span class="ha-tel-val {hit_cls} tabular">{hit_lbl}</span></div><div class="ha-tel-item"><span class="ha-tel-label">上下文 / 窗口尺寸</span><span class="ha-tel-val tabular">{} / {win_lbl} ({ctx_pct}%)</span></div><div class="ha-tel-item"><span class="ha-tel-label">单次请求大小</span><span class="ha-tel-val tabular">{single_lbl}</span></div><div class="ha-tel-item"><span class="ha-tel-label">速度 / 步数</span><span class="ha-tel-val tabular">{spd_lbl} · {} 步</span></div></div>"#,
+                format_tok_compact(ctx_tok),
+                t.step_count,
+                model_esc = escape_html(model),
+            )
+        },
+        |_| {
+            format!(
+                r#"<div class="ha-telemetry-strip"><div class="ha-tel-item"><span class="ha-tel-label">模型</span><span class="ha-tel-val" title="{model_esc}">{model_esc}</span></div><div class="ha-tel-item"><span class="ha-tel-label">缓存命中率</span><span class="ha-tel-val is-muted">--</span></div><div class="ha-tel-item"><span class="ha-tel-label">上下文 / 窗口尺寸</span><span class="ha-tel-val is-muted tabular">0 / {win_lbl} (0%)</span></div><div class="ha-tel-item"><span class="ha-tel-label">单次请求大小</span><span class="ha-tel-val is-muted">尚未发起推理</span></div><div class="ha-tel-item"><span class="ha-tel-label">速度 / 步数</span><span class="ha-tel-val is-muted tabular">-- · 0 步</span></div></div>"#,
+                model_esc = escape_html(model),
+            )
+        },
+    )
+}
+
+fn render_comm_board(
+    store: &UiV2AppStore,
+    members: &[&TaskSnapshot],
+    sel_node: Option<&TaskSnapshot>,
+) -> String {
+    let member_ids: std::collections::BTreeSet<&str> = members
+        .iter()
+        .map(|t| t.task_id.as_str())
+        .collect();
+    let comm_filter = store.board_comm_filter.as_str();
+    let focus_selected = store.folds.is_open("board_comm_focus_selected");
+    let collapsed = store.folds.is_open("board_comm_collapsed");
+    let expanded = store.folds.is_open("board_comm_expanded");
+    let is_related = |e: &crate::store::SwarmBoardNoteEntry, node: Option<&TaskSnapshot>| -> bool {
+        node.is_some_and(|n| {
+            e.from_task_id.as_deref() == Some(n.task_id.as_str())
+                || e.text.contains(&format!("@{}", n.task_id))
+                || (!n.title.trim().is_empty() && e.text.contains(&format!("@{}", n.title.trim())))
+        })
+    };
+    let filtered: Vec<&crate::store::SwarmBoardNoteEntry> = store
+        .swarm_board_notes
+        .iter()
+        .rev()
+        .filter(|e| {
+            e.from_task_id
+                .as_deref()
+                .is_none_or(|tid| member_ids.contains(tid))
+                || store
+                    .swarm_board_root_task_id
+                    .as_deref()
+                    .is_some_and(|rid| member_ids.contains(rid))
+        })
+        .filter(|e| {
+            comm_filter != "coord"
+                || e.text.contains('@')
+                || matches!(e.kind.as_str(), "blocker" | "handoff" | "question" | "brief")
+        })
+        .filter(|e| !focus_selected || sel_node.is_none() || is_related(e, sel_node))
+        .collect();
+    let total_count = filtered.len();
+    let visible_slice = mux::mux2(expanded, &filtered[..], &filtered[..filtered.len().min(4)]);
+    let hidden_count = total_count.saturating_sub(visible_slice.len());
+    let rows_html = mux::mux2_lazy(
+        visible_slice.is_empty(),
+        (),
+        |_| r#"<div class="ha-comm-empty">当前筛选条件下暂无协作发言。</div>"#.to_string(),
+        |_| {
+            let rows: String = visible_slice
+                .iter()
+                .map(|entry| {
+                    let (kind_lbl, kind_cls) = board_note_kind_meta(&entry.kind);
+                    let rel_cls = mux::mux2(is_related(entry, sel_node), " is-related", "");
+                    let author_html = mux::mux_opt_lazy(
+                        entry.from_task_id.as_deref(),
+                        |tid| {
+                            format!(
+                                r#"<button type="button" class="ha-board-note-author" data-board-jump-node="{}">{}</button>"#,
+                                escape_html(tid),
+                                escape_html(&entry.from_name),
+                            )
+                        },
+                        || format!(r#"<span class="ha-board-note-author">{}</span>"#, escape_html(&entry.from_name)),
+                    );
+                    let ts_short: String = entry.ts.chars().take(19).collect();
+                    format!(
+                        r#"<article class="ha-board-note-row ha-comm-row{rel_cls}"><div class="ha-board-note-meta"><span class="ha-board-note-seq tabular">#{}</span><span class="ha-board-note-kind {kind_cls}">{kind_lbl}</span>{author_html}<span class="ha-board-note-role">{}</span><span class="ha-board-note-ts tabular">{}</span></div><div class="ha-board-note-body">{}</div></article>"#,
+                        entry.seq,
+                        escape_html(&entry.from_role),
+                        escape_html(&ts_short),
+                        render_mentions_interactive(&entry.text, members),
+                    )
+                })
+                .collect();
+            format!(r#"<div class="ha-board-notes-list">{rows}</div>"#)
+        },
     );
-    let mut out = String::with_capacity(4096);
-    out.push_str(r#"<div class="ha-board-page">"#);
-    out.push_str(&format!(
-        r#"<header class="ha-board-head"><div><div class="ha-board-title">任务板</div><div class="ha-board-sub">{scope} · 当前全部任务执行状态</div></div><span class="ha-board-live"><span class="dot live" aria-hidden="true"></span>{working} 个 Worker 正在工作</span></header>"#,
-        scope = escape_html(&scope_label),
-        working = working_count,
-    ));
-    out.push_str(&format!(
-        r#"<div class="ha-board-stats"><span class="ha-board-stat"><span class="dot live" aria-hidden="true"></span>运行中 <b>{}</b></span><span class="ha-board-stat"><span class="dot wait" aria-hidden="true"></span>待处理 <b>{}</b></span><span class="ha-board-stat"><span class="dot done" aria-hidden="true"></span>已完成 <b>{}</b></span><span class="ha-board-stat"><span class="dot" aria-hidden="true"></span>正在工作 <b>{} workers</b></span></div>"#,
-        run_tasks.len(),
-        attn_tasks.len() + wait_tasks.len(),
-        done_tasks.len(),
-        working_count,
-    ));
-    out.push_str(r#"<div class="ha-board-grid">"#);
-    for (label, dot, list) in [
-        ("待处理", "alert", &attn_tasks),
-        (BoardLaneId::Running.label(), "live", &run_tasks),
-        (BoardLaneId::Waiting.label(), "wait", &wait_tasks),
-        (BoardLaneId::Completed.label(), "done", &done_tasks),
-    ] {
-        out.push_str(&render_board_lane(store, label, dot, list, scoped_tasks));
-    }
-    out.push_str("</div>");
-    out.push_str(&render_board_notes_panel(store));
-    out.push_str("</div>");
-    out
+    let controls_html = mux::mux2_lazy(
+        !collapsed,
+        (),
+        |_| {
+            let all_cls = mux::mux2(comm_filter != "coord", " is-active", "");
+            let coord_cls = mux::mux2(comm_filter == "coord", " is-active", "");
+            let focus_pill = mux::mux_opt_lazy(
+                sel_node,
+                |n| {
+                    let fcls = mux::mux2(focus_selected, " is-active", "");
+                    format!(
+                        r#"<button type="button" class="ha-board-notes-filter{fcls}" data-toggle-fold="board_comm_focus_selected">仅看与 {} 相关</button>"#,
+                        escape_html(n.title.trim()),
+                    )
+                },
+                String::new,
+            );
+            format!(
+                r#"<button type="button" class="ha-board-notes-filter{all_cls}" data-board-comm-filter="all">全部发言</button><button type="button" class="ha-board-notes-filter{coord_cls}" data-board-comm-filter="coord">仅 @协调与阻塞</button>{focus_pill}"#
+            )
+        },
+        |_| String::new(),
+    );
+    let collapse_lbl = mux::mux2(collapsed, "展开", "收起");
+    let body_html = mux::mux2_lazy(
+        collapsed,
+        (),
+        |_| String::new(),
+        |_| {
+            let foot_left = mux::mux2_lazy(
+                hidden_count > 0 || (expanded && total_count > 4),
+                (),
+                |_| {
+                    let lbl = mux::mux2_owned(
+                        expanded,
+                        "收起到最新 4 条".to_string(),
+                        format!("展开全部 {total_count} 条发言（还有 {hidden_count} 条）"),
+                    );
+                    format!(
+                        r#"<button type="button" class="ha-notes-expand-btn" data-toggle-fold="board_comm_expanded">{lbl}</button>"#
+                    )
+                },
+                |_| format!(r#"<span>共 {total_count} 条协作记录</span>"#),
+            );
+            format!(
+                r#"{rows_html}<div class="ha-comm-foot">{foot_left}<span>只读协作时间线 · 点击发言人或 @成员 可直达其独立卡片</span></div>"#
+            )
+        },
+    );
+    format!(
+        r#"<section class="ha-board-notes-panel ha-comm-board" data-board-notes="panel" aria-label="团队沟通发言板"><header class="ha-board-notes-head"><div class="ha-board-notes-title">团队沟通发言板<span class="ha-board-notes-count tabular">{total_count}</span><span class="ha-comm-sub">Lead 与全员实时协作发言（只读）</span></div><div class="ha-comm-controls">{controls_html}<button type="button" class="ha-board-notes-filter" data-toggle-fold="board_comm_collapsed">{collapse_lbl}</button></div></header>{body_html}</section>"#
+    )
+}
+
+fn render_standalone_member_card(
+    store: &UiV2AppStore,
+    task: &TaskSnapshot,
+    members: &[&TaskSnapshot],
+    by_id: &BTreeMap<&str, &TaskSnapshot>,
+    sel_node: Option<&TaskSnapshot>,
+) -> String {
+    let tid = escape_html(&task.task_id);
+    let is_sel = sel_node.is_some_and(|n| n.task_id == task.task_id);
+    let sel_cls = mux::mux2(is_sel, " is-selected", "");
+    let role = escape_html(resolve_task_role_badge(task).1);
+    let rt = store.task_runtime_status.get(&task.task_id).copied();
+    let dot_cls = task_effective_dot_css_class(task, rt);
+    let status_lbl = escape_html(task_effective_status_short_label(task, rt));
+    let (done, total) = task_plan_progress(task);
+    let (eff_done, eff_total, pct) = mux::mux2(
+        total > 0,
+        (done, total, done.saturating_mul(100) / total.max(1)),
+        {
+            let d = usize::from(classify_board_lane_bucket(task) == BoardLaneBucket::Done);
+            (d, 1, d.saturating_mul(100))
+        },
+    );
+    let can_stop = is_task_currently_active(task) || store.is_task_board_live_working(task);
+    let stop_btn = mux::mux2_lazy(
+        can_stop,
+        (),
+        |_| format!(r#"<button type="button" class="ha-btn-sm ha-btn-danger" data-bop="task:{tid}:stop">停止</button>"#),
+        |_| String::new(),
+    );
+    let scope_html = mux::mux2_lazy(
+        task.write_scope.is_empty(),
+        (),
+        |_| r#"<span class="ha-node-scope is-readonly">只读探测</span>"#.to_string(),
+        |_| {
+            task.write_scope
+                .iter()
+                .map(|p| format!(r#"<span class="ha-mono-path">{}</span>"#, escape_html(p)))
+                .collect()
+        },
+    );
+    let (wait_txt, is_blk) = task_wait_or_blocker_text(task, by_id, store);
+    let wait_html = mux::mux2_lazy(
+        wait_txt.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let wcls = mux::mux2(is_blk, "ha-node-wait is-blocker", "ha-node-wait");
+            format!(r#"<span class="{wcls}">{}</span>"#, escape_html(&wait_txt))
+        },
+    );
+    let headline = escape_html(&board_desc_text(task));
+    let notes_only = store.folds.is_open("board_notes_only");
+    let authored: Vec<&crate::store::SwarmBoardNoteEntry> = store
+        .swarm_board_notes
+        .iter()
+        .rev()
+        .filter(|e| e.from_task_id.as_deref() == Some(task.task_id.as_str()))
+        .filter(|e| !notes_only || e.kind.eq_ignore_ascii_case("note"))
+        .collect();
+    let fold_key = format!("board_card_notes:{}", task.task_id);
+    let is_expanded = store.folds.is_open(&fold_key);
+    let visible = mux::mux2(is_expanded, &authored[..], &authored[..authored.len().min(2)]);
+    let hidden = authored.len().saturating_sub(visible.len());
+    let mention_tag = format!("@{}", task.task_id);
+    let mut mention_authors: Vec<(&str, &str)> = Vec::new();
+    store.swarm_board_notes.iter().for_each(|e| {
+        let from_other = e.from_task_id.as_deref().filter(|fid| *fid != task.task_id.as_str());
+        let matched = e.text.contains(&mention_tag);
+        mux::mux2_lazy(
+            matched && from_other.is_some(),
+            from_other,
+            |opt_fid| {
+                let fid = opt_fid.unwrap();
+                let dup = mention_authors.iter().any(|(id, _)| *id == fid);
+                mux::mux2_lazy(
+                    !dup,
+                    (),
+                    |_| mention_authors.push((fid, e.from_name.as_str())),
+                    |_| (),
+                );
+            },
+            |_| (),
+        );
+    });
+    let mentioned_pills: String = mention_authors
+        .iter()
+        .map(|(fid, fname)| {
+            format!(
+                r#"<button type="button" class="ha-mentioned-pill" data-board-jump-node="{}">被 @{} 提及</button>"#,
+                escape_html(fid),
+                escape_html(fname),
+            )
+        })
+        .collect();
+    let notes_rows = mux::mux2_lazy(
+        visible.is_empty(),
+        (),
+        |_| {
+            let msg = mux::mux2(notes_only, "该成员暂无「笔记」类型记录", "暂无笔记记录");
+            format!(r#"<div class="ha-card-notes-empty">{msg}</div>"#)
+        },
+        |_| {
+            visible
+                .iter()
+                .map(|m| {
+                    let (klbl, kcls) = board_note_kind_meta(&m.kind);
+                    let ts: String = m.ts.chars().take(19).collect();
+                    format!(
+                        r#"<div class="ha-card-note-row"><div class="ha-note-head"><span class="ha-board-note-kind {kcls}">{klbl}</span><span class="ha-board-note-ts tabular">{}</span></div><div class="ha-board-note-body">{}</div></div>"#,
+                        escape_html(&ts),
+                        render_mentions_interactive(&m.text, members),
+                    )
+                })
+                .collect()
+        },
+    );
+    let expand_btn = mux::mux2_lazy(
+        authored.len() > 2,
+        (),
+        |_| {
+            let lbl = mux::mux2_owned(
+                is_expanded,
+                "收起笔记".to_string(),
+                format!("展开全部 {} 条（还有 {hidden} 条）", authored.len()),
+            );
+            format!(
+                r#"<button type="button" class="ha-notes-expand-btn" data-toggle-fold="{}">{lbl}</button>"#,
+                escape_html(&fold_key),
+            )
+        },
+        |_| String::new(),
+    );
+    let fill_mod = mux::priority_mux(
+        [
+            (is_blk, "is-blocked"),
+            (classify_board_lane_bucket(task) == BoardLaneBucket::Done, "is-done"),
+            (store.is_task_board_live_working(task), "is-running"),
+        ],
+        "is-waiting",
+    );
+    let telemetry_html = render_member_telemetry_strip(store, &task.task_id);
+    format!(
+        r#"<article class="ha-member-card{sel_cls}" id="ha-member-card-{tid}"><div class="ha-mc-head"><div class="ha-mc-ident"><span class="ha-role-badge">{role}</span><button type="button" class="ha-mc-name-btn" data-board-node="{tid}">{}</button><span class="ha-node-status"><span class="dot {dot_cls}" aria-hidden="true"></span>{status_lbl}</span></div><div class="ha-mc-right"><div class="ha-mc-progress"><div class="ha-progress-track"><div class="ha-progress-fill {fill_mod}" style="width:{pct}%"></div></div><span class="ha-progress-label tabular">{eff_done}/{eff_total} · {pct}%</span></div><div class="ha-mc-actions"><button type="button" class="ha-btn-sm" data-drill-task="{tid}">查看轨迹</button>{stop_btn}</div></div></div>{telemetry_html}<div class="ha-mc-context"><div class="ha-mc-meta-row">{scope_html}{wait_html}</div><div class="ha-mc-headline">{headline}</div></div><div class="ha-card-notes"><div class="ha-card-notes-head"><div class="ha-card-notes-title-wrap"><span class="ha-card-notes-title">Board 笔记（{}）</span>{mentioned_pills}</div></div>{notes_rows}{expand_btn}</div></article>"#,
+        escape_html(task.title.trim()),
+        authored.len(),
+    )
+}
+
+fn render_board_layer2_control(
+    store: &UiV2AppStore,
+    root: &TaskSnapshot,
+    members: &[&TaskSnapshot],
+) -> String {
+    let by_id: BTreeMap<&str, &TaskSnapshot> = members
+        .iter()
+        .map(|t| (t.task_id.as_str(), *t))
+        .collect();
+    let sel_node = store
+        .board_selected_node_id
+        .as_deref()
+        .and_then(|nid| by_id.get(nid).copied());
+    let (org_text, _, _, _) = tree_org_summary(store, members);
+    let pname = store.project_display_name(root.project_id.as_deref(), root.agent_key.as_deref());
+    let cwd_html = mux::mux_opt_lazy(
+        root.workspace_cwd.as_deref().filter(|s| !s.trim().is_empty()),
+        |cwd| format!(r#"<span class="ha-mono-path">{}</span>"#, escape_html(cwd)),
+        String::new,
+    );
+    let comm_html = render_comm_board(store, members, sel_node);
+    let dag_html = render_shared_dag_html(
+        store,
+        &root.task_id,
+        members,
+        sel_node.map(|n| n.task_id.as_str()),
+        "data-board-node",
+    );
+    let dag_sub = mux::mux_opt_lazy(
+        sel_node,
+        |n| format!("已聚焦：{}（再次点击取消）", n.title.trim()),
+        || "点击任意节点可高亮连线并定位到下方对应成员卡片".to_string(),
+    );
+    let only_sel = store.folds.is_open("board_only_selected_card");
+    let notes_only = store.folds.is_open("board_notes_only");
+    let displayed_vec: Vec<&TaskSnapshot> = mux::mux2_lazy(
+        only_sel && sel_node.is_some(),
+        (),
+        |_| sel_node.into_iter().collect(),
+        |_| members.to_vec(),
+    );
+    let member_cards_html: String = displayed_vec
+        .iter()
+        .map(|t| render_standalone_member_card(store, t, members, &by_id, sel_node))
+        .collect();
+    let sel_controls = mux::mux_opt_lazy(
+        sel_node,
+        |n| {
+            let ocls = mux::mux2(only_sel, " is-active", "");
+            let olbl = mux::mux2(only_sel, "显示全部", "仅看此人");
+            format!(
+                r#"<button type="button" class="ha-board-notes-filter{ocls}" data-toggle-fold="board_only_selected_card">{olbl}</button><button type="button" class="ha-focus-pill" data-board-clear-node="1">聚焦: {} ×</button>"#,
+                escape_html(n.title.trim()),
+            )
+        },
+        String::new,
+    );
+    let all_n_cls = mux::mux2(!notes_only, " is-active", "");
+    let only_n_cls = mux::mux2(notes_only, " is-active", "");
+    format!(
+        r#"<div class="ha-board-page"><div class="ha-breadcrumb-bar"><div class="ha-crumb-left"><button type="button" class="ha-btn-sm" data-board-back="1">← 返回任务总控板</button><span class="ha-proj-chip">{}</span><span class="ha-crumb-title">{}</span></div><div class="ha-crumb-meta"><span class="ha-org-pill">{org_text}</span>{cwd_html}</div></div>{comm_html}<section class="ha-dag-panel"><header class="ha-dag-panel-head"><div class="ha-dag-panel-title-wrap"><span class="ha-dag-panel-title">组织与依赖 DAG 拓扑图</span><span class="ha-dag-panel-sub">{}</span></div><div class="ha-dag-legend"><span class="ha-legend-item"><svg width="24" height="10" aria-hidden="true"><line x1="0" y1="5" x2="24" y2="5" stroke="var(--text-muted)" stroke-width="1.6"></line></svg>父子派发</span><span class="ha-legend-item"><svg width="26" height="10" aria-hidden="true"><line x1="0" y1="5" x2="20" y2="5" stroke="var(--status-warning)" stroke-width="1.6" stroke-dasharray="4 3"></line><polygon points="19,1.5 26,5 19,8.5" fill="var(--status-warning)"></polygon></svg>dependsOn 依赖</span></div></header>{dag_html}</section><section class="ha-members-section"><div class="ha-members-toolbar"><div class="ha-members-title-wrap"><span class="ha-members-title">成员卡片与笔记</span><span class="ha-board-notes-count tabular">{}</span><span class="ha-dag-panel-sub">每个成员独立一张卡片 · 内含请求遥测与 Board 笔记（只读）</span></div><div class="ha-comm-controls"><button type="button" class="ha-board-notes-filter{all_n_cls}" data-toggle-fold="board_notes_only">全部动态</button><button type="button" class="ha-board-notes-filter{only_n_cls}" data-toggle-fold="board_notes_only">仅笔记</button>{sel_controls}</div></div><div class="ha-member-cards">{member_cards_html}</div></section></div>"#,
+        escape_html(&pname),
+        escape_html(root.title.trim()),
+        escape_html(&dag_sub),
+        displayed_vec.len(),
+    )
+}
+
+pub(crate) fn render_embedded_board_panel(store: &UiV2AppStore) -> String {
+    render_board_panel(store, &scoped_tasks_for_panel(store))
+}
+
+fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
+    let is_global = is_global_panel_scope(store);
+    let active_filter = mux::mux2(is_global, store.board_project_filter.trim(), "");
+    let filtered_tasks: Vec<&TaskSnapshot> = scoped_tasks
+        .iter()
+        .copied()
+        .filter(|t| active_filter.is_empty() || store.task_belongs_to_project(t, active_filter))
+        .collect();
+    let groups = build_scoped_root_groups(&filtered_tasks);
+    let selected_root = store.board_selected_root_task_id.as_deref().and_then(|rid| {
+        groups.iter().find(|(root, members)| {
+            root.task_id == rid || members.iter().any(|m| m.task_id == rid)
+        })
+    });
+    mux::mux_opt_lazy(
+        selected_root,
+        |(root, members)| render_board_layer2_control(store, root, members),
+        || {
+            let attn_groups: Vec<(&TaskSnapshot, Vec<&TaskSnapshot>)> = groups
+                .iter()
+                .filter(|(r, m)| classify_root_group_bucket(store, r, m) == BoardLaneBucket::Attention)
+                .cloned()
+                .collect();
+            let run_groups: Vec<(&TaskSnapshot, Vec<&TaskSnapshot>)> = groups
+                .iter()
+                .filter(|(r, m)| classify_root_group_bucket(store, r, m) == BoardLaneBucket::Running)
+                .cloned()
+                .collect();
+            let wait_groups: Vec<(&TaskSnapshot, Vec<&TaskSnapshot>)> = groups
+                .iter()
+                .filter(|(r, m)| classify_root_group_bucket(store, r, m) == BoardLaneBucket::Waiting)
+                .cloned()
+                .collect();
+            let done_groups: Vec<(&TaskSnapshot, Vec<&TaskSnapshot>)> = groups
+                .iter()
+                .filter(|(r, m)| classify_root_group_bucket(store, r, m) == BoardLaneBucket::Done)
+                .cloned()
+                .collect();
+            let working_count = filtered_tasks
+                .iter()
+                .filter(|t| store.is_task_board_live_working(t))
+                .count();
+            let scope_label = mux::mux2_owned(
+                is_global,
+                mux::mux2_owned(
+                    active_filter.is_empty(),
+                    "全部项目 · CEO 全局总控".to_string(),
+                    format!(
+                        "{} · 全局总控筛选",
+                        store.project_display_name(Some(active_filter), None)
+                    ),
+                ),
+                format!(
+                    "{} · 仅本项目全部任务",
+                    store.project_display_name(Some(&store.active_project_id), None)
+                ),
+            );
+            let proj_filter_bar = mux::mux2_lazy(
+                is_global,
+                (),
+                |_| {
+                    let mut proj_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                    scoped_tasks.iter().for_each(|t| {
+                        t.project_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && *s != "global")
+                            .into_iter()
+                            .for_each(|pid| {
+                                proj_ids.insert(pid.to_string());
+                            });
+                    });
+                    let all_cls = mux::mux2(active_filter.is_empty(), " is-active", "");
+                    let chips: String = proj_ids
+                        .iter()
+                        .map(|pid| {
+                            let cls = mux::mux2(active_filter == pid.as_str(), " is-active", "");
+                            let pname = store.project_display_name(Some(pid), None);
+                            format!(
+                                r#"<button type="button" class="ha-board-notes-filter{cls}" data-board-proj="{}">{}</button>"#,
+                                escape_html(pid),
+                                escape_html(&pname),
+                            )
+                        })
+                        .collect();
+                    format!(
+                        r#"<div class="ha-board-proj-filters"><button type="button" class="ha-board-notes-filter{all_cls}" data-board-proj="all">全部项目</button>{chips}</div>"#
+                    )
+                },
+                |_| String::new(),
+            );
+            let lanes_html: String = [
+                ("attention", "待处理", "alert", BoardLaneBucket::Attention, &attn_groups),
+                ("running", BoardLaneId::Running.label(), "live", BoardLaneBucket::Running, &run_groups),
+                ("waiting", BoardLaneId::Waiting.label(), "wait", BoardLaneBucket::Waiting, &wait_groups),
+                ("done", BoardLaneId::Completed.label(), "done", BoardLaneBucket::Done, &done_groups),
+            ]
+            .into_iter()
+            .filter(|(_, _, _, _, list)| !list.is_empty())
+            .map(|(k, lbl, dot, bucket, list)| {
+                render_board_lane(store, k, lbl, dot, list, bucket, is_global)
+            })
+            .collect();
+            let lanes_block = mux::mux2_lazy(
+                lanes_html.is_empty(),
+                (),
+                |_| format!(r#"<div class="ha-board-empty">{}</div>"#, render_empty_lane_notice("当前视野暂无任务")),
+                |_| format!(r#"<div class="ha-board-lanes">{lanes_html}</div>"#),
+            );
+            format!(
+                r#"<div class="ha-board-page"><header class="ha-board-head"><div><div class="ha-board-title">任务板</div><div class="ha-board-sub">{} · 空分组自动隐藏；垂直全宽排布</div></div><span class="ha-board-live"><span class="dot live" aria-hidden="true"></span>{working_count} 个 Worker 正在工作</span></header>{proj_filter_bar}<div class="ha-board-stats"><span class="ha-board-stat"><span class="dot alert" aria-hidden="true"></span>待处理 <b>{}</b></span><span class="ha-board-stat"><span class="dot live" aria-hidden="true"></span>运行中 <b>{}</b></span><span class="ha-board-stat"><span class="dot wait" aria-hidden="true"></span>等待 / 阻塞 <b>{}</b></span><span class="ha-board-stat"><span class="dot done" aria-hidden="true"></span>已完成 <b>{}</b></span><span class="ha-board-stat"><span class="dot" aria-hidden="true"></span>正在工作 <b>{working_count} workers</b></span></div>{lanes_block}</div>"#,
+                escape_html(&scope_label),
+                attn_groups.len(),
+                run_groups.len(),
+                wait_groups.len(),
+                done_groups.len(),
+            )
+        },
+    )
 }
 
 const BOARD_NOTE_KIND_META: &[(&str, &str, &str)] = &[
@@ -865,59 +1868,6 @@ fn board_note_kind_meta(kind: &str) -> (&'static str, &'static str) {
         .flatten()
         .map(|(_, lbl, cls)| (*lbl, *cls))
         .unwrap_or(("进展", "is-progress"))
-}
-
-fn render_board_notes_panel(store: &UiV2AppStore) -> String {
-    let notes_only = store.folds.is_open("board_notes_only");
-    let only_cls = mux::mux2(notes_only, " is-active", "");
-    let filtered: Vec<&crate::store::SwarmBoardNoteEntry> = store
-        .swarm_board_notes
-        .iter()
-        .rev()
-        .filter(|e| !notes_only || e.kind.eq_ignore_ascii_case("note"))
-        .collect();
-    let total_count = filtered.len();
-    let body = mux::mux2_lazy(
-        filtered.is_empty(),
-        (),
-        |_| r#"<div class="ha-board-notes-empty">暂无协作笔记 · Worker 执行中写入的进度与教训将实时显示在此</div>"#.to_string(),
-        |_| {
-            let rows: String = filtered
-                .iter()
-                .map(|entry| {
-                    let (kind_lbl, kind_cls) = board_note_kind_meta(&entry.kind);
-                    let author_html = mux::mux_opt_lazy(
-                        entry.from_task_id.as_deref(),
-                        |tid| {
-                            format!(
-                                r#"<button type="button" class="ha-board-note-author" data-drill-task="{}">{}</button>"#,
-                                escape_html(tid),
-                                escape_html(&entry.from_name),
-                            )
-                        },
-                        || {
-                            format!(
-                                r#"<span class="ha-board-note-author">{}</span>"#,
-                                escape_html(&entry.from_name),
-                            )
-                        },
-                    );
-                    let ts_short: String = entry.ts.chars().take(19).collect();
-                    format!(
-                        r#"<article class="ha-board-note-row"><div class="ha-board-note-meta"><span class="ha-board-note-seq tabular">#{}</span><span class="ha-board-note-kind {kind_cls}">{kind_lbl}</span>{author_html}<span class="ha-board-note-role">{}</span><span class="ha-board-note-ts tabular">{}</span></div><div class="ha-board-note-body">{}</div></article>"#,
-                        entry.seq,
-                        escape_html(&entry.from_role),
-                        escape_html(&ts_short),
-                        escape_html(&entry.text),
-                    )
-                })
-                .collect();
-            format!(r#"<div class="ha-board-notes-list">{rows}</div>"#)
-        },
-    );
-    format!(
-        r#"<section class="ha-board-notes-panel" data-board-notes="panel" aria-label="协作笔记"><header class="ha-board-notes-head"><div class="ha-board-notes-title">协作笔记 · Board Notes<span class="ha-board-notes-count tabular">{total_count}</span></div><button type="button" class="ha-board-notes-filter{only_cls}" data-toggle-fold="board_notes_only" aria-pressed="{notes_only}">仅看笔记</button></header>{body}</section>"#
-    )
 }
 
 fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
@@ -977,7 +1927,7 @@ fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) ->
 
 fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
     let mut out = render_sec_label(
-        &format!("真实任务依赖拓扑（parentTaskId 调用链 · {} 节点）", scoped_tasks.len()),
+        &format!("共享 DAG 执行拓扑（parentTaskId + dependsOn · {} 节点）", scoped_tasks.len()),
         "DAG",
     );
     out.push_str(&mux::mux2_lazy(
@@ -985,222 +1935,64 @@ fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
         scoped_tasks,
         |_| render_empty_group_notice("当前作用域暂无委派任务节点"),
         |scoped| {
-            let is_mobile = store.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX;
-            let mut ordered: Vec<&TaskSnapshot> = scoped.to_vec();
-            ordered.sort_by(|a, b| {
-                a.created_at
-                    .cmp(&b.created_at)
-                    .then_with(|| a.task_id.cmp(&b.task_id))
+            let groups = build_scoped_root_groups(scoped);
+            let (online_groups, offline_groups): (
+                Vec<(&TaskSnapshot, Vec<&TaskSnapshot>)>,
+                Vec<(&TaskSnapshot, Vec<&TaskSnapshot>)>,
+            ) = groups.into_iter().partition(|(root, members)| {
+                classify_root_group_bucket(store, root, members) != BoardLaneBucket::Done
             });
-            let (online_tasks, offline_tasks): (Vec<&TaskSnapshot>, Vec<&TaskSnapshot>) = ordered
-                .into_iter()
-                .partition(|t| is_task_currently_active(t));
-            let total_online = online_tasks.len();
-            let total_offline = offline_tasks.len();
-
-            let mut body = String::new();
-            let mut online: Vec<&TaskSnapshot> = online_tasks;
-            let max_nodes = 64usize;
-            let truncated = online.len() > max_nodes;
-            online.truncate(max_nodes);
-
-            body.push_str(&mux::mux2_lazy(
-                online.is_empty(),
+            let total_offline: usize = offline_groups.iter().map(|(_, m)| m.len()).sum();
+            let online_html: String = mux::mux2_lazy(
+                online_groups.is_empty(),
                 (),
-                |_| render_empty_group_notice("当前没有在线运行中的任务节点 · 非在线任务已折叠在下方"),
+                |_| render_empty_group_notice("当前没有在线运行中的任务 DAG · 已完成任务已折叠在下方"),
                 |_| {
-                    let ids: std::collections::BTreeMap<&str, &TaskSnapshot> = online
+                    online_groups
                         .iter()
-                        .map(|t| (t.task_id.as_str(), *t))
-                        .collect();
-                    let mut depth: std::collections::BTreeMap<&str, usize> = online
-                        .iter()
-                        .map(|t| (t.task_id.as_str(), 0usize))
-                        .collect();
-                    for _ in 0..online.len().min(32) {
-                        for t in &online {
-                            let tid = t.task_id.as_str();
-                            let next = t
-                                .parent_task_id
-                                .as_deref()
-                                .filter(|p| ids.contains_key(*p))
-                                .and_then(|pid| depth.get(pid).copied())
-                                .map(|pd| pd.saturating_add(1).min(12));
-                            next.zip(depth.get_mut(tid))
-                                .into_iter()
-                                .for_each(|(n, cur)| *cur = (*cur).max(n));
-                        }
-                    }
-
-                    mux::mux2_lazy(
-                        is_mobile,
-                        &online,
-                        |mobile_tasks| {
-                            let mut list = String::from(
-                                r#"<div class="group-box graph-mobile-list" style="padding:10px;overflow:hidden;"><div style="display:flex;flex-direction:column;gap:8px;min-width:0;">"#,
+                        .map(|(root, members)| {
+                            let rid = escape_html(&root.task_id);
+                            let pname = store.project_display_name(root.project_id.as_deref(), root.agent_key.as_deref());
+                            let (org_text, _, _, _) = tree_org_summary(store, members);
+                            let (done_s, tot_s, pct) = tree_plan_progress(members);
+                            let dag = render_shared_dag_html(
+                                store,
+                                &root.task_id,
+                                members,
+                                None,
+                                "data-board-root",
                             );
-                            for t in mobile_tasks.iter() {
-                                let dot_fill = mux::priority_mux(
-                                    [
-                                        (ui_task_needs_human_attention(t), "var(--status-danger)"),
-                                        (is_task_currently_active(t), "var(--status-success)"),
-                                    ],
-                                    "var(--text-muted)",
-                                );
-                                let role = t
-                                    .agent_key
-                                    .as_deref()
-                                    .map(|ak| store.role_display_for_agent(ak))
-                                    .unwrap_or_else(|| "任务".to_string());
-                                let status = task_status_short_label(t);
-                                let parent_hint = t
-                                    .parent_task_id
-                                    .as_deref()
-                                    .map(|pid| format!("子任务 ← {}", pid.chars().take(8).collect::<String>()))
-                                    .unwrap_or_else(|| "根任务".to_string());
-                                list.push_str(&format!(
-                                    r##"<button type="button" data-drill-task="{}" style="display:flex;width:100%;min-width:0;box-sizing:border-box;align-items:flex-start;gap:8px;text-align:left;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--text);color:var(--text);"><span style="width:8px;height:8px;border-radius:50%;background:{dot_fill};flex-shrink:0;margin-top:5px;"></span><span style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;"><span style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</span><span style="font-size:10.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{role} · {status} · {parent_hint}</span></span><span style="font-size:10px;color:var(--text-muted);flex-shrink:0;">详情 ›</span></button>"##,
-                                    escape_html(&t.task_id),
-                                    escape_html(t.title.trim()),
-                                ));
-                            }
-                            list.push_str("</div></div>");
-                            list
-                        },
-                        |_| {
-                            let mut columns: std::collections::BTreeMap<usize, Vec<&TaskSnapshot>> =
-                                std::collections::BTreeMap::new();
-                            for t in &online {
-                                let d = depth.get(t.task_id.as_str()).copied().unwrap_or(0);
-                                columns.entry(d).or_default().push(*t);
-                            }
-                            let max_depth = columns.keys().copied().max().unwrap_or(0);
-                            let max_rows = columns.values().map(Vec::len).max().unwrap_or(1);
-                            let node_w = 166i32;
-                            let node_h = 46i32;
-                            let col_gap = 202i32;
-                            let row_gap = 68i32;
-                            let canvas_w = (max_depth as i32 + 1) * col_gap + 20;
-                            let canvas_h = max_rows as i32 * row_gap + 28;
-
-                            let mut pos: std::collections::BTreeMap<&str, (i32, i32)> =
-                                std::collections::BTreeMap::new();
-                            for (col, tasks_col) in &columns {
-                                for (row, t) in tasks_col.iter().enumerate() {
-                                    let x = 12 + (*col as i32) * col_gap;
-                                    let y = 14 + (row as i32) * row_gap;
-                                    pos.insert(t.task_id.as_str(), (x, y));
-                                }
-                            }
-
-                            let mut edges = String::new();
-                            online
-                                .iter()
-                                .filter_map(|t| {
-                                    let pid = t.parent_task_id.as_deref().filter(|p| ids.contains_key(*p))?;
-                                    let (cx, cy) = pos.get(t.task_id.as_str()).copied()?;
-                                    let (px, py) = pos.get(pid).copied()?;
-                                    Some((px, py, cx, cy))
-                                })
-                                .for_each(|(px, py, cx, cy)| {
-                                    let x1 = px + node_w;
-                                    let y1 = py + node_h / 2;
-                                    let x2 = cx;
-                                    let y2 = cy + node_h / 2;
-                                    let mid = (x1 + x2) / 2;
-                                    edges.push_str(&format!(
-                                        r##"<path d="M {x1} {y1} C {mid} {y1}, {mid} {y2}, {x2} {y2}" stroke="var(--text-muted)" stroke-width="1.3" fill="none"/>"##
-                                    ));
-                                });
-
-                            let mut nodes = String::new();
-                            for t in &online {
-                                let Some((x, y)) = pos.get(t.task_id.as_str()).copied() else {
-                                    continue;
-                                };
-                                let dot_fill = mux::priority_mux(
-                                    [
-                                        (ui_task_needs_human_attention(t), "var(--status-danger)"),
-                                        (is_task_currently_active(t), "var(--status-success)"),
-                                    ],
-                                    "var(--text-muted)",
-                                );
-                                let stroke = mux::mux2(ui_task_needs_human_attention(t), "var(--status-danger)", "var(--text)");
-                                let role = t
-                                    .agent_key
-                                    .as_deref()
-                                    .map(|ak| store.role_display_for_agent(ak))
-                                    .unwrap_or_else(|| "任务".to_string());
-                                let status = task_status_short_label(t);
-                                let raw_title = t.title.trim();
-                                let title: String = raw_title.chars().take(16).collect();
-                                let ellipsis = mux::mux2(raw_title.chars().count() > 16, "…", "");
-                                let meta = format!("{role} · {status}");
-                                nodes.push_str(&format!(
-                                    r##"<g data-drill-task="{}" style="cursor:pointer;"><rect x="{x}" y="{y}" width="{node_w}" height="{node_h}" rx="10" fill="var(--surface)" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="{}" r="3.5" fill="{dot_fill}"/><text x="{}" y="{}" fill="var(--text)" font-size="10.5" font-weight="600">{}{}</text><text x="{}" y="{}" fill="var(--text-muted)" font-size="9">{}</text></g>"##,
-                                    escape_html(&t.task_id),
-                                    x + 12,
-                                    y + 16,
-                                    x + 22,
-                                    y + 19,
-                                    escape_html(&title),
-                                    ellipsis,
-                                    x + 12,
-                                    y + 35,
-                                    escape_html(&meta),
-                                ));
-                            }
                             format!(
-                                r##"<div class="group-box" style="padding:12px;overflow-x:auto;"><svg viewBox="0 0 {canvas_w} {canvas_h}" width="100%" height="{canvas_h}" preserveAspectRatio="xMinYMin meet" style="min-width:{canvas_w}px;max-height:520px;display:block;" fill="none" aria-label="真实任务依赖拓扑图">{edges}{nodes}</svg></div>"##
+                                r#"<section class="ha-dag-panel"><header class="ha-dag-panel-head"><div class="ha-dag-panel-title-wrap"><span class="ha-proj-chip">{}</span><span class="ha-dag-panel-title">{}</span><span class="ha-org-pill">{org_text}</span><span class="ha-progress-label tabular">{done_s}/{tot_s} · {pct}%</span></div><button type="button" class="ha-btn-sm" data-board-root="{rid}">打开该任务总控 ›</button></header>{dag}</section>"#,
+                                escape_html(&pname),
+                                escape_html(root.title.trim()),
                             )
-                        },
-                    )
+                        })
+                        .collect()
                 },
-            ));
-            mux::mux2_lazy(
-                truncated,
-                &mut body,
-                |buf| {
-                    buf.push_str(&render_empty_group_notice(&format!(
-                        "仅展示前 {max_nodes} 个在线任务节点（共 {total_online} 个在线 / {total_offline} 个非在线）"
-                    )));
-                },
-                |_| {},
             );
-
-            body.push_str(&render_sec_label(
-                &format!("在线任务节点明细（{total_online}） · 点击进入执行详情"),
-                "Online",
-            ));
-            let mut online_cards = String::new();
-            for snap in &online {
-                online_cards.push_str(&render_task_action_card(snap));
-            }
-            body.push_str(&mux::mux2_lazy(
-                online_cards.is_empty(),
-                (),
-                |_| render_empty_group_notice("当前没有在线任务节点"),
-                |_| online_cards,
-            ));
-
             let inactive_fold_key = "graph:inactive_tasks";
             let inactive_open = store.folds.is_open(inactive_fold_key);
-            body.push_str(&render_fold_trigger(
-                inactive_fold_key,
-                &format!("非在线任务（{total_offline}）"),
-                inactive_open,
-            ));
-            let mut offline_cards = String::new();
-            for snap in &offline_tasks {
-                offline_cards.push_str(&render_task_action_card(snap));
-            }
-            body.push_str(&mux::mux2_lazy(
+            let offline_html = mux::mux2_lazy(
                 inactive_open && total_offline > 0,
                 (),
-                |_| offline_cards,
+                |_| {
+                    offline_groups
+                        .iter()
+                        .flat_map(|(_, m)| m.iter().copied())
+                        .map(render_task_action_card)
+                        .collect::<String>()
+                },
                 |_| String::new(),
-            ));
-            body
+            );
+            format!(
+                r#"<div class="ha-graph-stack">{online_html}</div>{}{offline_html}"#,
+                render_fold_trigger(
+                    inactive_fold_key,
+                    &format!("非在线任务（{total_offline}）"),
+                    inactive_open,
+                ),
+            )
         },
     ));
     out

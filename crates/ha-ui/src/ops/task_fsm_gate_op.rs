@@ -31,6 +31,46 @@ pub fn ui_task_needs_human_attention(snap: &TaskSnapshot) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineTaskRuntimeFallbackRule {
+    pub is_archived: bool,
+    pub is_terminal: bool,
+    pub is_running: bool,
+    pub fallback: AgentRuntimeStatus,
+}
+
+// @table:decisions object=InlineTaskRuntimeFallback module=task_fsm_gate_op
+pub const INLINE_TASK_RUNTIME_FALLBACK_TABLE: &[InlineTaskRuntimeFallbackRule] = &[
+    InlineTaskRuntimeFallbackRule { is_archived: true,  is_terminal: false, is_running: false, fallback: AgentRuntimeStatus::Offline },
+    InlineTaskRuntimeFallbackRule { is_archived: true,  is_terminal: false, is_running: true,  fallback: AgentRuntimeStatus::Offline },
+    InlineTaskRuntimeFallbackRule { is_archived: true,  is_terminal: true,  is_running: false, fallback: AgentRuntimeStatus::Offline },
+    InlineTaskRuntimeFallbackRule { is_archived: true,  is_terminal: true,  is_running: true,  fallback: AgentRuntimeStatus::Offline },
+    InlineTaskRuntimeFallbackRule { is_archived: false, is_terminal: true,  is_running: false, fallback: AgentRuntimeStatus::Offline },
+    InlineTaskRuntimeFallbackRule { is_archived: false, is_terminal: true,  is_running: true,  fallback: AgentRuntimeStatus::Offline },
+    InlineTaskRuntimeFallbackRule { is_archived: false, is_terminal: false, is_running: true,  fallback: AgentRuntimeStatus::Busy    },
+    InlineTaskRuntimeFallbackRule { is_archived: false, is_terminal: false, is_running: false, fallback: AgentRuntimeStatus::Idle    },
+];
+
+/// Resolves the runtime status for an inline SSE `task` snapshot, ensuring a missing
+/// `runtimeStatus` field clears stale `Idle`/`Offline` when status transitions to `Running`.
+pub fn resolve_inline_task_runtime_status(
+    explicit: Option<AgentRuntimeStatus>,
+    status: TaskStatus,
+    archived: bool,
+) -> Option<AgentRuntimeStatus> {
+    if explicit.is_some() {
+        return explicit;
+    }
+    let is_terminal = status.is_terminal();
+    let is_running = status == TaskStatus::Running;
+    appsdk_table_engine::find_rule(INLINE_TASK_RUNTIME_FALLBACK_TABLE, |r| {
+        r.is_archived == archived && r.is_terminal == is_terminal && r.is_running == is_running
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.fallback)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskRuntimeWorkingRule {
     pub is_archived: bool,
     pub is_status_running: bool,
@@ -1686,14 +1726,11 @@ const GLOBAL_WORKER_STATUS_TABLE: &[GlobalWorkerStatusRule] = &[
     GlobalWorkerStatusRule { status_key: "waiting", status_label: "等待中", dot_cls: "wait",  order: 3 },
 ];
 
-fn classify_global_worker_role(snap: &TaskSnapshot) -> &'static GlobalWorkerRoleRule {
-    let sub = snap.policy_subagent_role();
-    let ak = snap
-        .agent_key
-        .as_deref()
-        .or(snap.current_owner.as_deref())
-        .unwrap_or("")
-        .trim();
+fn classify_global_worker_role_parts(
+    sub: Option<ha_types::SubagentRole>,
+    raw_agent_key: &str,
+) -> &'static GlobalWorkerRoleRule {
+    let ak = raw_agent_key.trim();
     let key = if sub == Some(ha_types::SubagentRole::Worker) {
         "worker"
     } else if sub == Some(ha_types::SubagentRole::Reviewer) {
@@ -1715,6 +1752,15 @@ fn classify_global_worker_role(snap: &TaskSnapshot) -> &'static GlobalWorkerRole
         .ok()
         .flatten()
         .unwrap_or(&GLOBAL_WORKER_ROLE_TABLE[2])
+}
+
+fn classify_global_worker_role(snap: &TaskSnapshot) -> &'static GlobalWorkerRoleRule {
+    let ak = snap
+        .agent_key
+        .as_deref()
+        .or(snap.current_owner.as_deref())
+        .unwrap_or("");
+    classify_global_worker_role_parts(snap.policy_subagent_role(), ak)
 }
 
 fn classify_global_worker_status(
@@ -1809,6 +1855,9 @@ pub struct GlobalWorkersDistribution {
     pub pending_groups: Vec<GlobalWorkerProjectGroup>,
     project_running_map: std::collections::BTreeMap<String, usize>,
     ceo_running: usize,
+    project_waiting_map: std::collections::BTreeMap<String, usize>,
+    ceo_waiting: usize,
+    pub working_task_ids: std::collections::BTreeSet<String>,
 }
 
 impl GlobalWorkersDistribution {
@@ -1820,6 +1869,18 @@ impl GlobalWorkersDistribution {
         self.ceo_running
     }
 
+    pub fn project_waiting_count(&self, project_id: &str) -> usize {
+        self.project_waiting_map.get(project_id).copied().unwrap_or(0)
+    }
+
+    pub fn ceo_waiting_count(&self) -> usize {
+        self.ceo_waiting
+    }
+
+    pub fn is_task_working(&self, task_id: &str) -> bool {
+        self.working_task_ids.contains(task_id)
+    }
+
     pub fn non_running_total(&self) -> usize {
         self.waiting_total + self.queued_total + self.blocked_total
     }
@@ -1827,6 +1888,8 @@ impl GlobalWorkersDistribution {
 
 /// Single-owner projection of all online tasks split strictly into genuinely executing
 /// (`running`) Workers versus non-executing (`waiting` / `queued` / `blocked`) tasks.
+/// Prefers the backend's `AuthoritativeStatusProjection` (`S11_BOARD_PROJECTION`) when present
+/// so incomplete task slices never undercount active workers.
 /// Guarantees `running_total == ceo_running_count() + sum(project_running_count())`.
 pub fn build_global_workers_distribution(
     store: &crate::store::UiV2AppStore,
@@ -1838,17 +1901,167 @@ pub fn build_global_workers_distribution(
     let mut ceo_running = 0usize;
     let mut project_running_map: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
+    let mut ceo_waiting = 0usize;
+    let mut project_waiting_map: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut working_task_ids: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     let mut role_counts_arr = [0usize; 8];
     let mut running_buckets: std::collections::BTreeMap<String, GlobalWorkerProjectGroup> =
         std::collections::BTreeMap::new();
     let mut pending_buckets: std::collections::BTreeMap<String, GlobalWorkerProjectGroup> =
         std::collections::BTreeMap::new();
+    let mut counted_running_ids: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+
+    let push_item = |buckets: &mut std::collections::BTreeMap<String, GlobalWorkerProjectGroup>,
+                     proj_id: String,
+                     proj_name: String,
+                     is_global: bool,
+                     item: GlobalWorkerTaskItem| {
+        let st_key = item.status_key;
+        let grp = buckets
+            .entry(proj_id.clone())
+            .or_insert_with(|| GlobalWorkerProjectGroup {
+                project_id: proj_id,
+                project_name: proj_name,
+                is_global,
+                running: 0,
+                waiting: 0,
+                queued: 0,
+                blocked: 0,
+                tasks: Vec::new(),
+            });
+        match st_key {
+            "running" => grp.running += 1,
+            "blocked" => grp.blocked += 1,
+            "queued" => grp.queued += 1,
+            _ => grp.waiting += 1,
+        }
+        grp.tasks.push(item);
+    };
+
+    let auth_proj = store.authoritative_projection.as_ref();
+    let auth_is_behind = auth_proj
+        .is_some_and(|p| store.sse_store.last_tasks_version() > p.tasks_version);
+    if let Some(proj) = auth_proj {
+        for (auth_pid, p_proj) in &proj.projects {
+            for rt in &p_proj.reasoning_tasks {
+                let Some(tid) = rt.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let snap_opt = store.sse_store.get_task(tid);
+                if snap_opt.is_some_and(|s| s.archived || s.status.is_terminal()) {
+                    continue;
+                }
+                if auth_is_behind {
+                    if let Some(snap) = snap_opt {
+                        if !crate::ops::is_task_runtime_actively_working(
+                            snap,
+                            store.task_runtime_status_for(&snap.task_id),
+                        ) {
+                            continue;
+                        }
+                    }
+                }
+                if !counted_running_ids.insert(tid.to_string()) {
+                    continue;
+                }
+                working_task_ids.insert(tid.to_string());
+                let (proj_id, proj_name, is_global) = if store.projects.iter().any(|p| p.id == *auth_pid) {
+                    (
+                        auth_pid.clone(),
+                        store.project_display_name(Some(auth_pid), None),
+                        false,
+                    )
+                } else if let Some(pid) =
+                    snap_opt.and_then(|s| resolve_online_task_project_bucket(store, s))
+                {
+                    (
+                        pid.to_string(),
+                        store.project_display_name(Some(pid), None),
+                        false,
+                    )
+                } else {
+                    ("global".to_string(), "CEO · 全局".to_string(), true)
+                };
+
+                let (title, role, session_label, updated_at) = if let Some(task) = snap_opt {
+                    let role = classify_global_worker_role(task);
+                    let title_trimmed = task.title.trim();
+                    let title = if title_trimmed.is_empty() {
+                        rt.title
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&task.task_id)
+                            .to_string()
+                    } else {
+                        title_trimmed.to_string()
+                    };
+                    (
+                        title,
+                        role,
+                        format_global_worker_session_label(
+                            role.role_key,
+                            task.session_id.as_deref(),
+                        ),
+                        task.updated_at.clone(),
+                    )
+                } else {
+                    let role = classify_global_worker_role_parts(rt.subagent_role, &rt.agent_key);
+                    let title = rt
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(tid)
+                        .to_string();
+                    let session_label = if role.role_key == "worker" {
+                        "后台执行".to_string()
+                    } else {
+                        format_global_worker_session_label(role.role_key, None)
+                    };
+                    (title, role, session_label, String::new())
+                };
+
+                running_total += 1;
+                role_counts_arr[role.order as usize] += 1;
+                if is_global {
+                    ceo_running += 1;
+                } else {
+                    *project_running_map.entry(proj_id.clone()).or_insert(0) += 1;
+                }
+                push_item(
+                    &mut running_buckets,
+                    proj_id,
+                    proj_name,
+                    is_global,
+                    GlobalWorkerTaskItem {
+                        task_id: tid.to_string(),
+                        title,
+                        role_key: role.role_key,
+                        role_label: role.role_label,
+                        status_key: "running",
+                        status_label: "运行中",
+                        dot_cls: "live",
+                        status_order: 0,
+                        session_label,
+                        updated_at,
+                    },
+                );
+            }
+        }
+    }
+
+    let allow_delta_running = auth_proj
+        .is_none_or(|p| store.sse_store.last_tasks_version() > p.tasks_version);
 
     for task in store.sse_store.tasks().values() {
-        if !store.is_task_online(task) {
+        if counted_running_ids.contains(&task.task_id) || !store.is_task_online(task) {
             continue;
         }
-        let is_working = store.is_task_actually_working(task);
+        let is_working = allow_delta_running && store.is_task_actually_working(task);
         let role = classify_global_worker_role(task);
         let st = classify_global_worker_status(task, is_working);
         let bucket_opt = resolve_online_task_project_bucket(store, task);
@@ -1881,43 +2094,29 @@ pub fn build_global_workers_distribution(
             updated_at: task.updated_at.clone(),
         };
 
-        let target_map = if is_working {
+        if is_working {
             running_total += 1;
+            working_task_ids.insert(task.task_id.clone());
             role_counts_arr[role.order as usize] += 1;
             if is_global {
                 ceo_running += 1;
             } else {
                 *project_running_map.entry(proj_id.clone()).or_insert(0) += 1;
             }
-            &mut running_buckets
+            push_item(&mut running_buckets, proj_id, proj_name, is_global, item);
         } else {
+            if is_global {
+                ceo_waiting += 1;
+            } else {
+                *project_waiting_map.entry(proj_id.clone()).or_insert(0) += 1;
+            }
             match st.status_key {
                 "blocked" => blocked_total += 1,
                 "queued" => queued_total += 1,
                 _ => waiting_total += 1,
             }
-            &mut pending_buckets
-        };
-
-        let grp = target_map
-            .entry(proj_id.clone())
-            .or_insert_with(|| GlobalWorkerProjectGroup {
-                project_id: proj_id,
-                project_name: proj_name,
-                is_global,
-                running: 0,
-                waiting: 0,
-                queued: 0,
-                blocked: 0,
-                tasks: Vec::new(),
-            });
-        match st.status_key {
-            "running" => grp.running += 1,
-            "blocked" => grp.blocked += 1,
-            "queued" => grp.queued += 1,
-            _ => grp.waiting += 1,
+            push_item(&mut pending_buckets, proj_id, proj_name, is_global, item);
         }
-        grp.tasks.push(item);
     }
 
     let finalize_groups = |map: std::collections::BTreeMap<String, GlobalWorkerProjectGroup>| {
@@ -1957,6 +2156,9 @@ pub fn build_global_workers_distribution(
         pending_groups: finalize_groups(pending_buckets),
         project_running_map,
         ceo_running,
+        project_waiting_map,
+        ceo_waiting,
+        working_task_ids,
     }
 }
 
