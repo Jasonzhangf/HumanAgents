@@ -5181,9 +5181,10 @@ impl UiV2AppStore {
                         self.composer_mode_open = false;
                     }
                     "/side" => {
-                        if self.live_sync_enabled {
-                            live_sync::on_prompt_submitted(self, "/side", None, &[], "steer", None);
-                        }
+                        self.remote_flags.status_notice = Some(
+                            "交互会话保持唯一活跃会话（main），/side 旁路子会话已停用；请直接在当前主会话继续，或用 /new 重置主会话。"
+                                .to_string(),
+                        );
                     }
                     "/clear" => {
                         self.queued_prompts.clear();

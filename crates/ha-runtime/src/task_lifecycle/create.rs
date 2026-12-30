@@ -671,6 +671,7 @@ impl KernelRuntime {
         mut input: TaskCreateInput,
         admitted: &ha_types::AdmittedTaskCreate,
     ) -> Result<ProjectedTask, KernelError> {
+        crate::session_task_tags::normalize_interactive_root_session_input(&mut input);
         match &admitted.route {
             ha_types::TaskCreateRoute::ReuseExisting {
                 target,
@@ -719,7 +720,31 @@ impl KernelRuntime {
                             }
                         }
                     }
-                    let snap = task_create_op(&self.store, input)?;
+                    let auto_tag_agent = crate::session_task_tags::should_auto_tag_new_task(&input)
+                        .then(|| input.agent_key.clone().or_else(|| input.initial_owner.clone()))
+                        .flatten();
+                    let mut snap = task_create_op(&self.store, input)?;
+                    if auto_tag_agent.is_some() {
+                        if let Some(agent_key) = snap.agent_key.as_deref() {
+                            let tag = crate::session_task_tags::allocatable_goal_tag_from_tasks(
+                                st.tasks.values().map(|t| t.as_ref()),
+                                agent_key,
+                                Some(snap.task_id.as_str()),
+                            );
+                            let patch_seq = snap.active_goal_patch_seq.saturating_add(1);
+                            let entry = crate::session_task_tags::append_task_goal_tag_patch(
+                                &self.store,
+                                &snap.task_id,
+                                &tag,
+                                &snap.title,
+                                patch_seq,
+                            )?;
+                            let tag_title = snap.title.clone();
+                            crate::session_task_tags::apply_goal_patch_to_snapshot(
+                                &mut snap, &entry, &tag, &tag_title, patch_seq,
+                            );
+                        }
+                    }
                     st.tasks.insert(snap.task_id.clone(), Arc::new(snap.clone()));
                     snap
                 };

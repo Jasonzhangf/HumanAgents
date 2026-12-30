@@ -426,7 +426,7 @@ impl KernelRuntime {
             })
         };
 
-        let loaded_tasks: Vec<LoadedBootTask> = if task_ids.len() <= 8 {
+        let mut loaded_tasks: Vec<LoadedBootTask> = if task_ids.len() <= 8 {
             task_ids.into_iter().filter_map(load_one).collect()
         } else {
             let workers = std::thread::available_parallelism()
@@ -463,6 +463,116 @@ impl KernelRuntime {
                 .filter_map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
                 .collect()
         };
+
+        // One-time/idempotent migration onto the unique interactive session: move every active
+        // interactive root task off legacy `tkt-*` / `sess-*` sessions onto `main`, auto-tag any
+        // untagged active root task with a session-unique `goal:X` tag, and archive stale
+        // non-main ledger records so old side sessions never surface as active again.
+        if !skip_recovery {
+            let mut root_indices: Vec<usize> = loaded_tasks
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    crate::session_task_tags::is_active_interactive_root(&item.snap)
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            root_indices.sort_by(|&a, &b| {
+                loaded_tasks[a]
+                    .snap
+                    .created_at
+                    .cmp(&loaded_tasks[b].snap.created_at)
+                    .then_with(|| loaded_tasks[a].tid.cmp(&loaded_tasks[b].tid))
+            });
+            for &idx in &root_indices {
+                let item = &mut loaded_tasks[idx];
+                let old_sid = ha_types::normalize_session_id(item.snap.session_id.as_deref());
+                if old_sid == ha_types::DEFAULT_MAIN_SESSION_ID {
+                    continue;
+                }
+                let mut data = BTreeMap::new();
+                data.insert(
+                    "sessionId".into(),
+                    Value::String(ha_types::DEFAULT_MAIN_SESSION_ID.to_string()),
+                );
+                match self.store.append(
+                    &self.store.journal_path(&item.tid),
+                    "task.updated",
+                    data,
+                ) {
+                    Ok(entry) => {
+                        item.snap.session_id =
+                            Some(ha_types::DEFAULT_MAIN_SESSION_ID.to_string());
+                        if !entry.ts.is_empty() {
+                            item.snap.updated_at = entry.ts;
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[ha-runtime][boot_recovery] migrate task {} session to main failed: {err}",
+                            item.tid
+                        );
+                    }
+                }
+            }
+            let mut used_by_agent: BTreeMap<String, std::collections::BTreeSet<String>> =
+                BTreeMap::new();
+            for &idx in &root_indices {
+                let snap = &loaded_tasks[idx].snap;
+                if let Some(agent_key) = snap.agent_key.as_deref() {
+                    let entry = used_by_agent.entry(agent_key.to_string()).or_default();
+                    for tag in crate::session_task_tags::task_active_goal_tags(snap) {
+                        let body = crate::session_task_tags::normalize_tag_body(&tag);
+                        if !body.is_empty() {
+                            entry.insert(body);
+                        }
+                    }
+                }
+            }
+            for &idx in &root_indices {
+                let needs_tag = crate::session_task_tags::task_active_goal_tags(
+                    &loaded_tasks[idx].snap,
+                )
+                .is_empty();
+                if !needs_tag {
+                    continue;
+                }
+                let Some(agent_key) = loaded_tasks[idx].snap.agent_key.clone() else {
+                    continue;
+                };
+                let used = used_by_agent.entry(agent_key).or_default();
+                let tag = crate::session_task_tags::next_goal_tag(used);
+                let body = crate::session_task_tags::normalize_tag_body(&tag);
+                let item = &mut loaded_tasks[idx];
+                let title = item.snap.title.clone();
+                let patch_seq = item.snap.active_goal_patch_seq.saturating_add(1);
+                match crate::session_task_tags::append_task_goal_tag_patch(
+                    &self.store,
+                    &item.tid,
+                    &tag,
+                    &title,
+                    patch_seq,
+                ) {
+                    Ok(entry) => {
+                        crate::session_task_tags::apply_goal_patch_to_snapshot(
+                            &mut item.snap,
+                            &entry,
+                            &tag,
+                            &title,
+                            patch_seq,
+                        );
+                        used.insert(body);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[ha-runtime][boot_recovery] auto-tag task {} failed: {err}",
+                            item.tid
+                        );
+                    }
+                }
+            }
+            self.archive_legacy_interactive_session_records();
+        }
 
         self.hydrate_task_live_stats_from_usage_ledger();
 

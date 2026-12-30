@@ -1068,8 +1068,7 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let requested_sid = ha_types::normalize_session_id(Some(session_id));
         let slash_policy = ha_types::lookup_chat_session_role_policy_by_key(agent_key);
-        let eff_sid = if cmd.kind == ha_operators::intake_op::SessionSlashCommandKind::New
-            && slash_policy.mode == ha_types::ChatSessionRolePolicyMode::SingleMainWithSubs
+        let eff_sid = if slash_policy.default_entry == ha_types::ChatSessionDefaultEntryMode::AlwaysMain
         {
             ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
         } else {
@@ -2164,14 +2163,20 @@ impl KernelRuntime {
             })
             .collect();
 
-        build_intake_context_reference_pure(
+        let mut context = build_intake_context_reference_pure(
             agent_key,
             &ws_facts,
             &chat_entries,
             &all_tasks,
             cutoff.map(|(_, ts)| ts),
             session_boundary_ts.as_deref(),
-        )
+        );
+        context.push_str(&crate::session_task_tags::format_session_task_tags_block(
+            agent_key,
+            &eff_sid,
+            &all_tasks,
+        ));
+        context
     }
 
     async fn run_real_intake_with_cutoff_in_session(
@@ -2190,7 +2195,8 @@ impl KernelRuntime {
             explicit_model_override,
         } = run;
         let eff_sid = ha_types::normalize_session_id(Some(session_id));
-        let static_sys = build_intake_system_prompt(agent_key);
+        let mut static_sys = build_intake_system_prompt(agent_key);
+        static_sys.push_str(crate::session_task_tags::INTAKE_PARALLEL_TAG_GUIDANCE);
         let dynamic_ref = self.build_intake_context_reference_with_cutoff_in_session(
             agent_key,
             Some(&eff_sid),
@@ -2643,6 +2649,56 @@ struct IntakeFastpathFallbackInput<'a> {
 }
 
 impl KernelRuntime {
+    fn tag_route_result_if_mentioned(
+        &self,
+        agent: &ha_types::CanonicalAgentKey,
+        eff_session_id: &str,
+        text: &str,
+        explicit_mode_is_steer: bool,
+    ) -> Option<IntakeParseResult> {
+        let target_slot = ha_types::effective_session_slot_key(
+            agent.canonical.as_str(),
+            Some(eff_session_id),
+        );
+        let st = self.read_scheduler();
+        let candidates: Vec<(String, Vec<String>)> = st
+            .tasks
+            .values()
+            .filter(|t| {
+                !t.archived
+                    && t.subagent_role.is_none()
+                    && t.parent_task_id.is_none()
+                    && t.stage != Some(ha_types::TaskStage::Closed)
+                    && t.status.is_live()
+                    && ha_types::task_projection_core::effective_runtime_session_slot(t.as_ref())
+                        == target_slot
+                    && intake_op::can_steer(agent, t.as_ref())
+            })
+            .map(|t| {
+                (
+                    t.task_id.clone(),
+                    crate::session_task_tags::task_active_goal_tags(t.as_ref()),
+                )
+            })
+            .collect();
+        let matched = crate::session_task_tags::mentioned_tag_task_ids(text, &candidates);
+        if matched.len() != 1 {
+            return None;
+        }
+        Some(IntakeParseResult {
+            decision: ExplicitIntakeDecision::RouteTask {
+                task_id: matched.into_iter().next().unwrap_or_default(),
+                action: if explicit_mode_is_steer {
+                    "steer".to_string()
+                } else {
+                    "amend".to_string()
+                },
+                directive: text.to_string(),
+            },
+            session_title: None,
+        })
+    }
+
     fn resolve_deterministic_intake_fastpath(
         &self,
         input: DeterministicIntakeFastpathInput<'_>,
@@ -2699,6 +2755,36 @@ impl KernelRuntime {
             .map(|t| t.task_id.clone())
             .collect();
         active_slot_root_ids.sort();
+        let tag_candidates: Vec<(String, Vec<String>)> = active_slot_root_ids
+            .iter()
+            .filter_map(|tid| {
+                st.tasks.get(tid).map(|task| {
+                    (
+                        tid.clone(),
+                        crate::session_task_tags::task_active_goal_tags(task.as_ref()),
+                    )
+                })
+            })
+            .collect();
+        let mentioned_tag_tids =
+            crate::session_task_tags::mentioned_tag_task_ids(text, &tag_candidates);
+        if mentioned_tag_tids.len() > 1 {
+            return Ok(None);
+        }
+        if let Some(tag_tid) = mentioned_tag_tids.into_iter().next() {
+            return Ok(Some(IntakeParseResult {
+                decision: ExplicitIntakeDecision::RouteTask {
+                    task_id: tag_tid,
+                    action: if explicit_mode_is_steer {
+                        "steer".to_string()
+                    } else {
+                        "amend".to_string()
+                    },
+                    directive: text.to_string(),
+                },
+                session_title: None,
+            }));
+        }
         let is_global_ceo_routing = ha_operators::fsm::lookup_scope_visibility(
             ha_types::ConsoleAgentRole::from_agent_key(agent.canonical.as_str()),
         )
@@ -2711,6 +2797,18 @@ impl KernelRuntime {
             explicit_mode_is_steer,
         })
         .map_err(KernelError::Invalid)?;
+        // A single active root task without an explicit binding must still be classified by the
+        // intake LLM: a genuinely separate user requirement should dispatch a new tagged
+        // parallel task, while a supplement/follow-up routes back to the existing task.
+        if matches!(
+            decision,
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
+        ) && explicit_bound_tid.is_none()
+            && active_slot_root_ids.len() == 1
+            && !explicit_mode_is_steer
+        {
+            return Ok(None);
+        }
         let resolved_tid = explicit_bound_tid.or_else(|| {
             (active_slot_root_ids.len() == 1).then(|| active_slot_root_ids.remove(0))
         });
@@ -2761,6 +2859,14 @@ impl KernelRuntime {
     ) -> Result<(IntakeParseResult, ActiveIntakeGuard), KernelError> {
         guard.update_stage("routing", 0, None, None);
         if self.config.provider_mode == "fake" {
+            if let Some(tag_routed) = self.tag_route_result_if_mentioned(
+                fastpath_args.agent,
+                fastpath_args.eff_session_id,
+                fastpath_args.text,
+                fastpath_args.explicit_mode_is_steer,
+            ) {
+                return Ok((tag_routed, guard));
+            }
             let parsed = match fastpath_args.dispatch_title_override {
                 Some(title) => IntakeParseResult {
                     decision: ExplicitIntakeDecision::Dispatch {

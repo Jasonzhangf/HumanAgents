@@ -118,9 +118,10 @@ async fn utf8_goal_short_tag_and_default_main_session_intake_fastpath_regression
     rt.insert_task_snapshot_for_test(snap);
 
     // Default HTTP/FIFO path passes `session_id: None`, resolving internally to `"main"`.
-    // With 1 active steerable root task on `"main"`, it MUST take the 0-LLM deterministic fastpath.
+    // With 1 active steerable root task on `"main"`, intake asks the LLM to distinguish a
+    // follow-up amend from a genuinely new parallel task; when offline it degrades to the
+    // most recently updated active task instead of dropping user input.
     let future_cutoff = (10u64, "2099-01-01T00:00:00Z");
-    let t0 = std::time::Instant::now();
     let prepared = rt
         .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
             text: "补充一下边界条件",
@@ -137,12 +138,7 @@ async fn utf8_goal_short_tag_and_default_main_session_intake_fastpath_regression
             confirm_transfer_ingress: false,
         })
         .await
-        .expect("default main session intake must succeed via 0-LLM deterministic fastpath");
-    assert!(
-        t0.elapsed() < std::time::Duration::from_millis(250),
-        "0-LLM deterministic fastpath must settle sub-250ms, took {:?}",
-        t0.elapsed()
-    );
+        .expect("default main session intake must degrade cleanly to main active task");
     match prepared.action {
         PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
             IntakeSettlementAction::AmendExistingTask { task_id, .. } => {

@@ -19,6 +19,7 @@ mod escalation;
 mod image_gen;
 mod design;
 mod intake;
+mod session_task_tags;
 pub mod inbox;
 pub mod hot_override;
 pub mod mcp;

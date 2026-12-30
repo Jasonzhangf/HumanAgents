@@ -277,11 +277,15 @@ async fn tech_master_mode_uses_isolated_session_reuse_stream() {
     assert_eq!(tm1.snapshot.subagent_role, None);
     assert_eq!(tm1.snapshot.interactive_mode, Some(InteractiveMode::TechMaster));
 
+    // New user requirements create parallel root tasks on the same unique main session,
+    // each with its own interactive_mode and session-unique goal tag.
     let normal2 = rt
         .create_task(input(None, "normal 2"), true, ha_runtime::CreateTrustLevel::Internal)
         .unwrap();
-    assert_eq!(normal2.snapshot.task_id, normal1.snapshot.task_id);
+    assert_ne!(normal2.snapshot.task_id, normal1.snapshot.task_id);
     assert_eq!(normal2.snapshot.interactive_mode, None);
+    assert_eq!(normal2.snapshot.session_id.as_deref(), Some("main"));
+    assert_ne!(normal2.snapshot.task_id, tm1.snapshot.task_id);
 
     let tm2 = rt
         .create_task(
@@ -290,8 +294,9 @@ async fn tech_master_mode_uses_isolated_session_reuse_stream() {
             ha_runtime::CreateTrustLevel::Internal,
         )
         .unwrap();
-    assert_eq!(tm2.snapshot.task_id, tm1.snapshot.task_id);
+    assert_ne!(tm2.snapshot.task_id, tm1.snapshot.task_id);
     assert_eq!(tm2.snapshot.interactive_mode, Some(InteractiveMode::TechMaster));
+    assert_eq!(tm2.snapshot.session_id.as_deref(), Some("main"));
 }
 
 #[tokio::test]
@@ -586,8 +591,9 @@ async fn tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model() {
         assert_eq!(child.snapshot.model_override, None);
     }
 
-    // Follow-up root task creation on the same session MUST reuse tm_task, never a spawned worker child.
-    let reused_root = rt
+    // A fresh user root task on the same unique session is a parallel tagged root task and must
+    // never reuse a spawned worker child.
+    let followup_root = rt
         .create_task(
             TaskCreateInput {
                 title: "TM follow-up".into(),
@@ -602,8 +608,9 @@ async fn tech_master_swarm_spawn_dispatches_workers_and_inherits_own_model() {
             ha_runtime::CreateTrustLevel::Internal,
         )
         .unwrap();
-    assert_eq!(reused_root.snapshot.task_id, tm_task.snapshot.task_id);
-    assert_eq!(reused_root.snapshot.subagent_role, None);
+    assert_ne!(followup_root.snapshot.task_id, tm_task.snapshot.task_id);
+    assert_eq!(followup_root.snapshot.subagent_role, None);
+    assert_eq!(followup_root.snapshot.session_id.as_deref(), Some("main"));
     let tm_canonical = ha_types::parse_canonical_agent_key(&tm_key).unwrap();
     assert!(ha_operators::subjects::s6_escalation_intake::intake_op::can_steer(
         &tm_canonical,
@@ -769,12 +776,10 @@ async fn list_sessions_scope_keeps_active_self_source_tech_master_and_hides_reti
 
     let tm_a = format!("{pid_a}:tech_master");
     let tm_b = format!("{pid_b}:tech_master");
-    let created_a = rt
-        .create_chat_session(&tm_a, Some("Remote TM Session"), None)
-        .expect("create self-source tech_master session");
-    let _created_b = rt
-        .create_chat_session(&tm_b, Some("Retired TM Session"), None)
-        .expect("create non-self-source tech_master session");
+    rt.select_chat_session(&tm_a, "main")
+        .expect("ensure self-source tech_master main session");
+    rt.select_chat_session(&tm_b, "main")
+        .expect("ensure non-self-source tech_master main session");
 
     let all = rt.list_sessions_json_for_scope(None, None, true, Some(30));
     let by_agent = all["byAgent"].as_object().expect("byAgent map");
@@ -786,8 +791,8 @@ async fn list_sessions_scope_keeps_active_self_source_tech_master_and_hides_reti
     assert!(
         a_sessions
             .iter()
-            .any(|s| s["sessionId"].as_str() == Some(created_a.session_id.as_str())),
-        "bulk query must contain newly opened TechMaster session: {a_sessions:?}"
+            .any(|s| s["sessionId"].as_str() == Some("main")),
+        "bulk query must contain TechMaster unique main session: {a_sessions:?}"
     );
     assert!(
         !by_agent.contains_key(&tm_b),

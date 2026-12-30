@@ -1726,6 +1726,41 @@ impl KernelRuntime {
                 }
             }
 
+            if policy_subagent_role.is_none()
+                && !snap.is_design_member()
+                && matches!(
+                    role,
+                    ConsoleAgentRole::Ceo
+                        | ConsoleAgentRole::Explicit
+                        | ConsoleAgentRole::TechMaster
+                )
+            {
+                let already_has_tags = assembled.messages.iter().rev().any(|m| {
+                    m.role == MessageRole::User
+                        && m.content.contains("<session-task-tags>")
+                });
+                if !already_has_tags {
+                    let session_tags = {
+                        let st = self.read_scheduler();
+                        let all: Vec<TaskSnapshot> =
+                            st.tasks.values().map(|t| t.as_ref().clone()).collect();
+                        crate::session_task_tags::format_agent_session_task_tags_tail(
+                            recipient,
+                            ha_types::normalize_session_id(snap.session_id.as_deref()).as_str(),
+                            task_id,
+                            &all,
+                        )
+                    };
+                    if let Some(block) = session_tags {
+                        append_dynamic_tail_digest(
+                            &mut assembled.messages,
+                            assembled.layout.frozen_len,
+                            block,
+                        );
+                    }
+                }
+            }
+
             if policy_subagent_role.is_none() && !snap.is_design_member() {
                 let already_has_charter_nudge = assembled.messages.iter().rev().any(|m| {
                     m.role == MessageRole::User
@@ -3102,7 +3137,7 @@ mod checkpoint_version_transition_tests {
                     title: "新需求（命名中）".into(),
                     directive: qq_directive.into(),
                     project_id: Some("global".into()),
-                    creator_id: Some("user".into()),
+                    creator_id: Some(ceo.clone()),
                     initial_owner: Some(ceo.clone()),
                     agent_key: Some(ceo.clone()),
                     session_id: Some("main".into()),
@@ -3284,7 +3319,7 @@ mod checkpoint_version_transition_tests {
                     title: "CEO main".into(),
                     directive: "Initial user question about routing".into(),
                     project_id: Some("global".into()),
-                    creator_id: Some("user".into()),
+                    creator_id: Some(ceo.clone()),
                     initial_owner: Some(ceo.clone()),
                     agent_key: Some(ceo.clone()),
                     session_id: Some("main".into()),
@@ -3418,7 +3453,7 @@ mod checkpoint_version_transition_tests {
                     title: "CEO digest test".into(),
                     directive: "Check cluster".into(),
                     project_id: Some("global".into()),
-                    creator_id: Some("user".into()),
+                    creator_id: Some(ceo.clone()),
                     initial_owner: Some(ceo.clone()),
                     agent_key: Some(ceo.clone()),
                     session_id: Some("main".into()),

@@ -299,14 +299,56 @@ impl KernelRuntime {
         agent_key: &str,
         requested_session_id: Option<&str>,
     ) -> String {
-        if let Some(raw) = parse_gate::first_non_empty(&[requested_session_id.as_deref()]) {
-            return normalize_session_id(Some(raw));
-        }
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
+        // Single-session interactive roles (CEO / project explicit / tech_master) have one
+        // canonical active session. Stale client requests carrying an old sub-session id must
+        // never split follow-up deliveries away from that unique main session.
         if policy.default_entry == ChatSessionDefaultEntryMode::AlwaysMain {
             return DEFAULT_MAIN_SESSION_ID.to_string();
         }
+        if let Some(raw) = parse_gate::first_non_empty(&[requested_session_id.as_deref()]) {
+            return normalize_session_id(Some(raw));
+        }
         self.resolve_external_ingress_session_id(agent_key)
+    }
+
+    /// Archives every legacy non-main session ledger record owned by an interactive role
+    /// (CEO / project explicit / tech_master). Historical chat journals stay on disk; only the
+    /// ledger record is hidden so old `tkt-*` / `sess-*` entries never masquerade as active
+    /// sessions under the single-session policy.
+    pub(crate) fn archive_legacy_interactive_session_records(&self) {
+        let mut stale: Vec<(String, String)> = Vec::new();
+        {
+            let ledger = self.chat_sessions.read();
+            for rec in ledger.sessions.values() {
+                if !rec.archived
+                    && !is_main_session_id(&rec.session_id)
+                    && crate::session_task_tags::is_interactive_role(&rec.agent_key)
+                {
+                    stale.push((rec.agent_key.clone(), rec.session_id.clone()));
+                }
+            }
+        }
+        if stale.is_empty() {
+            return;
+        }
+        self.chat_sessions
+            .update_best_effort("archive legacy non-main interactive sessions", |ledger| {
+                for (agent_key, sid) in &stale {
+                    let key = session_ledger_key(agent_key, sid);
+                    if let Some(rec) = ledger.sessions.get_mut(&key) {
+                        rec.archived = true;
+                    }
+                    if ledger.last_active_by_agent.get(agent_key).map(String::as_str)
+                        == Some(sid.as_str())
+                    {
+                        ledger
+                            .last_active_by_agent
+                            .insert(agent_key.clone(), DEFAULT_MAIN_SESSION_ID.to_string());
+                    }
+                }
+                Ok(())
+            });
     }
 
     fn build_main_record_from_disk(&self, agent_key: &str) -> ChatSessionRecord {
@@ -553,7 +595,7 @@ impl KernelRuntime {
             Some(true) => {
                 if !policy.allow_create_sub {
                     return Err(KernelError::Invalid(
-                        "当前角色不支持子会话，请使用 /new 新建主会话。".into(),
+                        "当前角色保持唯一活跃会话（main），不支持创建子会话；请直接在当前主会话继续，或用 /new 重置主会话。".into(),
                     ));
                 }
                 true
@@ -561,7 +603,7 @@ impl KernelRuntime {
             Some(false) => {
                 if !policy.allow_create_new {
                     return Err(KernelError::Invalid(
-                        "当前角色保持唯一主会话，请使用子会话（/side）或新建主会话（/new）。".into(),
+                        "当前角色保持唯一活跃会话（main），不支持新建主会话或旁路子会话；请直接在当前主会话继续，或用 /new 重置主会话。".into(),
                     ));
                 }
                 false
@@ -573,7 +615,7 @@ impl KernelRuntime {
                     false
                 } else {
                     return Err(KernelError::Invalid(format!(
-                        "角色 `{}` 不支持多会话创建",
+                        "角色 `{}` 保持唯一活跃会话（main），不支持创建新会话或子会话；请直接用 /new 重置主会话。",
                         policy.role_segment
                     )));
                 }
@@ -721,6 +763,14 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let sid = validate_session_id(session_id)?;
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
+        if policy.default_entry == ChatSessionDefaultEntryMode::AlwaysMain
+            && !is_main_session_id(&sid)
+            && !policy.allow_create_sub
+        {
+            return Err(KernelError::Invalid(
+                "当前角色保持唯一活跃会话（main），历史旁路子会话仅可查阅，不能恢复为活跃会话。".into(),
+            ));
+        }
         if is_main_session_id(&sid) {
             drop(self.ensure_session_record(agent_key, DEFAULT_MAIN_SESSION_ID)?);
         }
