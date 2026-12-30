@@ -1866,6 +1866,70 @@ impl KernelRuntime {
                 }
             }
 
+            if !snap.is_design_member()
+                && matches!(
+                    role,
+                    ConsoleAgentRole::Explicit
+                        | ConsoleAgentRole::TechMaster
+                        | ConsoleAgentRole::Implicit
+                )
+            {
+                if let Some(ws_cwd) = effective_snap
+                    .workspace_cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let already_has_orientation = assembled.messages.iter().rev().any(|m| {
+                        m.role == MessageRole::User
+                            && m.content.contains("<workspace-orientation ")
+                    });
+                    if !already_has_orientation {
+                        let pre_confirmed = snap
+                            .project_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|pid| {
+                                self.active_pre_confirmed_scopes_for_project(
+                                    pid,
+                                    chrono::Utc::now().timestamp_millis(),
+                                )
+                            })
+                            .unwrap_or_default();
+                        let orientation = ha_operators::fsm::format_workspace_orientation_tail(
+                            ws_cwd,
+                            effective_snap.workspace_cwd.as_deref(),
+                            &pre_confirmed,
+                        );
+                        append_dynamic_tail_digest(
+                            &mut assembled.messages,
+                            assembled.layout.frozen_len,
+                            orientation,
+                        );
+                    }
+                }
+            }
+
+            if !snap.is_design_member() {
+                let already_has_board_delta = assembled.messages.iter().rev().any(|m| {
+                    m.role == MessageRole::User
+                        && m.content.contains("<swarm-board-delta ")
+                });
+                if !already_has_board_delta {
+                    if let Some((head_seq, board_delta)) =
+                        self.build_swarm_board_delta_tail(task_id, effective_snap)
+                    {
+                        append_dynamic_tail_digest(
+                            &mut assembled.messages,
+                            assembled.layout.frozen_len,
+                            board_delta,
+                        );
+                        let _ = self.record_task_board_cursor(task_id, head_seq);
+                    }
+                }
+            }
+
             if policy_subagent_role.is_none() && !snap.is_design_member() {
                 let already_has_charter_nudge = assembled.messages.iter().rev().any(|m| {
                     m.role == MessageRole::User

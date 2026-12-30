@@ -139,12 +139,16 @@ pub(crate) fn merge_task_live_telemetry(
         entry.semantic_stage = tele.semantic_stage;
         entry.wait_detail = tele.wait_detail.clone();
         entry.wait_fire_at = tele.wait_fire_at.clone();
+        entry.waiting_on_timer = tele.waiting_on_timer;
     });
     when(entry.semantic_stage.is_empty() && !tele.wait_detail.is_empty(), || {
         entry.wait_detail = tele.wait_detail;
     });
     when(entry.semantic_stage.is_empty() && !tele.wait_fire_at.is_empty(), || {
         entry.wait_fire_at = tele.wait_fire_at;
+    });
+    when(tele.waiting_on_timer && entry.semantic_stage.is_empty(), || {
+        entry.waiting_on_timer = true;
     });
     when(!tele.progress_note.is_empty(), || { entry.progress_note = tele.progress_note; });
     when(!tele.started_at.is_empty(), || { entry.started_at = tele.started_at; });

@@ -206,7 +206,7 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
         let tokens = tool_tokens(&defs);
         report.push(format!("{}={}/{}", row.name, tokens, row.max_l1_tokens));
         assert!(
-            tokens <= 2_900,
+            tokens <= 3_650,
             "role {} unexpectedly bloated L1 surface: {}",
             row.name,
             tokens

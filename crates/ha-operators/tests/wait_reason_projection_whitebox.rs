@@ -1,7 +1,9 @@
 use ha_operators::status_projection_op::{
     resolve_waiting_semantic_stage, WaitingSemanticFacts, WAITING_SEMANTIC_STAGE_TABLE,
 };
-use ha_operators::subjects::s11_runtime_projection_plan::resolve_projected_task_semantic_stage;
+use ha_operators::subjects::s11_runtime_projection_plan::{
+    resolve_projected_task_semantic_stage, resolve_projected_task_wait_context, ProjectedWaitInputs,
+};
 use ha_types::{DeliveryOutcome, TaskSnapshot, TaskStatus};
 
 fn sample_waiting_snapshot(delivery_outcome: Option<DeliveryOutcome>) -> TaskSnapshot {
@@ -33,6 +35,37 @@ fn waiting_semantic_stage_table_covers_delegated_peer_and_outgoing_ticket() {
         stages.contains(&"等待跨项目工单"),
         "WAITING_SEMANTIC_STAGE_TABLE must map live outgoing tickets to 等待跨项目工单, got {stages:?}"
     );
+}
+
+#[test]
+fn reviewer_self_review_and_mid_task_waiting_never_misreport_awaiting_human_review() {
+    let stages: Vec<&str> = WAITING_SEMANTIC_STAGE_TABLE
+        .iter()
+        .map(|row| row.semantic_stage_zh)
+        .collect();
+    assert!(
+        !stages.contains(&"等待审查"),
+        "WAITING_SEMANTIC_STAGE_TABLE must NOT expose ambiguous 等待审查, got {stages:?}"
+    );
+    assert!(
+        stages.contains(&"内部自审中"),
+        "live reviewer subagent must map explicitly to 内部自审中, got {stages:?}"
+    );
+
+    let snap = sample_waiting_snapshot(Some(DeliveryOutcome::ExecutedPendingReview));
+    let rev_res = resolve_projected_task_wait_context(
+        &snap,
+        ProjectedWaitInputs {
+            has_live_reviewer: true,
+            live_reviewer_summary: Some("Verify batch20"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(rev_res.semantic_stage, "内部自审中");
+
+    // Mid-task Waiting yield with ExecutedPendingReview (not ReadyForReview) must NOT mask dead-wait or claim 等待审查.
+    let mid_stage = resolve_projected_task_semantic_stage(&snap, false, 0, false, false);
+    assert_ne!(mid_stage, "等待审查");
 }
 
 #[test]

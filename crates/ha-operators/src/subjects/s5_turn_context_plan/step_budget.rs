@@ -377,7 +377,10 @@ fn slice_rotation_candidate(
                 .saturating_sub(frozen_tokens)
                 .saturating_mul(2)
                 / 5;
-            let max_tail_tokens = (ctx.budget.trigger / 3).min(headroom_cap).max(4_096);
+            let max_tail_tokens = (ctx.budget.trigger / 3)
+                .min(headroom_cap)
+                .max(4_096)
+                .min(crate::checkpoint_op::AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS);
             let latest_user_goal = (!ctx.initial_layout.latest_instruction.trim().is_empty())
                 .then_some(ctx.initial_layout.latest_instruction.as_str());
             let saved_tail = crate::checkpoint_op::slice_atomic_save_retained_tail(

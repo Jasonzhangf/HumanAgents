@@ -254,7 +254,7 @@ test('WASM UI prevents stale projection double counting, unifies non-self-source
   const projBBlk = c2.split('<div class="proj-node ').find((b) => b.includes('data-select-project="proj-b"')) || '';
   assert.match(projABlk, /2 workers/, `proj-a shared session must include w-tm: ${projABlk}`);
   assert.doesNotMatch(projABlk, /后台 \+1/, `proj-a must NOT show phantom 后台 +1: ${projABlk}`);
-  assert.match(projBBlk, /等待 1/, `proj-b must show 等待 1 when delegated task is waiting: ${projBBlk}`);
+  assert.match(projBBlk, /后台待命 1/, `proj-b must show 后台待命 1 when delegated task is waiting: ${projBBlk}`);
   assert.doesNotMatch(projBBlk, /已完成|dot unread/, `proj-b must NOT show 已完成 when delegated task is waiting: ${projBBlk}`);
 });
 
@@ -306,11 +306,12 @@ test('WASM UI right pane mirrors left sidebar waiting state with section header,
 
   const c2 = callWasm(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   const c3 = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.match(c2, /等待 2/, `left sidebar must show 等待 2`);
-  assert.match(c3, /v2-live-section-head/, `right pane must separate active/waiting cards with section header`);
-  assert.match(c3, /等待中（2）/, `right pane section header must show 等待中（2）`);
-  assert.match(c3, /v2-live-breathe-dot is-wait/, `waiting cards must use amber is-wait dot`);
-  assert.match(c3, /v2-live-inline-status is-wait[^>]*>等待定时唤醒</, `waiting card must show semantic stage pill`);
+  assert.match(c2, /定时 1/, `left sidebar must show 定时 1`);
+  assert.match(c2, /后台待命 1/, `left sidebar must show 后台待命 1`);
+  assert.match(c3, /data-live-tile-task="w-timer"/, `waiting timer task must default to capsule`);
+  assert.match(c3, /data-live-tile-task="w-exp"/, `waiting explicit standby task must default to capsule`);
+  assert.match(c3, /v2-live-breathe-dot is-wait/, `waiting capsules must use amber is-wait dot`);
+  assert.match(c3, /等待定时唤醒/, `waiting capsule must show semantic stage`);
   const interTab = (c3.split('data-session-subview="interactive"')[1] || '').split('</button>')[0];
   assert.match(interTab, /dot wait/, `interactive tab dot must be wait when only waiting tasks exist: ${interTab}`);
   assert.doesNotMatch(interTab, /dot live/, `interactive tab dot must NOT be hardcoded live: ${interTab}`);

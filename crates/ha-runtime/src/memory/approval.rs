@@ -222,8 +222,133 @@ impl KernelRuntime {
 
     pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
         self.cleanup_expired_playground_tmp();
+        let _ = self.expire_and_compact_pending_memories(chrono::Utc::now());
         drop(self.record_periodic_host_resource_summary("midnight_consolidation"));
         None
+    }
+
+    /// Expires stale `>7d` pending memory proposals and compacts `memory/pending.jsonl`
+    /// so settled/removed rows do not accumulate unboundedly across days.
+    pub fn expire_and_compact_pending_memories(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> (usize, usize) {
+        use ha_operators::memory_lifecycle_op::fold_pending_memory_journal;
+
+        let mut expired_count = 0usize;
+        for m in self.list_active_memories(None) {
+            if m.approved || m.status != ha_types::MemoryApprovalStatus::Pending {
+                continue;
+            }
+            let is_stale = chrono::DateTime::parse_from_rfc3339(&m.created_at)
+                .ok()
+                .is_some_and(|dt| now.signed_duration_since(dt.with_timezone(&chrono::Utc)).num_days() >= 7);
+            if is_stale && self.settle_memory_via_chip_with_actor(&m.id, false, false, true).is_ok()
+            {
+                expired_count += 1;
+            }
+        }
+
+        let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
+        if !pending_path.exists() {
+            return (expired_count, 0);
+        }
+        let entries = self.store.replay(&pending_path);
+        let orig_len = entries.len();
+        if orig_len == 0 {
+            return (expired_count, 0);
+        }
+        let proj = fold_pending_memory_journal(entries.clone());
+        let unreflected_removed: std::collections::HashSet<&str> = proj
+            .tracked_removed_ids_ordered
+            .iter()
+            .filter(|id| !proj.reflected_ids_set.contains(*id))
+            .map(String::as_str)
+            .collect();
+        let mut latest_pending_seq: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+        let mut latest_reviewed_seq: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+        let mut first_approved_seq: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+        let mut first_tracked_removed_seq: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+
+        for e in &entries {
+            match e.kind.as_str() {
+                "memory.pending" => {
+                    if let Some(id) = e.data.get("id").and_then(Value::as_str) {
+                        latest_pending_seq.insert(id.to_string(), e.seq);
+                    }
+                }
+                "memory.reviewed" => {
+                    if let Some(id) = e.data.get("id").and_then(Value::as_str) {
+                        latest_reviewed_seq.insert(id.to_string(), e.seq);
+                    }
+                }
+                "memory.approved" => {
+                    if let Some(id) = e.data.get("id").and_then(Value::as_str) {
+                        first_approved_seq.entry(id.to_string()).or_insert(e.seq);
+                    }
+                }
+                "memory.removed" => {
+                    if let Some(id) = e.data.get("id").and_then(Value::as_str) {
+                        if e.data.get("trackReflection").and_then(Value::as_bool) == Some(true) {
+                            first_tracked_removed_seq
+                                .entry(id.to_string())
+                                .or_insert(e.seq);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut kept: Vec<ha_types::JournalEntry> = Vec::with_capacity(orig_len);
+        for mut e in entries {
+            let keep = match e.kind.as_str() {
+                "memory.pending" => e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    latest_pending_seq.get(id) == Some(&e.seq)
+                        && (!proj.removed_ids_set.contains(id) || unreflected_removed.contains(id))
+                }),
+                "memory.reviewed" => e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    !proj.removed_ids_set.contains(id)
+                        && latest_reviewed_seq.get(id) == Some(&e.seq)
+                }),
+                "memory.approved" => e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    !proj.removed_ids_set.contains(id)
+                        && first_approved_seq.get(id) == Some(&e.seq)
+                }),
+                "memory.removed" => e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    unreflected_removed.contains(id)
+                        && first_tracked_removed_seq.get(id) == Some(&e.seq)
+                }),
+                _ => false,
+            };
+            if keep {
+                e.seq = (kept.len() + 1) as u64;
+                kept.push(e);
+            }
+        }
+
+        let pruned = orig_len.saturating_sub(kept.len());
+        if pruned > 0 {
+            let mut out = String::new();
+            for entry in &kept {
+                if let Ok(line) = serde_json::to_string(entry) {
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+            }
+            if let Err(err) = ha_store::write_file_atomic(&pending_path, &out) {
+                eprintln!(
+                    "[ha-runtime][memory] compact pending.jsonl {} failed: {err}",
+                    pending_path.display()
+                );
+                return (expired_count, 0);
+            }
+        }
+        (expired_count, pruned)
     }
 
     pub(crate) fn spawn_midnight_memory_consolidator(self: &std::sync::Arc<Self>) {
@@ -686,6 +811,11 @@ impl KernelRuntime {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID);
+        self.revoke_project_learned_permissions_one_strike(
+            proj_id,
+            &format!("user_correction:{trigger_tool}"),
+            Some(&source_task.task_id),
+        );
         let now = chrono::Utc::now();
         let (memory_queue_count, active_same_project, recent_completed_same_source) = {
             let st = self.read_scheduler();
@@ -1053,8 +1183,24 @@ impl KernelRuntime {
         section: Option<&str>,
         content: &str,
     ) -> Result<PathBuf, String> {
+        self.update_core_memory_md_keyed(mode, section, None, None, content)
+    }
+
+    pub fn update_core_memory_md_keyed(
+        &self,
+        mode: &str,
+        section: Option<&str>,
+        rule_key: Option<&str>,
+        user_quote: Option<&str>,
+        content: &str,
+    ) -> Result<PathBuf, String> {
         let path = self.ensure_core_memory_md_exists()?;
-        self.update_markdown_file(&path, "memory.md", mode, section, content)
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let next = ha_operators::fsm::upsert_or_append_habits_markdown(
+            &existing, mode, section, rule_key, user_quote, content,
+        )?;
+        self.write_markdown_atomic(&path, "memory.md", &next)?;
+        Ok(path)
     }
 
     /// Ensures `<data_root>/memory/USER.md` exists locally without overwriting user edits.
@@ -1089,8 +1235,24 @@ impl KernelRuntime {
         section: Option<&str>,
         content: &str,
     ) -> Result<PathBuf, String> {
+        self.update_user_habits_md_keyed(mode, section, None, None, content)
+    }
+
+    pub fn update_user_habits_md_keyed(
+        &self,
+        mode: &str,
+        section: Option<&str>,
+        rule_key: Option<&str>,
+        user_quote: Option<&str>,
+        content: &str,
+    ) -> Result<PathBuf, String> {
         let path = self.ensure_user_habits_md_exists()?;
-        self.update_markdown_file(&path, "USER.md", mode, section, content)
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let next = ha_operators::fsm::upsert_or_append_habits_markdown(
+            &existing, mode, section, rule_key, user_quote, content,
+        )?;
+        self.write_markdown_atomic(&path, "USER.md", &next)?;
+        Ok(path)
     }
 
     /// Two-layer Skills-style scoped memory loader driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`:
@@ -1457,18 +1619,47 @@ impl KernelRuntime {
             && self
                 .settle_memory_via_chip_with_actor(&plan.memory_id, true, false, true)
                 .is_ok();
-        let auto_rejected = !auto_approved
+        let mut auto_rejected = !auto_approved
             && plan.should_auto_reject
             && self
                 .settle_memory_via_chip_with_actor(&plan.memory_id, false, false, true)
                 .is_ok();
-        let advice = build_completed_memory_review_advice_pure(
-            &plan,
-            auto_rejected,
-            &snap.task_id,
-            chrono::Utc::now().to_rfc3339(),
-        );
-        self.record_memory_review_advice(&plan.memory_id, advice);
+        let mut auto_revised = false;
+        if !auto_approved && !auto_rejected && plan.verdict_code == "revise" {
+            let already_revision = self
+                .list_active_memories(None)
+                .into_iter()
+                .find(|m| m.id == plan.memory_id)
+                .is_some_and(|m| {
+                    m.title.trim_start().starts_with("[记忆修订]")
+                        || m.task_id
+                            .as_deref()
+                            .and_then(|tid| self.get_task(tid))
+                            .is_some_and(|t| {
+                                t.snapshot.title.trim_start().starts_with("[记忆修订]")
+                            })
+                });
+            if already_revision {
+                auto_rejected = self
+                    .settle_memory_via_chip_with_actor(&plan.memory_id, false, false, true)
+                    .is_ok();
+            } else if let Some(rt_arc) = self.upgrade_arc() {
+                auto_revised = rt_arc
+                    .revise_pending_memory(&plan.memory_id, &plan.reason)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            }
+        }
+        if !auto_revised {
+            let advice = build_completed_memory_review_advice_pure(
+                &plan,
+                auto_rejected,
+                &snap.task_id,
+                chrono::Utc::now().to_rfc3339(),
+            );
+            self.record_memory_review_advice(&plan.memory_id, advice);
+        }
         if let Err(err) = self.store.append(
             &self.store.journal_path(&snap.task_id),
             "task.closed",

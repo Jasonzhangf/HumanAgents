@@ -377,7 +377,7 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
         has_human_permission_request: None,
         awaits_manager_acceptance: None,
         awaits_review: None,
-        semantic_stage_zh: "等待审查",
+        semantic_stage_zh: "内部自审中",
     },
     WaitingSemanticRule {
         status: TaskStatus::Waiting,
@@ -449,7 +449,7 @@ pub const WAITING_SEMANTIC_STAGE_TABLE: &[WaitingSemanticRule] = &[
         has_human_permission_request: None,
         awaits_manager_acceptance: None,
         awaits_review: Some(true),
-        semantic_stage_zh: "等待审查",
+        semantic_stage_zh: "内部待验收",
     },
     WaitingSemanticRule {
         status: TaskStatus::Blocked,
@@ -764,10 +764,12 @@ pub fn project_authoritative_status_snapshot_with_active(
         }
 
         let is_human_wait = is_wait
-            && t.pending_approval
-                .as_ref()
-                .map(|a| a.requires_human)
-                .unwrap_or(false);
+            && (t.pending_ask.is_some()
+                || t.pending_approval.as_ref().is_some_and(|a| {
+                    a.requires_human
+                        && (a.current_approver.trim().is_empty()
+                            || a.current_approver.trim() == "human")
+                }));
         if is_human_wait {
             global_waiting += 1;
             let p = proj_map.entry(proj_id.clone()).or_default();

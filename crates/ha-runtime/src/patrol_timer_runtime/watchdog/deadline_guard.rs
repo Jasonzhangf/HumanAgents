@@ -386,16 +386,12 @@ impl KernelRuntime {
         let first_limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
             "HA_HUMAN_WAIT_CEO_TIMEOUT_SECS",
         );
-        let second_limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
-            "HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS",
-        );
         #[derive(Clone)]
         struct HumanWaitCandidate {
             snap: TaskSnapshot,
             marker: String,
             stage: u8,
             idle_secs: i64,
-            action: DeadlineGuardAction,
             has_blocked_capability: bool,
             approval_id: String,
             question: String,
@@ -442,43 +438,25 @@ impl KernelRuntime {
                     .max(0);
                 let marker = format!("human-wait-deadline:{}:{}", snap.task_id, snap.owner_epoch);
                 let marker_raw = patrol.patrol_woken_parents.get(&marker).map(String::as_str);
-                let (mut stage, last_ts) = marker_raw
+                let mut stage = marker_raw
                     .and_then(|raw| raw.split_once(':'))
-                    .and_then(|(s, ts)| {
-                        Some((s.parse::<u8>().ok()?, ts.parse::<i64>().ok()?))
-                    })
-                    .unwrap_or((0, 0));
-                if stage > 2 {
-                    stage = 2;
+                    .and_then(|(s, _)| s.parse::<u8>().ok())
+                    .unwrap_or(0);
+                if stage > 1 {
+                    stage = 1;
                 }
-                let elapsed_since_last = if stage == 1 {
-                    (now.timestamp() - last_ts).max(0) as u64
-                } else {
-                    0
-                };
-                let threshold_reached = if stage == 0 {
-                    idle_secs as u64 >= first_limit
-                } else if stage == 1 {
-                    elapsed_since_last >= second_limit
-                } else {
-                    false
-                };
+                let threshold_reached = stage == 0 && (idle_secs as u64 >= first_limit);
                 let action = evaluate_deadline_guard(DeadlineGuardFacts {
                     kind: DeadlineGuardKind::HumanWait,
                     threshold_reached,
                     escalation_stage: stage,
                 });
-                if matches!(
-                    action,
-                    DeadlineGuardAction::EscalateHumanWaitFirst
-                        | DeadlineGuardAction::EscalateHumanWaitSecond
-                ) {
+                if action == DeadlineGuardAction::EscalateHumanWaitFirst {
                     out.push(HumanWaitCandidate {
                         snap: snap.as_ref().clone(),
                         marker,
                         stage,
                         idle_secs,
-                        action,
                         has_blocked_capability: approval_opt
                             .is_some_and(|a| a.blocked_capability.is_some()),
                         approval_id: approval_opt
@@ -516,11 +494,7 @@ impl KernelRuntime {
             } else {
                 c.options.join(" / ")
             };
-            let stage_label = if c.action == DeadlineGuardAction::EscalateHumanWaitSecond {
-                "second_reminder"
-            } else {
-                "first_reminder"
-            };
+            let stage_label = "first_reminder";
             let meta = self.qqbot_sender_meta_for(
                 c.snap.agent_key.as_deref(),
                 Some(&proj_id),

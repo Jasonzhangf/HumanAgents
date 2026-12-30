@@ -71,14 +71,18 @@ pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     &format!("unsupported approval decision tool `{}`", ctx.call.name),
                 )
             })?;
+        let remember_for_project = ctx
+            .args
+            .alias_bool_or(&["rememberForProject", "remember_for_project"], false);
         match ctx
             .rt
-            .resolve_task_approval_decision_with_scope(
+            .resolve_task_approval_decision_with_scope_and_remember(
                 target_tid,
                 decision,
                 ctx.holder,
                 note,
                 grant_write_scope,
+                remember_for_project,
                 ha_types::ApprovalChannel::Agent,
             )
             .await
@@ -315,6 +319,14 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         if let Some(target_tid_owned) = resolved_target_tid {
             let target_tid = target_tid_owned.as_str();
+            if let Some(req_goal_id) = ctx.args.opt_str_any(&["goalId", "goal_id"]) {
+                ha_operators::goal_patch_op::validate_portfolio_goal_task_binding(
+                    &ctx.snap.goal_patches,
+                    req_goal_id,
+                    target_tid,
+                )
+                .map_err(|m| err_text(AgentErrorCode::InvalidInput, &m))?;
+            }
             use ha_operators::fsm::object_coupling_table::SWARM_DIRECTED_INPUT;
             let msg_opt = ctx.args.trimmed("message").filter(|s| !s.is_empty());
             let body_opt = ctx.args.trimmed("body").filter(|s| !s.is_empty());

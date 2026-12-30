@@ -589,6 +589,35 @@ pub const CONTEXT_WATERMARK_SUGGEST_OFFSET_PERCENT: u8 = 30;
 pub const CONTEXT_WATERMARK_URGENT_OFFSET_PERCENT: u8 = 13;
 pub const WORKER_PROACTIVE_SAVE_STEP_THRESHOLD: usize = 15;
 pub const WORKER_PROACTIVE_SAVE_MIN_PERCENT: usize = 30;
+pub const PROACTIVE_LARGE_WINDOW_MIN_TOKENS: usize = 200_000;
+pub const PROACTIVE_PACING_GENTLE_TOKENS: usize = 35_000;
+pub const PROACTIVE_PACING_STRONG_TOKENS: usize = 48_000;
+pub const PROACTIVE_PACING_GENTLE_STEPS: usize = 18;
+pub const PROACTIVE_PACING_STRONG_STEPS: usize = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProactivePacingRule {
+    pub min_large_window_tokens: usize,
+    pub min_estimated_tokens: usize,
+    pub min_turn_steps: usize,
+    pub nudge: &'static str,
+}
+
+// @table:decisions object=ProactivePacingWatermark module=repeat_tool_guard_op
+pub const PROACTIVE_PACING_WATERMARK_TABLE: &[ProactivePacingRule] = &[
+    ProactivePacingRule {
+        min_large_window_tokens: PROACTIVE_LARGE_WINDOW_MIN_TOKENS,
+        min_estimated_tokens: PROACTIVE_PACING_STRONG_TOKENS,
+        min_turn_steps: PROACTIVE_PACING_STRONG_STEPS,
+        nudge: "当前上下文已累计较高体量或长步数：请立即调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 主动压缩（自动保留目标、已读写文件索引与最近步），并将独立子阶段用 swarm.spawn(shards=[...]) 并行派发，避免单轮上下文继续膨胀。",
+    },
+    ProactivePacingRule {
+        min_large_window_tokens: PROACTIVE_LARGE_WINDOW_MIN_TOKENS,
+        min_estimated_tokens: PROACTIVE_PACING_GENTLE_TOKENS,
+        min_turn_steps: PROACTIVE_PACING_GENTLE_STEPS,
+        nudge: "当前阶段上下文或步数已达主动整理水位：若子阶段结论已落定，建议调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 轻量存档压缩（自动保留目标、已读写文件索引与最近步）。",
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextWatermarkTelemetry {
@@ -684,6 +713,17 @@ pub fn evaluate_proactive_compaction_nudge_with_offsets(
                         cmp::ge(used_pct, WORKER_PROACTIVE_SAVE_MIN_PERCENT),
                     );
                     worker_due.then_some(WORKER_PROACTIVE_SAVE_STEP_NUDGE)
+                })
+                .or_else(|| {
+                    appsdk_table_engine::ordered(PROACTIVE_PACING_WATERMARK_TABLE, |r| {
+                        let by_tokens = logic::and(
+                            cmp::ge(telemetry.window_tokens, r.min_large_window_tokens),
+                            cmp::ge(telemetry.estimated_tokens, r.min_estimated_tokens),
+                        );
+                        let by_steps = cmp::ge(turn_steps_used, r.min_turn_steps);
+                        logic::or(by_tokens, by_steps)
+                    })
+                    .map(|r| r.nudge)
                 })
         })
         .flatten()

@@ -1025,11 +1025,50 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     ) {
         return Err("CheckpointCursor transition forbids Save".into());
     }
+    let snap = load_full_task_snapshot(ctx.rt, ctx.task_id)
+        .ok_or_else(|| format!("找不到当前任务：{}", ctx.task_id))?;
+    if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
+        return Err(format!(
+            "任务 {} 已处于终态，不能再执行 checkpoint.save。",
+            ctx.task_id
+        ));
+    }
+
+    let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
+    let ckpt_bound = snap
+        .checkpoints
+        .iter()
+        .filter(|c| c.branch_status == ha_types::CheckpointBranchStatus::Active)
+        .filter_map(|c| c.journal_to_seq)
+        .max()
+        .unwrap_or(0);
+    let journal_bound = entries
+        .iter()
+        .filter(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
+        .map(|e| e.seq)
+        .max()
+        .unwrap_or(0);
+    let prev_boundary_seq = ckpt_bound.max(journal_bound);
+    let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
+    let journal_from_seq = prev_boundary_seq.saturating_add(1).min(max_seq.max(1));
+    let journal_to_seq = max_seq.max(journal_from_seq);
+    let span_tool_calls = entries
+        .iter()
+        .filter(|e| e.seq >= journal_from_seq && e.seq <= journal_to_seq && e.kind == "tool.call")
+        .count();
+
     let compact_flag = ctx.call.arguments.get("compact").and_then(Value::as_bool);
     let explicit_archive_only = compact_flag == Some(false);
     let explicit_compact = compact_flag == Some(true);
     let has_structured_payload = ctx.args.trimmed("title").is_some_and(|s| !s.is_empty())
         && ctx.args.trimmed("conclusion").is_some_and(|s| !s.is_empty());
+    let verified_facts = ctx.args.str_vec("verifiedFacts");
+    let has_verified_facts = verified_facts.iter().any(|f| !f.trim().is_empty());
+    let artifacts = ctx.args.str_vec("artifacts");
+    let has_explicit_artifacts = artifacts.iter().any(|a| !a.trim().is_empty());
+    let next_goal = ctx.args.trimmed("nextGoal").map(ToString::to_string);
+    let raw_tags = ctx.args.str_vec("tags");
+    let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
     let latest_tokens = ctx
         .rt
         .latest_task_usage_input_tokens(ctx.task_id, ctx.holder)
@@ -1040,13 +1079,15 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             })
         })
         .unwrap_or(0);
-    let below_min_compact_watermark =
-        latest_tokens < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_TOKENS;
-    let mode = ha_operators::checkpoint_op::resolve_agent_save_execution_mode(
+    let below_min_compact_watermark = latest_tokens
+        < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_TOKENS
+        && span_tool_calls < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_SPAN_STEPS;
+    let mode = ha_operators::checkpoint_op::resolve_agent_save_execution_mode_with_facts(
         ctx.in_live_turn_loop,
         explicit_archive_only,
         explicit_compact,
         has_structured_payload,
+        has_verified_facts,
         below_min_compact_watermark,
     );
     let gated_by_low_watermark = ctx.in_live_turn_loop
@@ -1054,20 +1095,6 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         && !explicit_compact
         && has_structured_payload
         && below_min_compact_watermark;
-    let verified_facts = ctx.args.str_vec("verifiedFacts");
-    let artifacts = ctx.args.str_vec("artifacts");
-    let next_goal = ctx.args.trimmed("nextGoal").map(ToString::to_string);
-    let raw_tags = ctx.args.str_vec("tags");
-    let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
-
-    let snap = load_full_task_snapshot(ctx.rt, ctx.task_id)
-        .ok_or_else(|| format!("找不到当前任务：{}", ctx.task_id))?;
-    if snap.stage == Some(TaskStage::Closed) || snap.status.is_terminal() {
-        return Err(format!(
-            "任务 {} 已处于终态，不能再执行 checkpoint.save。",
-            ctx.task_id
-        ));
-    }
 
     if mode == ha_operators::checkpoint_op::AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact {
         let mut hint_facts = verified_facts;
@@ -1112,30 +1139,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .ok_or("checkpoint.save 需要非空 conclusion")?;
     let title: String = title_raw.replace('\n', " ").trim().chars().take(50).collect();
 
-    let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
-    let ckpt_bound = snap
-        .checkpoints
-        .iter()
-        .filter(|c| c.branch_status == ha_types::CheckpointBranchStatus::Active)
-        .filter_map(|c| c.journal_to_seq)
-        .max()
-        .unwrap_or(0);
-    let journal_bound = entries
-        .iter()
-        .filter(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
-        .map(|e| e.seq)
-        .max()
-        .unwrap_or(0);
-    let prev_boundary_seq = ckpt_bound.max(journal_bound);
-    let max_seq = entries.last().map(|e| e.seq).unwrap_or(0);
-    let journal_from_seq = prev_boundary_seq.saturating_add(1).min(max_seq.max(1));
-    let journal_to_seq = max_seq.max(journal_from_seq);
-
-    let span_tool_calls = entries
-        .iter()
-        .filter(|e| e.seq >= journal_from_seq && e.seq <= journal_to_seq && e.kind == "tool.call")
-        .count();
-    if span_tool_calls >= 5 && verified_facts.is_empty() && conclusion.chars().count() < 80 {
+    if span_tool_calls >= 5 && !has_verified_facts && conclusion.chars().count() < 80 {
         return Err(format!(
             "checkpoint.save 质量不足：本段已执行 {span_tool_calls} 次工具调用，请先提炼具体 verifiedFacts（已核验的文件路径、符号、命令与实测结果）及重要成果 artifacts，或写出 >=80 字的事实核定 conclusion，再执行交接保存。"
         ));
@@ -1146,10 +1150,12 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         snap.active_checkpoint_id.as_deref(),
     );
     let (merged_facts, merged_artifacts) =
-        ha_operators::checkpoint_op::merge_checkpoint_facts_and_artifacts_from_spine(
+        ha_operators::checkpoint_op::synthesize_checkpoint_state_facts_and_artifacts(
             &lineage.active_spine,
             &verified_facts,
+            has_verified_facts,
             &artifacts,
+            has_explicit_artifacts,
         );
     let (child_file_changes, extra_changed_paths, child_lookups) =
         ctx.rt.collect_subtree_checkpoint_evidence(ctx.task_id, &snap);
@@ -1213,21 +1219,35 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .config
         .compact_keep_recent_steps
         .min(ha_operators::checkpoint_op::AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS);
-    let max_tail_tokens = (ctx.rt.config.context_window_tokens / 4).max(4_096);
+    let max_tail_tokens = (ctx.rt.config.context_window_tokens / 4)
+        .max(4_096)
+        .min(ha_operators::checkpoint_op::AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS);
     let root_for_tail = if !active_root_goal.is_empty() {
         active_root_goal.as_str()
     } else {
         snap.directive.as_str()
     };
-    let retained = ha_operators::checkpoint_op::slice_agent_save_retained_tail(
-        live_slice,
-        0,
-        live_slice.len(),
-        max_steps,
-        max_tail_tokens,
-        latest_user_goal,
-        root_for_tail,
-    );
+    let retained = if ctx.in_live_turn_loop {
+        ha_operators::checkpoint_op::slice_atomic_save_retained_tail(
+            live_slice,
+            0,
+            live_slice.len(),
+            max_steps,
+            max_tail_tokens,
+            latest_user_goal,
+            root_for_tail,
+        )
+    } else {
+        ha_operators::checkpoint_op::slice_agent_save_retained_tail(
+            live_slice,
+            0,
+            live_slice.len(),
+            max_steps,
+            max_tail_tokens,
+            latest_user_goal,
+            root_for_tail,
+        )
+    };
     let recovery = if retained.messages.is_empty() {
         None
     } else {
@@ -1305,6 +1325,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     }
     if should_reset_live {
         ctx.rt.clear_live_turn_context(ctx.task_id);
+        ctx.rt.clear_latest_task_usage_input_tokens(ctx.task_id);
     }
     ctx.rt.broadcast_update(
         "task.updated",
@@ -1606,6 +1627,13 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 branched_data,
             )
             .map_err(|e| e.to_string())?;
+        if let Some(pid) = snap.project_id.as_deref() {
+            ctx.rt.revoke_project_learned_permissions_one_strike(
+                pid,
+                "checkpoint_rollback",
+                Some(ctx.task_id),
+            );
+        }
 
         let rebuilt = ctx
             .rt
@@ -2883,16 +2911,25 @@ pub(super) fn op_user_habits_read(ctx: &KernelToolCtx<'_>) -> Result<String, Str
 }
 
 pub(super) fn op_user_habits_save(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    ha_operators::fsm::evaluate_habits_save_scope_for_holder(ctx.holder)?;
     let target = ctx.args.trimmed_or("target", "user");
     let mode = ctx.args.trimmed_or("mode", "append");
     let section = ctx.args.trimmed("section");
+    let rule_key = ctx.args.trimmed("ruleKey");
+    let user_quote = ctx.args.trimmed("userQuote");
     let content = ctx
         .args
         .trimmed("content")
         .ok_or_else(|| "user.habits_save 缺少必填参数 content".to_string())?;
     let path = match target {
-        "user" | "" => ctx.rt.update_user_habits_md(mode, section, content)?,
-        "memory" => ctx.rt.update_core_memory_md(mode, section, content)?,
+        "user" | "" => {
+            ctx.rt
+                .update_user_habits_md_keyed(mode, section, rule_key, user_quote, content)?
+        }
+        "memory" => {
+            ctx.rt
+                .update_core_memory_md_keyed(mode, section, rule_key, user_quote, content)?
+        }
         other => {
             return Err(format!(
                 "user.habits_save 不支持的 target={other:?}（仅支持 user 或 memory）"
@@ -2905,6 +2942,7 @@ pub(super) fn op_user_habits_save(ctx: &KernelToolCtx<'_>) -> Result<String, Str
         "target": if target.is_empty() { "user" } else { target },
         "mode": mode,
         "section": section,
+        "ruleKey": rule_key,
         "path": path.display().to_string(),
     }))
 }

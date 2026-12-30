@@ -42,7 +42,7 @@ fn deadline_guard_table_contains_zero_kill_actions() {
             threshold_reached: true,
             escalation_stage: 1,
         }),
-        DeadlineGuardAction::EscalateHumanWaitSecond
+        DeadlineGuardAction::KeepWaiting
     );
     assert_eq!(
         evaluate_deadline_guard(DeadlineGuardFacts {

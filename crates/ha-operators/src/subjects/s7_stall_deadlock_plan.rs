@@ -416,5 +416,4 @@ pub fn s7_active_stall_sweep_plan<'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HumanTimeoutEscalationStage {
     PrincipleCheckOrNotifyUser,
-    SecondTimeoutAutonomousDecision,
 }

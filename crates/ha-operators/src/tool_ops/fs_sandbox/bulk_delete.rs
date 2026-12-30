@@ -282,7 +282,7 @@ pub(crate) fn check_shell_command_workspace_paths(
     sandbox: &SandboxConfig,
 ) -> Result<(), ShellGuardRejection> {
     let mode_policy = crate::fsm::lookup_sandbox_mode_policy(sandbox.mode);
-    if !mode_policy.dangerous_command_blocked {
+    if !mode_policy.catastrophic_host_redline_blocked {
         return Ok(());
     }
     if let Some(bulk_seg) =

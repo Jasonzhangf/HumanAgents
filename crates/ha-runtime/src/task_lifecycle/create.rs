@@ -687,7 +687,9 @@ impl KernelRuntime {
                 delivery_event_id,
                 banner_tag,
             } => {
-                self.sync_task_interactive_mode(target.task_id(), input.interactive_mode)?;
+                if input.creator_id.as_deref() == Some("user") {
+                    self.sync_task_interactive_mode(target.task_id(), input.interactive_mode)?;
+                }
                 let _prior_state = (existing_status, existing_closed);
                 self.reuse_or_reopen_session_with_delivery_id(
                     target.task_id(),

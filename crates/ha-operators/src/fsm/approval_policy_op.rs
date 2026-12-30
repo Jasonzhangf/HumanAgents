@@ -1076,10 +1076,8 @@ pub fn authorize_approval_resolution_with_role(
         if blocked_capability.is_some() {
             return Ok(ApprovalResolutionDirective::RefuseAndEscalateToHuman);
         }
-        let ceo_timed_out_adjudication = caller_role == Some(ConsoleAgentRole::Ceo)
-            && current_approver == ha_types::DEFAULT_CEO_AGENT_KEY
-            && blocked_capability.is_none();
-        if (requires_human || current_approver == "human") && !ceo_timed_out_adjudication {
+        let _ = caller_role;
+        if requires_human || current_approver == "human" {
             return Err("该审批需由人类直接确认（requires_human=true），Agent 通道无权代批".to_string());
         }
     }
@@ -1149,7 +1147,8 @@ pub struct SandboxModePolicyRule {
     pub non_critical_bulk_delete_allowed: bool,
     pub critical_path_single_file_delete_allowed: bool,
     pub critical_path_bulk_delete_allowed: bool,
-    pub dangerous_command_blocked: bool,
+    pub catastrophic_host_redline_blocked: bool,
+    pub enforce_workspace_path_and_seatbelt: bool,
     pub approval_route_on_guard: ApprovalRouteTarget,
     pub explicit_auto_approves_necessary_ops: bool,
     pub description: &'static str,
@@ -1164,11 +1163,12 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
         non_critical_paths_writable: true,
         non_critical_bulk_delete_allowed: true,
         critical_path_single_file_delete_allowed: true,
-        critical_path_bulk_delete_allowed: true,
-        dangerous_command_blocked: false,
+        critical_path_bulk_delete_allowed: false,
+        catastrophic_host_redline_blocked: true,
+        enforce_workspace_path_and_seatbelt: false,
         approval_route_on_guard: ApprovalRouteTarget::SelfDecideNoApproval,
         explicit_auto_approves_necessary_ops: true,
-        description: "TURBO 模式：dangerously-bypass-sandbox-and-permissions，对齐 Codex DangerFullAccess + Never approvals，跳过 macOS Seatbelt 与权限审批。",
+        description: "TURBO 模式：零刚性工作区写路径与 Seatbelt 拦截（跨工作区通过软提示引导确认），仅硬拦截毁灭性宿主机红线、系统凭证库与受保护宪章直改。",
     },
     SandboxModePolicyRule {
         mode: SandboxMode::ReAuto,
@@ -1177,7 +1177,8 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
         non_critical_bulk_delete_allowed: false,
         critical_path_single_file_delete_allowed: true,
         critical_path_bulk_delete_allowed: false,
-        dangerous_command_blocked: true,
+        catastrophic_host_redline_blocked: true,
+        enforce_workspace_path_and_seatbelt: true,
         approval_route_on_guard: ApprovalRouteTarget::ProjectExplicit,
         explicit_auto_approves_necessary_ops: true,
         description: "Re-Auto 模式：遇到权限/沙箱审批时交给显式 Agent 做安全评估（人类亦可单跳直接裁决）。",
@@ -1189,7 +1190,8 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
         non_critical_bulk_delete_allowed: false,
         critical_path_single_file_delete_allowed: true,
         critical_path_bulk_delete_allowed: false,
-        dangerous_command_blocked: true,
+        catastrophic_host_redline_blocked: true,
+        enforce_workspace_path_and_seatbelt: true,
         approval_route_on_guard: ApprovalRouteTarget::ProjectExplicit,
         explicit_auto_approves_necessary_ops: false,
         description: "工作区写入模式：工作区及预授权路径可写，越界路径经显式 Agent 或人类单跳审批。",
@@ -1201,7 +1203,8 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
         non_critical_bulk_delete_allowed: false,
         critical_path_single_file_delete_allowed: false,
         critical_path_bulk_delete_allowed: false,
-        dangerous_command_blocked: true,
+        catastrophic_host_redline_blocked: true,
+        enforce_workspace_path_and_seatbelt: true,
         approval_route_on_guard: ApprovalRouteTarget::Forbidden,
         explicit_auto_approves_necessary_ops: false,
         description: "只读模式：禁止所有写入与删除，仅允许安全只读命令。",
@@ -1213,7 +1216,8 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
         non_critical_bulk_delete_allowed: true,
         critical_path_single_file_delete_allowed: true,
         critical_path_bulk_delete_allowed: true,
-        dangerous_command_blocked: false,
+        catastrophic_host_redline_blocked: false,
+        enforce_workspace_path_and_seatbelt: false,
         approval_route_on_guard: ApprovalRouteTarget::SelfDecideNoApproval,
         explicit_auto_approves_necessary_ops: false,
         description: "完全无限制模式（仅用于显式解除隔离的场景）。",
@@ -1223,6 +1227,344 @@ pub const SANDBOX_MODE_POLICY_TABLE: &[SandboxModePolicyRule] = &[
 pub fn lookup_sandbox_mode_policy(mode: SandboxMode) -> &'static SandboxModePolicyRule {
     appsdk_table_engine::find_rule(SANDBOX_MODE_POLICY_TABLE, |r| r.mode == mode).expect("unique table rule")
         .expect("SANDBOX_MODE_POLICY_TABLE covers every SandboxMode")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionLearningTier {
+    AlwaysAuto,
+    LearnableScoped,
+    NeverLearnable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoftConfirmClass {
+    WorkspaceReadOrLocalWrite,
+    CrossWorkspaceWrite,
+    ExternalPathAccess,
+    NonCriticalCleanup,
+    CatastrophicRedline,
+    IrreversibleExternalOrRelease,
+}
+
+impl SoftConfirmClass {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkspaceReadOrLocalWrite => "workspace_read_or_local_write",
+            Self::CrossWorkspaceWrite => "cross_workspace_write",
+            Self::ExternalPathAccess => "external_path_access",
+            Self::NonCriticalCleanup => "non_critical_cleanup",
+            Self::CatastrophicRedline => "catastrophic_redline",
+            Self::IrreversibleExternalOrRelease => "irreversible_external_or_release",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionLearningTierRule {
+    pub confirm_class: SoftConfirmClass,
+    pub tier: PermissionLearningTier,
+    pub consecutive_approvals_to_promote: u32,
+    pub sliding_ttl_days: u32,
+    pub one_strike_revocation: bool,
+}
+
+// @table:permissions object=PermissionLearningTier module=approval_policy_op
+pub const PERMISSION_LEARNING_TIER_TABLE: &[PermissionLearningTierRule] = &[
+    PermissionLearningTierRule {
+        confirm_class: SoftConfirmClass::WorkspaceReadOrLocalWrite,
+        tier: PermissionLearningTier::AlwaysAuto,
+        consecutive_approvals_to_promote: 0,
+        sliding_ttl_days: 0,
+        one_strike_revocation: false,
+    },
+    PermissionLearningTierRule {
+        confirm_class: SoftConfirmClass::CrossWorkspaceWrite,
+        tier: PermissionLearningTier::LearnableScoped,
+        consecutive_approvals_to_promote: 2,
+        sliding_ttl_days: 90,
+        one_strike_revocation: true,
+    },
+    PermissionLearningTierRule {
+        confirm_class: SoftConfirmClass::ExternalPathAccess,
+        tier: PermissionLearningTier::LearnableScoped,
+        consecutive_approvals_to_promote: 2,
+        sliding_ttl_days: 90,
+        one_strike_revocation: true,
+    },
+    PermissionLearningTierRule {
+        confirm_class: SoftConfirmClass::NonCriticalCleanup,
+        tier: PermissionLearningTier::LearnableScoped,
+        consecutive_approvals_to_promote: 2,
+        sliding_ttl_days: 90,
+        one_strike_revocation: true,
+    },
+    PermissionLearningTierRule {
+        confirm_class: SoftConfirmClass::CatastrophicRedline,
+        tier: PermissionLearningTier::NeverLearnable,
+        consecutive_approvals_to_promote: 0,
+        sliding_ttl_days: 0,
+        one_strike_revocation: true,
+    },
+    PermissionLearningTierRule {
+        confirm_class: SoftConfirmClass::IrreversibleExternalOrRelease,
+        tier: PermissionLearningTier::NeverLearnable,
+        consecutive_approvals_to_promote: 0,
+        sliding_ttl_days: 0,
+        one_strike_revocation: true,
+    },
+];
+
+pub fn lookup_permission_learning_tier(confirm_class: SoftConfirmClass) -> &'static PermissionLearningTierRule {
+    appsdk_table_engine::find_rule(PERMISSION_LEARNING_TIER_TABLE, |r| r.confirm_class == confirm_class)
+        .expect("PERMISSION_LEARNING_TIER_TABLE must be conflict-free")
+        .expect("PERMISSION_LEARNING_TIER_TABLE covers every SoftConfirmClass")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HabitsSaveScopeRule {
+    pub role: ConsoleAgentRole,
+    pub can_write_global_habits: bool,
+    pub denial_guidance: &'static str,
+}
+
+// @table:permissions object=HabitsSaveScopePolicy module=approval_policy_op
+pub const HABITS_SAVE_SCOPE_POLICY_TABLE: &[HabitsSaveScopeRule] = &[
+    HabitsSaveScopeRule {
+        role: ConsoleAgentRole::Ceo,
+        can_write_global_habits: true,
+        denial_guidance: "",
+    },
+    HabitsSaveScopeRule {
+        role: ConsoleAgentRole::Explicit,
+        can_write_global_habits: false,
+        denial_guidance: "user.habits_save 仅允许 global:ceo 写入跨项目全局 USER.md / memory.md；项目级规则与红线请改用 gov.op(action=\"charter_update\") 写入本项目 .agents/CHARTER.md，或用 user.op(action=\"memory_propose\", scope=\"project_memory\") 提交项目记忆。",
+    },
+    HabitsSaveScopeRule {
+        role: ConsoleAgentRole::Implicit,
+        can_write_global_habits: false,
+        denial_guidance: "后台编排/子任务禁止直接写入全局 USER.md / memory.md；项目级经验请通过 user.op(action=\"memory_commit\") 写入流式记忆。",
+    },
+    HabitsSaveScopeRule {
+        role: ConsoleAgentRole::Memory,
+        can_write_global_habits: false,
+        denial_guidance: "global:memory 禁止绕过审批直写 USER.md / memory.md；请通过 user.op(action=\"memory_propose\") 提交提案。",
+    },
+    HabitsSaveScopeRule {
+        role: ConsoleAgentRole::Patrol,
+        can_write_global_habits: false,
+        denial_guidance: "global:patrol 禁止写入全局 USER.md / memory.md。",
+    },
+    HabitsSaveScopeRule {
+        role: ConsoleAgentRole::Auditor,
+        can_write_global_habits: false,
+        denial_guidance: "只读审计角色禁止写入全局 USER.md / memory.md。",
+    },
+    HabitsSaveScopeRule {
+        role: ConsoleAgentRole::TechMaster,
+        can_write_global_habits: false,
+        denial_guidance: "TechMaster 会话禁止直接修改全局 USER.md / memory.md；项目技术约定请沉淀至本项目文档或 CHARTER.md。",
+    },
+];
+
+pub fn evaluate_habits_save_scope_for_holder(holder: &str) -> Result<(), String> {
+    let role = ConsoleAgentRole::from_agent_key(holder);
+    let rule = appsdk_table_engine::find_rule(HABITS_SAVE_SCOPE_POLICY_TABLE, |r| r.role == role)
+        .expect("HABITS_SAVE_SCOPE_POLICY_TABLE must be conflict-free")
+        .expect("HABITS_SAVE_SCOPE_POLICY_TABLE covers every ConsoleAgentRole");
+    if rule.can_write_global_habits {
+        Ok(())
+    } else {
+        Err(rule.denial_guidance.to_string())
+    }
+}
+
+fn insert_entry_under_heading(existing: &str, section: &str, entry: &str) -> String {
+    let target_heading = format!("## {section}");
+    let lines: Vec<&str> = existing.lines().collect();
+    let Some(start_idx) = lines.iter().position(|line| line.trim() == target_heading) else {
+        let base = existing.trim_end();
+        if base.is_empty() {
+            return format!("{target_heading}\n\n{entry}\n");
+        }
+        return format!("{base}\n\n{target_heading}\n\n{entry}\n");
+    };
+    let end_idx = lines
+        .iter()
+        .enumerate()
+        .skip(start_idx + 1)
+        .find(|(_, line)| line.trim_start().starts_with("## "))
+        .map(|(idx, _)| idx)
+        .unwrap_or(lines.len());
+    let mut insert_at = end_idx;
+    while insert_at > start_idx + 1 && lines[insert_at - 1].trim().is_empty() {
+        insert_at -= 1;
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + 2);
+    out.extend_from_slice(&lines[..insert_at]);
+    out.push(entry);
+    if insert_at < end_idx {
+        out.extend_from_slice(&lines[insert_at..end_idx]);
+    } else if end_idx < lines.len() {
+        out.push("");
+    }
+    out.extend_from_slice(&lines[end_idx..]);
+    let mut rendered = out.join("\n");
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
+    }
+    rendered
+}
+
+pub fn upsert_or_append_habits_markdown(
+    existing: &str,
+    mode: &str,
+    section: Option<&str>,
+    rule_key: Option<&str>,
+    user_quote: Option<&str>,
+    content: &str,
+) -> Result<String, String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("user.habits_save content 不能为空".to_string());
+    }
+    let clean_key = rule_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let clean_quote = user_quote
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|q| q.replace('\n', " "));
+    let formatted_entry = match clean_key {
+        Some(k) => {
+            let body = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim();
+            match clean_quote {
+                Some(q) => format!("- [rule:{k}] {body} （原话：「{q}」）"),
+                None => format!("- [rule:{k}] {body}"),
+            }
+        }
+        None => match clean_quote {
+            Some(q) => format!("{trimmed} （原话：「{q}」）"),
+            None => trimmed.to_string(),
+        },
+    };
+
+    let norm_mode = mode.trim();
+    if norm_mode == "replace" {
+        return Ok(format!("{formatted_entry}\n"));
+    }
+    if !matches!(norm_mode, "" | "append" | "upsert" | "supersede") {
+        return Err(format!(
+            "user.habits_save 不支持的 mode={norm_mode:?}（仅支持 append / upsert / supersede / replace）"
+        ));
+    }
+
+    if let Some(k) = clean_key {
+        let marker = format!("[rule:{k}]");
+        let mut replaced = false;
+        let mut lines: Vec<String> = Vec::new();
+        for line in existing.lines() {
+            if !replaced && line.contains(&marker) {
+                lines.push(formatted_entry.clone());
+                replaced = true;
+            } else {
+                lines.push(line.to_string());
+            }
+        }
+        if replaced {
+            let mut out = lines.join("\n");
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            return Ok(out);
+        }
+    }
+
+    let clean_section = section
+        .map(str::trim)
+        .map(|s| s.trim_start_matches('#').trim())
+        .filter(|s| !s.is_empty());
+    Ok(match clean_section {
+        Some(sec) => insert_entry_under_heading(existing, sec, &formatted_entry),
+        None => {
+            let base = existing.trim_end();
+            if base.is_empty() {
+                format!("{formatted_entry}\n")
+            } else {
+                format!("{base}\n{formatted_entry}\n")
+            }
+        }
+    })
+}
+
+pub fn format_workspace_orientation_tail(
+    workspace_cwd: &str,
+    worktree_hint: Option<&str>,
+    pre_confirmed_scopes: &[(String, String)],
+) -> String {
+    let wt = worktree_hint.unwrap_or(workspace_cwd);
+    let mut out = format!(
+        "<workspace-orientation workspaceCwd=\"{workspace_cwd}\" worktree=\"{wt}\">\nPrimary working directory: `{workspace_cwd}` (worktree: `{wt}`). In Turbo mode, writes inside this directory/worktree proceed directly; if asked to modify files outside `{workspace_cwd}` (and not listed under [Pre-Confirmed Scope] below), remind the user once in Chinese via `ask.user(mode=\"spec_confirm\", ...)` before mutating."
+    );
+    if !pre_confirmed_scopes.is_empty() {
+        out.push_str("\n[Pre-Confirmed Scope]");
+        for (cls, prefix) in pre_confirmed_scopes {
+            out.push_str(&format!("\n- {cls}: `{prefix}`"));
+        }
+    }
+    out.push_str("\n</workspace-orientation>");
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrelatedFailureBreakerRule {
+    pub id: &'static str,
+    pub min_distinct_projects: usize,
+    pub window_secs: u64,
+    pub pause_auto_heal: bool,
+    pub pause_cross_project_auto_ticket: bool,
+    pub trip_breaker: bool,
+}
+
+pub const CORRELATED_FAILURE_BREAKER_WINDOW_SECS: u64 = 180;
+
+// @table:decisions object=CorrelatedFailureBreaker module=approval_policy_op
+pub const CORRELATED_FAILURE_BREAKER_TABLE: &[CorrelatedFailureBreakerRule] = &[
+    CorrelatedFailureBreakerRule {
+        id: "multi_project_shared_fault_tripped",
+        min_distinct_projects: 2,
+        window_secs: CORRELATED_FAILURE_BREAKER_WINDOW_SECS,
+        pause_auto_heal: true,
+        pause_cross_project_auto_ticket: true,
+        trip_breaker: true,
+    },
+    CorrelatedFailureBreakerRule {
+        id: "isolated_single_project_fault",
+        min_distinct_projects: 0,
+        window_secs: CORRELATED_FAILURE_BREAKER_WINDOW_SECS,
+        pause_auto_heal: false,
+        pause_cross_project_auto_ticket: false,
+        trip_breaker: false,
+    },
+];
+
+pub fn evaluate_correlated_failure_breaker(
+    distinct_projects_in_window: usize,
+) -> &'static CorrelatedFailureBreakerRule {
+    appsdk_table_engine::decide(
+        &CORRELATED_FAILURE_BREAKER_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| distinct_projects_in_window >= (*__r).min_distinct_projects,
+        |__r| Ok(*__r),
+    )
+    .expect("CORRELATED_FAILURE_BREAKER_TABLE evaluation must not fail")
+    .into_iter()
+    .next()
+    .expect("CORRELATED_FAILURE_BREAKER_TABLE must cover all counts")
 }
 
 #[derive(Debug, Clone, Serialize)]

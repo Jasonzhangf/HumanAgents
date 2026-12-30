@@ -23,12 +23,86 @@ fn sanitize_board_token(raw: &str) -> String {
         .collect()
 }
 
-pub(crate) fn parse_board_mentions(text: &str) -> Vec<String> {
-    let mut mentions = Vec::new();
+fn strip_code_spans_for_mentions(text: &str) -> String {
     let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 2 < bytes.len() && bytes[i] == b'`' && bytes[i + 1] == b'`' && bytes[i + 2] == b'`' {
+            i += 3;
+            while i < bytes.len() {
+                if i + 2 < bytes.len()
+                    && bytes[i] == b'`'
+                    && bytes[i + 1] == b'`'
+                    && bytes[i + 2] == b'`'
+                {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if bytes[i] == b'`' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'`' && bytes[i] != b'\n' {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_valid_board_mention_token(token: &str) -> bool {
+    if matches!(
+        token,
+        "all"
+            | "leader"
+            | "lead"
+            | "coordinator"
+            | "implicit"
+            | "worker"
+            | "reviewer"
+            | "auditor"
+            | "tech_master"
+    ) {
+        return true;
+    }
+    if token.starts_with("task-") && token.len() > 5 {
+        return true;
+    }
+    if token.contains(':') && token.len() > 3 {
+        return true;
+    }
+    for prefix in ["w", "lead", "reviewer", "auditor"] {
+        if let Some(rest) = token.strip_prefix(prefix) {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn parse_board_mentions(text: &str) -> Vec<String> {
+    let scrubbed = strip_code_spans_for_mentions(text);
+    let mut mentions = Vec::new();
+    let bytes = scrubbed.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'@' {
+            let preceded_by_word = i > 0
+                && (bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'.' | b'_' | b'-' | b'/'));
             let start = i + 1;
             let mut end = start;
             while end < bytes.len() {
@@ -39,9 +113,11 @@ pub(crate) fn parse_board_mentions(text: &str) -> Vec<String> {
                     break;
                 }
             }
-            if end > start {
-                let token = text[start..end].to_ascii_lowercase();
-                if !mentions.iter().any(|existing| existing == &token) {
+            if !preceded_by_word && end > start {
+                let token = scrubbed[start..end].to_ascii_lowercase();
+                if is_valid_board_mention_token(&token)
+                    && !mentions.iter().any(|existing| existing == &token)
+                {
                     mentions.push(token);
                 }
             }
@@ -85,7 +161,75 @@ fn role_tag_for_member(t: &TaskSnapshot, root_task_id: &str) -> &'static str {
     ha_operators::runtime_policy_tables::swarm_member_role_tag(t.policy_subagent_role())
 }
 
-fn task_matches_mention_list(t: &TaskSnapshot, root_task_id: &str, mentions: &[String]) -> bool {
+pub(crate) fn assign_swarm_member_aliases(
+    members: &[TaskSnapshot],
+    root_task_id: &str,
+) -> BTreeMap<String, String> {
+    let lead_total = members
+        .iter()
+        .filter(|m| {
+            m.task_id != root_task_id && matches!(role_tag_for_member(m, root_task_id), "lead" | "leader")
+        })
+        .count();
+    let reviewer_total = members
+        .iter()
+        .filter(|m| m.task_id != root_task_id && role_tag_for_member(m, root_task_id) == "reviewer")
+        .count();
+    let auditor_total = members
+        .iter()
+        .filter(|m| m.task_id != root_task_id && role_tag_for_member(m, root_task_id) == "auditor")
+        .count();
+    let mut lead_idx = 0usize;
+    let mut worker_idx = 0usize;
+    let mut reviewer_idx = 0usize;
+    let mut auditor_idx = 0usize;
+    let mut map = BTreeMap::new();
+    for m in members {
+        if m.task_id == root_task_id {
+            map.insert(m.task_id.clone(), "leader".to_string());
+            continue;
+        }
+        let alias = match role_tag_for_member(m, root_task_id) {
+            "lead" | "leader" => {
+                lead_idx += 1;
+                if lead_total <= 1 {
+                    "lead".to_string()
+                } else {
+                    format!("lead{lead_idx}")
+                }
+            }
+            "reviewer" => {
+                reviewer_idx += 1;
+                if reviewer_total <= 1 {
+                    "reviewer".to_string()
+                } else {
+                    format!("reviewer{reviewer_idx}")
+                }
+            }
+            "auditor" => {
+                auditor_idx += 1;
+                if auditor_total <= 1 {
+                    "auditor".to_string()
+                } else {
+                    format!("auditor{auditor_idx}")
+                }
+            }
+            _ => {
+                worker_idx += 1;
+                format!("w{worker_idx}")
+            }
+        };
+        map.insert(m.task_id.clone(), alias);
+    }
+    map
+}
+
+fn task_matches_mention_list(
+    t: &TaskSnapshot,
+    root_task_id: &str,
+    alias_opt: Option<&str>,
+    mentions: &[String],
+) -> bool {
     let id_low = t.task_id.to_ascii_lowercase();
     let role_tag = role_tag_for_member(t, root_task_id);
     let agent_low = t
@@ -93,12 +237,13 @@ fn task_matches_mention_list(t: &TaskSnapshot, root_task_id: &str, mentions: &[S
         .as_deref()
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    let is_leader_like = role_tag == "leader" || role_tag == "lead";
+    let is_leader_like = t.task_id == root_task_id || role_tag == "leader" || role_tag == "lead";
     mentions.iter().any(|m| {
         m == &id_low
+            || alias_opt.is_some_and(|a| m.eq_ignore_ascii_case(a))
             || m == role_tag
             || (is_leader_like
-                && (m == "leader" || m == "lead" || m == "coordinator" || m == "implicit"))
+                && matches!(m.as_str(), "leader" | "lead" | "coordinator" | "implicit"))
             || (!agent_low.is_empty() && m == &agent_low)
     })
 }
@@ -107,6 +252,7 @@ fn entry_matches_member(
     entry: &ha_types::JournalEntry,
     t: &TaskSnapshot,
     root_task_id: &str,
+    alias_opt: Option<&str>,
 ) -> bool {
     let from_tid = entry
         .data
@@ -132,7 +278,7 @@ fn entry_matches_member(
                 .collect()
         })
         .unwrap_or_default();
-    let direct_mention = task_matches_mention_list(t, root_task_id, &mentions);
+    let direct_mention = task_matches_mention_list(t, root_task_id, alias_opt, &mentions);
     let is_all = mentions.iter().any(|m| m == "all");
     let wake_any = t.wake_on_board.as_deref() == Some("any");
     direct_mention || (is_board_interrupt_kind(kind) && (is_all || wake_any))
@@ -255,6 +401,7 @@ impl KernelRuntime {
             .append(&self.swarm_board_path(&clean_root), "swarm.board_message", data)?;
 
         let members = self.collect_swarm_member_tasks(&clean_root);
+        let aliases = assign_swarm_member_aliases(&members, &clean_root);
         let active_set = {
             let st = self.read_scheduler();
             st.active.clone()
@@ -263,6 +410,7 @@ impl KernelRuntime {
         let is_broadcast_all = mentions.iter().any(|m| m == "all");
         let mut woken_task_ids = Vec::new();
         let mut queued_task_ids = Vec::new();
+        let mut escalated_closed_mentions = Vec::new();
         let mut cursor_updates: Vec<(String, u64)> = Vec::new();
 
         for member in &members {
@@ -271,8 +419,9 @@ impl KernelRuntime {
                 || member.stage == Some(TaskStage::Closed)
                 || member.status == TaskStatus::Failed;
             let is_actively_running = active_set.contains(&member.task_id);
+            let member_alias = aliases.get(&member.task_id).map(String::as_str);
             let is_explicitly_mentioned =
-                task_matches_mention_list(member, &clean_root, &mentions);
+                task_matches_mention_list(member, &clean_root, member_alias, &mentions);
             let wake_on_any = member.wake_on_board.as_deref() == Some("any");
 
             let action = evaluate_swarm_board_wake(SwarmBoardWakeFacts {
@@ -293,6 +442,63 @@ impl KernelRuntime {
             let wake_msg = Self::format_board_entries_digest(std::slice::from_ref(&entry));
             match action {
                 SwarmBoardWakeAction::Ignore => {}
+                SwarmBoardWakeAction::EscalateClosedMentionToLeader => {
+                    let closed_alias = member_alias.unwrap_or(member.task_id.as_str());
+                    if from_task_id != Some(clean_root.as_str()) {
+                        if let Some(leader) = members.iter().find(|m| m.task_id == clean_root) {
+                            let leader_closed = leader.archived
+                                || leader.stage == Some(TaskStage::Closed)
+                                || leader.status == TaskStatus::Failed;
+                            if !leader_closed {
+                                let fb_ev_id = format!(
+                                    "board:{}:{}:closed-fallback:{}",
+                                    clean_root, entry.seq, member.task_id
+                                );
+                                let fb_msg = format!(
+                                    "[Swarm Board 终态成员提及回退] 消息 #{} 提及的 @{}（`{}`）已处于终态关闭，框架已自动回退由 @leader（`{}`）协调接管：\n{}",
+                                    entry.seq, closed_alias, member.task_id, clean_root, trimmed
+                                );
+                                if active_set.contains(&clean_root) {
+                                    if let Ok(Some(_)) = self.record_task_input_with_event_id(
+                                        RecordTaskInput {
+                                            task_id: &clean_root,
+                                            text: &fb_msg,
+                                            source: "swarm_board",
+                                            raw_user_text: None,
+                                            images: &[],
+                                            use_directive_field: false,
+                                            delivery_event_id: Some(&fb_ev_id),
+                                        },
+                                    ) {
+                                        let _deferred = self.defer_requeue_if_active(&clean_root);
+                                        if !queued_task_ids.iter().any(|x| x == &clean_root) {
+                                            queued_task_ids.push(clean_root.clone());
+                                        }
+                                    }
+                                } else if let Ok(true) = self.wake_task_with_correlated_input(
+                                    &clean_root,
+                                    &fb_msg,
+                                    "swarm_board_closed_mention_fallback",
+                                    Some(&format!(
+                                        "Swarm Board #{} @{} 已终态，回退 @leader 协调",
+                                        entry.seq, closed_alias
+                                    )),
+                                    "swarm_board",
+                                    Some(&fb_ev_id),
+                                ) {
+                                    if !woken_task_ids.iter().any(|x| x == &clean_root) {
+                                        woken_task_ids.push(clean_root.clone());
+                                    }
+                                }
+                                escalated_closed_mentions.push(json!({
+                                    "mentionedTaskId": member.task_id,
+                                    "alias": format!("@{closed_alias}"),
+                                    "escalatedToLeaderTaskId": clean_root,
+                                }));
+                            }
+                        }
+                    }
+                }
                 SwarmBoardWakeAction::DeferRequeueIfRunning => {
                     if let Ok(Some(_)) = self.record_task_input_with_event_id(RecordTaskInput {
                         task_id: &member.task_id,
@@ -378,7 +584,123 @@ impl KernelRuntime {
             "screenshots": screenshots,
             "wokenTaskIds": woken_task_ids,
             "queuedTaskIds": queued_task_ids,
+            "escalatedClosedMentions": escalated_closed_mentions,
         }))
+    }
+
+    pub fn post_swarm_division_of_labor_roster(
+        self: &Arc<Self>,
+        root_task_id: &str,
+        author_task_id: &str,
+        author_name: &str,
+        author_role: &str,
+        header_label: &str,
+    ) {
+        let clean_root = self.resolve_swarm_root_task_id(root_task_id);
+        if clean_root.is_empty() {
+            return;
+        }
+        let members = self.collect_swarm_member_tasks(&clean_root);
+        if members.len() <= 1 {
+            return;
+        }
+        let aliases = assign_swarm_member_aliases(&members, &clean_root);
+        let mut lines = vec![format!("[{header_label}] 当前 Swarm 分工花名册（可直接 @别名 实时协同）：")];
+        for m in &members {
+            let alias = aliases
+                .get(&m.task_id)
+                .map(String::as_str)
+                .unwrap_or(m.task_id.as_str());
+            let role_tag = role_tag_for_member(m, &clean_root);
+            let scope_str = if m.write_scope.is_empty() {
+                "workspace".to_string()
+            } else {
+                m.write_scope.join(",")
+            };
+            lines.push(format!(
+                "- `@{alias}` (`{}` | role={role_tag} | scope={scope_str}): {}",
+                m.task_id, m.title
+            ));
+        }
+        let text = lines.join("\n");
+        if let Err(err) = self.post_swarm_board_message(
+            &clean_root,
+            (Some(author_task_id), author_name, author_role),
+            ("note", &text),
+            &[],
+        ) {
+            eprintln!("[swarm-board] post division-of-labor roster {clean_root}: {err}");
+        }
+    }
+
+    pub(crate) fn build_swarm_board_delta_tail(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+    ) -> Option<(u64, String)> {
+        let clean_root = self.resolve_swarm_root_task_id(task_id);
+        if clean_root.is_empty() {
+            return None;
+        }
+        let board_path = self.swarm_board_path(&clean_root);
+        if task_id == clean_root && !board_path.exists() {
+            return None;
+        }
+        let all_entries = self.store.replay(&board_path);
+        let head_seq = all_entries.last().map(|e| e.seq).unwrap_or(0);
+        let seen_seq = snap.last_board_seq.unwrap_or(0);
+        if head_seq == 0 || head_seq <= seen_seq {
+            return None;
+        }
+        let members = self.collect_swarm_member_tasks(&clean_root);
+        let aliases = assign_swarm_member_aliases(&members, &clean_root);
+        let roster_summary: Vec<String> = members
+            .iter()
+            .filter(|m| !m.archived)
+            .map(|m| {
+                let alias = aliases
+                    .get(&m.task_id)
+                    .map(String::as_str)
+                    .unwrap_or(m.task_id.as_str());
+                let scope_part = if m.write_scope.is_empty() {
+                    String::new()
+                } else {
+                    format!(" scope={}", m.write_scope.join(","))
+                };
+                format!("@{alias}({}:{:?}{scope_part})", m.task_id, m.status)
+            })
+            .collect();
+        let unseen: Vec<&ha_types::JournalEntry> = all_entries
+            .iter()
+            .filter(|e| e.seq > seen_seq)
+            .collect();
+        let tail_start = unseen.len().saturating_sub(8);
+        let mut lines = vec![format!(
+            "<swarm-board-delta rootTaskId=\"{clean_root}\" sinceSeq=\"{seen_seq}\" headSeq=\"{head_seq}\">",
+        )];
+        if !roster_summary.is_empty() {
+            lines.push(format!("Active Roster: {}", roster_summary.join(" | ")));
+        }
+        for e in &unseen[tail_start..] {
+            let from_tid = e.data.get("fromTaskId").and_then(Value::as_str).unwrap_or("");
+            let from_alias = aliases
+                .get(from_tid)
+                .map(|a| format!("@{a}"))
+                .or_else(|| {
+                    e.data
+                        .get("fromName")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| "member".to_string());
+            let kind = e.data.get("kind").and_then(Value::as_str).unwrap_or("note");
+            let raw_text = e.data.get("text").and_then(Value::as_str).unwrap_or("");
+            let collapsed = raw_text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let clipped = parse_gate::truncate_chars(&collapsed, 300, "...").0;
+            lines.push(format!("- [#{seq} {from_alias} · {kind}] {clipped}", seq = e.seq));
+        }
+        lines.push("</swarm-board-delta>".to_string());
+        Some((head_seq, lines.join("\n")))
     }
 
     fn append_task_board_cursor_journal(
@@ -574,6 +896,7 @@ impl KernelRuntime {
 
         if include_roster {
             let members = self.collect_swarm_member_tasks(&clean_root);
+            let aliases = assign_swarm_member_aliases(&members, &clean_root);
             let st = self.read_scheduler();
             let roster: Vec<Value> = members
                 .into_iter()
@@ -596,10 +919,16 @@ impl KernelRuntime {
                         .get(&m.task_id)
                         .cloned()
                         .unwrap_or(Value::Null);
+                    let alias_tag = aliases
+                        .get(&m.task_id)
+                        .map(|a| format!("@{a}"))
+                        .unwrap_or_else(|| format!("@{}", m.task_id));
                     json!({
                         "taskId": m.task_id,
+                        "alias": alias_tag,
                         "title": m.title,
                         "role": role_tag_for_member(&m, &clean_root),
+                        "writeScope": m.write_scope,
                         "agentKey": m.agent_key,
                         "state": state_str,
                         "status": eff_status,
@@ -742,10 +1071,14 @@ impl KernelRuntime {
         member: &TaskSnapshot,
         since_seq: u64,
     ) -> Vec<ha_types::JournalEntry> {
-        let entries = self.store.replay(&self.swarm_board_path(root_task_id));
+        let clean_root = self.resolve_swarm_root_task_id(root_task_id);
+        let members = self.collect_swarm_member_tasks(&clean_root);
+        let aliases = assign_swarm_member_aliases(&members, &clean_root);
+        let alias_opt = aliases.get(&member.task_id).map(String::as_str);
+        let entries = self.store.replay(&self.swarm_board_path(&clean_root));
         entries
             .into_iter()
-            .filter(|e| e.seq > since_seq && entry_matches_member(e, member, root_task_id))
+            .filter(|e| e.seq > since_seq && entry_matches_member(e, member, &clean_root, alias_opt))
             .collect()
     }
 
@@ -987,4 +1320,3 @@ impl KernelRuntime {
         )
     }
 }
-

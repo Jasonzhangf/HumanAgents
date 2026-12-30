@@ -53,9 +53,10 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("exec.op", "cancel", "exec.cancel"),
     mux("exec.op", "set_timeout", "exec.set_timeout"),
     mux("exec.op", "machines", "remote.machines"),
-    // 4. swarm.op — Unified Swarm orchestration, DAG mutation & board
+    // 4. swarm.op — Unified Swarm orchestration, role comms, DAG mutation & board
     mux("swarm.op", "spawn", "swarm.spawn"),
     mux("swarm.op", "send", "swarm.send"),
+    mux("swarm.op", "comm", "comm.send"),
     mux("swarm.op", "list", "swarm.list"),
     mux("swarm.op", "read", "swarm.read"),
     mux("swarm.op", "post", "swarm.post"),
@@ -117,6 +118,62 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("schedule.op", "patrol_silence", "patrol.silence"),
     mux("schedule.op", "patrol_delete", "patrol.delete"),
     mux("schedule.op", "patrol_trigger", "patrol.trigger"),
+    // 11. gov.op — Charter, permission policy, reversible cluster stabilization, workspace & QQ
+    mux("gov.op", "charter_read", "charter.read"),
+    mux("gov.op", "charter_update", "charter.update"),
+    mux("gov.op", "policy_manage", "policy.manage"),
+    mux("gov.op", "cluster_stabilize", "cluster.stabilize"),
+    mux("gov.op", "workspace_create", "workspace.create"),
+    mux("gov.op", "qqbot_send", "qqbot.send"),
+    // 12. media.op — Browser bridge, image generation, ZTerm file delivery/hub/sync, OTA & vault
+    mux("media.op", "browser_nodes", "browser.nodes"),
+    mux("media.op", "browser_op", "browser.op"),
+    mux("media.op", "browser_takeover", "browser.takeover"),
+    mux("media.op", "image_generate", "image.generate"),
+    mux("media.op", "file_deliver", "file.deliver"),
+    mux("media.op", "file_hub", "file.hub"),
+    mux("media.op", "file_sync", "file.sync"),
+    mux("media.op", "node_upgrade", "node.upgrade"),
+    mux("media.op", "vault_request_credential", "vault.request_credential"),
+    // 13. mobile.op — Android VirtualDisplay & local device bridge
+    mux("mobile.op", "vscreen_create", "vscreen.create"),
+    mux("mobile.op", "vscreen_destroy", "vscreen.destroy"),
+    mux("mobile.op", "vscreen_launch_app", "vscreen.launch_app"),
+    mux("mobile.op", "vscreen_observe", "vscreen.observe"),
+    mux("mobile.op", "vscreen_act", "vscreen.act"),
+    mux("mobile.op", "vscreen_status", "vscreen.status"),
+    mux("mobile.op", "android_list_apps", "android.list_apps"),
+    mux("mobile.op", "android_a11y", "android.a11y"),
+    mux("mobile.op", "android_browser_search", "android.browser_search"),
+    mux("mobile.op", "android_export_visible", "android.export_visible"),
+    // 14. desktop.op — Native macOS Computer Use ops (CUA_EXECUTORS only)
+    mux("desktop.op", "cua_op", "cua.op"),
+    mux("desktop.op", "cua_batch", "cua.batch"),
+    mux("desktop.op", "cua_reset", "cua.reset"),
+    // 15. mcp.op — Lazy MCP tools, resources & SEP-3415 event subscriptions
+    mux("mcp.op", "call", "mcp.call"),
+    mux("mcp.op", "list_servers", "mcp.list_servers"),
+    mux("mcp.op", "list_tools", "mcp.list_tools"),
+    mux("mcp.op", "list_resources", "mcp.list_resources"),
+    mux("mcp.op", "read_resource", "mcp.read_resource"),
+    mux("mcp.op", "list_events", "mcp.list_events"),
+    mux("mcp.op", "events_list_subscriptions", "mcp.events_list_subscriptions"),
+    mux("mcp.op", "events_manage", "mcp.events_manage"),
+    // 16. evo.op — Self-evolution, dynamic plugin RSI & human-gated upgrade inbox
+    mux("evo.op", "evolution_inspect", "tech_master.evolution_inspect"),
+    mux("evo.op", "evolution_stage", "tech_master.evolution_stage"),
+    mux("evo.op", "evolution_transition", "tech_master.evolution_transition"),
+    mux("evo.op", "evolution_retrospective", "tech_master.evolution_retrospective"),
+    mux("evo.op", "override_manage", "tech_master.override_manage"),
+    mux("evo.op", "override_telemetry", "tech_master.override_telemetry"),
+    mux("evo.op", "plugin_inspect", "plugin.inspect"),
+    mux("evo.op", "plugin_stage", "plugin.stage"),
+    mux("evo.op", "plugin_rehearse", "plugin.rehearse"),
+    mux("evo.op", "plugin_promote", "plugin.promote"),
+    mux("evo.op", "plugin_rollback", "plugin.rollback"),
+    mux("evo.op", "upgrade_request", "upgrade.request"),
+    mux("evo.op", "upgrade_inbox_list", "upgrade.inbox_list"),
+    mux("evo.op", "upgrade_triage", "upgrade.triage"),
 ];
 
 pub const HIGH_DENSITY_MUX_OPERATORS: &[&str] = &[
@@ -130,6 +187,12 @@ pub const HIGH_DENSITY_MUX_OPERATORS: &[&str] = &[
     "checkpoint.op",
     "ledger.op",
     "schedule.op",
+    "gov.op",
+    "media.op",
+    "mobile.op",
+    "desktop.op",
+    "mcp.op",
+    "evo.op",
 ];
 
 pub fn is_high_density_mux_operator(name: &str) -> bool {
@@ -293,6 +356,11 @@ pub fn lower_high_density_tool_call(call: &ToolCall) -> Result<ToolCall, ToolRes
         merged
             .entry("includeTrace".to_string())
             .or_insert(Value::Bool(true));
+    }
+    if target_op == "swarm.send" && !merged.contains_key("targetTaskId") {
+        if let Some(tid) = merged.remove("taskId") {
+            merged.insert("targetTaskId".to_string(), tid);
+        }
     }
 
     // `exec.op(action="run", device="<peer>")` routes to `remote.exec` only for remote node IDs;

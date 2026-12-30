@@ -26,7 +26,7 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                             };
                             let is_readonly_mode = ctx.sandbox.mode == SandboxMode::ReadOnly;
                             let safety_hit = mux::mux2_owned(
-                                sandbox_mode_policy.dangerous_command_blocked,
+                                sandbox_mode_policy.catastrophic_host_redline_blocked,
                                 detect_dangerous_shell_command_with_config(
                                     &command,
                                     &ctx.sandbox.safety_guard,
@@ -85,7 +85,7 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                             let seatbelt_decision =
                                 evaluate_os_seatbelt_enforcement(OsSeatbeltEnforcementFacts {
                                     is_unrestricted_mode: logic::not(
-                                        mode_policy.dangerous_command_blocked,
+                                        mode_policy.enforce_workspace_path_and_seatbelt,
                                     ),
                                     has_restricted_write_dirs: !ctx
                                         .sandbox
@@ -175,7 +175,7 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                             ));
                         };
                         let danger = mux::mux2_owned(
-                            sandbox_mode_policy.dangerous_command_blocked,
+                            sandbox_mode_policy.catastrophic_host_redline_blocked,
                             detect_dangerous_file_write_with_workspace(
                                 &resolved_path,
                                 &ctx.workspace_root,
@@ -206,7 +206,7 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                         break 'out Ok(BoundaryClearedTool::Rejected(RejectionOutcome::Denied(e)));
                     };
                     let danger = mux::mux2_owned(
-                        sandbox_mode_policy.dangerous_command_blocked,
+                        sandbox_mode_policy.catastrophic_host_redline_blocked,
                         detect_dangerous_file_write_with_workspace(
                             &resolved_path,
                             &ctx.workspace_root,
@@ -253,7 +253,7 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
             };
             let nn_node_access = evaluate_code_intel_sandbox_path_access(".nn-node")?;
             let seatbelt_needed = logic::and(
-                sandbox_mode_policy.dangerous_command_blocked,
+                sandbox_mode_policy.enforce_workspace_path_and_seatbelt,
                 ctx.is_macos_host,
             );
             let deny_seatbelt = logic::and(seatbelt_needed, logic::not(ctx.macos_seatbelt_available));

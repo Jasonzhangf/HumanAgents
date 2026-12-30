@@ -423,6 +423,34 @@ impl KernelRuntime {
                     .store
                     .take_task_journal_corruption(&tid)
                     .unwrap_or_else(|| "snapshot rebuild returned None without journal file".into());
+                if !skip_recovery {
+                    let task_dir = self.config.data_root.join("tasks").join(&tid);
+                    if task_dir.exists() {
+                        let orphan_root = self
+                            .config
+                            .data_root
+                            .join("archive")
+                            .join("corrupted-orphans");
+                        let dest_dir = orphan_root.join(&tid);
+                        let _ = std::fs::create_dir_all(&orphan_root);
+                        if dest_dir.exists() {
+                            let _ = ha_types::atomic_fs::remove_dir_all_if_exists(&dest_dir);
+                        }
+                        if ha_types::atomic_fs::rename_path(&task_dir, &dest_dir).is_ok() {
+                            let tomb = json!({
+                                "taskId": tid,
+                                "reason": "unrebuildable_journal_orphan",
+                                "detail": detail,
+                                "archivedAt": chrono::Utc::now().to_rfc3339(),
+                            });
+                            let _ = ha_store::write_json_document(
+                                &dest_dir.join("tombstone.json"),
+                                &tomb,
+                            );
+                            self.store.invalidate_path_caches(&self.store.journal_path(&tid));
+                        }
+                    }
+                }
                 corruption_reports
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -621,8 +649,22 @@ impl KernelRuntime {
             for report in &corruption_reports {
                 eprintln!("[ha-runtime][boot_recovery] journal corruption anomaly: {report}");
                 let entry = json!({ "at": now, "reason": "journal_corruption", "detail": report });
-                existing.push(entry.clone());
+                if let Some(prev) = existing.iter_mut().find(|v| {
+                    v.get("detail").and_then(Value::as_str) == Some(report.as_str())
+                }) {
+                    if let Some(obj) = prev.as_object_mut() {
+                        let prev_cnt = obj.get("count").and_then(Value::as_u64).unwrap_or(1);
+                        obj.insert("at".into(), Value::String(now.clone()));
+                        obj.insert("count".into(), Value::from(prev_cnt.saturating_add(1)));
+                    }
+                } else {
+                    existing.push(entry.clone());
+                }
                 self.broadcast_update("task.state_anomaly", entry);
+            }
+            if existing.len() > 200 {
+                let drop_n = existing.len() - 200;
+                existing.drain(..drop_n);
             }
             if let Err(err) = ha_store::write_json_document(&path, &existing) {
                 eprintln!("[ha-runtime][boot_recovery] persist boot-recovery-anomalies.json failed: {err}");

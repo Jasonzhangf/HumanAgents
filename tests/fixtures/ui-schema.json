@@ -976,10 +976,10 @@
       "acpMethods": 10,
       "events": 87,
       "httpUiOps": 145,
-      "modelTools": 144,
-      "operations": 281,
-      "permissions": 226,
-      "toolDisplay": 131
+      "modelTools": 150,
+      "operations": 287,
+      "permissions": 232,
+      "toolDisplay": 137
     },
     "events": [
       {
@@ -3254,6 +3254,10 @@
                 "description": "Note.",
                 "type": "string"
               },
+              "rememberForProject": {
+                "description": "Remember this Tier-1 scoped permission for the current project (90d sliding TTL).",
+                "type": "boolean"
+              },
               "taskId": {
                 "description": "Task ID.",
                 "type": "string"
@@ -3377,6 +3381,9 @@
                       },
                       "note": {
                         "type": "string"
+                      },
+                      "rememberForProject": {
+                        "type": "boolean"
                       },
                       "taskId": {
                         "type": "string"
@@ -6244,6 +6251,49 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "desktop.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "macOS desktop CUA.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "cua_op",
+                  "cua_batch",
+                  "cua_reset"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "cua_executors",
+            "additionalActors": [],
+            "guard": "cua_host_app_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4672,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "edit_file",
         "modelTool": {
           "backend": "workspace_tool_op",
@@ -6335,6 +6385,9 @@
               "reason": {
                 "type": "string"
               },
+              "rememberForProject": {
+                "type": "boolean"
+              },
               "taskId": {
                 "type": "string"
               }
@@ -6352,6 +6405,60 @@
           },
           "requiresActiveCeoNode": false,
           "roleMask": 5119,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "evo.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Evolution & plugins.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "evolution_inspect",
+                  "evolution_stage",
+                  "evolution_transition",
+                  "evolution_retrospective",
+                  "override_manage",
+                  "override_telemetry",
+                  "plugin_inspect",
+                  "plugin_stage",
+                  "plugin_rehearse",
+                  "plugin_promote",
+                  "plugin_rollback",
+                  "upgrade_request",
+                  "upgrade_inbox_list",
+                  "upgrade_triage"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "all_agents_dedup_intake",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -6890,9 +6997,9 @@
         "id": "fs.op",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Compat: file & batch op (retired from model surface in tool-schema-v2).",
+          "description": "File & batch op.",
           "execClass": "pure_readonly",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
@@ -6907,39 +7014,6 @@
                 ],
                 "type": "string"
               },
-              "content": {
-                "type": "string"
-              },
-              "edits": {
-                "items": {
-                  "properties": {
-                    "newText": {
-                      "type": "string"
-                    },
-                    "oldText": {
-                      "type": "string"
-                    },
-                    "path": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "oldText",
-                    "newText"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "endLine": {
-                "type": "integer"
-              },
-              "newText": {
-                "type": "string"
-              },
-              "oldText": {
-                "type": "string"
-              },
               "params": {
                 "type": "object"
               },
@@ -6951,15 +7025,6 @@
                   "type": "string"
                 },
                 "type": "array"
-              },
-              "pattern": {
-                "type": "string"
-              },
-              "replacement": {
-                "type": "string"
-              },
-              "startLine": {
-                "type": "integer"
               }
             },
             "required": [
@@ -7105,6 +7170,52 @@
           },
           "requiresActiveCeoNode": false,
           "roleMask": 5710,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "gov.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Governance & charter.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "charter_read",
+                  "charter_update",
+                  "policy_manage",
+                  "cluster_stabilize",
+                  "workspace_create",
+                  "qqbot_send"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -7646,6 +7757,9 @@
                 },
                 "type": "array"
               },
+              "goalId": {
+                "type": "string"
+              },
               "kind": {
                 "type": "string"
               },
@@ -7663,6 +7777,12 @@
               },
               "summary": {
                 "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "ticketId": {
                 "type": "string"
@@ -8016,6 +8136,54 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "mcp.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "MCP tools & events.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "call",
+                  "list_servers",
+                  "list_tools",
+                  "list_resources",
+                  "read_resource",
+                  "list_events",
+                  "events_list_subscriptions",
+                  "events_manage"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "mcp_event_readers",
+            "additionalActors": [],
+            "guard": "mcp_event_read_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8167,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "mcp.read_resource",
         "modelTool": {
           "backend": "kernel_runtime",
@@ -8047,6 +8215,55 @@
           },
           "requiresActiveCeoNode": false,
           "roleMask": 8164,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "media.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Media, browser & files.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "browser_nodes",
+                  "browser_op",
+                  "browser_takeover",
+                  "image_generate",
+                  "file_deliver",
+                  "file_hub",
+                  "file_sync",
+                  "node_upgrade",
+                  "vault_request_credential"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -8306,6 +8523,56 @@
         "modelTool": null,
         "surfaces": [
           "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mobile.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Android & vscreen.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "vscreen_create",
+                  "vscreen_destroy",
+                  "vscreen_launch_app",
+                  "vscreen_observe",
+                  "vscreen_act",
+                  "vscreen_status",
+                  "android_list_apps",
+                  "android_a11y",
+                  "android_browser_search",
+                  "android_export_visible"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "mobile_device_pdp_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4687,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
         ]
       },
       {
@@ -11429,15 +11696,16 @@
         "id": "swarm.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Compat: swarm & board (retired from model surface in tool-schema-v2).",
+          "description": "Swarm, comms & board.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
                 "enum": [
                   "spawn",
                   "send",
+                  "comm",
                   "list",
                   "read",
                   "post",
@@ -11448,115 +11716,20 @@
                 ],
                 "type": "string"
               },
-              "deliveryMode": {
-                "enum": [
-                  "parallel",
-                  "queue",
-                  "steer"
-                ],
-                "type": "string"
-              },
-              "dependsOn": {
+              "mentions": {
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
-              },
-              "directive": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
               },
               "params": {
                 "type": "object"
               },
-              "role": {
-                "enum": [
-                  "",
-                  "lead",
-                  "worker",
-                  "reviewer",
-                  "auditor"
-                ],
-                "type": "string"
-              },
-              "shards": {
-                "description": "Optional wide-DAG parallel shards (>=2 independent read-only tracks or disjoint writeScope slices).",
-                "items": {
-                  "properties": {
-                    "cloneContext": {
-                      "type": "boolean"
-                    },
-                    "dependsOn": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "directive": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "writeScope": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "title",
-                    "directive"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "subagentRole": {
-                "enum": [
-                  "",
-                  "lead",
-                  "worker",
-                  "reviewer",
-                  "auditor"
-                ],
-                "type": "string"
-              },
               "taskId": {
-                "type": "string"
-              },
-              "taskKind": {
-                "enum": [
-                  "simple",
-                  "fast",
-                  "search",
-                  "discussion",
-                  "bug",
-                  "debug",
-                  "feature",
-                  "dev",
-                  "work",
-                  "coding"
-                ],
                 "type": "string"
               },
               "text": {
                 "type": "string"
-              },
-              "title": {
-                "type": "string"
-              },
-              "workspaceCwd": {
-                "type": "string"
-              },
-              "writeScope": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
               }
             },
             "required": [
@@ -11902,6 +12075,9 @@
               "forkFromTaskId": {
                 "type": "string"
               },
+              "goalId": {
+                "type": "string"
+              },
               "leaderAgentKey": {
                 "type": "string"
               },
@@ -11939,6 +12115,15 @@
                     "directive": {
                       "type": "string"
                     },
+                    "goalId": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "title": {
                       "type": "string"
                     },
@@ -11966,6 +12151,12 @@
                   "auditor"
                 ],
                 "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "targetTaskId": {
                 "type": "string"
@@ -12211,6 +12402,9 @@
                 },
                 "note": {
                   "type": "string"
+                },
+                "rememberForProject": {
+                  "type": "boolean"
                 }
               },
               "type": "object"
@@ -13615,6 +13809,9 @@
                 "description": "Description.",
                 "type": "string"
               },
+              "goalId": {
+                "type": "string"
+              },
               "kind": {
                 "description": "Ticket kind.",
                 "enum": [
@@ -13633,6 +13830,12 @@
               "projectId": {
                 "description": "Project ID.",
                 "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "title": {
                 "description": "Title.",
@@ -14506,7 +14709,7 @@
         "id": "user.habits_save",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Create or update always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/.",
+          "description": "Create or update always-loaded global USER.md (default) or memory.md under ~/.humanagent/memory/ (global:ceo only; project Explicit must write .agents/CHARTER.md via charter.update).",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
@@ -14516,11 +14719,17 @@
                 "type": "string"
               },
               "mode": {
-                "description": "append (default) or replace.",
+                "description": "append, replace, upsert (default when ruleKey set), or supersede.",
                 "enum": [
                   "append",
-                  "replace"
+                  "replace",
+                  "upsert",
+                  "supersede"
                 ],
+                "type": "string"
+              },
+              "ruleKey": {
+                "description": "Stable rule key for idempotent [rule:<ruleKey>] upsert/supersede.",
                 "type": "string"
               },
               "section": {
@@ -14534,6 +14743,10 @@
                   "memory"
                 ],
                 "type": "string"
+              },
+              "userQuote": {
+                "description": "Verbatim user quote grounding this rule.",
+                "type": "string"
               }
             },
             "required": [
@@ -14542,7 +14755,7 @@
             "type": "object"
           },
           "permission": {
-            "actor": "explicit",
+            "actor": "ceo",
             "additionalActors": [],
             "guard": "user_habits_local_md",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
@@ -14562,9 +14775,9 @@
         "id": "user.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Compat: user UI, present & ask (retired from model surface in tool-schema-v2).",
+          "description": "User reply, present, ask & habits.",
           "execClass": "mutating",
-          "exposeToModel": false,
+          "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
@@ -14580,27 +14793,8 @@
               "message": {
                 "type": "string"
               },
-              "mode": {
-                "enum": [
-                  "approval_blocker",
-                  "spec_confirm"
-                ],
-                "type": "string"
-              },
-              "options": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
               "params": {
                 "type": "object"
-              },
-              "question": {
-                "type": "string"
-              },
-              "title": {
-                "type": "string"
               }
             },
             "required": [
@@ -16146,6 +16340,13 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
+        "target": "cluster.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
         "target": "code.*"
       },
       {
@@ -16167,6 +16368,13 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
+        "target": "desktop.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
         "target": "edge.*"
       },
       {
@@ -16175,6 +16383,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "escalate.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "evo.*"
       },
       {
         "actor": "any",
@@ -16196,6 +16411,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "fs.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "gov.*"
       },
       {
         "actor": "any",
@@ -16230,7 +16452,21 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
+        "target": "media.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
         "target": "memory.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "mobile.*"
       },
       {
         "actor": "any",
@@ -18071,6 +18307,42 @@
         "fileIoKind": "",
         "label": "定时与巡检",
         "name": "schedule.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "治理与宪章",
+        "name": "gov.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "媒体与浏览器",
+        "name": "media.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "移动与虚拟屏",
+        "name": "mobile.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "桌面自动化",
+        "name": "desktop.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "MCP 服务",
+        "name": "mcp.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "自进化治理",
+        "name": "evo.op",
         "summaryKind": ""
       },
       {
