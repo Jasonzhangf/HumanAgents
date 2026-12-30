@@ -1,0 +1,76 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/feat-swarm-board-notes-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0219",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "clients/harmony/entry/src/main/resources/rawfile/web/ha_ui.wasm",
+    "clients/harmony/entry/src/main/resources/rawfile/web/index.html",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ui-version.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/index.html",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-server/src/routes/query_table.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/store.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/index.html",
+    "docs/ui/v2/ui-version.json"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test board_notes_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "e_only_and_refreshes_on_sse' (255831054) panicked at crates/ha-ui/tests/board_notes_whitebox.rs:91:5:\nopening board must queue project swarm-board fetch: [{\"request\":{\"headers\":[[\"Accept\",\"application/json\"]],\"method\":\"GET\",\"routeKey\":\"query:api/runtime/status?includeTasks=true&limit=150\",\"url\":\"/api/runtime/status?includeTasks=true&limit=150\"},\"tag\":\"runtime_status\"},{\"request\":{\"bodyJson\":\"{\\\"op\\\":\\\"save_ui_state\\\",\\\"activeProjectId\\\":\\\"proj-bn\\\",\\\"activeAgentKey\\\":\\\"proj-bn:explicit\\\",\\\"activeSessionId\\\":\\\"main\\\",\\\"activeSessionByAgent\\\":{},\\\"activeCenterTab\\\":\\\"board\\\",\\\"techMasterModeAgents\\\":[],\\\"expandedHistoryProjects\\\":[],\\\"expandedFolds\\\":[\\\"space_proj:proj-bn\\\"],\\\"collapsedFolds\\\":[],\\\"leftSidebarCollapsed\\\":false}\",\"headers\":[[\"Content-Type\",\"application/json\"],[\"Accept\",\"application/json\"]],\"method\":\"POST\",\"routeKey\":\"runtime.save_ui_state\",\"url\":\"/api/op/runtime/global\"},\"tag\":\"op:runtime.save_ui_state\"}]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    board_panel_hydrates_worker_notes_filters_note_only_and_refreshes_on_sse\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "ates/ha-ui/src/micro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 16s\n     Running tests/board_notes_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/board_notes_whitebox-4202fe2d279ed089)\nerror: test failed, to rerun pass `-p ha-ui --test board_notes_whitebox`\n",
+    "ran_at": "2026-12-30T03:22:45Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-board-notes-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: WASM UI Board panel shows worker latest note, filterable Swarm Notes panel, and flat CSS\nnot ok 1 - WASM UI Board panel shows worker latest note, filterable Swarm Notes panel, and flat CSS\n  ---\n  duration_ms: 25.268584\n  type: 'test'\n  location: '/Volumes/extension/playground/humanagent/feat-swarm-board-notes-20261229/tests/ui/v2-board-notes-blackbox.test.mjs:25:1'\n  failureType: 'testCodeFailure'\n  error: 'opening board must fetch swarm-board'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/feat-swarm-board-notes-20261229/tests/ui/v2-board-notes-blackbox.test.mjs:82:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 106.5745\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T03:22:45Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test board_notes_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest board_panel_hydrates_worker_notes_filters_note_only_and_refreshes_on_sse ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "nder_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.89s\n     Running tests/board_notes_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ota-board-notes/debug/deps/board_notes_whitebox-4202fe2d279ed089)\n",
+    "ran_at": "2026-12-30T03:58:20Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-board-notes-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: WASM UI Board panel shows worker latest note, filterable Swarm Notes panel, and flat CSS\nok 1 - WASM UI Board panel shows worker latest note, filterable Swarm Notes panel, and flat CSS\n  ---\n  duration_ms: 28.492625\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 110.583041\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T03:58:21Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 619,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T03:58:25Z",
+  "bug_bound_at": "2026-12-30T03:22:45Z",
+  "verified_at": "2026-12-30T03:58:25Z"
+}

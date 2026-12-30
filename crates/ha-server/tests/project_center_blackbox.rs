@@ -1089,6 +1089,43 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
     assert_eq!(board_res["screenshots"].as_array().unwrap().len(), 1);
     assert_eq!(board_res["roster"].as_array().unwrap().len(), 2);
 
+    // 3b. Worker posts a silent persistent note; HTTP query filters by kind=note & fromTaskId
+    // and projects latestNotesByTask + roster[].latestNote.
+    rt.post_swarm_board_message(
+        &root_task.task_id,
+        (Some(&worker.task_id), "Worker Peer", "worker"),
+        ("note", "pitfall: read nested data.tasksVersion"),
+        &[],
+    )
+    .unwrap();
+    let filtered_board: Value = client
+        .get(format!(
+            "http://{addr}/api/projects/{proj_id}/swarm-board?kind=note&fromTaskId={}&includeRoster=true",
+            worker.task_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(filtered_board["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered_board["messages"][0]["kind"], "note");
+    assert_eq!(
+        filtered_board["latestNotesByTask"][&worker.task_id]["text"],
+        "pitfall: read nested data.tasksVersion"
+    );
+    let worker_roster = filtered_board["roster"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["taskId"] == worker.task_id)
+        .unwrap();
+    assert_eq!(
+        worker_roster["latestNote"]["text"],
+        "pitfall: read nested data.tasksVersion"
+    );
+
     let center: Value = client
         .get(format!("http://{addr}/api/query/project/center?id={proj_id}"))
         .send()
@@ -1097,8 +1134,8 @@ async fn project_center_swarm_board_endpoints_and_task_switch_model_work_end_to_
         .json()
         .await
         .unwrap();
-    assert_eq!(center["swarmBoard"]["headSeq"], 2);
-    assert_eq!(center["swarmBoard"]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(center["swarmBoard"]["headSeq"], 3);
+    assert_eq!(center["swarmBoard"]["messages"].as_array().unwrap().len(), 3);
 
     // 4. POST /api/op/task/{id} op=switch_model on a fresh non-running task succeeds cleanly
     let switch_target = rt
