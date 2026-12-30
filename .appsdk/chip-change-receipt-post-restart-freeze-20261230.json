@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-post-restart-projection-freeze-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0236",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/ops/sse_delta_sync_op.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-restart-freeze cargo test -p ha-ui --test worker_count_single_source_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "t-ring-arc\" cx=\"13\" cy=\"13\" r=\"9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.6\" stroke-linecap=\"round\" stroke-dasharray=\"56.55\" stroke-dashoffset=\"56.55\" transform=\"rotate(-90 13 13)\"/></svg><span class=\"composer-context-ring-num\">0</span></button><button type=\"button\" class=\"composer-ctx-pill composer-more-btn\" data-toggle-fold=\"composer_more\" aria-expanded=\"false\" title=\"展开或收起设置\">设置 ▾</button><span hidden data-composer-img-label=\"+图片\"></span></div><div class=\"composer-toolbar-right\"><button type=\"button\" id=\"ha-composer-send\" class=\"send-btn composer-send-btn\" data-ui-act=\"submit-prompt\" title=\"发送（默认转向 Steer）\" aria-label=\"发送\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 13V3M3.5 7.5L8 3l4.5 4.5\"/></svg></button></div></div></form></footer></div></div></section></main></div></div>\n\n\nfailures:\n    hydrated_waiting_session_does_not_show_phantom_running_in_left_sidebar\n    refresh_live_state_resets_tasks_version_and_projection_after_daemon_restart\n\ntest result: FAILED. 10 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 28 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 32.98s\n     Running tests/worker_count_single_source_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-restart-freeze/debug/deps/worker_count_single_source_whitebox-4b1eba6a249f3a79)\nerror: test failed, to rerun pass `-p ha-ui --test worker_count_single_source_whitebox`\n",
+    "ran_at": "2026-12-30T13:33:25Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-worker-count-single-source-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "tton><button type=\"button\" class=\"sb-quick-chip\" data-goto-panel=\"board\" data-center-tab=\"board\">看板</button><button type=\"button\" class=\"sb-quick-chip\" data-goto-panel=\"stats\">用量</button><button type=\"button\" class=\"sb-quick-chip\" data-goto-panel=\"nodes\" data-center-tab=\"nodes\">节点</button></div><div class=\"sb-account-row\"><button type=\"button\" class=\"sb-node-info\" data-route=\"nav.settings.client\" title=\"账号与连接\"><span class=\"dot live\" aria-hidden=\"true\"></span><span class=\"sb-node-text\"><span class=\"sb-node-name\">本机回环直连</span><span class=\"sb-node-sub tabular\">在线 1 台</span></span></button><button type=\"button\" class=\"subtle-btn icon-only-btn\" data-route=\"nav.settings.client\" title=\"系统设置\" aria-label=\"系统设'... 15195 more characters\n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/fix-post-restart-projection-freeze-20261230/tests/ui/v2-worker-count-single-source-blackbox.test.mjs:424:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 3\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 137.950084\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T13:33:25Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-restart-freeze cargo test -p ha-ui --test worker_count_single_source_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 12 tests\ntest activity_event_for_stuck_idle_task_queues_snapshot_while_working_task_stays_quiet ... ok\ntest session_with_pending_approval_and_running_worker_renders_both_badges ... ok\ntest hydrated_waiting_session_does_not_show_phantom_running_in_left_sidebar ... ok\ntest waiting_delegated_task_shows_wait_state_and_never_marks_session_completed ... ok\ntest non_self_source_tech_master_worker_belongs_to_shared_explicit_session ... ok\ntest right_pane_waiting_parity_header_dot_status_pill_tab_dot_and_board_count ... ok\ntest waiting_card_and_capsule_render_wait_detail_countdown_and_clear_on_resume ... ok\ntest inline_running_task_without_runtime_status_clears_stale_idle_poison ... ok\ntest stale_projection_does_not_double_count_finished_task_when_tasks_version_advances ... ok\ntest refresh_live_state_resets_tasks_version_and_projection_after_daemon_restart ... ok\ntest authoritative_projection_supersedes_incomplete_active_tasks_across_all_surfaces ... ok\ntest sse_projection_updates_counts_in_realtime_and_blocks_stale_http_rollback ... ok\n\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "ed\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 28 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s\n     Running tests/worker_count_single_source_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-restart-freeze/debug/deps/worker_count_single_source_whitebox-4b1eba6a249f3a79)\n",
+    "ran_at": "2026-12-30T13:35:24Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-worker-count-single-source-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "tive projection as single source for global, project, and drawer worker counts\n  ---\n  duration_ms: 28.8905\n  type: 'test'\n  ...\n# Subtest: WASM UI prevents stale projection double counting, unifies non-self-source tech_master, and shows waiting instead of completed\nok 2 - WASM UI prevents stale projection double counting, unifies non-self-source tech_master, and shows waiting instead of completed\n  ---\n  duration_ms: 7.626458\n  type: 'test'\n  ...\n# Subtest: WASM UI right pane mirrors left sidebar waiting state with section header, amber dot, status pill, tab dot, and Board count\nok 3 - WASM UI right pane mirrors left sidebar waiting state with section header, amber dot, status pill, tab dot, and Board count\n  ---\n  duration_ms: 5.753667\n  type: 'test'\n  ...\n# Subtest: WASM UI resets tasksVersion/projection on refresh_live_state, avoids phantom 运行中 after hydration, and recovers from offline pill\nok 4 - WASM UI resets tasksVersion/projection on refresh_live_state, avoids phantom 运行中 after hydration, and recovers from offline pill\n  ---\n  duration_ms: 5.313709\n  type: 'test'\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 4\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 130.609625\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T13:35:25Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 622,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 35,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T13:35:28Z",
+  "bug_bound_at": "2026-12-30T13:33:25Z",
+  "verified_at": "2026-12-30T13:35:28Z"
+}
