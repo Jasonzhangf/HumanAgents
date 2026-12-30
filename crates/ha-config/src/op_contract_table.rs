@@ -685,6 +685,7 @@ const APPROVAL_INBOX_RESOLVE_ITEM_PARAMS: &[ParamSpec] = &[
     req("taskId", Str, ""),
     req("decision", Str, ""),
     opt("note", Str, ""),
+    opt("rememberForProject", Bool, ""),
 ];
 const DELIVERY_OUTCOMES: &[&str] = &[
     "investigated_only",
@@ -1080,7 +1081,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Approval).with_hot(R::NONE),
     kr_mut("approval.approve", R::USER_FACING.or(R::IMPLICIT), perm("explicit", "human_channel_for_human_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Approve blocked or waiting child task.",
-        &[req("taskId", Str, "Task ID."), opt("note", Str, "Note."), opt("grantWriteScope", StrArray, "Optional additional file/directory paths to append to the target task's writeScope upon approval.")])
+        &[req("taskId", Str, "Task ID."), opt("note", Str, "Note."), opt("grantWriteScope", StrArray, "Optional additional file/directory paths to append to the target task's writeScope upon approval."), opt("rememberForProject", Bool, "Remember this Tier-1 scoped permission for the current project (90d sliding TTL).")])
         .with_group(G::Approval).with_hot(R::NONE),
     kr_mut("approval.reject", R::USER_FACING.or(R::IMPLICIT), perm("explicit", "preserves_contract_for_manager", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Reject child task approval and close task.",
@@ -1105,9 +1106,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Read always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/ (auto-created if absent).",
         &[opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md).")])
         .with_group(G::Memory).with_hot(R::NONE),
-    kr_mut("user.habits_save", R::MGR, perm("explicit", "user_habits_local_md", SRC),
-        "Create or update always-loaded local USER.md (default) or memory.md under ~/.humanagent/memory/.",
-        &[req("content", Str, "Rule or core memory entry to save."), opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md)."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace"]), "append (default) or replace.")])
+    kr_mut("user.habits_save", R::MGR, perm("ceo", "user_habits_local_md", SRC),
+        "Create or update always-loaded global USER.md (default) or memory.md under ~/.humanagent/memory/ (global:ceo only; project Explicit must write .agents/CHARTER.md via charter.update).",
+        &[req("content", Str, "Rule or core memory entry to save."), opt("ruleKey", Str, "Stable rule key for idempotent [rule:<ruleKey>] upsert/supersede."), opt("userQuote", Str, "Verbatim user quote grounding this rule."), opt("target", StrEnum(&["user", "memory"]), "Target file: user (default, USER.md) or memory (memory.md)."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace", "upsert", "supersede"]), "append, replace, upsert (default when ruleKey set), or supersede.")])
         .with_group(G::Memory).with_hot(R::NONE),
 
     // 7. Post-Hoc Bug & Ticket Ledger (8)
@@ -1567,24 +1568,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("path", Str, ""), opt("paths", StrArray, ""), req("pattern", Str, ""), req("replacement", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace),
 
-    // 12. Converged Universal Direct Primitives (tool-schema-v2: 21 total model-exposed ops incl. read_image; `vdag.exec` & `edge.op` retired)
+    // 12. Unified Action-Parameterized Family Operators (single-table L1 surface; `vdag.exec` & `edge.op` stay retired)
     ws_ro("fs.op", R::ALL, perm("all_agents", "sandbox_read", SRC),
-        "Compat: file & batch op (retired from model surface in tool-schema-v2).",
+        "File & batch op.",
         &[
             req("action", StrEnum(&["read", "read_batch", "read_image", "write", "edit", "multi_edit", "regex_replace"]), ""),
             opt("path", Str, ""),
             opt("paths", StrArray, ""),
-            opt("startLine", Int, ""),
-            opt("endLine", Int, ""),
-            opt_for("content", Str, "", R::WORKSPACE_WRITERS),
-            opt_for("oldText", Str, "", R::WORKSPACE_WRITERS),
-            opt_for("newText", Str, "", R::WORKSPACE_WRITERS),
-            opt_for("edits", ObjArray(&[opt("path", Str, ""), req("oldText", Str, ""), req("newText", Str, "")]), "", R::WORKSPACE_WRITERS),
-            opt_for("pattern", Str, "", R::WORKSPACE_WRITERS),
-            opt_for("replacement", Str, "", R::WORKSPACE_WRITERS),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Workspace),
+        .with_group(G::Workspace).expose(R::ALL),
     ws_ro("code.op", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Code AST & search. Pattern defaults to literal matching; regex (|, .*, \\., ^) needs params.regex: true.",
         &[
@@ -1610,25 +1603,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Workspace).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
     kr_mut("swarm.op", R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
-        "Compat: swarm & board (retired from model surface in tool-schema-v2).",
+        "Swarm, comms & board.",
         &[
-            req("action", StrEnum(&["spawn", "send", "list", "read", "post", "board", "model", "rewire", "stop"]), ""),
-            opt("title", Str, ""),
-            opt("directive", Str, ""),
-            opt("role", StrEnum(SWARM_ROLES), ""),
-            opt("subagentRole", StrEnum(SWARM_ROLES), ""),
-            opt_for("taskKind", StrEnum(TASK_KINDS), "", R::MGR_PATROL),
+            req("action", StrEnum(&["spawn", "send", "comm", "list", "read", "post", "board", "model", "rewire", "stop"]), ""),
             opt("taskId", Str, ""),
-            opt("message", Str, ""),
             opt("text", Str, ""),
-            opt("deliveryMode", StrEnum(DELIVERY_MODES), ""),
-            opt("dependsOn", StrArray, ""),
-            opt("writeScope", StrArray, ""),
-            opt("workspaceCwd", Str, ""),
-            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Optional wide-DAG parallel shards (>=2 independent read-only tracks or disjoint writeScope slices).", R::ORCH.or(R::TECH_MASTER)),
+            opt("mentions", StrArray, ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Swarm),
+        .with_group(G::Swarm).expose(R::ALL_NON_DESIGN),
     kr_mut("task.op", R::ALL, perm("all_agents", "live_task_only", SRC),
         "Task & close.",
         &[
@@ -1654,17 +1637,13 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Task).expose(R::ALL),
     kr_mut("user.op", R::USER_FACING.or(R::AUDITOR), perm("explicit", "same_channel_reply", SRC),
-        "Compat: user UI, present & ask (retired from model surface in tool-schema-v2).",
+        "User reply, present, ask & habits.",
         &[
             req("action", StrEnum(&["reply", "present", "ask", "habits_read", "habits_save"]), ""),
             opt("message", Str, ""),
-            opt("title", Str, ""),
-            opt("question", Str, ""),
-            opt("options", StrArray, ""),
-            opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""),
             opt("params", AnyObj, ""),
         ])
-        .with_group(G::Approval),
+        .with_group(G::Approval).expose(R::USER_FACING.or(R::AUDITOR)),
     kr_mut("escalate.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Escalation, approval & inbox.",
         &[
@@ -1672,6 +1651,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("taskId", Str, ""),
             opt_for("note", Str, "", R::USER_FACING.or(R::IMPLICIT)),
             opt_for("grantWriteScope", StrArray, "", R::USER_FACING.or(R::IMPLICIT)),
+            opt_for("rememberForProject", Bool, "", R::USER_FACING.or(R::IMPLICIT)),
             opt("question", Str, ""),
             opt("options", StrArray, ""),
             opt("reason", Str, ""),
@@ -1738,6 +1718,48 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("params", AnyObj, ""),
         ])
         .with_group(G::Patrol).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
+    kr_mut("gov.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
+        "Governance & charter.",
+        &[
+            req("action", StrEnum(&["charter_read", "charter_update", "policy_manage", "cluster_stabilize", "workspace_create", "qqbot_send"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Admin).expose(R::ALL_NON_DESIGN),
+    kr_mut("media.op", R::EDGE_EXEC.or(R::CEO), perm("explicit", "readonly_query", SRC),
+        "Media, browser & files.",
+        &[
+            req("action", StrEnum(&["browser_nodes", "browser_op", "browser_takeover", "image_generate", "file_deliver", "file_hub", "file_sync", "node_upgrade", "vault_request_credential"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Edge).expose(R::EDGE_EXEC.or(R::CEO)),
+    kr_mut("mobile.op", R::EDGE_EXEC.or(R::CEO), perm("explicit", "mobile_device_pdp_guard", SRC),
+        "Android & vscreen.",
+        &[
+            req("action", StrEnum(&["vscreen_create", "vscreen_destroy", "vscreen_launch_app", "vscreen_observe", "vscreen_act", "vscreen_status", "android_list_apps", "android_a11y", "android_browser_search", "android_export_visible"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Edge).expose(R::EDGE_EXEC.or(R::CEO)),
+    kr_mut("desktop.op", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
+        "macOS desktop CUA.",
+        &[
+            req("action", StrEnum(&["cua_op", "cua_batch", "cua_reset"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Edge).expose(R::CUA_EXECUTORS),
+    kr_mut("mcp.op", R::MCP_EXECUTORS.or(R::MGR), perm("mcp_event_readers", "mcp_event_read_guard", SRC),
+        "MCP tools & events.",
+        &[
+            req("action", StrEnum(&["call", "list_servers", "list_tools", "list_resources", "read_resource", "list_events", "events_list_subscriptions", "events_manage"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Mcp).expose(R::MCP_EXECUTORS.or(R::MGR)),
+    kr_mut("evo.op", R::ALL, perm("all_agents", "all_agents_dedup_intake", SRC),
+        "Evolution & plugins.",
+        &[
+            req("action", StrEnum(&["evolution_inspect", "evolution_stage", "evolution_transition", "evolution_retrospective", "override_manage", "override_telemetry", "plugin_inspect", "plugin_stage", "plugin_rehearse", "plugin_promote", "plugin_rollback", "upgrade_request", "upgrade_inbox_list", "upgrade_triage"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Evolution).expose(R::ALL),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1986,6 +2008,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
             opt("decision", Str, ""),
             opt("actor", Str, ""),
             opt("note", Str, ""),
+            opt("rememberForProject", Bool, ""),
         ],
     ),
     http_op("task.approval_audit", "human_ui_only", &[]),

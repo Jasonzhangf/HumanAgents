@@ -1681,6 +1681,7 @@ impl KernelRuntime {
                         channel: ha_types::ApprovalChannel::Human,
                         delivery_event_id: delivery_event_id.as_deref(),
                         grant_write_scope: Vec::new(),
+                        remember_for_project: false,
                     })
                     .await
                 {

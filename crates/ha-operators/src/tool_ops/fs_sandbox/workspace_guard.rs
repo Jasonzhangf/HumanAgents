@@ -19,7 +19,8 @@ pub(crate) fn check_workspace_boundary(
     } else {
         workspace_root.join(p)
     };
-    if !crate::fsm::lookup_sandbox_mode_policy(sandbox.mode).dangerous_command_blocked {
+    let mode_policy = crate::fsm::lookup_sandbox_mode_policy(sandbox.mode);
+    if !mode_policy.catastrophic_host_redline_blocked {
         return Ok(joined);
     }
     let target_canon = canonicalize_or_normalize(&joined);
@@ -30,15 +31,16 @@ pub(crate) fn check_workspace_boundary(
         scope.protected.iter().find(|root| path_starts_with_root(&target_canon, root)).cloned()
     } else { None };
     let allowed_restricted_dirs = scope.restricted;
-    let has_restricted_write_dirs = !sandbox.restricted_write_dirs.is_empty();
+    let has_restricted_write_dirs = mode_policy.enforce_workspace_path_and_seatbelt
+        && !sandbox.restricted_write_dirs.is_empty();
     let in_restricted_write_dirs = has_restricted_write_dirs
         && allowed_restricted_dirs
             .iter()
             .any(|root| path_starts_with_root(&target_canon, root));
 
-    let non_critical_writable_or_exempt =
-        crate::fsm::lookup_sandbox_mode_policy(sandbox.mode).non_critical_paths_writable
-            || sandbox.workspace_path_prompt_exempt;
+    let non_critical_writable_or_exempt = !mode_policy.enforce_workspace_path_and_seatbelt
+        || mode_policy.non_critical_paths_writable
+        || sandbox.workspace_path_prompt_exempt;
     let roots = if is_write
         && !is_sensitive
         && matched_protected_root.is_none()

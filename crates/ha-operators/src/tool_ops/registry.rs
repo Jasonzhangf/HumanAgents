@@ -57,6 +57,11 @@ const TOOL_SCHEMA_PROJECTION_TABLE: &[ToolSchemaProjectionRule] = &[
         full_l1_desc: false,
         inject_swarm_roles: true,
     },
+    ToolSchemaProjectionRule {
+        tool_name: "swarm.op",
+        full_l1_desc: false,
+        inject_swarm_roles: true,
+    },
 ];
 
 fn lookup_schema_projection_rule(tool_name: &str) -> Option<&'static ToolSchemaProjectionRule> {

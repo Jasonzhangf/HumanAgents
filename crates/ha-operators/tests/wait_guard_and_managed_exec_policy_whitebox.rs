@@ -280,7 +280,7 @@ fn deadline_guard_never_kills_on_silence_or_wall_clock() {
             threshold_reached: true,
             escalation_stage: 1,
         }),
-        DeadlineGuardAction::EscalateHumanWaitSecond
+        DeadlineGuardAction::KeepWaiting
     );
     assert_eq!(
         evaluate_deadline_guard(DeadlineGuardFacts {

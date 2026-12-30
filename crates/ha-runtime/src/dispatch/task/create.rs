@@ -225,6 +225,13 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 }
                 results.push(payload);
             }
+            ctx.rt.post_swarm_division_of_labor_roster(
+                ctx.task_id,
+                ctx.task_id,
+                &ctx.snap.title,
+                "leader",
+                "Swarm 派发分工更新",
+            );
             return ok_payload(ShardedSpawnPayload {
                 ok: true,
                 sharded: true,
@@ -234,6 +241,15 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             });
         }
         let val = execute_single_swarm_spawn(ctx).await?;
+        if matches!(&val, SwarmSpawnPayload::Created(_)) {
+            ctx.rt.post_swarm_division_of_labor_roster(
+                ctx.task_id,
+                ctx.task_id,
+                &ctx.snap.title,
+                "leader",
+                "Swarm 派发分工更新",
+            );
+        }
         ok_payload(val)
     })
 }

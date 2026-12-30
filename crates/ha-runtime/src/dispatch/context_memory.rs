@@ -1606,6 +1606,13 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 branched_data,
             )
             .map_err(|e| e.to_string())?;
+        if let Some(pid) = snap.project_id.as_deref() {
+            ctx.rt.revoke_project_learned_permissions_one_strike(
+                pid,
+                "checkpoint_rollback",
+                Some(ctx.task_id),
+            );
+        }
 
         let rebuilt = ctx
             .rt
@@ -2883,16 +2890,25 @@ pub(super) fn op_user_habits_read(ctx: &KernelToolCtx<'_>) -> Result<String, Str
 }
 
 pub(super) fn op_user_habits_save(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    ha_operators::fsm::evaluate_habits_save_scope_for_holder(ctx.holder)?;
     let target = ctx.args.trimmed_or("target", "user");
     let mode = ctx.args.trimmed_or("mode", "append");
     let section = ctx.args.trimmed("section");
+    let rule_key = ctx.args.trimmed("ruleKey");
+    let user_quote = ctx.args.trimmed("userQuote");
     let content = ctx
         .args
         .trimmed("content")
         .ok_or_else(|| "user.habits_save 缺少必填参数 content".to_string())?;
     let path = match target {
-        "user" | "" => ctx.rt.update_user_habits_md(mode, section, content)?,
-        "memory" => ctx.rt.update_core_memory_md(mode, section, content)?,
+        "user" | "" => {
+            ctx.rt
+                .update_user_habits_md_keyed(mode, section, rule_key, user_quote, content)?
+        }
+        "memory" => {
+            ctx.rt
+                .update_core_memory_md_keyed(mode, section, rule_key, user_quote, content)?
+        }
         other => {
             return Err(format!(
                 "user.habits_save 不支持的 target={other:?}（仅支持 user 或 memory）"
@@ -2905,6 +2921,7 @@ pub(super) fn op_user_habits_save(ctx: &KernelToolCtx<'_>) -> Result<String, Str
         "target": if target.is_empty() { "user" } else { target },
         "mode": mode,
         "section": section,
+        "ruleKey": rule_key,
         "path": path.display().to_string(),
     }))
 }

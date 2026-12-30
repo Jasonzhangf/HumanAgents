@@ -1112,6 +1112,16 @@ impl KernelRuntime {
         let mut dispatch_errors: Vec<Value> = Vec::new();
 
         for audit in plan.0.auto_audit_plans {
+            let evidence_key = format!("audit:bugs={}:th={}", audit.active_bug_count, audit.threshold);
+            if !self.should_admit_patrol_or_autoheal_trigger(
+                &audit.project_id,
+                "auto_audit",
+                &evidence_key,
+                audit_cooldown_secs,
+                now_ms,
+            ) {
+                continue;
+            }
             if let Ok(first) = self.spawn_deep_audit_task(DeepAuditTaskSpec {
                 task_id: Some(Self::new_audit_task_id()),
                 title: audit.title,
@@ -1136,6 +1146,29 @@ impl KernelRuntime {
         }
 
         for disp in plan.0.auto_dispatch_plans {
+            if let Some((sig, affected)) =
+                self.active_correlated_failure_breaker_for_project(&disp.project_id, now_ms)
+            {
+                dispatch_errors.push(json!({
+                    "projectId": disp.project_id,
+                    "pausedByCorrelatedBreaker": true,
+                    "signature": sig,
+                    "affectedProjects": affected,
+                }));
+                continue;
+            }
+            let mut sorted_bugs = disp.candidate_bug_ids.clone();
+            sorted_bugs.sort();
+            let evidence_key = format!("autoheal:{}", sorted_bugs.join(","));
+            if !self.should_admit_patrol_or_autoheal_trigger(
+                &disp.project_id,
+                "auto_heal_bugs",
+                &evidence_key,
+                disp.cooldown_secs,
+                now_ms,
+            ) {
+                continue;
+            }
             match dispatch_bugs_batch_to_explicit(self, &disp.candidate_bug_ids, "auto-dispatch", false) {
                 Ok(res) => {
                     if res["errorCount"].as_u64().unwrap_or(0) > 0 {

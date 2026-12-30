@@ -1340,39 +1340,56 @@ max_concurrency = 6
     }
 
     #[test]
-    fn model_tools_expose_exact_twenty_one_primitives_and_implicit_manager_diagnosis() {
+    fn model_tools_expose_unified_action_parameterized_families_and_implicit_manager_diagnosis() {
         let mut exposed: Vec<&str> = OPERATION_CONTRACT_TABLE
             .iter()
             .filter(|r| r.expose_to_model)
             .map(|r| r.name)
             .collect();
         exposed.sort_unstable();
-        assert_eq!(exposed.len(), 21, "model tool surface must stay at 21 primitives: {exposed:?}");
         for expected in [
             "ask.user",
             "checkpoint.op",
             "code.op",
+            "desktop.op",
             "edit_file",
             "escalate.op",
+            "evo.op",
             "exec.op",
+            "fs.op",
+            "gov.op",
             "ledger.op",
             "mcp.call",
+            "mcp.op",
+            "media.op",
+            "mobile.op",
             "qqbot.send",
             "read_file",
             "read_image",
             "schedule.op",
+            "swarm.op",
             "swarm.send",
             "swarm.spawn",
             "swarm.stop",
             "task.op",
             "tool.call",
             "turn.end",
+            "user.op",
             "user.present",
             "user.reply",
             "write_file",
         ] {
             assert!(exposed.contains(&expected), "MODEL_TOOLS must expose {expected}");
         }
+        assert!(
+            !exposed.contains(&"edge.op") && !exposed.contains(&"vdag.exec"),
+            "retired tool names must remain unexposed: {exposed:?}"
+        );
+        assert!(
+            !model_exposed_tools(RoleSurfaceMask::CEO).contains(&"desktop.op")
+                && model_exposed_tools(RoleSurfaceMask::SUB_WORKER).contains(&"desktop.op"),
+            "desktop.op must remain strictly isolated to CUA_EXECUTORS"
+        );
         for role_mask in [
             RoleSurfaceMask::CEO,
             RoleSurfaceMask::EXPLICIT,
@@ -1403,7 +1420,7 @@ max_concurrency = 6
         ] {
             assert!(
                 !exposed.contains(&internal),
-                "{internal} must remain Layer-2 and not consume model tool slots"
+                "{internal} must remain Layer-2 and lower via swarm.op"
             );
         }
         assert!(

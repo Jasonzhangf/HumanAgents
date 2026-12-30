@@ -280,6 +280,23 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let caller_is_subagent = ctx.snap.policy_subagent_role().is_some();
         let caller_project_is_global = ha_types::is_global_project(&caller_proj_early);
         let target_is_global = ha_types::is_global_project(&target_proj);
+        if target_proj != caller_proj_early
+            && !caller_project_is_global
+            && !ctx.args.bool_or("humanConfirmedCrossProject", false)
+        {
+            if let Some((sig, projs)) = ctx.rt.active_correlated_failure_breaker_for_project(
+                &caller_proj_early,
+                chrono::Utc::now().timestamp_millis(),
+            ) {
+                return err_outcome(
+                    AgentErrorCode::OperationFailed,
+                    &format!(
+                        "跨项目同源故障熔断生效中（签名 `{sig}`，受影响项目：{}）：180s 窗口内多项目命中同一底层基础设施/Provider 故障，已暂停自发跨项目建票风暴；请等待底层恢复或上报用户/CEO 统一处置。",
+                        projs.join(", ")
+                    ),
+                );
+            }
+        }
         let ceo_route = ha_operators::fsm::evaluate_comm_send_route(
             ha_operators::fsm::CommSendRouteFacts {
                 is_cross_project: target_proj != caller_proj_early,
