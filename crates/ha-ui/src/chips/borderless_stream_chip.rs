@@ -2306,8 +2306,11 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
         |(vm, task, tele)| {
             let lbl = tele
                 .map(|t| t.semantic_stage.trim())
-                .filter(|s| !s.is_empty() && *s != "执行中" && *s != "running")
-                .unwrap_or_else(|| session_task_status(vm, task));
+                .filter(|s| !s.is_empty() && *s != "执行中" && *s != "running" && *s != "运行中")
+                .unwrap_or_else(|| {
+                    let st = session_task_status(vm, task);
+                    mux::mux2(st == "运行中", "等待中", st)
+                });
             format!(
                 r#"<span class="v2-live-inline-status is-wait">{}</span>"#,
                 escape_html(lbl)

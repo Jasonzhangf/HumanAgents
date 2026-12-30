@@ -896,3 +896,217 @@ fn waiting_card_and_capsule_render_wait_detail_countdown_and_clear_on_resume() {
         "running task must clear stale wait banner: {c3_after}"
     );
 }
+
+#[test]
+fn refresh_live_state_resets_tasks_version_and_projection_after_daemon_restart() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "agent_sessions:proj-a:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "agentKey": "proj-a:explicit",
+                "sessions": [{
+                    "sessionId": "main",
+                    "title": "Alpha 主会话",
+                    "isMain": true,
+                    "hasLiveTask": false,
+                    "acceptsExternalIngress": true,
+                    "lastMessagePreview": "ok",
+                    "updatedAt": "2026-12-30T13:00:00Z",
+                    "archived": false
+                }]
+            }).to_string()
+        }
+    }));
+
+    // Pre-restart snapshot at high watermark (5000) with 0 running tasks.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 5000,
+                "projection": {
+                    "tasksVersion": 5000,
+                    "global": { "liveCount": 0, "waitingCount": 1, "activeProjectCount": 0 },
+                    "projects": {
+                        "proj-a": { "liveCount": 0, "waitingCount": 1, "isBusy": false, "reasoningTasks": [] }
+                    },
+                    "agents": {}
+                },
+                "activeTasks": [{
+                    "taskId": "t-run",
+                    "title": "Worker A",
+                    "directive": "d",
+                    "projectId": "proj-a",
+                    "agentKey": "proj-a:implicit",
+                    "subagentRole": "worker",
+                    "sessionId": "main",
+                    "ownerEpoch": 1,
+                    "status": "waiting",
+                    "runtimeStatus": "idle",
+                    "createdAt": "2026-12-30T12:00:00Z",
+                    "updatedAt": "2026-12-30T13:00:00Z"
+                }]
+            }).to_string()
+        }
+    }));
+
+    // Simulate daemon restart / bootChanged -> refresh_live_state, followed by lower post-restart tasksVersion=10.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "refresh_live_state" }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 10,
+                "projection": {
+                    "tasksVersion": 10,
+                    "global": { "liveCount": 1, "waitingCount": 0, "activeProjectCount": 1 },
+                    "projects": {
+                        "proj-a": {
+                            "liveCount": 1,
+                            "waitingCount": 0,
+                            "isBusy": true,
+                            "reasoningTasks": [{
+                                "agentKey": "proj-a:implicit",
+                                "taskId": "t-run",
+                                "title": "Worker A",
+                                "subagentRole": "worker"
+                            }]
+                        }
+                    },
+                    "agents": {}
+                },
+                "activeTasks": [{
+                    "taskId": "t-run",
+                    "title": "Worker A",
+                    "directive": "d",
+                    "projectId": "proj-a",
+                    "agentKey": "proj-a:implicit",
+                    "subagentRole": "worker",
+                    "sessionId": "main",
+                    "ownerEpoch": 2,
+                    "status": "running",
+                    "runtimeStatus": "busy",
+                    "semanticStage": "运行中",
+                    "createdAt": "2026-12-30T12:00:00Z",
+                    "updatedAt": "2026-12-30T13:15:00Z"
+                }]
+            }).to_string()
+        }
+    }));
+
+    let c1 = render_surface("c1");
+    assert!(
+        c1.contains("1 Workers") && !c1.contains("待执行"),
+        "top bar must show 1 Workers after post-restart refresh, not 待执行: {c1}"
+    );
+    let c2 = render_surface("c2");
+    let proj_a_blk = c2
+        .split(r#"<div class="proj-node "#)
+        .find(|b| b.contains(r#"data-select-project="proj-a""#))
+        .expect("proj-a block");
+    assert!(
+        proj_a_blk.contains("1 worker"),
+        "left sidebar must restore 1 worker after post-restart refresh: {proj_a_blk}"
+    );
+    let c3 = render_surface("c3");
+    assert!(
+        c3.contains("v2-live-tile v2-live-capsule-row is-live")
+            && !c3.contains(r#"data-live-tile-task="t-run""#) == false,
+        "running worker must render as green is-live capsule after post-restart refresh: {c3}"
+    );
+    assert!(
+        !c3.contains(r#"v2-live-inline-status is-wait">运行中<"#),
+        "must NEVER render contradictory orange 运行中 waiting badge: {c3}"
+    );
+}
+
+#[test]
+fn hydrated_waiting_session_does_not_show_phantom_running_in_left_sidebar() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "agent_sessions:proj-b:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "agentKey": "proj-b:explicit",
+                "sessions": [{
+                    "sessionId": "main",
+                    "title": "Beta 主会话",
+                    "isMain": true,
+                    "hasLiveTask": true,
+                    "acceptsExternalIngress": true,
+                    "lastMessagePreview": "reviewing",
+                    "updatedAt": "2026-12-30T13:10:00Z",
+                    "archived": false
+                }]
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 20,
+                "projection": {
+                    "tasksVersion": 20,
+                    "global": { "liveCount": 0, "waitingCount": 1, "activeProjectCount": 0 },
+                    "projects": {
+                        "proj-b": { "liveCount": 0, "waitingCount": 1, "isBusy": false, "reasoningTasks": [] }
+                    },
+                    "agents": {}
+                },
+                "activeTasks": [{
+                    "taskId": "t-b-review",
+                    "title": "等待审查",
+                    "directive": "d",
+                    "projectId": "proj-b",
+                    "agentKey": "proj-b:implicit",
+                    "sessionId": "main",
+                    "ownerEpoch": 1,
+                    "status": "ready_for_review",
+                    "runtimeStatus": "idle",
+                    "createdAt": "2026-12-30T12:00:00Z",
+                    "updatedAt": "2026-12-30T13:10:00Z"
+                }]
+            }).to_string()
+        }
+    }));
+
+    let c2 = render_surface("c2");
+    let proj_b_blk = c2
+        .split(r#"<div class="proj-node "#)
+        .find(|b| b.contains(r#"data-select-project="proj-b""#))
+        .expect("proj-b block");
+    assert!(
+        !proj_b_blk.contains("运行中")
+            && !proj_b_blk.contains("等待 ")
+            && !proj_b_blk.contains("dot wait"),
+        "hydrated ready_for_review session with stale hasLiveTask=true must NOT show phantom 运行中 or 等待: {proj_b_blk}"
+    );
+}

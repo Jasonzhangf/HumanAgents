@@ -3558,10 +3558,11 @@ impl UiV2AppStore {
         }
         let explicit_ak = format!("{target}:explicit");
         let prefix = format!("{target}:");
-        if self
-            .sessions_by_agent
-            .get(&explicit_ak)
-            .is_some_and(|ss| ss.iter().any(|s| !s.archived && s.has_live_task))
+        if !self.live_tasks_hydrated
+            && self
+                .sessions_by_agent
+                .get(&explicit_ak)
+                .is_some_and(|ss| ss.iter().any(|s| !s.archived && s.has_live_task))
         {
             return true;
         }
@@ -6097,7 +6098,9 @@ impl UiV2AppStore {
                 );
             }
             UiV2Action::RefreshLiveState => {
-                self.sse_store.reset_stream_cursor();
+                self.sse_store.reset_for_reconnect();
+                self.authoritative_projection = None;
+                self.authoritative_projection_version = 0;
                 live_sync::queue_full_hydration(self);
             }
             UiV2Action::ToggleGlobalPause => {
