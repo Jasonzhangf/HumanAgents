@@ -744,8 +744,10 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
         sys_a[0]["text"], sys_b[0]["text"],
         "cross-project Worker BP1 system[0] must be identical even when one project has AGENTS.md"
     );
-    assert_eq!(sys_a[0]["cache_control"]["type"], "ephemeral");
-    assert_eq!(sys_b[0]["cache_control"]["type"], "ephemeral");
+    // Current Anthropic breakpoint budget caches the final system block (and the tools tail)
+    // rather than every system block; the shared cross-project BP1 text remains prefix-identical.
+    assert!(sys_a[0].get("cache_control").is_none());
+    assert!(sys_b[0].get("cache_control").is_none());
     assert!(sys_b[1]["text"]
         .as_str()
         .unwrap()
@@ -755,6 +757,7 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
         .unwrap()
         .starts_with("## Workspace Instructions Precedence"));
     assert_eq!(sys_a[1]["cache_control"]["type"], "ephemeral");
+    assert_eq!(sys_b[1]["cache_control"]["type"], "ephemeral");
 
     // Verify Implicit Anthropic BP3 stops BEFORE `<project-swarm-concurrency` and BP4 lands after it
     let imp_msgs = req_imp.body["messages"].as_array().unwrap();

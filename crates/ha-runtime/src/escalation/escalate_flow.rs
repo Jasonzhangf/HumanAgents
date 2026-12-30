@@ -394,24 +394,38 @@ impl KernelRuntime {
                 })
             });
         let mut outcome_override: Option<Result<ProjectedTask, KernelError>> = None;
-        if admitted.notify_internal_approver && !has_live_implicit_parent {
-            if let Err(err) = self.send_agent_comm(
-                &admitted.approval.requested_by,
-                &admitted.current_approver,
-                "下游请示待显式自主裁决",
-                &notice,
-            ) {
-                eprintln!("[ha-runtime][escalation] send_agent_comm failed for {task_id}: {err}");
-            }
-            if let Err(err) = self.wake_manager_for_approval_triage(
-                &snap,
-                &admitted.approval.approval_id,
-                &admitted.current_approver,
-                &admitted.approval.requested_by,
-                &admitted.approval.reason,
-                &opts_suffix,
-            ) {
-                outcome_override = Some(Err(err));
+        if admitted.notify_internal_approver {
+            if has_live_implicit_parent {
+                // The live implicit parent adjudicates this child ask directly. Keep the durable
+                // Approval inbox item visible to the explicit owner, but do not wake/queue a
+                // duplicate Task item on the single-slot explicit session.
+                if let Err(err) = self.enqueue_approval_triage_inbox(
+                    &snap,
+                    &admitted.current_approver,
+                    &admitted.approval.requested_by,
+                    &admitted.approval.reason,
+                ) {
+                    eprintln!("[ha-runtime][escalation] enqueue_approval_triage_inbox failed for {task_id}: {err}");
+                }
+            } else {
+                if let Err(err) = self.send_agent_comm(
+                    &admitted.approval.requested_by,
+                    &admitted.current_approver,
+                    "下游请示待显式自主裁决",
+                    &notice,
+                ) {
+                    eprintln!("[ha-runtime][escalation] send_agent_comm failed for {task_id}: {err}");
+                }
+                if let Err(err) = self.wake_manager_for_approval_triage(
+                    &snap,
+                    &admitted.approval.approval_id,
+                    &admitted.current_approver,
+                    &admitted.approval.requested_by,
+                    &admitted.approval.reason,
+                    &opts_suffix,
+                ) {
+                    outcome_override = Some(Err(err));
+                }
             }
         }
         if admitted.notify_human_permission_owner {
@@ -501,30 +515,17 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn wake_manager_for_approval_triage(
-        self: &Arc<Self>,
+    fn enqueue_approval_triage_inbox(
+        &self,
         snap: &TaskSnapshot,
-        approval_id: &str,
         manager_key: &str,
         requested_by: &str,
         reason: &str,
-        opts_suffix: &str,
-    ) -> Result<(), KernelError> {
-        let sandbox_mode = self.read_config().sandbox_mode;
-        let mode_policy = ha_operators::fsm::lookup_sandbox_mode_policy(sandbox_mode);
-        let mode_hint = ha_operators::escalation_op::lookup_sandbox_triage_mode_hint(
-            mode_policy.explicit_auto_approves_necessary_ops,
-            mode_policy.non_critical_paths_writable,
-        );
-        let directive = format!(
-            "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\", grantWriteScope=[\"可选新增写域路径\"])`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
-            snap.title, snap.task_id, snap.task_id, snap.task_id, snap.task_id
-        );
-
+    ) -> Result<Option<(String, Option<String>)>, KernelError> {
         let effective_manager_key =
             normalize_manager_approver(manager_key, snap.project_id.as_deref());
         if effective_manager_key == "human" {
-            return Ok(());
+            return Ok(None);
         }
         let target_tag = format!("[{}]", snap.task_id);
         let already_adjudicating = {
@@ -536,7 +537,7 @@ impl KernelRuntime {
             })
         };
         if already_adjudicating {
-            return Ok(());
+            return Ok(None);
         }
         let target_proj = if effective_manager_key == DEFAULT_CEO_AGENT_KEY {
             Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
@@ -560,6 +561,34 @@ impl KernelRuntime {
             ref_task_id: Some(snap.task_id.clone()),
             ref_ticket_id: snap.ticket_id.clone(),
         })?;
+        Ok(Some((effective_manager_key, target_proj)))
+    }
+
+    pub(crate) fn wake_manager_for_approval_triage(
+        self: &Arc<Self>,
+        snap: &TaskSnapshot,
+        approval_id: &str,
+        manager_key: &str,
+        requested_by: &str,
+        reason: &str,
+        opts_suffix: &str,
+    ) -> Result<(), KernelError> {
+        let sandbox_mode = self.read_config().sandbox_mode;
+        let mode_policy = ha_operators::fsm::lookup_sandbox_mode_policy(sandbox_mode);
+        let mode_hint = ha_operators::escalation_op::lookup_sandbox_triage_mode_hint(
+            mode_policy.explicit_auto_approves_necessary_ops,
+            mode_policy.non_critical_paths_writable,
+        );
+        let directive = format!(
+            "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\", grantWriteScope=[\"可选新增写域路径\"])`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
+            snap.title, snap.task_id, snap.task_id, snap.task_id, snap.task_id
+        );
+
+        let Some((effective_manager_key, target_proj)) =
+            self.enqueue_approval_triage_inbox(snap, manager_key, requested_by, reason)?
+        else {
+            return Ok(());
+        };
         let delivery_event_id = format!("approval_triage:{}:{}", snap.task_id, approval_id);
         // The durable P0 Approval inbox item is already enqueued above; do not park a duplicate
         // P1 Task inbox item when the target explicit session is waiting on human approval.

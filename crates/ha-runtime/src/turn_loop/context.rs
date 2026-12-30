@@ -1028,6 +1028,38 @@ impl KernelRuntime {
         prompt
     }
 
+    fn force_global_project_agents_block(
+        &self,
+        role: ConsoleAgentRole,
+        subagent_role: Option<ha_types::SubagentRole>,
+        project_id: Option<&str>,
+        workspace_cwd: Option<&str>,
+    ) -> Option<String> {
+        let cwd = self.canonical_instructions_cwd(project_id, workspace_cwd)?;
+        let raw = self.load_cached_workspace_instructions_scan(Some(&cwd));
+        let profile = ha_config::prompt_profile(role, subagent_role);
+        let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
+        let breakdown = ha_operators::context_op::inspect_workspace_instructions_from_scan(
+            ha_operators::context_op::ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
+            profile.id,
+            &raw,
+            routed_skills,
+        )
+        .ok()?;
+        let parts: Vec<String> = breakdown
+            .agents_md
+            .into_iter()
+            .filter(|item| item.scope.as_str() == "Project AGENTS.md")
+            .map(|item| format!("## {}\n{}", item.scope, item.content))
+            .collect();
+        (!parts.is_empty()).then(|| {
+            format!(
+                "## Project Workspace Instructions (dynamic; static BP1 prefix remains global)\n{}",
+                parts.join("\n\n")
+            )
+        })
+    }
+
     pub fn debug_context_projection(
         &self,
         agent_key: &str,
@@ -1055,13 +1087,24 @@ impl KernelRuntime {
             latest_task.and_then(|t| t.snapshot.project_id.as_deref())
         };
         let role_prompt = ha_config::prompt_profile(role, subagent_role).prompt.trim().to_owned();
-        let system_prompt = self.assemble_static_prompt_for_role_task_and_project_cached(
+        let mut system_prompt = self.assemble_static_prompt_for_role_task_and_project_cached(
             role,
             subagent_role,
             instructions_cwd.as_deref(),
             latest_task.map(|t| t.snapshot.task_id.as_str()),
             static_project_scope,
         );
+        if force_global_static_scope {
+            if let Some(block) = self.force_global_project_agents_block(
+                role,
+                subagent_role,
+                latest_task.and_then(|t| t.snapshot.project_id.as_deref()),
+                effective_cwd.as_deref(),
+            ) {
+                system_prompt.push_str("\n\n");
+                system_prompt.push_str(&block);
+            }
+        }
         let tools = self.turn_tool_policy(role, latest_task.map(|t| &t.snapshot)).tools;
         AgentDebugContextProjection { role, system_prompt, role_prompt, tools, effective_cwd }
     }
@@ -1183,6 +1226,22 @@ impl KernelRuntime {
             )),
             self.build_explicit_persona_and_user_prompt(role),
         );
+        if force_global_static_scope {
+            if let Some(block) = self.force_global_project_agents_block(
+                role,
+                policy_subagent_role,
+                snap.project_id.as_deref(),
+                snap.workspace_cwd.as_deref(),
+            ) {
+                match memory_prompt.as_mut() {
+                    Some(existing) if !existing.trim().is_empty() => {
+                        existing.push_str("\n\n");
+                        existing.push_str(&block);
+                    }
+                    _ => memory_prompt = Some(block),
+                }
+            }
+        }
         let mut subagent_boot_briefing: Option<String> = None;
         if crate::tech_master_evolution::is_tech_master_role(role, policy_subagent_role) {
             match self.build_tech_master_boot_briefing(chrono::Utc::now()) {

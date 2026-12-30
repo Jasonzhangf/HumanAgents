@@ -1923,7 +1923,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         "swarm.stop",
         "deliveryOutcome=\"handed_off\"",
         "verified_delivered",
-        "deliveryVersion",
+        "closeoutChecklist",
     ] {
         assert!(
             imp_prompt.contains(required),
