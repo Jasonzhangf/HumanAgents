@@ -217,19 +217,21 @@ fn slice_agent_save_retained_tail_keeps_last_steps_pairs_tools_and_preserves_goa
     let mut messages = vec![
         user_msg("Initial system-like frozen directive"),
         user_msg("Follow-up user goal: keep auth tokens compatible"),
-        assistant_tool_msg("c1", "read_file"),
-        tool_result_msg("c1", "step 1 result"),
-        assistant_tool_msg("c2", "read_file"),
-        tool_result_msg("c2", "step 2 result"),
-        assistant_tool_msg("c3", "edit_file"),
-        tool_result_msg("c3", "step 3 result"),
-        assistant_tool_msg("c4", "exec_command"),
-        tool_result_msg("c4", "step 4 result"),
-        assistant_tool_msg("c5", "read_file"),
-        tool_result_msg("c5", "step 5 result"),
-        // Unpaired dangling call (e.g. in-flight save) must never enter retained tail.
-        assistant_tool_msg("c6", "checkpoint.op"),
     ];
+    for idx in 1..=12 {
+        let cid = format!("c{idx}");
+        let name = if idx == 3 {
+            "edit_file"
+        } else if idx == 4 {
+            "exec_command"
+        } else {
+            "read_file"
+        };
+        messages.push(assistant_tool_msg(&cid, name));
+        messages.push(tool_result_msg(&cid, &format!("step {idx} result")));
+    }
+    // Unpaired dangling call (e.g. in-flight save) must never enter retained tail.
+    messages.push(assistant_tool_msg("c13", "checkpoint.op"));
 
     let retained = slice_agent_save_retained_tail(
         &messages,
@@ -240,7 +242,7 @@ fn slice_agent_save_retained_tail_keeps_last_steps_pairs_tools_and_preserves_goa
         Some("Follow-up user goal: keep auth tokens compatible"),
         "Initial system-like frozen directive",
     );
-    assert_eq!(retained.retained_steps, 3);
+    assert_eq!(retained.retained_steps, 10);
     assert!(retained.goal_anchor_preserved);
     assert_eq!(retained.messages[0].role, MessageRole::User);
     assert!(retained.messages[0].content.starts_with(ACTIVE_GOAL_ANCHOR_TAG));
@@ -248,21 +250,22 @@ fn slice_agent_save_retained_tail_keeps_last_steps_pairs_tools_and_preserves_goa
         .content
         .contains("keep auth tokens compatible"));
 
-    let assistant_call_ids: Vec<&str> = retained
+    let expected_ids: Vec<String> = (3..=12).map(|i| format!("c{i}")).collect();
+    let assistant_call_ids: Vec<String> = retained
         .messages
         .iter()
         .filter(|m| m.role == MessageRole::Assistant)
-        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.as_str()))
+        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.clone()))
         .collect();
-    assert_eq!(assistant_call_ids, vec!["c3", "c4", "c5"]);
+    assert_eq!(assistant_call_ids, expected_ids);
 
-    let tool_ids: Vec<&str> = retained
+    let tool_ids: Vec<String> = retained
         .messages
         .iter()
         .filter(|m| m.role == MessageRole::Tool)
-        .filter_map(|m| m.tool_call_id.as_deref())
+        .filter_map(|m| m.tool_call_id.clone())
         .collect();
-    assert_eq!(tool_ids, vec!["c3", "c4", "c5"]);
+    assert_eq!(tool_ids, expected_ids);
 
     // If the goal is already present inside a retained user message, do not duplicate an anchor.
     messages.insert(10, user_msg("Follow-up user goal: keep auth tokens compatible"));
@@ -301,4 +304,218 @@ fn slice_agent_save_retained_tail_keeps_last_steps_pairs_tools_and_preserves_goa
     let capped = slice_agent_save_retained_tail(&big_messages, 0, big_messages.len(), 3, 500, None, "dir");
     assert_eq!(capped.retained_steps, 1);
     assert_eq!(capped.messages[0].tool_calls[0].call_id, "b3");
+}
+
+#[test]
+fn atomic_save_step_budget_retains_latest_10_paired_steps_excluding_save_trigger() {
+    use ha_operators::context_op::budget::{Budget, TokenCursor};
+    use ha_operators::subjects::s5_turn_context_plan::{
+        s5_step_context_budget_plan, AdmittedStepContextBudgetOutcome, StepBudgetPlan,
+        StepContextBudgetContext, StepContextBudgetRequest, TurnLayout,
+        DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+    };
+    use ha_types::{ModelEndpointConfig, ProviderProtocol, TaskSnapshot};
+    use pipeline_runtime::ontology::CompositeChip;
+    use std::collections::BTreeMap;
+
+    let mut messages = vec![
+        user_msg("System prefix"),
+        user_msg("Root directive: finish refactor safely"),
+    ];
+    for idx in 1..=12 {
+        let cid = format!("s{idx}");
+        messages.push(assistant_tool_msg(&cid, "read_file"));
+        messages.push(tool_result_msg(&cid, &format!("result-{idx}")));
+    }
+    // Trailing pure checkpoint.op(action="save") trigger step.
+    messages.push(ModelMessage {
+        role: MessageRole::Assistant,
+        content: "saving milestone checkpoint".to_string(),
+        images: Vec::new(),
+        tool_calls: vec![ToolCall {
+            call_id: "save-trigger".to_string(),
+            name: "checkpoint.op".to_string(),
+            arguments: BTreeMap::from([
+                ("action".to_string(), serde_json::json!("save")),
+                ("reason".to_string(), serde_json::json!("sub-phase done")),
+            ]),
+        }],
+        tool_call_id: None,
+    });
+    messages.push(tool_result_msg(
+        "save-trigger",
+        r#"{"atomicCompactionScheduled":true,"mode":"atomic_llm_summarize_and_compact"}"#,
+    ));
+
+    let endpoint = ModelEndpointConfig {
+        protocol: ProviderProtocol::Responses,
+        base_url: String::new(),
+        api_key: None,
+        model: "gpt-5.4".into(),
+        extra_headers: BTreeMap::new(),
+        reasoning_effort: None,
+        timeout_ms: Some(10_000),
+        first_response_timeout_ms: 10_000,
+        max_tokens: 4_096,
+        send_prompt_cache_key: None,
+        prompt_cache_retention: None,
+        anthropic_cache_ttl: None,
+    };
+    let budget = Budget::new_with_tunables(
+        262_144,
+        75,
+        &endpoint,
+        &[],
+        &ha_types::ContextTunables::default(),
+    );
+    let snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+        "taskId": "task-atomic-10",
+        "title": "Atomic retain 10",
+        "directive": "Root directive: finish refactor safely",
+        "ownerEpoch": 1,
+        "status": "running",
+        "createdAt": "2026-12-30T00:00:00Z",
+        "updatedAt": "2026-12-30T00:00:00Z"
+    }))
+    .expect("construct TaskSnapshot");
+    let layout = TurnLayout {
+        inbox: Default::default(),
+        journal_len: 1,
+        checkpoint_count: 0,
+        input_scan_seq: 0,
+        seen_goal_patch_seq: 0,
+        folded_goal_patch_seq: 0,
+        frozen_len: 2,
+        history_boundary: 0,
+        has_handoff: false,
+        token_cursor: TokenCursor::default(),
+        retained_steps: 0,
+        resume_prompt: None,
+        latest_instruction: "Root directive: finish refactor safely".into(),
+    };
+
+    let outcome = s5_step_context_budget_plan()
+        .run(
+            &StepContextBudgetContext {
+                policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+                task_id: "task-atomic-10",
+                snap: &snap,
+                budget: &budget,
+                initial_layout: &layout,
+                initial_messages: &messages,
+                prompt: None,
+                preloaded_inputs: &[],
+                tail_last_seq: None,
+                atomic_save_prompt: Some("summarize"),
+                server_calibrated_extra_tokens: 0,
+            },
+            StepContextBudgetRequest {
+                checkpoint_interval_steps: 0,
+                keep_recent_steps: 20,
+                force_rotate: true,
+            },
+        )
+        .expect("atomic save step budget plan");
+
+    let rot = match outcome {
+        AdmittedStepContextBudgetOutcome::Admitted {
+            plan: StepBudgetPlan::RotateCheckpoint(rot),
+            ..
+        } => rot,
+        other => panic!("expected RotateCheckpoint, got {other:?}"),
+    };
+    assert!(
+        rot.compacted_span
+            .iter()
+            .any(|m| m.tool_calls.iter().any(|tc| tc.call_id == "s1")),
+        "compacted_span must cover early work step s1"
+    );
+    assert!(
+        rot.compacted_span
+            .iter()
+            .any(|m| m.tool_calls.iter().any(|tc| tc.call_id == "s12")),
+        "compacted_span must cover latest work step s12"
+    );
+    assert_eq!(
+        rot.retained_steps, 10,
+        "atomic checkpoint.save must retain latest 10 complete execution steps"
+    );
+    let expected: Vec<String> = (3..=12).map(|i| format!("s{i}")).collect();
+    let assistant_ids: Vec<String> = rot
+        .retained
+        .iter()
+        .filter(|m| m.role == MessageRole::Assistant)
+        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.clone()))
+        .collect();
+    let tool_ids: Vec<String> = rot
+        .retained
+        .iter()
+        .filter(|m| m.role == MessageRole::Tool)
+        .filter_map(|m| m.tool_call_id.clone())
+        .collect();
+    assert_eq!(assistant_ids, expected);
+    assert_eq!(tool_ids, expected);
+}
+
+#[test]
+fn slice_atomic_save_retained_tail_preserves_mixed_batch_and_allows_step_zero_save() {
+    use ha_operators::checkpoint_op::slice_atomic_save_retained_tail;
+    use std::collections::BTreeMap;
+
+    // 1. Mixed batch `[read_file, checkpoint.op(action="save")]` must NOT be stripped.
+    let mixed = vec![
+        user_msg("System"),
+        assistant_tool_msg("r1", "read_file"),
+        tool_result_msg("r1", "ok 1"),
+        ModelMessage {
+            role: MessageRole::Assistant,
+            content: "read and save".to_string(),
+            images: Vec::new(),
+            tool_calls: vec![
+                ToolCall {
+                    call_id: "r2".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: Default::default(),
+                },
+                ToolCall {
+                    call_id: "s2".to_string(),
+                    name: "checkpoint.op".to_string(),
+                    arguments: BTreeMap::from([("action".to_string(), serde_json::json!("save"))]),
+                },
+            ],
+            tool_call_id: None,
+        },
+        tool_result_msg("r2", "ok 2"),
+        tool_result_msg("s2", "scheduled"),
+    ];
+    let mixed_tail = slice_atomic_save_retained_tail(&mixed, 1, mixed.len(), 10, 64_000, None, "System");
+    assert_eq!(mixed_tail.retained_steps, 2);
+    let mixed_ids: Vec<&str> = mixed_tail
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Assistant)
+        .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.as_str()))
+        .collect();
+    assert_eq!(mixed_ids, vec!["r1", "r2", "s2"]);
+
+    // 2. Step-0 immediate pure checkpoint.save yields 0 retained steps cleanly.
+    let step_zero = vec![
+        user_msg("System"),
+        ModelMessage {
+            role: MessageRole::Assistant,
+            content: "immediate save".to_string(),
+            images: Vec::new(),
+            tool_calls: vec![ToolCall {
+                call_id: "save-0".to_string(),
+                name: "checkpoint.op".to_string(),
+                arguments: BTreeMap::from([("action".to_string(), serde_json::json!("save"))]),
+            }],
+            tool_call_id: None,
+        },
+        tool_result_msg("save-0", "scheduled"),
+    ];
+    let zero_tail =
+        slice_atomic_save_retained_tail(&step_zero, 1, step_zero.len(), 10, 64_000, Some("System"), "System");
+    assert_eq!(zero_tail.retained_steps, 0);
+    assert!(zero_tail.messages.is_empty());
 }

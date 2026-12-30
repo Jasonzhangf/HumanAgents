@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 3;
+pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 10;
 pub const AGENT_SAVE_MIN_COMPACT_TOKENS: usize = 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -847,6 +847,56 @@ pub fn slice_agent_save_retained_tail(
         messages: retained,
         goal_anchor_preserved,
     }
+}
+
+/// Slices the recent completed tool-paired execution steps to retain across a live-turn
+/// atomic `checkpoint.save` compaction, excluding a trailing pure-`checkpoint.save` trigger
+/// step (while preserving mixed batches so tool pairing stays intact).
+pub fn slice_atomic_save_retained_tail(
+    messages: &[ModelMessage],
+    frozen_len: usize,
+    completed_end: usize,
+    max_steps: usize,
+    max_tail_tokens: usize,
+    latest_user_goal: Option<&str>,
+    base_directive: &str,
+) -> RetainedSaveTail {
+    let start = frozen_len.min(messages.len());
+    let mut end = completed_end.min(messages.len()).max(start);
+
+    // Trim a trailing pure-`checkpoint.save` trigger batch so resumed live context holds
+    // only substantive work steps and never replays the scheduling call/receipt itself.
+    let mut tool_start = end;
+    while tool_start > start && messages[tool_start - 1].role == MessageRole::Tool {
+        tool_start -= 1;
+    }
+    if tool_start > start {
+        let prev = &messages[tool_start - 1];
+        if prev.role == MessageRole::Assistant
+            && !prev.tool_calls.is_empty()
+            && prev
+                .tool_calls
+                .iter()
+                .all(crate::fsm::is_checkpoint_save_tool_call)
+        {
+            end = tool_start - 1;
+        }
+    }
+
+    let capped_steps = max_steps.min(AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS);
+    if capped_steps == 0 {
+        return RetainedSaveTail::default();
+    }
+
+    slice_agent_save_retained_tail(
+        messages,
+        start,
+        end,
+        capped_steps,
+        max_tail_tokens,
+        latest_user_goal,
+        base_directive,
+    )
 }
 
 #[derive(Debug, Clone)]
