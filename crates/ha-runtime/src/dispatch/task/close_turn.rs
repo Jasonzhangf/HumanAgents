@@ -584,7 +584,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             return Err(err_text(
                 AgentErrorCode::InvalidInput,
                 &format!(
-                    "仍有下游内部审批/请示处于阻塞态，禁止静默 turn.end；请先逐项裁决（approval.approve / approval.reject / swarm.stop）后再结束本轮：\n{}",
+                    "仍有下游内部审批/请示处于阻塞态，禁止静默 turn.end；请先逐项裁决（escalate.op(action=\"approve\", taskId=..., note=...) / escalate.op(action=\"reject\", taskId=..., note=...) / swarm.stop）后再结束本轮：\n{}",
                     unresolved_approvals.join("\n")
                 ),
             ));

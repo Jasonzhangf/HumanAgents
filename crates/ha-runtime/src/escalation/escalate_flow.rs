@@ -580,7 +580,7 @@ impl KernelRuntime {
             mode_policy.non_critical_paths_writable,
         );
         let directive = format!(
-            "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\", grantWriteScope=[\"可选新增写域路径\"])`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
+            "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`escalate.op(action=\"approve\", taskId=\"{}\", note=\"...\", grantWriteScope=[\"可选新增写域路径\"])`\n- 拒绝并关闭：`escalate.op(action=\"reject\", taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`escalate.op(action=\"escalate\", taskId=\"{}\", note=\"...\")`",
             snap.title, snap.task_id, snap.task_id, snap.task_id, snap.task_id
         );
 
