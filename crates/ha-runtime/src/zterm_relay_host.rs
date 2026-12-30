@@ -128,44 +128,104 @@ enum RelaySessionExit {
     Disconnected,
 }
 
+fn classify_relay_endpoint_kind(host: &str) -> &'static str {
+    let lower = host.trim().to_ascii_lowercase();
+    if lower.ends_with(".ts.net") {
+        return "tailscale";
+    }
+    if let Ok(ip) = lower.parse::<std::net::Ipv4Addr>() {
+        let o = ip.octets();
+        if o[0] == 100 && (64..=127).contains(&o[1]) {
+            return "tailscale";
+        }
+        if o[0] == 10
+            || (o[0] == 192 && o[1] == 168)
+            || (o[0] == 172 && (16..=31).contains(&o[1]))
+        {
+            return "lan";
+        }
+    }
+    "ipv4"
+}
+
+fn build_structured_relay_endpoint(
+    raw_url: &str,
+    index: usize,
+    default_port: u16,
+    now_iso: &str,
+) -> Option<Value> {
+    let clean = raw_url.trim().trim_end_matches('/');
+    if clean.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(clean).ok()?;
+    let host = parsed.host_str()?.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let port = parsed.port_or_known_default().unwrap_or(default_port).max(1);
+    let kind = classify_relay_endpoint_kind(host);
+    Some(json!({
+        "id": format!("ha-ep-{kind}-{index}"),
+        "kind": kind,
+        "host": host,
+        "port": port,
+        "wsUrl": clean,
+        "authRequired": false,
+        "lastSeenAt": now_iso,
+    }))
+}
+
 fn build_directory_update_envelope(rt: &KernelRuntime, host_id: &str) -> Value {
     let (lan_url, tailscale_url, _) = rt.local_network_endpoints();
-    let mut endpoints = Vec::new();
+    let mut raw_endpoints = Vec::new();
     if let Some(u) = tailscale_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        endpoints.push(u.trim_end_matches('/').to_string());
+        raw_endpoints.push(u.trim_end_matches('/').to_string());
     }
     if let Some(u) = lan_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let clean = u.trim_end_matches('/').to_string();
-        if !endpoints.contains(&clean) {
-            endpoints.push(clean);
+        if !raw_endpoints.contains(&clean) {
+            raw_endpoints.push(clean);
         }
     }
     if let Some(adv) = rt.advertised_endpoint() {
         let clean = adv.trim().trim_end_matches('/').to_string();
-        if !clean.is_empty() && !endpoints.contains(&clean) {
-            endpoints.push(clean);
+        if !clean.is_empty() && !raw_endpoints.contains(&clean) {
+            raw_endpoints.push(clean);
         }
     }
     let port = rt.gateway_port();
     let node_id = rt.local_node_id();
-    let published_at = chrono::Utc::now().timestamp_millis();
+    let now_iso = chrono::Utc::now().to_rfc3339();
+    let structured_endpoints: Vec<Value> = raw_endpoints
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, raw)| build_structured_relay_endpoint(raw, idx, port, &now_iso))
+        .collect();
     json!({
         "type": "directory-update",
         "directory": {
-            "endpoints": endpoints,
+            "endpoints": structured_endpoints,
             "apps": [{
                 "appId": "humanagent",
                 "instanceId": format!("ha-{}", std::process::id()),
                 "version": env!("CARGO_PKG_VERSION"),
+                "protocolVersion": 1,
                 "status": if rt.has_active_tasks() { "busy" } else { "online" },
+                "capabilities": [
+                    "ha.http-tunnel.v1",
+                    "ha.sse-resume.v1",
+                    "ha.ota-range.v1"
+                ],
                 "metadata": {
                     "nodeId": node_id,
                     "relayHostId": host_id,
                     "gatewayPort": port,
-                    "candidateEndpoints": endpoints,
+                    "candidateEndpoints": raw_endpoints,
                 },
+                "updatedAt": now_iso,
             }],
-            "publishedAt": published_at,
+            "publishedAt": now_iso,
         }
     })
 }
@@ -238,6 +298,8 @@ async fn run_zterm_relay_host_session(
                             if tx.send(Message::Text(dir.to_string().into())).await.is_err() {
                                 break;
                             }
+                        } else if env_type == "relay-error" {
+                            eprintln!("[ha-runtime][zterm-relay] relay-error: {val}");
                         } else if env_type == "relay-peer-close" {
                             if let Some(peer_id) = val.get("peerId").and_then(Value::as_str) {
                                 sse_tasks.retain(|(p, _), handle| {
@@ -363,17 +425,24 @@ fn handle_relay_peer_signal(
                     headers,
                     body_utf8,
                 };
-                let resp = rt_clone.execute_local_http_tunnel_request(&req).await;
+                let resp = rt_clone.execute_local_http_tunnel_request_ext(&req).await;
+                let is_base64 = resp.body_base64.is_some();
+                let mut msg = json!({
+                    "type": "ha-http-resp",
+                    "requestId": resp.request_id,
+                    "status": resp.status,
+                    "contentType": resp.content_type,
+                    "headers": resp.headers,
+                    "isBase64": is_base64,
+                    "body": resp.body_utf8.unwrap_or_default(),
+                });
+                if let Some(b64) = resp.body_base64 {
+                    msg["bodyBase64"] = Value::String(b64);
+                }
                 let env = json!({
                     "type": "relay-signal",
                     "peerId": peer,
-                    "message": {
-                        "type": "ha-http-resp",
-                        "requestId": resp.request_id,
-                        "status": resp.status,
-                        "contentType": resp.content_type,
-                        "body": resp.body_utf8.unwrap_or_default(),
-                    }
+                    "message": msg,
                 });
                 if let Err(err) = tx_clone.send(Message::Text(env.to_string().into())).await {
                     eprintln!("[ha-runtime][zterm-relay] send ha-http-resp failed: {err}");
@@ -606,11 +675,31 @@ mod tests {
             ))
             .await
             .unwrap();
-            // 2. Expect directory-update
+            // 2. Expect directory-update strictly matching ZTerm RELAY_ALLOWED_FIELD_RULES
             let dir_msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
             let dir_val: Value = serde_json::from_str(&dir_msg).unwrap();
             assert_eq!(dir_val["type"], "directory-update");
-            assert_eq!(dir_val["directory"]["apps"][0]["appId"], "humanagent");
+            assert!(dir_val["directory"]["publishedAt"].as_str().is_some_and(|s| s.contains('T')));
+            let eps = dir_val["directory"]["endpoints"].as_array().unwrap();
+            for ep in eps {
+                assert!(ep["id"].as_str().is_some_and(|s| !s.is_empty()));
+                assert!(matches!(ep["kind"].as_str(), Some("tailscale" | "lan" | "ipv4")));
+                assert_eq!(ep["authRequired"], false);
+                assert!(ep["lastSeenAt"].as_str().is_some_and(|s| s.contains('T')));
+                for k in ep.as_object().unwrap().keys() {
+                    assert!(matches!(
+                        k.as_str(),
+                        "id" | "kind" | "host" | "port" | "wsUrl" | "relayHostId" | "authToken" | "authRequired" | "lastSeenAt"
+                    ));
+                }
+            }
+            let app = &dir_val["directory"]["apps"][0];
+            assert_eq!(app["appId"], "humanagent");
+            assert_eq!(app["protocolVersion"], 1);
+            assert!(app["updatedAt"].as_str().is_some_and(|s| s.contains('T')));
+            let caps = app["capabilities"].as_array().unwrap();
+            assert!(caps.iter().any(|c| c == "ha.http-tunnel.v1"));
+            assert!(caps.iter().any(|c| c == "ha.ota-range.v1"));
 
             // 3. Send ha-ping -> expect ha-pong
             ws.send(Message::Text(

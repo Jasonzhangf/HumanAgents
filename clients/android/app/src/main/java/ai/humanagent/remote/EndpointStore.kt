@@ -2,6 +2,7 @@ package ai.humanagent.remote
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URI
 
 data class BootstrapEndpoint(
@@ -15,6 +16,7 @@ object EndpointStore {
     private const val PREFS_NAME = "humanagent_remote_prefs"
     private const val KEY_ACTIVE_ENDPOINT = "active_endpoint"
     private const val KEY_CANDIDATE_ENDPOINTS = "candidate_endpoints"
+    private const val KEY_ZTERM_RELAY_CONFIG = "zterm_relay_config"
     const val DEFAULT_PORT = 10086
     const val MAX_CANDIDATES = 12
     const val LOCAL_ENDPOINT = "http://127.0.0.1:10086"
@@ -160,5 +162,26 @@ object EndpointStore {
         val arr = JSONArray()
         merged.forEach { arr.put(it) }
         prefs.edit().putString(KEY_CANDIDATE_ENDPOINTS, arr.toString()).apply()
+    }
+
+    fun loadRelayConfigJson(context: Context): JSONObject? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_ZTERM_RELAY_CONFIG, null)?.trim() ?: return null
+        if (raw.isEmpty()) return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            if (obj.optString("accessToken").isNotBlank()) obj else null
+        }.getOrNull()
+    }
+
+    fun saveRelayConfigJson(context: Context, config: JSONObject) {
+        if (config.optString("accessToken").isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_ZTERM_RELAY_CONFIG, config.toString()).apply()
+    }
+
+    fun clearRelayConfig(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().remove(KEY_ZTERM_RELAY_CONFIG).apply()
     }
 }

@@ -25,6 +25,31 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// Extended local HTTP tunnel response with selected headers and optional base64 body
+/// for binary/Range transfers over the ZTerm Relay WebSocket.
+pub struct RelayHttpTunnelResponse {
+    pub request_id: String,
+    pub status: u16,
+    pub content_type: String,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub body_utf8: Option<String>,
+    pub body_base64: Option<String>,
+    pub error: Option<String>,
+}
+
+fn is_binary_relay_content_type(content_type: &str) -> bool {
+    let ct = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    matches!(
+        ct.as_str(),
+        "application/octet-stream"
+            | "application/wasm"
+            | "application/vnd.android.package-archive"
+            | "application/pdf"
+    ) || ct.starts_with("image/")
+        || ct.starts_with("video/")
+        || ct.starts_with("audio/")
+}
+
 /// Inputs for one direct zterm remote execution request.
 pub struct ZtermExecDirectInput<'a> {
     pub device: &'a str,
@@ -1247,25 +1272,25 @@ impl KernelRuntime {
         }
     }
 
-    /// Executes an inbound ZTerm-tunneled HTTP request against this Daemon's own local HTTP server.
-    pub async fn execute_local_http_tunnel_request(
+    /// Extended local HTTP tunnel response carrying selected headers and optional base64 body
+    /// for binary or HTTP `Range` responses over the ZTerm Relay WebSocket.
+    pub async fn execute_local_http_tunnel_request_ext(
         &self,
         req: &ZTermHttpTunnelRequest,
-    ) -> ZTermHttpTunnelResponse {
+    ) -> RelayHttpTunnelResponse {
         // Entry-level matrix consumption (audit R5): a tunneled request is a cluster-envelope
         // route, and the `Actor × Channel × Target` law must be evaluated here rather than being
         // assumed by the caller. Denial fails closed with 403 and never reaches the local gateway.
-        // The matrix declares the symbolic route name, exactly like `task.stop` / `bug.create`
-        // do for HTTP ops; the concrete topic string (`ha.http.proxy.req.v1`) is the wire value,
-        // not the permission target.
         if let Err(reason) =
             ha_config::authorize_route_permission("cluster_peer", "zterm_envelope", "ZTERM_HTTP_REQ_TOPIC")
         {
-            return ZTermHttpTunnelResponse {
+            return RelayHttpTunnelResponse {
                 request_id: req.request_id.clone(),
                 status: 403,
                 content_type: "application/json; charset=utf-8".into(),
+                headers: std::collections::BTreeMap::new(),
                 body_utf8: Some(json!({ "ok": false, "error": reason }).to_string()),
+                body_base64: None,
                 error: Some("route_permission_denied".into()),
             };
         }
@@ -1280,11 +1305,13 @@ impl KernelRuntime {
         let method = match reqwest::Method::from_bytes(req.method.as_bytes()) {
             Ok(m) => m,
             Err(_) => {
-                return ZTermHttpTunnelResponse {
+                return RelayHttpTunnelResponse {
                     request_id: req.request_id.clone(),
                     status: 405,
                     content_type: "application/json; charset=utf-8".into(),
+                    headers: std::collections::BTreeMap::new(),
                     body_utf8: Some(json!({ "ok": false, "error": "unsupported method" }).to_string()),
+                    body_base64: None,
                     error: Some("unsupported_method".into()),
                 };
             }
@@ -1294,11 +1321,21 @@ impl KernelRuntime {
             .request(method, &url)
             .timeout(std::time::Duration::from_secs(25))
             .header("x-ha-proxy-hop", "1");
+        let mut has_range_header = false;
         for (k, v) in &req.headers {
             let lower = k.to_ascii_lowercase();
+            if lower == "range" {
+                has_range_header = true;
+            }
             if matches!(
                 lower.as_str(),
-                "content-type" | "accept" | "authorization" | "x-ha-node-id" | "x-ha-principal"
+                "content-type"
+                    | "accept"
+                    | "authorization"
+                    | "x-ha-node-id"
+                    | "x-ha-principal"
+                    | "range"
+                    | "if-none-match"
             ) {
                 builder = builder.header(k.as_str(), v.as_str());
             }
@@ -1317,30 +1354,81 @@ impl KernelRuntime {
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("application/json; charset=utf-8")
                     .to_string();
-                match resp.text().await {
-                    Ok(text) => ZTermHttpTunnelResponse {
-                        request_id: req.request_id.clone(),
-                        status,
-                        content_type,
-                        body_utf8: Some(text),
-                        error: None,
-                    },
-                    Err(e) => ZTermHttpTunnelResponse {
-                        request_id: req.request_id.clone(),
-                        status: 502,
-                        content_type: "application/json; charset=utf-8".into(),
-                        body_utf8: Some(json!({ "ok": false, "error": e.to_string() }).to_string()),
-                        error: Some(e.to_string()),
-                    },
+                let mut resp_headers = std::collections::BTreeMap::new();
+                for hdr_name in ["content-range", "accept-ranges", "content-length", "etag"] {
+                    if let Some(val) = resp.headers().get(hdr_name).and_then(|v| v.to_str().ok()) {
+                        resp_headers.insert(hdr_name.to_string(), val.to_string());
+                    }
+                }
+                let use_base64 = has_range_header || is_binary_relay_content_type(&content_type);
+                if use_base64 {
+                    match resp.bytes().await {
+                        Ok(bytes) => RelayHttpTunnelResponse {
+                            request_id: req.request_id.clone(),
+                            status,
+                            content_type,
+                            headers: resp_headers,
+                            body_utf8: None,
+                            body_base64: Some(ha_types::base64_encode(&bytes)),
+                            error: None,
+                        },
+                        Err(e) => RelayHttpTunnelResponse {
+                            request_id: req.request_id.clone(),
+                            status: 502,
+                            content_type: "application/json; charset=utf-8".into(),
+                            headers: std::collections::BTreeMap::new(),
+                            body_utf8: Some(json!({ "ok": false, "error": e.to_string() }).to_string()),
+                            body_base64: None,
+                            error: Some(e.to_string()),
+                        },
+                    }
+                } else {
+                    match resp.text().await {
+                        Ok(text) => RelayHttpTunnelResponse {
+                            request_id: req.request_id.clone(),
+                            status,
+                            content_type,
+                            headers: resp_headers,
+                            body_utf8: Some(text),
+                            body_base64: None,
+                            error: None,
+                        },
+                        Err(e) => RelayHttpTunnelResponse {
+                            request_id: req.request_id.clone(),
+                            status: 502,
+                            content_type: "application/json; charset=utf-8".into(),
+                            headers: std::collections::BTreeMap::new(),
+                            body_utf8: Some(json!({ "ok": false, "error": e.to_string() }).to_string()),
+                            body_base64: None,
+                            error: Some(e.to_string()),
+                        },
+                    }
                 }
             }
-            Err(e) => ZTermHttpTunnelResponse {
+            Err(e) => RelayHttpTunnelResponse {
                 request_id: req.request_id.clone(),
                 status: 502,
                 content_type: "application/json; charset=utf-8".into(),
+                headers: std::collections::BTreeMap::new(),
                 body_utf8: Some(json!({ "ok": false, "error": e.to_string() }).to_string()),
+                body_base64: None,
                 error: Some(e.to_string()),
             },
+        }
+    }
+
+    /// Executes an inbound ZTerm-tunneled HTTP request against this Daemon's own local HTTP server.
+    pub async fn execute_local_http_tunnel_request(
+        &self,
+        req: &ZTermHttpTunnelRequest,
+    ) -> ZTermHttpTunnelResponse {
+        let ext = self.execute_local_http_tunnel_request_ext(req).await;
+        ZTermHttpTunnelResponse {
+            request_id: ext.request_id,
+            status: ext.status,
+            content_type: ext.content_type,
+            body_utf8: ext.body_utf8.or(ext.body_base64),
+            error: ext.error,
         }
     }
 

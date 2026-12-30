@@ -41,15 +41,31 @@ test('UI V2 inline module script parses cleanly and ZTerm Relay directory extrac
   const hosts = ctx.__extract({
     devices: [
       {
+        deviceName: 'Plain ZTerm mac-studio',
+        daemon: {
+          hostId: 'mac-studio',
+          presence: { connected: true, lastSeenAt: '2026-12-30T00:00:00Z' },
+          endpoints: [
+            { id: 'ep-z', kind: 'lan', host: '192.168.0.3', port: 9999, authRequired: true, lastSeenAt: '2026-12-30T00:00:00Z' },
+          ],
+          apps: [{ appId: 'humanagent', status: 'online', capabilities: [] }],
+        },
+      },
+      {
         deviceName: 'Mac Studio',
         daemon: {
           hostId: 'ha-mac-studio',
-          connected: true,
-          endpoints: ['http://100.66.1.82:10086'],
+          presence: { connected: true, lastSeenAt: '2026-12-30T00:00:00Z' },
+          endpoints: [
+            { id: 'ep-ts', kind: 'tailscale', host: '100.66.1.82', port: 10086, wsUrl: 'http://100.66.1.82:10086', authRequired: false, lastSeenAt: '2026-12-30T00:00:00Z' },
+            { id: 'ep-lan', kind: 'lan', host: '192.168.0.3', port: 10086, authRequired: false, lastSeenAt: '2026-12-30T00:00:00Z' },
+          ],
           apps: [
             {
               appId: 'humanagent',
               status: 'online',
+              protocolVersion: 1,
+              capabilities: ['ha.http-tunnel.v1', 'ha.sse-resume.v1', 'ha.ota-range.v1'],
               metadata: {
                 relayHostId: 'ha-mac-studio',
                 candidateEndpoints: ['http://192.168.0.3:10086', 'http://100.66.1.82:10086'],
@@ -71,5 +87,12 @@ test('UI V2 inline module script parses cleanly and ZTerm Relay directory extrac
   assert.equal(hosts.length, 1);
   assert.equal(hosts[0].hostId, 'ha-mac-studio');
   assert.equal(hosts[0].hostName, 'Mac Studio');
+  assert.equal(hosts[0].online, true);
   assert.deepEqual(Array.from(hosts[0].endpoints), ['http://192.168.0.3:10086', 'http://100.66.1.82:10086']);
+
+  // Verify resumable download, 4001 refresh, and Android Relay config mirroring exist
+  assert.match(indexHtml, /async downloadResumable\(/);
+  assert.match(indexHtml, /Number\(ev\.code\) === 4001/);
+  assert.match(indexHtml, /window\.HumanAgentAndroid/);
+  assert.match(indexHtml, /downloadRelayOtaApk:/);
 });
