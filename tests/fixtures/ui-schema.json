@@ -4574,13 +4574,13 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Structured handoff w/ lookup history; trace/read inspect.",
+          "description": "Save stage progress & compact live ctx w/ lookup history; trace/read inspect.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
-                "description": "save=handoff; trace=journal",
+                "description": "save=save progress & compact; trace=journal",
                 "enum": [
                   "save",
                   "rollback",
@@ -4605,11 +4605,11 @@
                 "type": "string"
               },
               "compact": {
-                "description": "Reset live ctx",
+                "description": "Compact live ctx",
                 "type": "boolean"
               },
               "conclusion": {
-                "description": "Summary/outcomes",
+                "description": "Stage progress/outcomes",
                 "type": "string"
               },
               "fromSeq": {
@@ -4641,7 +4641,7 @@
                 "type": "string"
               },
               "nextGoal": {
-                "description": "Next step",
+                "description": "Next stage goal",
                 "type": "string"
               },
               "onlyCompleted": {
@@ -4652,7 +4652,7 @@
                 "type": "object"
               },
               "reason": {
-                "description": "Rollback why",
+                "description": "Why saving progress (or rollback)",
                 "type": "string"
               },
               "reclaimChildren": {
@@ -4689,14 +4689,14 @@
                 "type": "string"
               },
               "title": {
-                "description": "<=50 chars",
+                "description": "<=50 chars (w/ conclusion=0-turn save)",
                 "type": "string"
               },
               "toSeq": {
                 "type": "integer"
               },
               "verifiedFacts": {
-                "description": "Verified facts",
+                "description": "Verified file:line/cmd facts",
                 "items": {
                   "type": "string"
                 },
@@ -4895,24 +4895,24 @@
         "id": "checkpoint.save",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Proactively summarize a settled sub-phase, large code/log read, or search-to-conclusion insight via structured LLM turn, persist checkpoint (facts, outcomes, auto-captured lookup history), compact live context while keeping the latest ~10 paired steps, and resume reasoning.",
+          "description": "Save stage progress in-place & compact live context (keeps goal, path-keyed read/write file index, and latest ~10 paired steps) so your task continues cleanly without context bloat.",
           "execClass": "mutating",
           "exposeToModel": false,
           "params": {
             "properties": {
               "artifacts": {
-                "description": "Optional deliverable/artifact hints.",
+                "description": "Optional deliverable/artifact paths.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "compact": {
-                "description": "Default true: atomic LLM structured summary & context compaction; pass false for archive-only snapshot.",
+                "description": "Default true: save stage progress & compact live context; pass false for archive-only snapshot.",
                 "type": "boolean"
               },
               "conclusion": {
-                "description": "Optional distilled conclusion hint.",
+                "description": "Settled stage progress and outcomes.",
                 "type": "string"
               },
               "goalId": {
@@ -4920,11 +4920,11 @@
                 "type": "string"
               },
               "nextGoal": {
-                "description": "Optional immediate next-step hint.",
+                "description": "Immediate next stage goal.",
                 "type": "string"
               },
               "reason": {
-                "description": "Why saving now (e.g. milestone reached / sub-phase settled).",
+                "description": "Why saving progress now (e.g. exploration settled / switching to edits).",
                 "type": "string"
               },
               "tags": {
@@ -4935,11 +4935,11 @@
                 "type": "array"
               },
               "title": {
-                "description": "Optional concise <= 50-char title hint.",
+                "description": "Stage title <= 50 chars (pass with conclusion + verifiedFacts for instant 0-extra-turn save).",
                 "type": "string"
               },
               "verifiedFacts": {
-                "description": "Optional concrete verified fact hints.",
+                "description": "Concrete verified file:line/symbol/cmd facts.",
                 "items": {
                   "type": "string"
                 },
