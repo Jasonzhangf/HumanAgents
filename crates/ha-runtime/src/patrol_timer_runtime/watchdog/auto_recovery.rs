@@ -1156,7 +1156,7 @@ impl KernelRuntime {
                         let (_, _, hint) = self.trailing_consecutive_retries_and_hint(cid);
                         let detail = match child.snap.pending_approval.as_ref() {
                             Some(ap) if !ap.requires_human => format!(
-                                "内部审批/请示（{}）挂起已持续 {child_idle} 秒（非人类审批）；请立即裁决：approval.approve(taskId=\"{cid}\", note=\"...\") / approval.reject(taskId=\"{cid}\", note=\"...\") / swarm.stop(taskId=\"{cid}\")",
+                                "内部审批/请示（{}）挂起已持续 {child_idle} 秒（非人类审批）；请立即裁决：escalate.op(action=\"approve\", taskId=\"{cid}\", note=\"...\") / escalate.op(action=\"reject\", taskId=\"{cid}\", note=\"...\") / swarm.stop(taskId=\"{cid}\")",
                                 ap.approval_id
                             ),
                             _ => format!(
@@ -1701,8 +1701,8 @@ mod runtime_deadlock_recovery_tests {
             .and_then(|e| e.data.get("text").or_else(|| e.data.get("directive")).and_then(Value::as_str))
             .unwrap_or("");
         assert!(
-            last_input.contains("approval.approve"),
-            "watchdog prompt must instruct approval.approve resolution: {last_input}"
+            last_input.contains("escalate.op(action=\"approve\""),
+            "watchdog prompt must instruct escalate.op(action=\"approve\") resolution: {last_input}"
         );
     }
 }

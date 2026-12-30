@@ -171,8 +171,8 @@ async fn watchdog_wakes_manager_for_internal_blocked_approval_and_ignores_human_
         .and_then(|e| e.data.get("text").or_else(|| e.data.get("directive")).and_then(serde_json::Value::as_str))
         .unwrap_or("");
     assert!(
-        last_input.contains("approval.approve"),
-        "watchdog prompt must instruct approval.approve resolution: {last_input}"
+        last_input.contains("escalate.op(action=\"approve\""),
+        "watchdog prompt must instruct escalate.op(action=\"approve\") resolution: {last_input}"
     );
 }
 
@@ -509,4 +509,110 @@ async fn granted_write_scope_persists_across_runtime_restart() {
         .expect("post-restart turn context must include <task-execution-scope sandboxMode=\"turbo\">");
     assert!(scope_notice.contains("src/a.rs"), "post-restart notice missing src/a.rs: {scope_notice}");
     assert!(scope_notice.contains("src/b.rs"), "post-restart notice missing src/b.rs: {scope_notice}");
+}
+
+#[tokio::test]
+async fn tech_master_can_approve_internal_escalation_via_escalate_op_and_triage_hint_uses_v2_tool() {
+    let hint = ha_operators::escalation_op::lookup_sandbox_triage_mode_hint(false, true);
+    assert!(
+        hint.contains("escalate.op(action=\"approve\""),
+        "triage hint must instruct escalate.op(action=\"approve\"), got: {hint}"
+    );
+    let tm_rule = ha_operators::fsm::lookup_role_scope_and_tool(ha_operators::fsm::RoleProfileId::TechMasterRole);
+    assert!(
+        tm_rule.can_approve_internal,
+        "TechMasterRole must allow internal approval triage in shared explicit sessions"
+    );
+
+    let tmp = TempRunDir::new("tm_approve_memory");
+    let (rt, proj_id, explicit_key, _implicit_key) = build_runtime(&tmp, "tm-appr");
+    let mem_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "[用户情绪与纠偏即时复盘]".into(),
+                directive: "audit".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("global:memory".into()),
+                initial_owner: Some("global:memory".into()),
+                agent_key: Some("global:memory".into()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let approval = ha_types::PendingApproval {
+        approval_id: "apr-tm-mem-1".into(),
+        kind: ha_types::ApprovalKind::Feedback,
+        reason: "ontology drift evidence".into(),
+        requested_by: "global:memory".into(),
+        origin_initiator: explicit_key.clone(),
+        current_approver: explicit_key.clone(),
+        escalation_chain: vec!["global:memory".into(), explicit_key.clone(), "human".into()],
+        requires_human: false,
+        blocked_capability: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let mut fields = BTreeMap::new();
+    fields.insert("reason".into(), json!(approval.reason));
+    fields.insert("question".into(), json!(approval.reason));
+    fields.insert("askedBy".into(), json!(approval.requested_by));
+    fields.insert("proxyAgent".into(), json!(approval.current_approver));
+    fields.insert("approval".into(), serde_json::to_value(&approval).expect("serialize approval"));
+    rt.store
+        .append(&rt.store.journal_path(&mem_task.task_id), "task.blocked", fields)
+        .expect("append task.blocked");
+    let mem_task_id = mem_task.task_id.clone();
+    drop(rt);
+
+    let cfg2 = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(tmp.path.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg2, true);
+
+    let tm_key = format!("{proj_id}:tech_master");
+    let tm_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "TechMaster shared session".into(),
+                directive: "triage".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(tm_key.clone()),
+                agent_key: Some(tm_key.clone()),
+                workspace_cwd: Some(tmp.ws_dir.to_string_lossy().into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let call_res = rt
+        .handle_kernel_tool(
+            &tm_task.task_id,
+            &tm_task,
+            &tm_key,
+            &ToolCall {
+                call_id: "c-tm-appr".into(),
+                name: "escalate.op".into(),
+                arguments: BTreeMap::from([
+                    ("action".into(), json!("approve")),
+                    ("taskId".into(), json!(mem_task_id)),
+                    ("note".into(), json!("continue execution")),
+                ]),
+            },
+            &[],
+        )
+        .await
+        .expect("escalate.op approve call returns");
+    assert!(
+        call_res.ok,
+        "TechMaster escalate.op(action=approve) must succeed on blocked global:memory task: {}",
+        call_res.output
+    );
 }

@@ -55,7 +55,7 @@ pub(super) fn op_permission_request(ctx: &KernelToolCtx<'_>) -> Result<String, S
 pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         let target_tid = ctx.args.str_or("taskId", ctx.task_id);
-        let note = ctx.args.str("note");
+        let note = ctx.args.str("note").or_else(|| ctx.args.str("reason"));
         let grant_write_scope = {
             let primary = ctx.args.opt_str_vec("grantWriteScope");
             if primary.is_empty() {
@@ -1443,7 +1443,7 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             if parent_is_live_implicit {
                 let event_id = format!("subagent_ask:{}:{approval_id}", ctx.task_id);
                 let msg = format!(
-                    "[子任务请示] 子任务「{}」（`{}`）发起 ask.agent 请示：\n{q}\n\n可直接裁决：\n- `approval.approve(taskId=\"{}\", note=\"...\", grantWriteScope=[...])`\n- `approval.reject(taskId=\"{}\", note=\"...\")`",
+                    "[子任务请示] 子任务「{}」（`{}`）发起 ask.agent 请示：\n{q}\n\n可直接裁决：\n- `escalate.op(action=\"approve\", taskId=\"{}\", note=\"...\", grantWriteScope=[...])`\n- `escalate.op(action=\"reject\", taskId=\"{}\", note=\"...\")`",
                     ctx.snap.title, ctx.task_id, ctx.task_id, ctx.task_id
                 );
                 if let Err(err) = ctx.rt.deliver_and_wake_task(

@@ -1074,15 +1074,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Escalate permission block to upstream issuer.",
         &[req("reason", Str, "Reason.")])
         .with_group(G::Approval).with_hot(R::NONE),
-    kr_mut("approval.approve", R::MGR.or(R::IMPLICIT), perm("explicit", "human_channel_for_human_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
+    kr_mut("approval.approve", R::USER_FACING.or(R::IMPLICIT), perm("explicit", "human_channel_for_human_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Approve blocked or waiting child task.",
         &[req("taskId", Str, "Task ID."), opt("note", Str, "Note."), opt("grantWriteScope", StrArray, "Optional additional file/directory paths to append to the target task's writeScope upon approval.")])
         .with_group(G::Approval).with_hot(R::NONE),
-    kr_mut("approval.reject", R::MGR.or(R::IMPLICIT), perm("explicit", "preserves_contract_for_manager", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
+    kr_mut("approval.reject", R::USER_FACING.or(R::IMPLICIT), perm("explicit", "preserves_contract_for_manager", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Reject child task approval and close task.",
         &[req("taskId", Str, "Task ID."), opt("note", Str, "Note.")])
         .with_group(G::Approval).with_hot(R::NONE),
-    kr_mut("approval.escalate", R::MGR.or(R::IMPLICIT), perm("explicit", "requires_existing_approval", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
+    kr_mut("approval.escalate", R::USER_FACING.or(R::IMPLICIT), perm("explicit", "requires_existing_approval", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Escalate pending approval to human decision.",
         &[req("taskId", Str, "Task ID."), opt("note", Str, "Note.")])
         .with_group(G::Approval).with_hot(R::NONE),
@@ -1666,6 +1666,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[
             req("action", StrEnum(&["ask_agent", "request_permission", "approve", "reject", "escalate", "inbox", "comm_inbox"]), ""),
             opt("taskId", Str, ""),
+            opt_for("note", Str, "", R::USER_FACING.or(R::IMPLICIT)),
+            opt_for("grantWriteScope", StrArray, "", R::USER_FACING.or(R::IMPLICIT)),
             opt("question", Str, ""),
             opt("options", StrArray, ""),
             opt("reason", Str, ""),
@@ -1673,7 +1675,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
     kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Structured handoff with lookup history: save(goalId,tags); search(tags,goalId,tagMatch,onlyCompleted,sort); trace/read inspect detail; rollback/load/tree.",
+        "Structured handoff w/ lookup history; trace/read inspect.",
         &[
             req("action", StrEnum(&["save", "rollback", "load", "read", "trace", "tree", "search", "edit", "prune"]), "save=handoff; trace=journal"),
             opt("taskId", Str, ""),

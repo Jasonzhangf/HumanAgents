@@ -923,6 +923,14 @@ model = "claude-sonnet-4-6"
             assert!(standalone_tools.contains(&user_tool), "TECH_MASTER direct session must expose `{user_tool}`");
             assert!(!sub_tools.contains(&user_tool), "SUB_TECH_MASTER must not expose `{user_tool}`");
         }
+        // Shared explicit/TechMaster session must hold the full approval triad and expose note/grantWriteScope on escalate.op.
+        for approval_tool in ["approval.approve", "approval.reject", "approval.escalate"] {
+            assert!(standalone_tools.contains(&approval_tool), "TECH_MASTER missing `{approval_tool}`");
+            assert!(!sub_tools.contains(&approval_tool), "SUB_TECH_MASTER must not expose `{approval_tool}`");
+        }
+        let esc_contract = lookup_op_contract("escalate.op").expect("escalate.op exists");
+        assert!(esc_contract.params.iter().any(|p| p.name == "note"), "escalate.op missing `note` param");
+        assert!(esc_contract.params.iter().any(|p| p.name == "grantWriteScope"), "escalate.op missing `grantWriteScope` param");
 
         // Self-evolution & hot-override tools are strictly isolated to TechMaster (standalone & subagent).
         let evo_tools = [
