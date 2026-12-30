@@ -11255,12 +11255,28 @@
           "exposeToModel": false,
           "params": {
             "properties": {
+              "fromTaskId": {
+                "description": "Filter by author taskId or 'self'.",
+                "type": "string"
+              },
               "includeRoster": {
                 "description": "Include live member roster.",
                 "type": "boolean"
               },
               "keyword": {
                 "description": "Search messages",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Filter by message kind.",
+                "enum": [
+                  "progress",
+                  "brief",
+                  "question",
+                  "handoff",
+                  "blocker",
+                  "note"
+                ],
                 "type": "string"
               },
               "limit": {
