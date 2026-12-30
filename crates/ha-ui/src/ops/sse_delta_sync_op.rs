@@ -56,6 +56,13 @@ impl SseDeltaStore {
         self.last_applied_seq = 0;
     }
 
+    /// Resets both SSE sequence and HTTP `tasksVersion` watermarks after a daemon restart
+    /// or full live-state reconnect so lower post-restart `tasksVersion` snapshots are accepted.
+    pub fn reset_for_reconnect(&mut self) {
+        self.last_applied_seq = 0;
+        self.last_tasks_version = 0;
+    }
+
     /// Checks and advances the stream sequence watermark; rejects duplicate/replayed frames (`seq <= watermark`).
     pub fn admit_seq(&mut self, seq: Option<u64>) -> bool {
         if let Some(s) = seq {

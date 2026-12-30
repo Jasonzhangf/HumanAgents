@@ -254,7 +254,7 @@ test('WASM UI prevents stale projection double counting, unifies non-self-source
   const projBBlk = c2.split('<div class="proj-node ').find((b) => b.includes('data-select-project="proj-b"')) || '';
   assert.match(projABlk, /2 workers/, `proj-a shared session must include w-tm: ${projABlk}`);
   assert.doesNotMatch(projABlk, /后台 \+1/, `proj-a must NOT show phantom 后台 +1: ${projABlk}`);
-  assert.match(projBBlk, /后台待命 1/, `proj-b must show 后台待命 1 when delegated task is waiting: ${projBBlk}`);
+  assert.doesNotMatch(projBBlk, /等待 \d|dot wait/, `left sidebar must hide internal waiting badges and wait dot: ${projBBlk}`);
   assert.doesNotMatch(projBBlk, /已完成|dot unread/, `proj-b must NOT show 已完成 when delegated task is waiting: ${projBBlk}`);
 });
 
@@ -306,15 +306,130 @@ test('WASM UI right pane mirrors left sidebar waiting state with section header,
 
   const c2 = callWasm(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   const c3 = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.match(c2, /定时 1/, `left sidebar must show 定时 1`);
-  assert.match(c2, /后台待命 1/, `left sidebar must show 后台待命 1`);
-  assert.match(c3, /data-live-tile-task="w-timer"/, `waiting timer task must default to capsule`);
-  assert.match(c3, /data-live-tile-task="w-exp"/, `waiting explicit standby task must default to capsule`);
-  assert.match(c3, /v2-live-breathe-dot is-wait/, `waiting capsules must use amber is-wait dot`);
-  assert.match(c3, /等待定时唤醒/, `waiting capsule must show semantic stage`);
+  assert.doesNotMatch(c2, /等待 \d|dot wait/, `left sidebar must hide internal waiting badges and wait dot: ${c2}`);
+  assert.match(c3, /v2-live-section-head/, `right pane must separate active/waiting cards with section header`);
+  assert.match(c3, /等待中（2）/, `right pane section header must show 等待中（2）`);
+  assert.match(c3, /v2-live-breathe-dot is-wait/, `waiting cards must use amber is-wait dot`);
+  assert.match(c3, /v2-live-inline-status is-wait[^>]*>等待定时唤醒</, `waiting card must show semantic stage pill`);
   const interTab = (c3.split('data-session-subview="interactive"')[1] || '').split('</button>')[0];
   assert.match(interTab, /dot wait/, `interactive tab dot must be wait when only waiting tasks exist: ${interTab}`);
   assert.doesNotMatch(interTab, /dot live/, `interactive tab dot must NOT be hardcoded live: ${interTab}`);
   const boardTab = (c3.split('data-session-subview="board"')[1] || '').split('</button>')[0];
   assert.match(boardTab, /session-view-count">2</, `Board tab count must show 2 active online tasks: ${boardTab}`);
+});
+
+test('WASM UI resets tasksVersion/projection on refresh_live_state, avoids phantom 运行中 after hydration, and recovers from offline pill', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  assert.equal(callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true }).ok, true);
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        workspaces: [{
+          id: 'ws-r',
+          name: 'Restart',
+          cwd: '/srv/r',
+          projects: [
+            { id: 'proj-r', name: 'humanagent', cwd: '/srv/r', agents: [{ key: 'proj-r:explicit', role: 'explicit', name: '交互' }] },
+            { id: 'proj-idle', name: '每日科技早晚报', cwd: '/srv/news', agents: [{ key: 'proj-idle:explicit', role: 'explicit', name: '交互' }] },
+          ],
+        }],
+      }),
+    },
+  });
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'proj-r' } });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'agent_sessions:proj-idle:explicit',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        agentKey: 'proj-idle:explicit',
+        sessions: [{ sessionId: 'main', title: '早报主会话', isMain: true, hasLiveTask: true, acceptsExternalIngress: true, lastMessagePreview: 'done', updatedAt: '2026-12-30T13:10:00Z', archived: false }],
+      }),
+    },
+  });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'state_snapshot',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        tasksVersion: 5000,
+        projection: {
+          tasksVersion: 5000,
+          global: { liveCount: 0, waitingCount: 2, activeProjectCount: 0 },
+          projects: {
+            'proj-r': { liveCount: 0, waitingCount: 1, isBusy: false, reasoningTasks: [] },
+            'proj-idle': { liveCount: 0, waitingCount: 1, isBusy: false, reasoningTasks: [] },
+          },
+          agents: {},
+        },
+        activeTasks: [
+          { taskId: 'w-r', title: 'Worker R', projectId: 'proj-r', agentKey: 'proj-r:implicit', subagentRole: 'worker', sessionId: 'main', status: 'waiting', runtimeStatus: 'idle', ownerEpoch: 1 },
+          { taskId: 'w-idle', title: 'Review Item', projectId: 'proj-idle', agentKey: 'proj-idle:implicit', sessionId: 'main', status: 'ready_for_review', runtimeStatus: 'idle', ownerEpoch: 1 },
+        ],
+      }),
+    },
+  });
+
+  // Daemon restart resets tasksVersion 5000 -> 10.
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'refresh_live_state' } });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'state_snapshot',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        tasksVersion: 10,
+        projection: {
+          tasksVersion: 10,
+          global: { liveCount: 1, waitingCount: 1, activeProjectCount: 1 },
+          projects: {
+            'proj-r': {
+              liveCount: 1,
+              waitingCount: 0,
+              isBusy: true,
+              reasoningTasks: [{ agentKey: 'proj-r:implicit', taskId: 'w-r', title: 'Worker R', subagentRole: 'worker' }],
+            },
+            'proj-idle': { liveCount: 0, waitingCount: 1, isBusy: false, reasoningTasks: [] },
+          },
+          agents: {},
+        },
+        activeTasks: [
+          { taskId: 'w-r', title: 'Worker R', projectId: 'proj-r', agentKey: 'proj-r:implicit', subagentRole: 'worker', sessionId: 'main', status: 'running', runtimeStatus: 'busy', semanticStage: '运行中', ownerEpoch: 2 },
+          { taskId: 'w-idle', title: 'Review Item', projectId: 'proj-idle', agentKey: 'proj-idle:implicit', sessionId: 'main', status: 'ready_for_review', runtimeStatus: 'idle', ownerEpoch: 1 },
+        ],
+      }),
+    },
+  });
+
+  const c1 = callWasm(ex, { cmd: 'render_surface', surface: 'c1' }).payload.html;
+  const c2 = callWasm(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
+  const c3 = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.match(c1, /1 Workers/, `top bar must show 1 Workers after restart refresh: ${c1}`);
+  assert.doesNotMatch(c1, /待执行/, `top bar must NOT fall back to 待执行: ${c1}`);
+  const projRBlk = c2.split('<div class="proj-node ').find((b) => b.includes('data-select-project="proj-r"')) || '';
+  const projIdleBlk = c2.split('<div class="proj-node ').find((b) => b.includes('data-select-project="proj-idle"')) || '';
+  assert.match(projRBlk, /1 worker/, `left sidebar must show 1 worker for proj-r: ${projRBlk}`);
+  assert.doesNotMatch(projIdleBlk, /运行中|等待 \d|dot wait/, `hydrated idle project with stale hasLiveTask must NOT show phantom 运行中: ${projIdleBlk}`);
+  assert.match(c3, /v2-live-tile v2-live-capsule-row is-live/, `running worker must render green is-live capsule: ${c3}`);
+  assert.doesNotMatch(c3, /v2-live-inline-status is-wait">运行中</, `must NOT render orange 运行中 badge: ${c3}`);
+
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'index.html'), 'utf8');
+  assert.match(indexHtml, /function markDirectTransportOnline\(\)/, 'index.html must define markDirectTransportOnline() to clear stuck offline pill on reconnect');
 });

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="4708f4061afae560" />
+  <meta name="ha-ui-build-id" content="ec033ca5bcb0dec5" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1132,6 +1132,13 @@
       if (liveConnectionReported === next) return;
       liveConnectionReported = next;
       if (wasmExports) dispatchAction({ act: 'note_live_connection', ok: next }, true);
+    }
+
+    function markDirectTransportOnline() {
+      if (activeTransportMode === 'offline' || activeTransportMode === 'unknown') {
+        activeTransportMode = classifyDirectTransportKind(activeDirectEndpoint || pageEndpointBase());
+        updateConnUiStatus();
+      }
     }
 
     function switchToDirectTransport(winner) {
@@ -2796,6 +2803,7 @@
         }
         if (res.ok) {
           if (isChatTag) chatRetryCounts.delete(tag);
+          if (activeTransportMode !== 'zterm-relay') markDirectTransportOnline();
         } else if (res.status >= 500 && scheduleChatRetry(`HTTP ${res.status}`)) {
           return;
         }
@@ -3001,6 +3009,7 @@
           sseRetryAttempt = 0;
           lastStreamActivityAt = Date.now();
           endpointHealthFailures = 0;
+          markDirectTransportOnline();
           reportLiveConnection(true);
           if (reconnected && wasmExports) {
             dispatchAction({ act: 'refresh_live_state' }, true);
@@ -5336,6 +5345,7 @@
       try {
         const status = await fetchOtaStatusRaw();
         endpointHealthFailures = 0;
+        markDirectTransportOnline();
         reportLiveConnection(true);
         const key = otaStatusPollKey(status);
         if (!forceDispatch && key === lastOtaStatusPollKey) return;

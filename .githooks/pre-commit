@@ -8,6 +8,13 @@ if [ "$ROOT" = "/Volumes/extension/code/humanagent" ] && [ "$BRANCH" = "main" ] 
   exit 1
 fi
 
-node "$ROOT/scripts/chip-freeze-gate.mjs" --staged --message-file "${1:-/dev/null}" 2>/dev/null || node "$ROOT/scripts/chip-freeze-gate.mjs" --staged
-node "$ROOT/scripts/slow-evolution-gate.mjs" --staged --message-file "${1:-/dev/null}" 2>/dev/null || node "$ROOT/scripts/slow-evolution-gate.mjs" --staged
+# Git does not pass a message pathname to pre-commit. For message-bound
+# changes, use HA_COMMIT_MESSAGE_FILE=/absolute/path git commit -F /absolute/path.
+# commit-msg rechecks the actual message Git will commit.
+set -- --staged
+if [ -n "${HA_COMMIT_MESSAGE_FILE:-}" ]; then
+  set -- "$@" --message-file "$HA_COMMIT_MESSAGE_FILE"
+fi
+node "$ROOT/scripts/chip-freeze-gate.mjs" "$@"
+node "$ROOT/scripts/slow-evolution-gate.mjs" "$@"
 node "$ROOT/scripts/permission-tool-gate.mjs" --staged

@@ -9,6 +9,10 @@ user-invocable: true
 
 Verifies HumanAgent's **Durable Multi-Agent Runtime** (`humanagent-rs` daemon, CLI, PDP/PEP project isolation, Append-Only WAL boot recovery, Cold Archive `.pack.jsonl.idx` transparent readback, and V2 Rust/WASM UI projection) strictly through isolated public entry points. Always follow the `Launch -> Doctor -> Drive -> Evidence -> Cleanup` loop.
 
+## Repository tooling verification
+
+For hook, chip gate, scanner, or affected-CI changes, use the separate [repository tooling recipe](features/repository-tooling.md). It runs the real Bash hooks and CI selector without starting a daemon or changing the Git index. Hook wiring tests do not replace canonical Feature lifecycle and exact-tree proof tests. The [tooling contract](../../../docs/implementation/repository-chip-tooling-contract.md) defines the supported message-file and candidate identity boundaries.
+
 ## Launch
 
 Build `humanagent-rs` once (or pass `--bin <path>`) and start an isolated instance with zero host daemon cross-talk. The helper writes the isolated sandbox under `/Volumes/extension/tmp/humanagent/verify-<run_id>/` (or `$HA_TMP_ROOT`, never `/tmp`), binds `--port 0`, disables ZTerm daemon and cluster discovery, and waits for `GET /api/health` and `GET /api/workspaces` to return HTTP 200.

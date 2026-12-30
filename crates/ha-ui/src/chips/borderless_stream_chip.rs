@@ -2100,30 +2100,14 @@ fn is_memory_agent_task(task: &TaskSnapshot) -> bool {
 }
 
 fn is_foreground_interactive_task(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> bool {
-    let active_actor = task
-        .current_owner
+    let primary_actor = task
+        .agent_key
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(task.agent_key.as_deref());
-    let is_user_origin = task.creator_id.as_deref().map(str::trim).is_none_or(|c| {
-        c.is_empty() || c.eq_ignore_ascii_case("user") || c.eq_ignore_ascii_case("human")
-    });
-    let active_sid = vm.active_session_id.trim();
-    let same_session = active_sid.is_empty()
-        || task
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .is_none_or(|sid| sid == active_sid);
+        .or(task.current_owner.as_deref());
     task.parent_task_id.is_none()
         && task.subagent_role.is_none()
-        && is_user_origin
-        && same_session
-        && task.delivery_outcome != Some(ha_types::DeliveryOutcome::HandedOff)
         && session_task_is_working(vm, task)
-        && active_actor
+        && primary_actor
             .is_some_and(|k| k == vm.active_agent_key && is_interactive_session_role(k))
 }
 
@@ -2145,17 +2129,20 @@ fn is_interactive_agent_outputting(
 
 fn live_task_needs_inline_attention(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> bool {
     let detail = vm.task_details.get(&task.task_id);
-    let legacy_human_question = task.status == ha_types::TaskStatus::Waiting
-        && !crate::ops::is_internal_agent_escalation(task)
-        && task.pending_approval.is_none()
-        && detail.is_some_and(|d| d.waiting_question.is_some());
-    let has_human_todo = !is_memory_agent_task(task)
-        && (crate::ops::is_human_decision_required(task) || legacy_human_question);
-    let is_terminal_unrecovered_failure = !is_memory_agent_task(task)
-        && !task.status.is_live()
-        && (task.status == ha_types::TaskStatus::Failed
-            || vm.task_anomalies.contains_key(&task.task_id));
-    has_human_todo || is_terminal_unrecovered_failure
+    let waiting_question =
+        task.status == ha_types::TaskStatus::Waiting && detail.is_some_and(|d| d.waiting_question.is_some());
+    let has_transient_error = task.status.is_live()
+        && task.status != ha_types::TaskStatus::ReadyForReview
+        && detail.is_some_and(|d| d.live_steps.iter().any(|s| s.status == "transient_error"));
+    let has_human_ask = task.pending_ask.is_some() || waiting_question;
+    has_human_ask
+        || (!is_memory_agent_task(task)
+            && (matches!(
+                task.status,
+                ha_types::TaskStatus::Failed | ha_types::TaskStatus::Blocked
+            ) || task.error.is_some()
+                || vm.task_anomalies.contains_key(&task.task_id)
+                || has_transient_error))
 }
 
 fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
@@ -2165,9 +2152,10 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
     let is_running = session_task_is_working(vm, task);
     let is_waiting = session_task_is_waiting(vm, task);
     let is_abnormal = !is_memory
-        && (task.status == ha_types::TaskStatus::Failed
-            || (task.status == ha_types::TaskStatus::Blocked
-                && crate::ops::is_human_decision_required(task)));
+        && matches!(
+            task.status,
+            ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
+        );
     let dot_cls = mux::priority_mux(
         [
             (is_memory, "v2-live-breathe-dot is-memory"),
@@ -2318,8 +2306,11 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
         |(vm, task, tele)| {
             let lbl = tele
                 .map(|t| t.semantic_stage.trim())
-                .filter(|s| !s.is_empty() && *s != "执行中" && *s != "running")
-                .unwrap_or_else(|| session_task_status(vm, task));
+                .filter(|s| !s.is_empty() && *s != "执行中" && *s != "running" && *s != "运行中")
+                .unwrap_or_else(|| {
+                    let st = session_task_status(vm, task);
+                    mux::mux2(st == "运行中", "等待中", st)
+                });
             format!(
                 r#"<span class="v2-live-inline-status is-wait">{}</span>"#,
                 escape_html(lbl)
@@ -2487,99 +2478,65 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                 );
             }
             let max_tiles = 12usize;
-            let (
-                foreground_cards,
-                tile_items,
-                expanded_from_tiles,
-                all_working,
-                all_standby,
-                tile_working,
-                tile_standby,
-                tile_timer,
-            ) = ordered.into_iter().fold(
-                (
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    0usize,
-                    0usize,
-                    0usize,
-                    0usize,
-                    0usize,
-                ),
-                |(
-                    mut fg,
-                    mut tiles,
-                    mut exp,
-                    mut all_w,
-                    mut all_sb,
-                    mut tile_w,
-                    mut tile_sb,
-                    mut tile_tmr,
-                ),
-                 (task, depth, ptitle, is_last, has_kids)| {
-                    let is_fg = is_foreground_interactive_task(vm, task);
-                    let needs_attn = live_task_needs_inline_attention(vm, task);
-                    let is_user_expanded = vm.folds.is_open(&format!("live_tile:{}", task.task_id))
-                        || vm.folds.is_open(&format!("live_stream:{}", task.task_id));
-                    let mode = resolve_live_task_presentation(
-                        is_fg,
-                        is_outputting,
-                        needs_attn,
-                        is_user_expanded,
-                    );
-                    let task_w = session_task_is_working(vm, task);
-                    let task_wt = session_task_is_waiting(vm, task);
-                    let task_tmr = task_wt
-                        && vm.task_live_telemetry.get(&task.task_id).is_some_and(|tele| {
-                            tele.waiting_on_timer
-                                || !tele.wait_fire_at.trim().is_empty()
-                                || tele.semantic_stage.trim() == "等待定时唤醒"
-                        });
-                    let task_sb = task_wt && !task_tmr && !needs_attn;
-                    let is_shown = mode != LiveTaskPresentation::HiddenDuringForeground;
-                    all_w += usize::from(is_shown && task_w);
-                    all_sb += usize::from(is_shown && task_sb);
-                    let is_tile = mode == LiveTaskPresentation::CompactTile;
-                    tile_w += usize::from(is_tile && task_w);
-                    tile_sb += usize::from(is_tile && task_sb);
-                    tile_tmr += usize::from(is_tile && task_tmr);
-                    let show_fg = matches!(
-                        mode,
-                        LiveTaskPresentation::ForegroundExpanded
-                            | LiveTaskPresentation::AttentionExpanded
-                    );
-                    fg.extend(show_fg.then(|| {
-                        render_live_inline_turn_html(
-                            vm, task, depth, ptitle, is_last, has_kids, false,
-                        )
-                    }));
-                    tiles.extend(is_tile.then(|| render_live_compact_tile_html(vm, task)));
-                    exp.extend(
-                        (mode == LiveTaskPresentation::ExpandedFromTile).then(|| {
+            let (foreground_cards, tile_items, expanded_from_tiles, all_working, all_waiting, tile_working, tile_waiting) = ordered
+                .into_iter()
+                .fold(
+                    (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize, 0usize, 0usize),
+                    |(mut fg, mut tiles, mut exp, mut all_w, mut all_wt, mut tile_w, mut tile_wt), (task, depth, ptitle, is_last, has_kids)| {
+                        let is_fg = is_foreground_interactive_task(vm, task);
+                        let needs_attn = live_task_needs_inline_attention(vm, task);
+                        let is_user_expanded = vm.folds.is_open(&format!("live_tile:{}", task.task_id))
+                            || vm.folds.is_open(&format!("live_stream:{}", task.task_id));
+                        let mode = resolve_live_task_presentation(
+                            is_fg,
+                            is_outputting,
+                            needs_attn,
+                            is_user_expanded,
+                        );
+                        let task_w = session_task_is_working(vm, task);
+                        let task_wt = session_task_is_waiting(vm, task);
+                        let is_shown = mode != LiveTaskPresentation::HiddenDuringForeground;
+                        all_w += usize::from(is_shown && task_w);
+                        all_wt += usize::from(is_shown && task_wt);
+                        let is_tile = mode == LiveTaskPresentation::CompactTile;
+                        tile_w += usize::from(is_tile && task_w);
+                        tile_wt += usize::from(is_tile && task_wt);
+                        let show_fg = matches!(
+                            mode,
+                            LiveTaskPresentation::ForegroundExpanded
+                                | LiveTaskPresentation::AttentionExpanded
+                        );
+                        fg.extend(show_fg.then(|| {
                             render_live_inline_turn_html(
-                                vm, task, depth, ptitle, is_last, has_kids, true,
+                                vm, task, depth, ptitle, is_last, has_kids, false,
                             )
-                        }),
-                    );
-                    (
-                        fg, tiles, exp, all_w, all_sb, tile_w, tile_sb, tile_tmr,
-                    )
-                },
-            );
+                        }));
+                        tiles.extend(is_tile.then(|| render_live_compact_tile_html(vm, task)));
+                        exp.extend(
+                            (mode == LiveTaskPresentation::ExpandedFromTile).then(|| {
+                                render_live_inline_turn_html(
+                                    vm, task, depth, ptitle, is_last, has_kids, true,
+                                )
+                            }),
+                        );
+                        (fg, tiles, exp, all_w, all_wt, tile_w, tile_wt)
+                    },
+                );
             let section_head_html = mux::mux2_lazy(
-                foreground_cards.is_empty(),
-                (all_working, all_standby),
+                foreground_cards.is_empty()
+                    && tile_items.is_empty()
+                    && expanded_from_tiles.is_empty(),
+                (all_working, all_waiting),
                 |_| String::new(),
-                |(all_w, all_sb)| {
+                |(all_w, all_wt)| {
                     mux::priority_mux_lazy(
-                        (all_w, all_sb),
+                        (all_w, all_wt),
                         [
                             (
-                                all_w > 0 && all_sb > 0,
-                                |(w, sb)| {
+                                all_w > 0 && all_wt > 0,
+                                |(w, wt)| {
                                     format!(
-                                        r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）· 后台待命（{sb}）</span></div>"#
+                                        r#"<div class="v2-live-section-head"><span class="dot live" aria-hidden="true"></span><span>进行中（{w}）· 等待中（{wt}）</span></div>"#
                                     )
                                 },
                             ),
@@ -2592,15 +2549,15 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                                 },
                             ),
                             (
-                                all_sb > 0,
-                                |(_, sb)| {
+                                all_wt > 0,
+                                |(_, wt)| {
                                     format!(
-                                        r#"<div class="v2-live-section-head"><span class="dot wait" aria-hidden="true"></span><span>后台待命（{sb}）</span></div>"#
+                                        r#"<div class="v2-live-section-head"><span class="dot wait" aria-hidden="true"></span><span>等待中（{wt}）</span></div>"#
                                     )
                                 },
                             ),
                         ],
-                        |_| String::from(r#"<div class="v2-live-section-head"><span class="dot alert" aria-hidden="true"></span><span>人工待办</span></div>"#),
+                        |_| String::from(r#"<div class="v2-live-section-head"><span class="dot alert" aria-hidden="true"></span><span>待处理任务</span></div>"#),
                     )
                 },
             );
@@ -2616,35 +2573,19 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                         (),
                         |_| {
                             let summary_text = mux::priority_mux_lazy(
-                                (tile_working, tile_standby, tile_timer, tile_total),
+                                (tile_working, tile_waiting, tile_total),
                                 [
                                     (
-                                        tile_working > 0 && tile_standby > 0 && tile_timer > 0,
-                                        |(tw, tsb, ttmr, _)| format!("后台并行 {tw} · 后台待命 {tsb} · 定时 {ttmr} · 点击胶囊查看详情"),
+                                        tile_working > 0 && tile_waiting > 0,
+                                        |(tw, twt, _)| format!("后台并行 {tw} · 等待 {twt} 个任务 · 点击胶囊查看详情"),
                                     ),
                                     (
-                                        tile_working > 0 && tile_standby > 0,
-                                        |(tw, tsb, _, _)| format!("后台并行 {tw} · 后台待命 {tsb} · 点击胶囊查看详情"),
-                                    ),
-                                    (
-                                        tile_working > 0 && tile_timer > 0,
-                                        |(tw, _, ttmr, _)| format!("后台并行 {tw} · 定时 {ttmr} · 点击胶囊查看详情"),
-                                    ),
-                                    (
-                                        tile_working == 0 && tile_standby > 0 && tile_timer > 0,
-                                        |(_, tsb, ttmr, _)| format!("后台待命 {tsb} · 定时 {ttmr} · 点击胶囊查看详情"),
-                                    ),
-                                    (
-                                        tile_working == 0 && tile_standby > 0,
-                                        |(_, tsb, _, _)| format!("后台待命 {tsb} 个任务 · 点击胶囊查看详情"),
-                                    ),
-                                    (
-                                        tile_working == 0 && tile_timer > 0,
-                                        |(_, _, ttmr, _)| format!("定时待唤醒 {ttmr} 个任务 · 点击胶囊查看详情"),
+                                        tile_working == 0 && tile_waiting > 0,
+                                        |(_, twt, _)| format!("当前等待 {twt} 个任务 · 点击胶囊查看详情"),
                                     ),
                                     (
                                         tile_total > 1,
-                                        |(_, _, _, tot)| format!("正在并行执行 {tot} 个任务 · 点击胶囊查看详情"),
+                                        |(_, _, tot)| format!("正在并行执行 {tot} 个任务 · 点击胶囊查看详情"),
                                     ),
                                 ],
                                 |_| "后台任务进行中 · 点击胶囊查看详情".to_string(),

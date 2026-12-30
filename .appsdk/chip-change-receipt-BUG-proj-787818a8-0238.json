@@ -1,0 +1,62 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-storage-io-fault-tolerance-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0238",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/error_fsm_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-storage-io cargo test -p ha-operators --test error_recovery_chain_whitebox classify_error_recovery_class_treats_transient_storage_io_as_recoverable_infra",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest classify_error_recovery_class_treats_transient_storage_io_as_recoverable_infra ... FAILED\n\nfailures:\n\n---- classify_error_recovery_class_treats_transient_storage_io_as_recoverable_infra stdout ----\n\nthread 'classify_error_recovery_class_treats_transient_storage_io_as_recoverable_infra' (269688733) panicked at crates/ha-operators/tests/error_recovery_chain_whitebox.rs:151:5:\nassertion `left == right` failed\n  left: TerminalLogic\n right: RecoverableInfra\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    classify_error_recovery_class_treats_transient_storage_io_as_recoverable_infra\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "dChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 54.71s\n     Running tests/error_recovery_chain_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-storage-io/debug/deps/error_recovery_chain_whitebox-0b2da68765ac7b1b)\nerror: test failed, to rerun pass `-p ha-operators --test error_recovery_chain_whitebox`\n",
+    "ran_at": "2026-12-30T14:06:05Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-storage-io cargo test -p ha-runtime --test storage_io_fault_tolerance_blackbox blackbox_retry_journal_io_error_is_auto_recovered",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_retry_journal_io_error_is_auto_recovered ... FAILED\n\nfailures:\n\n---- blackbox_retry_journal_io_error_is_auto_recovered stdout ----\n\nthread 'blackbox_retry_journal_io_error_is_auto_recovered' (269712720) panicked at crates/ha-runtime/tests/storage_io_fault_tolerance_blackbox.rs:99:5:\nexpected task failed by transient retry.journal I/O error to be auto-recovered, got []\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_retry_journal_io_error_is_auto_recovered\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s\n\n",
+    "stderr_tail": "e_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:289:19\n    |\n 36 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n289 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:915:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n915 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 04s\n     Running tests/storage_io_fault_tolerance_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fix-storage-io/debug/deps/storage_io_fault_tolerance_blackbox-2dd5e6e5969d9dc3)\nerror: test failed, to rerun pass `-p ha-runtime --test storage_io_fault_tolerance_blackbox`\n",
+    "ran_at": "2026-12-30T14:07:11Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-storage-io cargo test -p ha-operators --test error_recovery_chain_whitebox classify_error_recovery_class_treats_transient_storage_io_as_recoverable_infra",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest classify_error_recovery_class_treats_transient_storage_io_as_recoverable_infra ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "Plan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 43 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/error_recovery_chain_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-storage-io/debug/deps/error_recovery_chain_whitebox-0b2da68765ac7b1b)\n",
+    "ran_at": "2026-12-30T14:12:52Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-storage-io cargo test -p ha-runtime --test storage_io_fault_tolerance_blackbox blackbox_retry_journal_io_error_is_auto_recovered",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_retry_journal_io_error_is_auto_recovered ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s\n\n",
+    "stderr_tail": "ppendInput;\n     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:289:19\n    |\n 36 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n289 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:915:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n915 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 5 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.05s\n     Running tests/storage_io_fault_tolerance_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fix-storage-io/debug/deps/storage_io_fault_tolerance_blackbox-2dd5e6e5969d9dc3)\n",
+    "ran_at": "2026-12-30T14:13:00Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 622,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 35,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T14:13:04Z",
+  "bug_bound_at": "2026-12-30T14:12:52Z",
+  "verified_at": "2026-12-30T14:13:04Z"
+}

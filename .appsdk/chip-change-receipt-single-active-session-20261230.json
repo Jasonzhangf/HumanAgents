@@ -12,6 +12,7 @@
     "crates/ha-operators/src/checkpoint_op.rs",
     "crates/ha-operators/src/fsm/approval_policy_op.rs",
     "crates/ha-operators/src/fsm/deadline_guard_op.rs",
+    "crates/ha-operators/src/fsm/error_fsm_op.rs",
     "crates/ha-operators/src/fsm/execution_dag_op.rs",
     "crates/ha-operators/src/fsm/object_coupling_table.rs",
     "crates/ha-operators/src/fsm/repeat_tool_guard_op.rs",
@@ -58,6 +59,7 @@
     "crates/ha-ui/src/chips/composer_inject_chip.rs",
     "crates/ha-ui/src/chips/space_index_chip.rs",
     "crates/ha-ui/src/icons.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
     "crates/ha-ui/src/live_sync/hydrate.rs",
     "crates/ha-ui/src/live_sync/wire_dto.rs",
     "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
@@ -113,7 +115,7 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2026-12-30T14:17:14Z",
+  "updated_at": "2026-12-30T14:37:27Z",
   "bug_bound_at": "2026-12-30T14:13:42Z",
   "verified_at": "2026-12-30T14:17:14Z"
 }

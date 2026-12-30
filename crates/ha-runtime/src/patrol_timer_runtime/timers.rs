@@ -2,6 +2,8 @@ use std::sync::Arc;
 use super::*;
 use pipeline_runtime::operators::parse_gate;
 
+pub(crate) const TIMER_TRANSIENT_IO_DEFER_SECS: u64 = 60;
+
 impl KernelRuntime {
     pub(crate) fn mark_agent_busy_in_state(st: &mut TaskSchedulerState, agent_key: &str) {
         st.agent_idle_since.remove(agent_key.trim());
@@ -376,6 +378,19 @@ impl KernelRuntime {
             let outcome = match delivered {
                 Ok(outcome) => outcome,
                 Err(err) => {
+                    if err.retryable {
+                        eprintln!(
+                            "[timers] {} transient storage I/O delivery error; deferring retry by {}s: {err}",
+                            rec.timer_id, TIMER_TRANSIENT_IO_DEFER_SECS
+                        );
+                        if let Some(next_rec) = rt.defer_timer_after_transient_io(
+                            &rec.timer_id,
+                            TIMER_TRANSIENT_IO_DEFER_SECS,
+                        ) {
+                            rt.spawn_timer_task(next_rec, TIMER_TRANSIENT_IO_DEFER_SECS);
+                        }
+                        return;
+                    }
                     if !rec.recurring {
                         if rt.write_exec_pool().pending_timers.remove(&rec.timer_id).is_none() {
                             return;
@@ -599,5 +614,124 @@ impl KernelRuntime {
         self.save_pending_timers();
         self.spawn_timer_task(rec.clone(), wait_secs);
         Ok(rec)
+    }
+
+    /// Defers a pending timer after a transient storage I/O delivery failure instead of deleting it.
+    pub(crate) fn defer_timer_after_transient_io(
+        &self,
+        timer_id: &str,
+        delay_secs: u64,
+    ) -> Option<TimerScheduleRecord> {
+        let next_fire_at = (chrono::Utc::now() + chrono::Duration::seconds(delay_secs as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let updated = {
+            let mut st = self.write_exec_pool();
+            st.pending_timers.get_mut(timer_id).map(|entry| {
+                entry.fire_at = next_fire_at;
+                entry.clone()
+            })
+        };
+        if updated.is_some() {
+            self.save_pending_timers();
+        }
+        updated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+
+    #[test]
+    fn defer_timer_after_transient_io_preserves_timer_and_advances_fire_at() {
+        let dir = PathBuf::from(ha_types::test_tmp_root())
+            .join(format!("ha-timer-defer-io-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let rec = rt.schedule_timer("proj-1:explicit", Some("task-1".into()), 10, "wait io");
+        let original_fire_at = chrono::DateTime::parse_from_rfc3339(&rec.fire_at)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        let deferred = rt
+            .defer_timer_after_transient_io(&rec.timer_id, TIMER_TRANSIENT_IO_DEFER_SECS)
+            .expect("timer must stay in pending_timers");
+        let next_fire_at = chrono::DateTime::parse_from_rfc3339(&deferred.fire_at)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert!(
+            next_fire_at > original_fire_at,
+            "expected deferred fire_at ({next_fire_at}) > original ({original_fire_at})"
+        );
+        assert!(rt.read_exec_pool().pending_timers.contains_key(&rec.timer_id));
+        assert!(rt.defer_timer_after_transient_io("tmr-missing", 60).is_none());
+
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn commit_timer_wake_returns_io_error_when_known_task_journal_missing() {
+        let dir = PathBuf::from(ha_types::test_tmp_root())
+            .join(format!("ha-timer-wake-io-{}", uuid::Uuid::new_v4().simple()));
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+        let task_id = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Known task with missing journal".into(),
+                    directive: "TIMER-WAKE-MISSING-JOURNAL".into(),
+                    project_id: Some(proj_id),
+                    agent_key: Some(explicit_key.clone()),
+                    creator_id: Some("user".into()),
+                    workspace_cwd: Some(ws_dir.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+
+        let rec = rt.schedule_timer(&explicit_key, Some(task_id.clone()), 60, "wait");
+        let jpath = rt.store.journal_path(&task_id);
+        std::fs::remove_file(&jpath).unwrap();
+
+        let err = rt
+            .commit_timer_wake(&task_id, &rec.timer_id, "wake")
+            .expect_err("expected KernelError::Io when known task journal is missing");
+        assert!(
+            matches!(err, KernelError::Io(_)),
+            "expected KernelError::Io, got {err:?}"
+        );
+
+        let unknown_rec = rt.schedule_timer(&explicit_key, Some("task-never-existed".into()), 60, "wait");
+        let unknown_err = rt
+            .commit_timer_wake("task-never-existed", &unknown_rec.timer_id, "wake")
+            .expect_err("expected KernelError::UnknownTask for unknown task");
+        assert!(
+            matches!(unknown_err, KernelError::UnknownTask(_)),
+            "expected KernelError::UnknownTask, got {unknown_err:?}"
+        );
+
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
