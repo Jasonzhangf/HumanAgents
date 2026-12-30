@@ -765,7 +765,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Call cold tool.",
         &[req("name", Str, ""), opt("arguments", AnyObj, "")])
         .with_group(G::Core).expose(R::ALL)
-        .with_l2("Controlled bridge for authorized Layer-2 cold tools (still enforced by each role's PDP mask). Common names: image.generate, workspace.create, node.upgrade, plugin.stage, plugin.rehearse, plugin.promote, plugin.rollback, upgrade.inbox_list, upgrade.triage, tech_master.evolution_inspect, mcp.list_servers, mcp.list_tools, cua.op, cua.batch, cua.reset, comm.send, swarm.rewire, user.habits_save, charter.read, charter.update. Example: tool.call(name=\"image.generate\", arguments={\"prompt\":\"...\"})."),
+        .with_l2("Controlled bridge for authorized Layer-2 cold tools (still enforced by each role's PDP mask). Common names: image.generate, workspace.create, node.upgrade, plugin.stage, plugin.rehearse, plugin.promote, plugin.rollback, upgrade.inbox_list, upgrade.triage, tech_master.evolution_inspect, mcp.list_servers, mcp.list_tools, cua.op, cua.batch, cua.reset, comm.send (orchestrators only), swarm.rewire, user.habits_save, charter.read, charter.update. Example: tool.call(name=\"image.generate\", arguments={\"prompt\":\"...\"})."),
 
     // 1. Workspace & Code Intelligence Operators (10)
     ws_ro("read_file", R::ALL, perm("all_agents", "sandbox_read", SRC),

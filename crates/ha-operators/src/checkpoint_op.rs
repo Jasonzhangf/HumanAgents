@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 3;
+pub const AGENT_SAVE_MIN_COMPACT_TOKENS: usize = 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSaveExecutionMode {
@@ -19,6 +20,9 @@ pub enum AgentSaveExecutionMode {
 pub struct AgentSaveExecutionModeRule {
     pub in_live_turn_loop: bool,
     pub explicit_archive_only: bool,
+    pub explicit_compact: Option<bool>,
+    pub has_structured_payload: Option<bool>,
+    pub below_min_compact_watermark: Option<bool>,
     pub mode: AgentSaveExecutionMode,
 }
 
@@ -26,37 +30,63 @@ pub struct AgentSaveExecutionModeRule {
 pub const AGENT_SAVE_EXECUTION_MODE_TABLE: &[AgentSaveExecutionModeRule] = &[
     AgentSaveExecutionModeRule {
         in_live_turn_loop: true,
-        explicit_archive_only: false,
-        mode: AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact,
+        explicit_archive_only: true,
+        explicit_compact: None,
+        has_structured_payload: None,
+        below_min_compact_watermark: None,
+        mode: AgentSaveExecutionMode::DirectArchiveOnly,
     },
     AgentSaveExecutionModeRule {
         in_live_turn_loop: true,
+        explicit_archive_only: false,
+        explicit_compact: Some(false),
+        has_structured_payload: Some(true),
+        below_min_compact_watermark: Some(true),
+        mode: AgentSaveExecutionMode::DirectArchiveOnly,
+    },
+    AgentSaveExecutionModeRule {
+        in_live_turn_loop: true,
+        explicit_archive_only: false,
+        explicit_compact: None,
+        has_structured_payload: None,
+        below_min_compact_watermark: None,
+        mode: AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact,
+    },
+    AgentSaveExecutionModeRule {
+        in_live_turn_loop: false,
         explicit_archive_only: true,
+        explicit_compact: None,
+        has_structured_payload: None,
+        below_min_compact_watermark: None,
         mode: AgentSaveExecutionMode::DirectArchiveOnly,
     },
     AgentSaveExecutionModeRule {
         in_live_turn_loop: false,
         explicit_archive_only: false,
+        explicit_compact: None,
+        has_structured_payload: None,
+        below_min_compact_watermark: None,
         mode: AgentSaveExecutionMode::DirectSaveAndReset,
-    },
-    AgentSaveExecutionModeRule {
-        in_live_turn_loop: false,
-        explicit_archive_only: true,
-        mode: AgentSaveExecutionMode::DirectArchiveOnly,
     },
 ];
 
-/// Resolves how `checkpoint.save` executes based on live-turn context and explicit `compact=false`.
-/// Default (`compact` omitted or `true`) always summarizes/compacts; `compact=false` is archive-only.
+/// Resolves how `checkpoint.save` executes based on live-turn context, explicit `compact` flag,
+/// structured payload presence (`title + conclusion`), and `<60K` watermark gating.
 pub fn resolve_agent_save_execution_mode(
     in_live_turn_loop: bool,
     explicit_archive_only: bool,
+    explicit_compact: bool,
+    has_structured_payload: bool,
+    below_min_compact_watermark: bool,
 ) -> AgentSaveExecutionMode {
-    let row = appsdk_table_engine::find_rule(AGENT_SAVE_EXECUTION_MODE_TABLE, |r| {
+    let matches_opt = |rule: Option<bool>, actual: bool| rule.is_none_or(|r| r == actual);
+    let row = appsdk_table_engine::ordered(AGENT_SAVE_EXECUTION_MODE_TABLE, |r| {
         r.in_live_turn_loop == in_live_turn_loop
             && r.explicit_archive_only == explicit_archive_only
+            && matches_opt(r.explicit_compact, explicit_compact)
+            && matches_opt(r.has_structured_payload, has_structured_payload)
+            && matches_opt(r.below_min_compact_watermark, below_min_compact_watermark)
     })
-    .expect("AGENT_SAVE_EXECUTION_MODE_TABLE is mutually exclusive and total")
     .expect("AGENT_SAVE_EXECUTION_MODE_TABLE covers all combinations");
     row.mode
 }
@@ -779,12 +809,22 @@ pub fn slice_agent_save_retained_tail(
                     .iter()
                     .any(|m| m.role == MessageRole::User && m.content.contains(goal));
                 if !already_present {
+                    let anchor_body = if base_directive.trim().is_empty() {
+                        format!(
+                            "当前项目/任务最新用户目标（清场后保留，以最新用户指令为准）：\n{goal}"
+                        )
+                    } else {
+                        format!(
+                            "原始总目标 (Root Goal): {}\n当前最新用户补充/转向: {goal}\n（处理完局部调整后必须回归并完成原始总目标）",
+                            base_directive.trim()
+                        )
+                    };
                     retained.insert(
                         0,
                         ModelMessage {
                             role: MessageRole::User,
                             content: format!(
-                                "{ACTIVE_GOAL_ANCHOR_TAG}\n当前项目/任务最新用户目标（清场后保留，以最新用户指令为准）：\n{goal}\n</active-goal-anchor>"
+                                "{ACTIVE_GOAL_ANCHOR_TAG}\n{anchor_body}\n</active-goal-anchor>"
                             ),
                             images: Vec::new(),
                             tool_calls: Vec::new(),
@@ -1070,7 +1110,7 @@ pub fn commit_checkpoint_with_task_status_closeout_and_tags(
 
 /// Render the same ID, title and result that will be published, without writing
 /// a provisional checkpoint or allocating a new identity at commit time.
-pub struct PreparedCheckpoint(CheckpointData);
+pub struct PreparedCheckpoint(CheckpointData, Option<String>);
 
 pub fn prepare_checkpoint(input: CommitCheckpointInput) -> PreparedCheckpoint {
     let checkpoint_id = format!("ckpt-{}", Uuid::new_v4());
@@ -1082,27 +1122,30 @@ pub fn prepare_checkpoint(input: CommitCheckpointInput) -> PreparedCheckpoint {
         None,
         None,
     );
-    PreparedCheckpoint(CheckpointData {
-        checkpoint_id,
-        title: derive_checkpoint_title(&input.summary, input.compressed.as_ref()),
-        detail,
-        outcome: input.outcome,
-        summary: input.summary,
-        created_at: chrono::Utc::now().to_rfc3339(),
-        turn_count: input.turn_count,
-        compressed: input.compressed,
-        recovery_state: input.recovery_state,
-        policy_version: Some(ha_types::CURRENT_POLICY_VERSION.to_string()),
-        tool_schema_version: Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION.to_string()),
-        ..Default::default()
-    })
+    PreparedCheckpoint(
+        CheckpointData {
+            checkpoint_id,
+            title: derive_checkpoint_title(&input.summary, input.compressed.as_ref()),
+            detail,
+            outcome: input.outcome,
+            summary: input.summary,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            turn_count: input.turn_count,
+            compressed: input.compressed,
+            recovery_state: input.recovery_state,
+            policy_version: Some(ha_types::CURRENT_POLICY_VERSION.to_string()),
+            tool_schema_version: Some(ha_types::CURRENT_TOOL_SCHEMA_VERSION.to_string()),
+            ..Default::default()
+        },
+        None,
+    )
 }
 
 impl PreparedCheckpoint {
     pub fn data(&self) -> &CheckpointData { &self.0 }
 
     fn refresh_detail(&mut self) {
-        self.0.detail = derive_checkpoint_detail(
+        let mut detail = derive_checkpoint_detail(
             &self.0.summary,
             self.0.compressed.as_ref(),
             &self.0.lookup_history,
@@ -1110,6 +1153,95 @@ impl PreparedCheckpoint {
             self.0.journal_from_seq,
             self.0.journal_to_seq,
         );
+        if let Some(ref spec) = self.1 {
+            if !spec.trim().is_empty() && !detail.contains("<task-target-spec") {
+                if !detail.is_empty() {
+                    detail.push_str("\n\n");
+                }
+                detail.push_str(spec);
+            }
+        }
+        self.0.detail = detail;
+    }
+
+    pub fn set_task_target_spec(&mut self, spec: Option<String>) {
+        self.1 = spec;
+        self.refresh_detail();
+    }
+
+    pub fn attach_task_target_spec_from_snapshot(
+        &mut self,
+        snap: &TaskSnapshot,
+        entries: &[ha_types::JournalEntry],
+    ) {
+        let owner = crate::fsm::effective_runtime_slot(snap);
+        let is_shared_main = crate::fsm::lookup_role_policy_for_key(
+            owner,
+            snap.policy_subagent_role(),
+            snap.is_design_member(),
+        )
+        .is_control_plane_slot
+            && snap.parent_task_id.is_none();
+        let last_close_seq = is_shared_main
+            .then(|| entries.iter().rev().find(|e| e.kind == "task.closed").map(|e| e.seq))
+            .flatten();
+        let active_patches: Vec<ha_types::GoalPatchEntry> = if let Some(cs) = last_close_seq {
+            let mut pre_close_patch_seqs = std::collections::HashSet::new();
+            let mut pre_close_delivery_ids = std::collections::HashSet::new();
+            let mut running_seq = 0u64;
+            for entry in entries.iter().filter(|e| e.seq <= cs) {
+                if entry.kind != "task.goal_amended" {
+                    continue;
+                }
+                if let Some(ps) = entry
+                    .data
+                    .get("patchSeq")
+                    .and_then(Value::as_u64)
+                    .filter(|s| *s > 0)
+                {
+                    pre_close_patch_seqs.insert(ps);
+                    running_seq = running_seq.max(ps);
+                } else {
+                    running_seq = running_seq.saturating_add(1);
+                    pre_close_patch_seqs.insert(running_seq);
+                }
+                if let Some(did) = entry
+                    .data
+                    .get("deliveryEventId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    pre_close_delivery_ids.insert(did);
+                }
+            }
+            snap.goal_patches
+                .iter()
+                .filter(|p| {
+                    !pre_close_patch_seqs.contains(&p.patch_seq)
+                        && p.delivery_event_id
+                            .as_deref()
+                            .is_none_or(|id| !pre_close_delivery_ids.contains(id))
+                })
+                .cloned()
+                .collect()
+        } else {
+            snap.goal_patches.clone()
+        };
+        let active_root_goal = crate::goal_patch_op::resolve_active_round_root_goal(
+            &snap.directive,
+            entries,
+            last_close_seq,
+        );
+        let spec = crate::goal_patch_op::format_checkpoint_tail_task_target_spec(
+            &active_root_goal,
+            &active_patches,
+            &snap.plan_steps,
+            self.0.compressed.as_ref().and_then(|c| c.process.as_deref()),
+            Some(&self.0.checkpoint_id),
+            false,
+        );
+        self.set_task_target_spec(spec);
     }
 
     pub fn set_recovery_state(&mut self, state: Value) {
@@ -1320,6 +1452,7 @@ pub fn enrich_checkpoint_with_subtree_evidence(
         workspace_fingerprint,
     );
     prepared.set_lookup_history(merged_lookups);
+    prepared.attach_task_target_spec_from_snapshot(snap, entries);
 }
 
 fn commit_with_outcomes(
@@ -1999,22 +2132,34 @@ mod tests {
     }
 
     #[test]
-    fn agent_save_execution_mode_table_is_total_and_defaults_to_compact() {
-        assert_eq!(AGENT_SAVE_EXECUTION_MODE_TABLE.len(), 4);
+    fn agent_save_execution_mode_table_is_total_and_gates_below_60k() {
+        assert_eq!(AGENT_SAVE_EXECUTION_MODE_TABLE.len(), 5);
         assert_eq!(
-            resolve_agent_save_execution_mode(true, false),
+            resolve_agent_save_execution_mode(true, false, false, false, true),
             AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact
         );
         assert_eq!(
-            resolve_agent_save_execution_mode(true, true),
+            resolve_agent_save_execution_mode(true, false, true, true, true),
+            AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode(true, false, false, true, false),
+            AgentSaveExecutionMode::AtomicLlmSummarizeAndCompact
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode(true, false, false, true, true),
             AgentSaveExecutionMode::DirectArchiveOnly
         );
         assert_eq!(
-            resolve_agent_save_execution_mode(false, false),
+            resolve_agent_save_execution_mode(true, true, false, true, false),
+            AgentSaveExecutionMode::DirectArchiveOnly
+        );
+        assert_eq!(
+            resolve_agent_save_execution_mode(false, false, false, true, true),
             AgentSaveExecutionMode::DirectSaveAndReset
         );
         assert_eq!(
-            resolve_agent_save_execution_mode(false, true),
+            resolve_agent_save_execution_mode(false, true, false, true, true),
             AgentSaveExecutionMode::DirectArchiveOnly
         );
     }

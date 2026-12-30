@@ -1,0 +1,66 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-root-goal-and-save-efficiency-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0215",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/checkpoint_op.rs",
+    "crates/ha-operators/src/fsm/execution_dag_op.rs",
+    "crates/ha-operators/src/fsm/object_coupling_table.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/tail.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test root_goal_anchor_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest answer_input_must_not_overwrite_latest_instruction_in_s5_tail ... FAILED\n\nfailures:\n\n---- answer_input_must_not_overwrite_latest_instruction_in_s5_tail stdout ----\n\nthread 'answer_input_must_not_overwrite_latest_instruction_in_s5_tail' (252544420) panicked at crates/ha-operators/tests/root_goal_anchor_whitebox.rs:101:5:\nassertion `left == right` failed: source=answer verification reply must NOT overwrite layout.latest_instruction (got `都是打开的，但是版本太多`)\n  left: \"都是打开的，但是版本太多\"\n right: \"构建每日新闻生产入口并完成正式预演报告\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    answer_input_must_not_overwrite_latest_instruction_in_s5_tail\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 05s\n     Running tests/root_goal_anchor_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/root_goal_anchor_whitebox-4305554afaed25c3)\nerror: test failed, to rerun pass `-p ha-operators --test root_goal_anchor_whitebox`\n",
+    "ran_at": "2026-12-30T00:40:23Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test root_goal_anchor_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "ker）。\n</project-swarm-concurrency>\n---\n<task-execution-scope sandboxMode=\"turbo\" writeScope=\"unrestricted\">\n当前运行在 Turbo 模式：无需任何路径或写权限审批，严禁因写域、路径或权限确认调用 ask.agent。\n</task-execution-scope>\n\n<goal-update-check>\n【任务目标演进全路径（调用 update_goal 前必须通盘核对，严禁只看最近一条消息）】\n- 原始大目标锚点 (Root Goal): 主会话待命容器：当前无置顶进行中任务，请仅处理下方最新会话输入或回调通知。\n- 已生效目标补丁链: 无（原始大目标从未被改写）\n- 历次用户 Steering 全路径 (#1 -> 当前): \n  1. 都是打开的，但是版本太多\n【目标更新三思铁律】通常用户的追问 / Steering 只是在当前大目标下做局部微调或子分支纠偏，并未改变原始大目标：\n1. 大目标未变时严禁覆盖总目标：普通局部纠偏/答疑无需调用 update_goal，直接在原始大目标下修好局部问题后必须继续推进原始大目标直至全部收口；确需持久化局部子约束时仅用 task.op(action=\"update_goal\", mode=\"append\", goal=\"...\")（保留原任务总标题）。\n2. 每次考虑 update_goal 前必须三思：通盘审视上方【原始大目标锚点 -> 已生效目标补丁链 -> 历次用户 Steering 全路径 -> 本次最新输入】的整体路径，严禁只看最近一条输入就把整个大目标丢掉或替换成局部小目标！\n3. 仅当通盘复核全路径后确认用户确实要推翻/切换整个大目标（吃不准时先 ask.user 确认）时，才允许传 task.op(action=\"update_goal\", mode=\"replace\", confirmFullGoalPivot=true, goal=\"...\", title=\"...\")；更新后会自动返回在途任务与活跃资源供你协调停留。\n</goal-update-check>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    shared_main_session_preserves_root_goal_across_mid_task_answer_and_steer\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s\n\n",
+    "stderr_tail": "ch/mod.rs:7:53\n  |\n7 | ...lShellExecutionInput, ManagedExecCompletionInput};\n  |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |\n  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused import: `prepare_rotated_checkpoint_draft_input_pure`\n  --> crates/ha-runtime/src/turn_loop/context.rs:11:5\n   |\n11 |     prepare_rotated_checkpoint_draft_input_pure,\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `projection::ChatDeliveryAppendInput`\n    --> crates/ha-runtime/src/lib.rs:1013:16\n     |\n1013 | pub(crate) use projection::ChatDeliveryAppendInput;\n     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\nwarning: `ha-runtime` (lib) generated 3 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 33s\n     Running tests/root_goal_anchor_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/root_goal_anchor_blackbox-35bf6f192beb4942)\nerror: test failed, to rerun pass `-p ha-runtime --test root_goal_anchor_blackbox`\n",
+    "ran_at": "2026-12-30T00:42:21Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test root_goal_anchor_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest resolve_active_round_root_goal_respects_close_boundary_and_skips_answers ... ok\ntest answer_input_must_not_overwrite_latest_instruction_in_s5_tail ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "num\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.59s\n     Running tests/root_goal_anchor_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/root_goal_anchor_whitebox-4305554afaed25c3)\n",
+    "ran_at": "2026-12-30T01:07:29Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test root_goal_anchor_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest unconfirmed_replace_demotes_to_append_and_update_goal_accepts_summary_alias ... ok\ntest shared_main_session_preserves_root_goal_across_mid_task_answer_and_steer ... ok\ntest live_checkpoint_save_below_60k_structured_payload_takes_archive_only ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s\n\n",
+    "stderr_tail": "t: `ManagedExecCompletionInput`\n --> crates/ha-runtime/src/dispatch/mod.rs:7:53\n  |\n7 | ...lShellExecutionInput, ManagedExecCompletionInput};\n  |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |\n  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused import: `prepare_rotated_checkpoint_draft_input_pure`\n  --> crates/ha-runtime/src/turn_loop/context.rs:11:5\n   |\n11 |     prepare_rotated_checkpoint_draft_input_pure,\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: unused import: `projection::ChatDeliveryAppendInput`\n    --> crates/ha-runtime/src/lib.rs:1013:16\n     |\n1013 | pub(crate) use projection::ChatDeliveryAppendInput;\n     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 3 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-root-goal-and-save-efficiency-20261229/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.67s\n     Running tests/root_goal_anchor_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/root_goal_anchor_blackbox-35bf6f192beb4942)\n",
+    "ran_at": "2026-12-30T01:08:00Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 619,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T01:08:03Z",
+  "bug_bound_at": "2026-12-30T00:42:21Z",
+  "verified_at": "2026-12-30T01:08:03Z"
+}

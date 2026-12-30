@@ -642,12 +642,6 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .unwrap_or(ctx.task_id)
             .to_string();
         let mode = ha_types::GoalPatchMode::parse_loose(ctx.args.trimmed_or("mode", "append"));
-        let goal = ctx
-            .args
-            .trimmed("goal")
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| err_text(AgentErrorCode::InvalidInput, "task.update_goal 需要非空 goal 参数"))?
-            .to_string();
         let confirm_full_pivot = ctx.args.bool_or("confirmFullGoalPivot", false);
         let goal_id = ctx
             .args
@@ -659,6 +653,18 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .trimmed("goalStatus")
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        let goal = ctx
+            .args
+            .trimmed("goal")
+            .or_else(|| ctx.args.trimmed("summary"))
+            .or_else(|| ctx.args.trimmed("text"))
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                let (gid, gst) = (goal_id.as_deref()?, goal_status.as_deref()?);
+                Some(format!("更新目标 {gid} 状态为 {gst}"))
+            })
+            .ok_or_else(|| err_text(AgentErrorCode::InvalidInput, "task.update_goal 需要非空 goal 参数"))?;
         let linked_task_ids = ctx.args.str_vec("linkedTaskIds");
         let target_snap = ctx
             .rt
@@ -666,18 +672,49 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .map(|p| p.snapshot)
             .unwrap_or_else(|| ctx.snap.clone());
 
-        let pivot_review_advisory =
-            if mode == ha_types::GoalPatchMode::Replace && goal_id.is_none() && !confirm_full_pivot {
+        let demoted_unconfirmed_replace =
+            mode == ha_types::GoalPatchMode::Replace && goal_id.is_none() && !confirm_full_pivot;
+        let effective_mode = if demoted_unconfirmed_replace {
+            ha_types::GoalPatchMode::Append
+        } else {
+            mode
+        };
+
+        let pivot_review_advisory = if demoted_unconfirmed_replace {
             let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(&tid));
-            let human_steerings =
-                ha_operators::goal_patch_op::extract_human_steering_trajectory(&entries);
-            let trajectory = ha_operators::goal_patch_op::format_goal_trajectory_context(
+            let main_proj = crate::turn_loop::context::project_shared_main_session_directive(
+                &target_snap,
+                &entries,
+                false,
+            );
+            let scoped_entries = main_proj.last_close_seq.map_or(entries.as_slice(), |cs| {
+                let pos = entries.partition_point(|e| e.seq <= cs);
+                &entries[pos..]
+            });
+            let active_root = ha_operators::goal_patch_op::resolve_active_round_root_goal(
                 &target_snap.directive,
-                &target_snap.goal_patches,
+                &entries,
+                main_proj.last_close_seq,
+            );
+            let root_for_traj = if !active_root.is_empty() {
+                active_root.as_str()
+            } else {
+                target_snap.directive.as_str()
+            };
+            let patches_for_traj = main_proj
+                .goal_patches_override
+                .as_ref()
+                .map(|(p, _)| p.as_slice())
+                .unwrap_or(&target_snap.goal_patches);
+            let human_steerings =
+                ha_operators::goal_patch_op::extract_human_steering_trajectory(scoped_entries);
+            let trajectory = ha_operators::goal_patch_op::format_goal_trajectory_context(
+                root_for_traj,
+                patches_for_traj,
                 &human_steerings,
             );
             Some(format!(
-                "【软性三思核对提醒】本次 mode=\"replace\" 未显式传 confirmFullGoalPivot=true（已按软性管理放行，未做硬拦截）。请立即对照以下完整路径核实：\n{trajectory}\n若用户本次仅在原大目标下做局部微调或子分支纠偏，切勿遗漏上述原始大目标的未完主线工作（必要时将未完原始大目标重新合入目标继续推进）！"
+                "【主条款保护：已自动降级为 mode=\"append\"】本次 mode=\"replace\" 未显式传 confirmFullGoalPivot=true（已按软性管理放行，未做硬拦截，主条款保持不变）。请立即对照以下完整路径核实：\n{trajectory}\n若确需推翻主条款，必须先经用户二次确认后重新传 mode=\"replace\", confirmFullGoalPivot=true！"
             ))
         } else {
             None
@@ -690,7 +727,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .args
             .trimmed("title")
             .filter(|_| {
-                (mode == ha_types::GoalPatchMode::Replace && goal_id.is_none())
+                (effective_mode == ha_types::GoalPatchMode::Replace && goal_id.is_none())
                     || title_is_placeholder
             })
             .map(String::from);
@@ -699,7 +736,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .rt
             .amend_task_goal_portfolio(
                 &tid,
-                (mode, &goal, title.as_deref()),
+                (effective_mode, &goal, title.as_deref()),
                 ha_types::GoalPortfolioPatchMeta {
                     goal_id: goal_id.clone(),
                     goal_status: goal_status.clone(),
@@ -724,7 +761,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         let mut receipt = ha_operators::fsm::build_goal_update_receipt(
             &tid,
-            mode.as_str(),
+            effective_mode.as_str(),
             updated.snapshot.active_goal_patch_seq,
             &updated.snapshot.title,
             &inflight_tasks,
@@ -732,6 +769,9 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             &browser_sessions,
         );
         if let Some(obj) = receipt.as_object_mut() {
+            if demoted_unconfirmed_replace {
+                obj.insert("demotedToAppend".into(), Value::Bool(true));
+            }
             if let Some(ref gid) = goal_id {
                 obj.insert("goalId".into(), Value::String(gid.clone()));
             }

@@ -1,8 +1,8 @@
 {
   "schema": "humanagent-bug-ledger-ids/v1",
-  "generated_at": "2026-12-29T16:12:10Z",
+  "generated_at": "2026-12-30T00:35:54Z",
   "source": "bugs.jsonl",
-  "bug_count": 386,
+  "bug_count": 389,
   "bug_ids": [
     "BUG-global-0001",
     "BUG-global-0003",
@@ -224,6 +224,9 @@
     "BUG-proj-787818a8-0210",
     "BUG-proj-787818a8-0211",
     "BUG-proj-787818a8-0212",
+    "BUG-proj-787818a8-0213",
+    "BUG-proj-787818a8-0214",
+    "BUG-proj-787818a8-0215",
     "BUG-proj-8c8b3584-0002",
     "BUG-proj-8c8b3584-0013",
     "BUG-proj-8c8b3584-0017",
@@ -320,6 +323,7 @@
     "BUG-proj-cb4a27fd-0029",
     "BUG-proj-cb4a27fd-0030",
     "BUG-proj-cb4a27fd-0031",
+    "BUG-proj-cb4a27fd-0032",
     "FEAT-global-0001",
     "FEAT-proj--Users-fanzha-0001",
     "FEAT-proj--Users-fanzha-0002",
@@ -388,7 +392,6 @@
     "FEAT-proj-cb4a27fd-0007",
     "FEAT-proj-cb4a27fd-0008",
     "FEAT-proj-cb4a27fd-0009",
-    "FEAT-proj-d2dc3313-0001",
-    "BUG-proj-787818a8-0214"
+    "FEAT-proj-d2dc3313-0001"
   ]
 }

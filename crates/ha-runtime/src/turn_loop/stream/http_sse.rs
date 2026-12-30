@@ -313,11 +313,35 @@ impl KernelRuntime {
                             let force_rotate = std::mem::take(&mut force_rotate_next_step);
                             let atomic_prompt_owned = if force_rotate {
                                 active_atomic_save.as_ref().map(|save| {
+                                    let entries = if KernelRuntime::is_shared_main_session_task(snap) {
+                                        self.store.replay(&self.store.journal_path(task_id))
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let proj = super::super::context::project_shared_main_session_directive(
+                                        snap, &entries, false,
+                                    );
+                                    let active_root =
+                                        ha_operators::goal_patch_op::resolve_active_round_root_goal(
+                                            &snap.directive,
+                                            &entries,
+                                            proj.last_close_seq,
+                                        );
+                                    let root_for_fold = if !active_root.is_empty() {
+                                        active_root.as_str()
+                                    } else {
+                                        &snap.directive
+                                    };
+                                    let (patches_for_fold, active_seq_for_fold) = proj
+                                        .goal_patches_override
+                                        .as_ref()
+                                        .map(|(p, seq)| (p.as_slice(), *seq))
+                                        .unwrap_or((snap.goal_patches.as_slice(), snap.active_goal_patch_seq));
                                     ha_operators::context_op::build_atomic_checkpoint_save_instruction(
                                         &ha_operators::goal_patch_op::format_folded_directive(
-                                            &snap.directive,
-                                            &snap.goal_patches,
-                                            snap.active_goal_patch_seq,
+                                            root_for_fold,
+                                            patches_for_fold,
+                                            active_seq_for_fold,
                                         ),
                                         &layout.latest_instruction,
                                         &snap.checkpoints,

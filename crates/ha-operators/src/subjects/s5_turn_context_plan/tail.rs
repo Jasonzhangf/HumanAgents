@@ -517,7 +517,7 @@ fn fold_task_input_journal_entry(args: JournalFoldStepArgs<'_, '_>) -> Result<()
             // checkpoint already absorbed it into the handoff timeline; folding only
             // decides whether it is also re-appended to the live tail.
             mux::mux2_lazy(
-                logic::and(spec.is_human_origin, logic::not(raw_text.is_empty())),
+                logic::and(spec.updates_active_goal_anchor, logic::not(raw_text.is_empty())),
                 &mut st.layout.latest_instruction,
                 |latest| *latest = raw_text.to_string(),
                 |_| {},

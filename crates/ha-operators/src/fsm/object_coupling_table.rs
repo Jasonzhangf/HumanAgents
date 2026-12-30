@@ -1323,6 +1323,8 @@ table_rule! {
         pub source: &'static str,
         pub live_delivery: bool,
         pub is_human_origin: bool,
+        pub can_trigger_goal_update: bool,
+        pub updates_active_goal_anchor: bool,
         pub mirror_to_chat: bool,
         pub coalesce_notification: bool,
         pub model_tag_zh: &'static str,
@@ -1343,6 +1345,8 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     TaskInputSourceSpec {
         source: "user",
         is_human_origin: true,
+        can_trigger_goal_update: true,
+        updates_active_goal_anchor: true,
         mirror_to_chat: true,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
@@ -1351,6 +1355,8 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     TaskInputSourceSpec {
         source: "human",
         is_human_origin: true,
+        can_trigger_goal_update: true,
+        updates_active_goal_anchor: true,
         mirror_to_chat: true,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
@@ -1359,6 +1365,8 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     TaskInputSourceSpec {
         source: "steer",
         is_human_origin: true,
+        can_trigger_goal_update: true,
+        updates_active_goal_anchor: true,
         mirror_to_chat: true,
         model_tag_zh: "用户 Steer 转向",
         ui_tag_label: "用户 Steer 转向",
@@ -1367,6 +1375,8 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     TaskInputSourceSpec {
         source: "amend",
         is_human_origin: true,
+        can_trigger_goal_update: true,
+        updates_active_goal_anchor: true,
         mirror_to_chat: true,
         model_tag_zh: "用户目标补充/变更",
         ui_tag_label: "需求补充 / 变更",
@@ -1383,6 +1393,8 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     TaskInputSourceSpec {
         source: "chat_reuse",
         is_human_origin: true,
+        can_trigger_goal_update: true,
+        updates_active_goal_anchor: true,
         model_tag_zh: "最新回复/输入",
         ui_tag_label: "用户输入 / 补充",
             ..TaskInputSourceSpec::dflt()

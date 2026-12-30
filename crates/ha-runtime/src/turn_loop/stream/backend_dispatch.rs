@@ -116,12 +116,13 @@ impl KernelRuntime {
             return;
         }
         let outcome = settlement.checkpoint_outcome;
+        let (extra_file_changes, extra_changed_paths, extra_lookups) =
+            self.collect_subtree_checkpoint_evidence(id, &authorized);
+        let replay_entries = self.store.replay(&self.store.journal_path(id));
         let result = self
             .store
             .with_task_journal(id, |journal| {
-                ha_operators::checkpoint_op::commit_checkpoint_with_task_status_and_closeout(
-                    journal,
-                    id,
+                let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(
                     CommitCheckpointInput {
                         outcome: outcome.into(),
                         summary: summary.clone(),
@@ -137,9 +138,18 @@ impl KernelRuntime {
                         }),
                         recovery_state: None,
                     },
-                    settlement.task_status_override,
-                    ha_types::CloseoutMetadata::default(),
-                )?;
+                );
+                ha_operators::checkpoint_op::enrich_checkpoint_with_subtree_evidence(
+                    &mut prepared,
+                    &authorized,
+                    &replay_entries,
+                    ha_types::CheckpointKind::TurnTerminal,
+                    None,
+                    &extra_file_changes,
+                    &extra_changed_paths,
+                    &extra_lookups,
+                );
+                prepared.commit(journal, id, settlement.task_status_override)?;
                 journal
                     .rebuild_task_snapshot(id)
                     .ok_or_else(|| ha_types::KernelError::UnknownTask(id.clone()))
