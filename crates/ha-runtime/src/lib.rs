@@ -186,7 +186,7 @@ impl KernelRuntime {
         self.latest_usage_input_tokens
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .insert((task_id.to_string(), agent_key.to_string()), tokens);
+            .insert((task_id.to_string(), agent_key.to_string()), Some(tokens));
     }
 
     #[doc(hidden)]
@@ -414,7 +414,8 @@ pub struct KernelRuntime {
     pub(crate) logged_checkpoint_mismatches:
         std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) task_live_stats: RwLock<HashMap<String, TaskLiveStats>>,
-    pub(crate) latest_usage_input_tokens: RwLock<HashMap<(String, String), u64>>,
+    pub(crate) latest_usage_input_tokens: RwLock<HashMap<(String, String), Option<u64>>>,
+    pub(crate) latest_usage_reset_ms: RwLock<HashMap<String, i64>>,
     pub(crate) tickets_cache: ha_store::IncrementalJsonlFoldCache<
         HashMap<String, ha_types::TicketRecord>,
         tickets::TicketLedgerIndex,
@@ -704,6 +705,7 @@ impl KernelRuntime {
             logged_checkpoint_mismatches: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             task_live_stats: RwLock::new(HashMap::new()),
             latest_usage_input_tokens: RwLock::new(HashMap::new()),
+            latest_usage_reset_ms: RwLock::new(HashMap::new()),
             tickets_cache: ha_store::IncrementalJsonlFoldCache::new(),
             bugs_cache: ha_store::IncrementalJsonlFoldCache::new(),
             inbox_write_lock: std::sync::Mutex::new(()),

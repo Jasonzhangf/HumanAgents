@@ -2341,6 +2341,7 @@ impl KernelRuntime {
             ),
         )?;
         self.clear_live_turn_context(task_id);
+        self.update_task_live_context_after_compaction(task_id, after);
         if is_atomic_save {
             self.broadcast_update(
                 "task.updated",

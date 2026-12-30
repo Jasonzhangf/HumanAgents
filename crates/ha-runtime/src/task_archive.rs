@@ -39,6 +39,10 @@ impl KernelRuntime {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(tid, _), _| tid != task_id);
+        self.latest_usage_reset_ms
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
         self.live_turn_contexts
             .lock()
             .unwrap_or_else(|e| e.into_inner())

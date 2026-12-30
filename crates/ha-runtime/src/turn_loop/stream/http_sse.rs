@@ -84,6 +84,9 @@ impl KernelRuntime {
         let mut resource_ledger = super::super::tool_exec::IncrementalResourceLedger::default();
         let mut compaction_pressure_state = ha_operators::fsm::CompactionPressureState::default();
         let mut tool_fold_cache_state = super::super::tool_fold::ToolFoldCacheAnchorState::default();
+        let mut allow_fallback_usage_calibration = messages
+            .get(layout.frozen_len..)
+            .is_some_and(|live| live.iter().any(|m| m.role == MessageRole::Assistant));
         let mut has_warmed_step = tool_fold_cache_state.anchor_count() > 0;
         let mut has_active_transient_retry = false;
         let mut force_rotate_next_step = false;
@@ -353,9 +356,14 @@ impl KernelRuntime {
                             } else {
                                 None
                             };
-                            let fallback_server_tokens = self
-                                .latest_task_usage_input_tokens(task_id, holder)
-                                .map(|v| v as usize);
+                            let fallback_server_tokens = if allow_fallback_usage_calibration
+                                && req.messages.len() > layout.frozen_len
+                            {
+                                self.latest_task_usage_input_tokens(task_id, holder)
+                                    .map(|v| v as usize)
+                            } else {
+                                None
+                            };
                             let calibrated_extra_tokens = tool_fold_cache_state
                                 .calibrated_extra_tokens(
                                     cached_tool_tokens,
@@ -654,11 +662,22 @@ impl KernelRuntime {
                                                                 ha_operators::fsm::CompactionPressureEvent::ModelChanged,
                                                             );
                                                         }
+                                                        if !messages
+                                                            .get(layout.frozen_len..)
+                                                            .is_some_and(|live| {
+                                                                live.iter().any(|m| {
+                                                                    m.role == MessageRole::Assistant
+                                                                })
+                                                            })
+                                                        {
+                                                            allow_fallback_usage_calibration = false;
+                                                        }
                                                         if rotated_this_step && pending_rotation.is_none() {
                                                             repeat_tool_chain.clear();
                                                             readonly_exploration_state.clear();
                                                             resource_ledger = Default::default();
                                                             tool_fold_cache_state.reset();
+                                                            allow_fallback_usage_calibration = false;
                                                             truncation_retries_used = 0;
                                                         }
                                                         flow
@@ -1045,7 +1064,7 @@ impl KernelRuntime {
         let mut usage_record = out_plan.usage_record;
         usage_record.cache_slot = cache_key.map(ToString::to_string);
         usage_record.sticky_turn_state_hit = Some(sent_sticky_turn_state);
-        self.record_model_usage(&usage_record);
+        self.record_model_usage_for_context(&usage_record, !pending_rotation_active);
 
         if let Some(dbg_data) = out_plan.debug_exchange_data {
             if let Err(err) = self.store.append(debug_path, "debug.exchange", dbg_data) {
