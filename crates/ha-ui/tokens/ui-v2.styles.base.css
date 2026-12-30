@@ -4215,10 +4215,20 @@ button.session-tree-rel-chip:hover{color:var(--text);border-color:var(--edge-str
   display:flex;flex-direction:column;gap:6px;width:100%;
 }
 .v2-live-tile{
-  display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:3px 8px 3px 3px;
-  border-radius:999px;border:1px solid transparent;background:transparent;
+  display:flex;flex-direction:column;align-items:stretch;gap:4px;width:100%;min-width:0;padding:4px 8px 5px 4px;
+  border-radius:10px;border:1px solid transparent;background:transparent;
   color:var(--text);text-align:left;cursor:pointer;box-sizing:border-box;
   transition:background 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1);
+}
+.v2-live-capsule-main{
+  display:flex;align-items:center;gap:10px;width:100%;min-width:0;
+}
+.v2-live-capsule-telemetry{
+  display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;padding:0 4px 0 10px;
+  width:100%;min-width:0;box-sizing:border-box;
+}
+.v2-live-capsule-telemetry .v2-live-model{
+  min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;
 }
 .v2-live-tile:hover{
   background:color-mix(in srgb,var(--text) 6%,transparent);
@@ -4294,6 +4304,7 @@ button.session-tree-rel-chip:hover{color:var(--text);border-color:var(--edge-str
 }
 @media (max-width:480px){
   .v2-live-capsule-pill{max-width:72%}
+  .v2-live-capsule-telemetry{padding-left:6px}
   .v2-live-tile-role{display:none}
 }
 

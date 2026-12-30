@@ -1016,11 +1016,12 @@ fn render_live_thinking_block(
     )
 }
 
-fn render_live_inline_telemetry_html(
+fn render_task_telemetry_row_html(
     task: &TaskSnapshot,
     tele: Option<&TaskLiveTelemetry>,
     detail: Option<&TaskDetailView>,
     is_disconnected: bool,
+    compact_capsule: bool,
 ) -> String {
     let started_at = tele
         .map(|t| t.started_at.as_str())
@@ -1043,11 +1044,12 @@ fn render_live_inline_telemetry_html(
         .or_else(|| (!task.updated_at.trim().is_empty()).then_some(task.updated_at.trim()))
         .or_else(|| (!task.created_at.trim().is_empty()).then_some(task.created_at.trim()))
         .unwrap_or("");
+    let detail_cls = mux::mux2(compact_capsule, "", " v2-live-meta-detail");
     let mut items: Vec<String> = Vec::new();
-    items.extend(is_disconnected.then(|| {
+    items.extend((!compact_capsule && is_disconnected).then(|| {
         r#"<span class="v2-live-meta-item v2-live-disconnected" style="color:var(--status-danger);">连接已断开 · 状态待同步</span>"#.to_string()
     }));
-    items.extend((!is_disconnected && !started_at.is_empty()).then(|| {
+    items.extend((!compact_capsule && !is_disconnected && !started_at.is_empty()).then(|| {
         format!(
             r#"<span class="v2-live-meta-item" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
             escape_html(started_at)
@@ -1060,7 +1062,7 @@ fn render_live_inline_telemetry_html(
         )
     }));
     tele.iter().for_each(|t| {
-        items.extend((t.step_count > 0).then(|| {
+        items.extend((!compact_capsule && t.step_count > 0).then(|| {
             format!(
                 r#"<span class="v2-live-meta-item">共 {} 步</span>"#,
                 t.step_count
@@ -1076,21 +1078,24 @@ fn render_live_inline_telemetry_html(
         );
         items.extend(cache_pct.map(|pct| {
             format!(
-                r#"<span class="v2-live-meta-item v2-live-meta-detail">缓存命中 {}</span>"#,
+                r#"<span class="v2-live-meta-item{detail_cls} tabular">缓存命中 {}</span>"#,
                 escape_html(&pct)
             )
         }));
-        let speed_lbl = t
-            .token_speed_tps()
-            .map(crate::store::format_token_speed_label)
-            .filter(|s| !s.is_empty());
+        let speed_lbl = (!compact_capsule)
+            .then(|| {
+                t.token_speed_tps()
+                    .map(crate::store::format_token_speed_label)
+                    .filter(|s| !s.is_empty())
+            })
+            .flatten();
         items.extend(speed_lbl.map(|spd| {
             format!(
                 r#"<span class="v2-live-meta-item v2-live-meta-detail v2-live-speed tabular">速度 {}</span>"#,
                 escape_html(&spd)
             )
         }));
-        items.extend((last_input > 0).then(|| {
+        items.extend((!compact_capsule && last_input > 0).then(|| {
             format!(
                 r#"<span class="v2-live-meta-item v2-live-meta-detail">上下文 {}</span>"#,
                 escape_html(&fmt_compact_tokens_int(last_input))
@@ -1099,28 +1104,52 @@ fn render_live_inline_telemetry_html(
         items.extend((last_input > 0).then(|| {
             let single = last_input.saturating_add(last_output);
             format!(
-                r#"<span class="v2-live-meta-item v2-live-meta-detail">单次请求 {}</span>"#,
+                r#"<span class="v2-live-meta-item{detail_cls} tabular">单次请求 {}</span>"#,
                 escape_html(&fmt_compact_tokens_int(single))
             )
         }));
-        items.extend((!t.model.trim().is_empty()).then(|| {
-            format!(
-                r#"<span class="v2-live-meta-item v2-live-meta-detail v2-live-model">模型 {}</span>"#,
-                escape_html(t.model.trim())
-            )
-        }));
     });
+    let model = tele
+        .map(|t| t.model.trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            compact_capsule
+                .then(|| task.model_override.as_deref().map(str::trim))
+                .flatten()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+    items.extend((!model.is_empty()).then(|| {
+        format!(
+            r#"<span class="v2-live-meta-item{detail_cls} v2-live-model">模型 {}</span>"#,
+            escape_html(model)
+        )
+    }));
+    let (tag, cls) = mux::mux2(
+        compact_capsule,
+        ("span", "v2-live-telemetry-row v2-live-capsule-telemetry"),
+        ("div", "v2-live-telemetry-row v2-live-inline-telemetry"),
+    );
     mux::mux2_lazy(
         items.is_empty(),
         (),
         |_| String::new(),
         |_| {
             format!(
-                r#"<div class="v2-live-telemetry-row v2-live-inline-telemetry">{}</div>"#,
+                r#"<{tag} class="{cls}">{}</{tag}>"#,
                 items.join(r#"<span class="v2-live-sep">·</span>"#)
             )
         },
     )
+}
+
+fn render_live_inline_telemetry_html(
+    task: &TaskSnapshot,
+    tele: Option<&TaskLiveTelemetry>,
+    detail: Option<&TaskDetailView>,
+    is_disconnected: bool,
+) -> String {
+    render_task_telemetry_row_html(task, tele, detail, is_disconnected, false)
 }
 
 fn latest_thinking_line(thinking: &str) -> String {
@@ -2184,8 +2213,10 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
                 })
         })
         .unwrap_or(status_lbl);
+    let tele = vm.task_live_telemetry.get(&task.task_id);
+    let capsule_telemetry_html = render_task_telemetry_row_html(task, tele, detail, false, true);
     format!(
-        r#"<button type="button" class="v2-live-tile v2-live-capsule-row{state_mod}" data-toggle-fold="live_tile:{tid}" data-live-tile-task="{tid}" aria-expanded="false"><span class="v2-live-capsule-pill"><span class="v2-live-capsule-fill" style="width:{fill_pct}%" aria-hidden="true"></span><span class="v2-live-capsule-content"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-tile-title">{title}</span><span class="v2-live-tile-progress tabular">{}</span></span></span><span class="v2-live-capsule-activity">{}</span><span class="v2-live-tile-role">{}</span><span class="v2-live-tile-expand" aria-hidden="true">▸</span></button>"#,
+        r#"<button type="button" class="v2-live-tile v2-live-capsule-row{state_mod}" data-toggle-fold="live_tile:{tid}" data-live-tile-task="{tid}" aria-expanded="false"><span class="v2-live-capsule-main"><span class="v2-live-capsule-pill"><span class="v2-live-capsule-fill" style="width:{fill_pct}%" aria-hidden="true"></span><span class="v2-live-capsule-content"><span class="{dot_cls}" aria-hidden="true"></span><span class="v2-live-tile-title">{title}</span><span class="v2-live-tile-progress tabular">{}</span></span></span><span class="v2-live-capsule-activity">{}</span><span class="v2-live-tile-role">{}</span><span class="v2-live-tile-expand" aria-hidden="true">▸</span></span>{capsule_telemetry_html}</button>"#,
         escape_html(&progress_lbl),
         escape_html(activity_text),
         escape_html(role_badge),
