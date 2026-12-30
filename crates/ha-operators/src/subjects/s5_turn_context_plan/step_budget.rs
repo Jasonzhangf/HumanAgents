@@ -364,24 +364,55 @@ fn slice_rotation_candidate(
 
     let mut tail = cand.messages.split_off(summary_end);
     tail.truncate(live_end - summary_end);
-    let retained_steps = tail
-        .iter()
-        .filter(|m| cmp::eq(m.role, MessageRole::Assistant))
-        .count();
-    let retained: Vec<ModelMessage> = tail
-        .into_iter()
-        .enumerate()
-        .filter(|(offset, msg)| {
-            logic::or(
-                cmp::ne(msg.role, MessageRole::User),
-                ctx.initial_layout
-                    .inbox
-                    .directed_positions
-                    .contains(&(summary_end + offset)),
-            )
-        })
-        .map(|(_, msg)| msg)
-        .collect();
+    let is_atomic_save = cmp::is_some(&ctx.atomic_save_prompt);
+    let (retained_steps, retained) = mux::mux2_lazy(
+        is_atomic_save,
+        (&cand.messages, tail),
+        |(msgs, _)| {
+            let frozen_len = ctx.initial_layout.frozen_len.min(msgs.len());
+            let frozen_tokens = ctx.budget.tokens(&msgs[..frozen_len]);
+            let headroom_cap = ctx
+                .budget
+                .trigger
+                .saturating_sub(frozen_tokens)
+                .saturating_mul(2)
+                / 5;
+            let max_tail_tokens = (ctx.budget.trigger / 3).min(headroom_cap).max(4_096);
+            let latest_user_goal = (!ctx.initial_layout.latest_instruction.trim().is_empty())
+                .then_some(ctx.initial_layout.latest_instruction.as_str());
+            let saved_tail = crate::checkpoint_op::slice_atomic_save_retained_tail(
+                msgs,
+                ctx.initial_layout.frozen_len,
+                summary_end,
+                cand.keep_recent_steps,
+                max_tail_tokens,
+                latest_user_goal,
+                &ctx.snap.directive,
+            );
+            (saved_tail.retained_steps, saved_tail.messages)
+        },
+        |(_, tail)| {
+            let steps = tail
+                .iter()
+                .filter(|m| cmp::eq(m.role, MessageRole::Assistant))
+                .count();
+            let kept: Vec<ModelMessage> = tail
+                .into_iter()
+                .enumerate()
+                .filter(|(offset, msg)| {
+                    logic::or(
+                        cmp::ne(msg.role, MessageRole::User),
+                        ctx.initial_layout
+                            .inbox
+                            .directed_positions
+                            .contains(&(summary_end + offset)),
+                    )
+                })
+                .map(|(_, msg)| msg)
+                .collect();
+            (steps, kept)
+        },
+    );
 
     let instruction_body = ctx
         .atomic_save_prompt
