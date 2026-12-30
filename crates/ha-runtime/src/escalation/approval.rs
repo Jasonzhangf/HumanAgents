@@ -571,7 +571,6 @@ impl KernelRuntime {
                 }
                 let closed_for_notify = closed.clone();
                 self.cache_task_snapshot(task_id, closed);
-                self.reconcile_plan_steps_on_terminal(task_id, "failed");
                 let origin = match snap.pending_approval.as_ref() {
                     Some(a) => a.origin_initiator.clone(),
                     None => self.try_resolve_origin_initiator(&snap)?,
@@ -644,7 +643,6 @@ impl KernelRuntime {
                     self.write_scheduler()
                         .tasks
                         .insert(task_id.to_string(), Arc::new(closed.clone()));
-                    self.reconcile_plan_steps_on_terminal(task_id, "succeeded");
                     self.dispatch_table_driven_outcome_notification(&closed);
                     self.ensure_ready_for_review_continuation(&closed);
                     let mut payload = json!({ "taskId": task_id, "decision": "approved" });
