@@ -289,12 +289,19 @@ impl KernelRuntime {
                 {
                     continue;
                 }
+                if snap
+                    .pending_approval
+                    .as_ref()
+                    .is_some_and(|a| !a.requires_human)
+                {
+                    continue;
+                }
                 let approval_opt = snap
                     .pending_approval
                     .as_ref()
                     .filter(|a| a.requires_human);
                 let waiting_user = snap.pending_ask.is_some()
-                    || snap.waiting_question.is_some();
+                    || (snap.waiting_question.is_some() && snap.stage == Some(TaskStage::WaitingUser));
                 if approval_opt.is_none() && !waiting_user {
                     continue;
                 }
@@ -698,5 +705,44 @@ mod active_turn_timeout_tests {
         assert!(rt3.enforce_deterministic_deadlines_at(now).is_empty());
         assert_eq!(rt3.get_task(&tid3).unwrap().snapshot.status, TaskStatus::Running);
         ha_store::remove_dir_all_if_exists(&d3).expect("cleanup temp dir");
+    }
+
+    #[test]
+    fn internal_ask_agent_never_triggers_human_wait_qq_reminder() {
+        let now = chrono::Utc::now();
+        let (dir, rt, tid) = make_running("internal-ask");
+        let stale_ts = (now - chrono::Duration::seconds(900))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let approval = ha_types::PendingApproval {
+            approval_id: "apr-internal-ask-1".into(),
+            kind: ha_types::ApprovalKind::Feedback,
+            reason: "internal ask.agent question".into(),
+            requested_by: "proj-x:implicit".into(),
+            origin_initiator: "proj-x:explicit".into(),
+            current_approver: "proj-x:explicit".into(),
+            escalation_chain: vec!["proj-x:implicit".into(), "proj-x:explicit".into(), "human".into()],
+            requires_human: false,
+            blocked_capability: None,
+            created_at: stale_ts,
+        };
+        let fields = BTreeMap::from([
+            ("question".into(), json!("internal ask.agent question")),
+            ("reason".into(), json!("internal ask.agent question")),
+            ("approval".into(), serde_json::to_value(&approval).unwrap()),
+        ]);
+        rt.store
+            .append(&rt.store.journal_path(&tid), "task.blocked", fields)
+            .expect("append task.blocked");
+        let snap = rt.store.rebuild_task_snapshot(&tid).expect("rebuilt");
+        assert!(!snap.pending_approval.as_ref().unwrap().requires_human);
+        rt.cache_task_snapshot(&tid, snap);
+
+        let mut acted = Vec::new();
+        rt.enforce_human_wait_timeouts_at(now, &mut acted);
+        assert!(
+            !acted.contains(&tid),
+            "internal requires_human=false approval must never trigger human QQ reminder: acted={acted:?}"
+        );
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
 }
