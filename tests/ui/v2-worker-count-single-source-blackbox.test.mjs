@@ -257,3 +257,63 @@ test('WASM UI prevents stale projection double counting, unifies non-self-source
   assert.match(projBBlk, /等待 1/, `proj-b must show 等待 1 when delegated task is waiting: ${projBBlk}`);
   assert.doesNotMatch(projBBlk, /已完成|dot unread/, `proj-b must NOT show 已完成 when delegated task is waiting: ${projBBlk}`);
 });
+
+test('WASM UI right pane mirrors left sidebar waiting state with section header, amber dot, status pill, tab dot, and Board count', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  assert.equal(callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true }).ok, true);
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        workspaces: [{
+          id: 'ws-news',
+          name: 'News',
+          cwd: '/srv/news',
+          projects: [{ id: 'proj-news', name: '每日科技早晚报', cwd: '/srv/news', agents: [{ key: 'proj-news:explicit', role: 'explicit', name: '交互' }] }],
+        }],
+      }),
+    },
+  });
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'proj-news' } });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'state_snapshot',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 90,
+        projection: {
+          tasksVersion: 90,
+          global: { liveCount: 0, waitingCount: 2, activeProjectCount: 0 },
+          projects: { 'proj-news': { liveCount: 0, waitingCount: 2, isBusy: false, reasoningTasks: [] } },
+          agents: {},
+        },
+        activeTasks: [
+          { taskId: 'w-timer', title: '恢复 Ego 后台采集', projectId: 'proj-news', agentKey: 'proj-news:implicit', sessionId: 'main', status: 'waiting', runtimeStatus: 'idle', waitingOnTimer: true, semanticStage: '等待定时唤醒', planSteps: [{ id: 's1', title: 'tick', status: 'in_progress' }], ownerEpoch: 1 },
+          { taskId: 'w-exp', title: '核查早报补交', projectId: 'proj-news', agentKey: 'proj-news:explicit', sessionId: 'main', status: 'waiting', runtimeStatus: 'idle', planSteps: [{ id: 's1', title: 'check', status: 'skipped' }], ownerEpoch: 1 },
+        ],
+      }),
+    },
+  });
+
+  const c2 = callWasm(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
+  const c3 = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.match(c2, /等待 2/, `left sidebar must show 等待 2`);
+  assert.match(c3, /v2-live-section-head/, `right pane must separate active/waiting cards with section header`);
+  assert.match(c3, /等待中（2）/, `right pane section header must show 等待中（2）`);
+  assert.match(c3, /v2-live-breathe-dot is-wait/, `waiting cards must use amber is-wait dot`);
+  assert.match(c3, /v2-live-inline-status is-wait[^>]*>等待定时唤醒</, `waiting card must show semantic stage pill`);
+  const interTab = (c3.split('data-session-subview="interactive"')[1] || '').split('</button>')[0];
+  assert.match(interTab, /dot wait/, `interactive tab dot must be wait when only waiting tasks exist: ${interTab}`);
+  assert.doesNotMatch(interTab, /dot live/, `interactive tab dot must NOT be hardcoded live: ${interTab}`);
+  const boardTab = (c3.split('data-session-subview="board"')[1] || '').split('</button>')[0];
+  assert.match(boardTab, /session-view-count">2</, `Board tab count must show 2 active online tasks: ${boardTab}`);
+});

@@ -636,3 +636,113 @@ fn waiting_delegated_task_shows_wait_state_and_never_marks_session_completed() {
         "proj-b with waiting delegated task must NOT show 已完成 / unread dot: {proj_b_blk}"
     );
 }
+
+#[test]
+fn right_pane_waiting_parity_header_dot_status_pill_tab_dot_and_board_count() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "agent_sessions:proj-a:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "agentKey": "proj-a:explicit",
+                "sessions": [{
+                    "sessionId": "main",
+                    "title": "每日科技早晚报主会话",
+                    "isMain": true,
+                    "hasLiveTask": false,
+                    "acceptsExternalIngress": true,
+                    "lastMessagePreview": "waiting",
+                    "updatedAt": "2026-12-30T09:50:00Z",
+                    "archived": false
+                }]
+            }).to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 90,
+                "projection": {
+                    "tasksVersion": 90,
+                    "global": { "liveCount": 0, "waitingCount": 2, "activeProjectCount": 0 },
+                    "projects": {
+                        "proj-a": { "liveCount": 0, "waitingCount": 2, "isBusy": false, "reasoningTasks": [] }
+                    },
+                    "agents": {}
+                },
+                "activeTasks": [
+                    {
+                        "taskId": "t-news-timer", "title": "恢复 Ego 后台采集并完成今晚真实预演", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "waiting", "runtimeStatus": "idle",
+                        "waitingOnTimer": true, "semanticStage": "等待定时唤醒",
+                        "planSteps": [{ "id": "s1", "title": "step 1", "status": "in_progress" }],
+                        "createdAt": "2026-12-30T08:00:00Z", "updatedAt": "2026-12-30T09:50:00Z"
+                    },
+                    {
+                        "taskId": "t-news-exp", "title": "核查 08:00 早报未出报并补交与修复", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:explicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "waiting", "runtimeStatus": "idle",
+                        "planSteps": [{ "id": "s1", "title": "step 1", "status": "skipped" }],
+                        "createdAt": "2026-12-30T07:00:00Z", "updatedAt": "2026-12-30T08:10:00Z"
+                    },
+                    {
+                        "taskId": "t-news-done", "title": "已完成的旧任务", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:explicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "succeeded", "runtimeStatus": "offline",
+                        "createdAt": "2026-12-29T07:00:00Z", "updatedAt": "2026-12-29T08:10:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    let c2 = render_surface("c2");
+    let proj_a_blk = c2
+        .split(r#"<div class="proj-node "#)
+        .find(|b| b.contains(r#"data-select-project="proj-a""#))
+        .expect("proj-a block");
+    assert!(proj_a_blk.contains("等待 2"), "left sidebar must show 等待 2: {proj_a_blk}");
+
+    let c3 = render_surface("c3");
+    assert!(
+        c3.contains(r#"class="v2-live-section-head""#) && c3.contains("等待中（2）"),
+        "right pane must render section header 等待中（2） above waiting inline cards: {c3}"
+    );
+    assert!(
+        c3.contains("v2-live-breathe-dot is-wait"),
+        "waiting inline cards must render amber is-wait dot (not grey is-idle): {c3}"
+    );
+    assert!(
+        c3.contains("v2-live-inline-status is-wait") && c3.contains("等待定时唤醒"),
+        "waiting inline card must render explicit status pill with semantic stage 等待定时唤醒: {c3}"
+    );
+    let interactive_tab = c3
+        .split(r#"data-session-subview="interactive""#)
+        .nth(1)
+        .and_then(|s| s.split("</button>").next())
+        .expect("interactive tab");
+    assert!(
+        interactive_tab.contains("dot wait") && !interactive_tab.contains("dot live"),
+        "interactive tab dot must be dot wait when 0 running and 2 waiting: {interactive_tab}"
+    );
+    let board_tab = c3
+        .split(r#"data-session-subview="board""#)
+        .nth(1)
+        .and_then(|s| s.split("</button>").next())
+        .expect("board tab");
+    assert!(
+        board_tab.contains(r#"<span class="session-view-count">2</span>"#),
+        "Board tab count must reflect active online tasks (2), not 0: {board_tab}"
+    );
+}
