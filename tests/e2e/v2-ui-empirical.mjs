@@ -271,18 +271,21 @@ try {
   await page.waitForSelector('#ha-composer-input', { timeout: 15000 });
   const mainTaskId = task.taskId;
 
+  const beforeAskTaskIds = new Set((await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json()).tasks.map((t) => t.taskId));
   await page.fill('#ha-composer-input', '[ask] 请向我确认输出格式');
   await page.locator('#ha-composer-input').press('Enter');
   const waitingDeadline = Date.now() + 12000;
   let waitingTask = null;
   for (;;) {
     const tasksRes = await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json();
-    waitingTask = tasksRes.tasks.find((t) => t.taskId === mainTaskId) || null;
+    waitingTask = tasksRes.tasks.find((t) => !beforeAskTaskIds.has(t.taskId)) || null;
     if (waitingTask && waitingTask.status === 'waiting') break;
-    assert.ok(Date.now() < waitingDeadline, `[ask] turn must park task ${mainTaskId} in waiting; got ${JSON.stringify(waitingTask && [waitingTask.status, waitingTask.turnCount])}`);
+    assert.ok(Date.now() < waitingDeadline, `[ask] turn must create a new root task in waiting; got ${JSON.stringify(waitingTask && [waitingTask.status, waitingTask.turnCount])}`);
     await new Promise((r) => setTimeout(r, 120));
   }
-  assert.equal(waitingTask.turnCount, 2, 'upgraded existing main task must be on turn 2 while waiting');
+  const askTaskId = waitingTask.taskId;
+  assert.notEqual(askTaskId, mainTaskId, 'a new user message must create a new root task instead of upgrading the previous root');
+  assert.equal(waitingTask.turnCount, 1, 'new root task must start on turn 1 while waiting');
   assert.match(String(waitingTask.waitingQuestion || ''), /请确认输出格式/, 'waiting task must carry the pending ask question');
 
   const inboxWaiting = await (await fetch(`${baseUrl}/api/approvals/inbox`, { signal: AbortSignal.timeout(5000) })).json();
@@ -294,7 +297,7 @@ try {
   const pendingJump = page.locator('.ha-space-index [data-open-drawer="approvals"].ws-pending-badge, .ha-space-index [data-open-drawer="approvals"].ws-confirm-badge, .ha-space-index .role-approval-jump').first();
   await pendingJump.waitFor({ state: 'visible', timeout: 10000 });
 
-  const approvalCard = page.locator(`article[data-inline-approval-task="${mainTaskId}"]`);
+  const approvalCard = page.locator(`article[data-inline-approval-task="${askTaskId}"]`);
   await approvalCard.waitFor({ state: 'visible', timeout: 15000 });
   const cardText = await approvalCard.innerText();
   const cardFlat = cardText.replace(/\s+/g, ' ');
@@ -304,7 +307,7 @@ try {
   }
 
   // Task detail opened from the session must start at the top and hide raw journal events unless debug mode is on.
-  await approvalCard.locator(`[data-drill-task="${mainTaskId}"]`).first().click();
+  await approvalCard.locator(`[data-drill-task="${askTaskId}"]`).first().click();
   await page.waitForSelector('[data-drill-view]', { timeout: 10000 });
   await page.waitForFunction(() => {
     const el = document.getElementById('ha-stream-scroll');
@@ -391,20 +394,20 @@ try {
     return !el || el.hasAttribute('hidden');
   }, null, { timeout: 10000 });
 
-  const askInput = page.locator(`.v2-ask-custom-input[data-approval-custom-input="${mainTaskId}"]`);
+  const askInput = page.locator(`.v2-ask-custom-input[data-approval-custom-input="${askTaskId}"]`);
   await askInput.fill('JSON 格式');
-  await page.locator(`.v2-ask-custom-send[data-approval-custom-submit="${mainTaskId}"]`).click();
+  await page.locator(`.v2-ask-custom-send[data-approval-custom-submit="${askTaskId}"]`).click();
 
   const resumedDeadline = Date.now() + 12000;
   let resumedTask = null;
   for (;;) {
     const tasksRes = await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json();
-    resumedTask = tasksRes.tasks.find((t) => t.taskId === mainTaskId) || null;
+    resumedTask = tasksRes.tasks.find((t) => t.taskId === askTaskId) || null;
     if (resumedTask && resumedTask.status === 'succeeded') break;
-    assert.ok(Date.now() < resumedDeadline, `custom reply from approval card must resume task ${mainTaskId} to succeeded; got ${JSON.stringify(resumedTask && [resumedTask.status, resumedTask.turnCount])}`);
+    assert.ok(Date.now() < resumedDeadline, `custom reply from approval card must resume task ${askTaskId} to succeeded; got ${JSON.stringify(resumedTask && [resumedTask.status, resumedTask.turnCount])}`);
     await new Promise((r) => setTimeout(r, 120));
   }
-  assert.equal(resumedTask.taskId, mainTaskId, 'approval reply must conclude the same main task');
+  assert.equal(resumedTask.taskId, askTaskId, 'approval reply must conclude the same asked root task');
 
   await page.waitForFunction(
     () => document.body.innerText.includes('审批通过后已完成任务：JSON 格式'),
@@ -413,7 +416,7 @@ try {
   );
   await page.waitForFunction(
     (tid) => document.querySelectorAll(`article[data-inline-approval-task="${tid}"]`).length === 0,
-    mainTaskId,
+    askTaskId,
     { timeout: 15000 },
   );
   const hitlHistory = await (await fetch(`${baseUrl}/api/chat/history?agentKey=global%3Aceo`, { signal: AbortSignal.timeout(5000) })).json();
@@ -430,18 +433,21 @@ try {
 
   // HITL reject proof through the V2 browser UI: clicking 驳回 on the inline approval card fails the task
   // and renders the failed conclusion card with the rejection reason.
+  const beforeRejectTaskIds = new Set((await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json()).tasks.map((t) => t.taskId));
   await page.fill('#ha-composer-input', '[ask] 请向我确认输出格式');
   await page.locator('#ha-composer-input').press('Enter');
   const rejectWaitDeadline = Date.now() + 12000;
   let rejectWaiting = null;
   for (;;) {
     const tasksRes = await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json();
-    rejectWaiting = tasksRes.tasks.find((t) => t.taskId === mainTaskId) || null;
+    rejectWaiting = tasksRes.tasks.find((t) => !beforeRejectTaskIds.has(t.taskId)) || null;
     if (rejectWaiting && rejectWaiting.status === 'waiting') break;
-    assert.ok(Date.now() < rejectWaitDeadline, `second [ask] must park task ${mainTaskId} in waiting; got ${JSON.stringify(rejectWaiting && [rejectWaiting.status, rejectWaiting.turnCount])}`);
+    assert.ok(Date.now() < rejectWaitDeadline, `second [ask] must create a new root task in waiting; got ${JSON.stringify(rejectWaiting && [rejectWaiting.status, rejectWaiting.turnCount])}`);
     await new Promise((r) => setTimeout(r, 120));
   }
-  const rejectCard = page.locator(`article[data-inline-approval-task="${mainTaskId}"]`);
+  const rejectTaskId = rejectWaiting.taskId;
+  assert.notEqual(rejectTaskId, askTaskId, 'second [ask] must create a distinct root task');
+  const rejectCard = page.locator(`article[data-inline-approval-task="${rejectTaskId}"]`);
   await rejectCard.waitFor({ state: 'visible', timeout: 15000 });
   await rejectCard.locator('[data-task-act="reject"]').click();
 
@@ -449,16 +455,16 @@ try {
   let rejectedTask = null;
   for (;;) {
     const tasksRes = await (await fetch(`${baseUrl}/api/tasks`, { signal: AbortSignal.timeout(5000) })).json();
-    rejectedTask = tasksRes.tasks.find((t) => t.taskId === mainTaskId) || null;
+    rejectedTask = tasksRes.tasks.find((t) => t.taskId === rejectTaskId) || null;
     if (rejectedTask && rejectedTask.status === 'failed') break;
-    assert.ok(Date.now() < rejectedDeadline, `reject from approval card must fail task ${mainTaskId}; got ${JSON.stringify(rejectedTask && [rejectedTask.status, rejectedTask.turnCount])}`);
+    assert.ok(Date.now() < rejectedDeadline, `reject from approval card must fail task ${rejectTaskId}; got ${JSON.stringify(rejectedTask && [rejectedTask.status, rejectedTask.turnCount])}`);
     await new Promise((r) => setTimeout(r, 120));
   }
   const failedConclusion = page.locator('.msg-task-conclusion.is-failed').filter({ hasText: '审批被 human 明确拒绝' }).first();
   await failedConclusion.waitFor({ state: 'visible', timeout: 15000 });
   await page.waitForFunction(
     (tid) => document.querySelectorAll(`article[data-inline-approval-task="${tid}"]`).length === 0,
-    mainTaskId,
+    rejectTaskId,
     { timeout: 15000 },
   );
   const rejectHistory = await (await fetch(`${baseUrl}/api/chat/history?agentKey=global%3Aceo`, { signal: AbortSignal.timeout(5000) })).json();
@@ -668,7 +674,7 @@ try {
         narrowScreenShell: true,
         uiBundleAutoUpdate: true,
       },
-      hitlTaskId: mainTaskId,
+      hitlTaskId: askTaskId,
       workspaceId: createdWs.id,
       artifacts: ['manifest.json', 'v2_ui_light.png', 'v2_ui_mobile.png', 'v2_ui_mobile_screenshot.png', 'v2_ui_screenshot.png'],
     }, null, 2),
