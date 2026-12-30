@@ -1751,10 +1751,110 @@ pub fn ingest_http_response(
     on_some(tag.strip_prefix("design:"), |_proj_id| {
         hydrate_design_list(store, &val)
     });
+    on_some(tag.strip_prefix("swarm_board:"), |proj_id| {
+        hydrate_swarm_board(store, proj_id, &val)
+    });
     on_some(tag.strip_prefix("fs_read:"), |raw_path| {
         hydrate_fs_read(store, raw_path, &val)
     });
 
+}
+
+fn parse_swarm_note_entry(
+    obj: &Value,
+    fallback_task_id: Option<&str>,
+) -> Option<crate::store::SwarmBoardNoteEntry> {
+    let text = str_or(obj, "text", "summary")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let seq = obj.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let ts = str_or(obj, "ts", "timestamp").unwrap_or("").to_string();
+    let from_task_id = str_or(obj, "fromTaskId", "from_task_id")
+        .or(fallback_task_id)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let from_name = str_or(obj, "fromName", "from_name")
+        .unwrap_or("成员")
+        .to_string();
+    let from_role = str_or(obj, "fromRole", "from_role")
+        .unwrap_or("worker")
+        .to_string();
+    let kind = str_or(obj, "kind", "type")
+        .unwrap_or("progress")
+        .trim()
+        .to_ascii_lowercase();
+    Some(crate::store::SwarmBoardNoteEntry {
+        seq,
+        ts,
+        from_task_id,
+        from_name,
+        from_role,
+        kind,
+        text,
+    })
+}
+
+fn hydrate_swarm_board(store: &mut UiV2AppStore, project_id: &str, val: &Value) {
+    let root_tid = str_or(val, "rootTaskId", "root_task_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let messages: Vec<crate::store::SwarmBoardNoteEntry> = val
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| parse_swarm_note_entry(item, None))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut latest_by_task: BTreeMap<String, crate::store::SwarmBoardNoteEntry> = BTreeMap::new();
+    on_some(
+        val.get("latestNotesByTask").and_then(Value::as_object),
+        |map| {
+            for (tid, item) in map {
+                on_some(parse_swarm_note_entry(item, Some(tid.as_str())), |entry| {
+                    latest_by_task.insert(tid.clone(), entry);
+                });
+            }
+        },
+    );
+    on_some(val.get("roster").and_then(Value::as_array), |roster| {
+        for member in roster {
+            let tid_opt = str_or(member, "taskId", "task_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            on_some(tid_opt, |tid| {
+                on_some(
+                    member.get("latestNote").and_then(|v| v.as_object().map(|_| v)),
+                    |note_val| {
+                        on_some(parse_swarm_note_entry(note_val, Some(tid)), |entry| {
+                            latest_by_task.entry(tid.to_string()).or_insert(entry);
+                        });
+                    },
+                );
+            });
+        }
+    });
+    for msg in &messages {
+        let is_note_or_progress = matches!(msg.kind.as_str(), "note" | "progress");
+        when(is_note_or_progress, || {
+            on_some(msg.from_task_id.as_deref(), |tid| {
+                let replace = latest_by_task
+                    .get(tid)
+                    .is_none_or(|prev| msg.seq >= prev.seq);
+                when(replace, || {
+                    latest_by_task.insert(tid.to_string(), msg.clone());
+                });
+            });
+        });
+    }
+    store.swarm_board_project_id = Some(project_id.to_string());
+    store.swarm_board_root_task_id = root_tid;
+    store.swarm_board_notes = messages;
+    store.swarm_board_latest_by_task = latest_by_task;
 }
 
 pub fn ingest_sse_event(
@@ -2389,6 +2489,10 @@ pub fn ingest_sse_event(
         when(
             tail_ok && (kind == "daemon.update_ready" || kind.starts_with("ota.")),
             || push_get_effect(store, "ota_status", "api/daemon/update/status"),
+        );
+        when(
+            tail_ok && kind == "swarm.board_message" && store.active_center_tab == "board",
+            || queue_project_swarm_board(store),
         );
         when(tail_ok && kind == "system.power_mode", || {
             let pm_en = val

@@ -420,25 +420,114 @@ impl KernelRuntime {
         limit: usize,
         include_roster: bool,
     ) -> Value {
+        self.read_swarm_board_filtered(
+            root_task_id,
+            since,
+            seqs,
+            limit,
+            include_roster,
+            None,
+            None,
+        )
+    }
+
+    pub fn read_swarm_board_filtered(
+        &self,
+        root_task_id: &str,
+        since: Option<u64>,
+        seqs: Option<&[u64]>,
+        limit: usize,
+        include_roster: bool,
+        kind_filter: Option<&str>,
+        from_task_id_filter: Option<&str>,
+    ) -> Value {
         let clean_root = self.resolve_swarm_root_task_id(root_task_id);
         let all_entries = self.store.replay(&self.swarm_board_path(&clean_root));
         let head_seq = all_entries.last().map(|e| e.seq).unwrap_or(0);
         let bounded_limit = limit.clamp(1, 100);
+        let norm_kind = kind_filter
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let norm_from = from_task_id_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut latest_notes_by_task: serde_json::Map<String, Value> = serde_json::Map::new();
+        for e in &all_entries {
+            let k = e
+                .data
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("progress")
+                .trim()
+                .to_ascii_lowercase();
+            if k != "note" && k != "progress" {
+                continue;
+            }
+            let Some(ftid) = e
+                .data
+                .get("fromTaskId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let entry_val = json!({
+                "seq": e.seq,
+                "ts": e.ts,
+                "kind": k,
+                "text": e.data.get("text").cloned().unwrap_or_else(|| json!("")),
+                "fromName": e.data.get("fromName").cloned().unwrap_or_else(|| json!("unknown")),
+                "fromRole": e.data.get("fromRole").cloned().unwrap_or_else(|| json!("member")),
+            });
+            latest_notes_by_task.insert(ftid.to_string(), entry_val);
+        }
+
+        let filtered: Vec<&ha_types::JournalEntry> = all_entries
+            .iter()
+            .filter(|e| {
+                if let Some(ref want_kind) = norm_kind {
+                    let got = e
+                        .data
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("progress")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if got != *want_kind {
+                        return false;
+                    }
+                }
+                if let Some(want_from) = norm_from {
+                    let got = e
+                        .data
+                        .get("fromTaskId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if got != want_from {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
 
         let selected: Vec<&ha_types::JournalEntry> = if let Some(exact_seqs) = seqs.filter(|s| !s.is_empty()) {
-            all_entries
-                .iter()
+            filtered
+                .into_iter()
                 .filter(|e| exact_seqs.contains(&e.seq))
                 .collect()
         } else if let Some(cursor) = since {
-            all_entries
-                .iter()
+            filtered
+                .into_iter()
                 .filter(|e| e.seq > cursor)
                 .take(bounded_limit)
                 .collect()
         } else {
-            let start = all_entries.len().saturating_sub(bounded_limit);
-            all_entries[start..].iter().collect()
+            let start = filtered.len().saturating_sub(bounded_limit);
+            filtered[start..].to_vec()
         };
 
         let messages: Vec<Value> = selected
@@ -480,6 +569,7 @@ impl KernelRuntime {
             "totalMessages": all_entries.len(),
             "messages": messages,
             "screenshots": screenshots,
+            "latestNotesByTask": Value::Object(latest_notes_by_task.clone()),
         });
 
         if include_roster {
@@ -502,6 +592,10 @@ impl KernelRuntime {
                     let last_post = all_entries.iter().rev().find(|e| {
                         e.data.get("fromTaskId").and_then(Value::as_str) == Some(m.task_id.as_str())
                     });
+                    let latest_note = latest_notes_by_task
+                        .get(&m.task_id)
+                        .cloned()
+                        .unwrap_or(Value::Null);
                     json!({
                         "taskId": m.task_id,
                         "title": m.title,
@@ -515,11 +609,128 @@ impl KernelRuntime {
                         "lastBoardSeq": m.last_board_seq,
                         "wakeOnBoard": m.wake_on_board.clone().unwrap_or_else(|| "mentions".into()),
                         "lastPostSeq": last_post.map(|e| e.seq),
+                        "latestNote": latest_note,
                     })
                 })
                 .collect();
             if let Some(obj) = out.as_object_mut() {
                 obj.insert("roster".into(), Value::Array(roster));
+            }
+        }
+        out
+    }
+
+    pub fn read_project_swarm_board_filtered(
+        &self,
+        project_id: &str,
+        root_task_id: Option<&str>,
+        since: Option<u64>,
+        seqs: Option<&[u64]>,
+        limit: usize,
+        include_roster: bool,
+        kind_filter: Option<&str>,
+        from_task_id_filter: Option<&str>,
+    ) -> Value {
+        let explicit_root = root_task_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let resolved_root = explicit_root
+            .clone()
+            .or_else(|| self.resolve_project_swarm_root_task_id(project_id));
+        let Some(primary_root) = resolved_root else {
+            return json!({
+                "ok": true,
+                "rootTaskId": Value::Null,
+                "headSeq": 0,
+                "totalMessages": 0,
+                "messages": [],
+                "screenshots": [],
+                "roster": [],
+                "latestNotesByTask": {},
+            });
+        };
+        let mut out = self.read_swarm_board_filtered(
+            &primary_root,
+            since,
+            seqs,
+            limit,
+            include_roster,
+            kind_filter,
+            from_task_id_filter,
+        );
+        if explicit_root.is_none() {
+            let canon = ha_types::canonical_project_id(project_id);
+            let mut extra_roots: Vec<String> = {
+                let st = self.read_scheduler();
+                let mut candidates: Vec<(String, String)> = st
+                    .tasks
+                    .values()
+                    .filter(|t| {
+                        !t.archived
+                            && t.parent_task_id.is_none()
+                            && t.task_id != primary_root
+                            && ha_types::canonical_project_id(
+                                t.project_id
+                                    .as_deref()
+                                    .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                            ) == canon
+                    })
+                    .map(|t| (t.updated_at.clone(), t.task_id.clone()))
+                    .collect();
+                candidates.sort_by(|a, b| b.0.cmp(&a.0));
+                candidates.into_iter().take(16).map(|(_, id)| id).collect()
+            };
+            extra_roots.retain(|rid| self.swarm_board_path(rid).exists());
+            if let Some(merged_notes) = out
+                .get_mut("latestNotesByTask")
+                .and_then(Value::as_object_mut)
+            {
+                for rid in extra_roots {
+                    let entries = self.store.replay(&self.swarm_board_path(&rid));
+                    for e in entries {
+                        let k = e
+                            .data
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("progress")
+                            .trim()
+                            .to_ascii_lowercase();
+                        if k != "note" && k != "progress" {
+                            continue;
+                        }
+                        let Some(ftid) = e
+                            .data
+                            .get("fromTaskId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let replace = match merged_notes.get(ftid) {
+                            None => true,
+                            Some(prev) => {
+                                let prev_ts = prev.get("ts").and_then(Value::as_str).unwrap_or("");
+                                let prev_seq = prev.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                                e.ts.as_str() > prev_ts || (e.ts.as_str() == prev_ts && e.seq > prev_seq)
+                            }
+                        };
+                        if replace {
+                            merged_notes.insert(
+                                ftid.to_string(),
+                                json!({
+                                    "seq": e.seq,
+                                    "ts": e.ts,
+                                    "kind": k,
+                                    "text": e.data.get("text").cloned().unwrap_or_else(|| json!("")),
+                                    "fromName": e.data.get("fromName").cloned().unwrap_or_else(|| json!("unknown")),
+                                    "fromRole": e.data.get("fromRole").cloned().unwrap_or_else(|| json!("member")),
+                                }),
+                            );
+                        }
+                    }
+                }
             }
         }
         out

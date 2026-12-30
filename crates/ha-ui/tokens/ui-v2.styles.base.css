@@ -2003,6 +2003,30 @@ button:disabled,[aria-disabled="true"],.is-disabled,input:disabled,textarea:disa
 .ha-board-status{display:inline-flex;align-items:center;gap:4px;font-size:10px;color:var(--text-muted);white-space:nowrap}
 .ha-board-worker-badge{margin-left:auto;display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:600;color:var(--status-success);white-space:nowrap}
 .ha-board-empty{padding:16px 8px;text-align:center;color:var(--text-muted);font-size:11px;border:1px dashed var(--edge);border-radius:9px}
+.ha-board-card-note{display:flex;align-items:baseline;gap:5px;padding:4px 6px;border-radius:5px;background:color-mix(in srgb,var(--status-info) 12%,transparent);font-size:11px;line-height:1.4;color:var(--text);overflow-wrap:anywhere}
+.ha-board-note-tag{flex:0 0 auto;font-size:11px;font-weight:600;color:var(--status-info);white-space:nowrap}
+.ha-board-notes-panel{display:flex;flex-direction:column;gap:8px;margin-top:8px;padding:10px;border-radius:7px;background:color-mix(in srgb,var(--text) 3.5%,transparent)}
+.ha-board-notes-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--edge)}
+.ha-board-notes-title{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:650;color:var(--text)}
+.ha-board-notes-count{padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--text) 7%,transparent);font-size:11px;font-weight:600;color:var(--text-muted)}
+.ha-board-notes-filter{padding:3px 9px;border:1px solid var(--edge);border-radius:6px;background:transparent;color:var(--text-muted);font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap}
+.ha-board-notes-filter:hover{background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text)}
+.ha-board-notes-filter.is-active{border-color:color-mix(in srgb,var(--status-info) 55%,var(--edge));background:color-mix(in srgb,var(--status-info) 16%,transparent);color:var(--text);font-weight:600}
+.ha-board-notes-list{display:flex;flex-direction:column;gap:6px}
+.ha-board-note-row{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border-radius:6px;background:color-mix(in srgb,var(--text) 3.5%,transparent)}
+.ha-board-note-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted)}
+.ha-board-note-seq{font-family:var(--font-mono);font-size:11px;color:var(--text-muted)}
+.ha-board-note-kind{padding:1px 5px;border-radius:4px;font-size:11px;font-weight:600;background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text-muted);white-space:nowrap}
+.ha-board-note-kind.is-note{background:color-mix(in srgb,var(--status-info) 16%,transparent);color:var(--status-info)}
+.ha-board-note-kind.is-progress{background:color-mix(in srgb,var(--status-success) 16%,transparent);color:var(--status-success)}
+.ha-board-note-kind.is-blocker{background:color-mix(in srgb,var(--status-danger) 16%,transparent);color:var(--status-danger)}
+.ha-board-note-kind.is-question{background:color-mix(in srgb,var(--status-warning) 16%,transparent);color:var(--status-warning)}
+.ha-board-note-author{padding:0;border:none;background:transparent;font-size:12px;font-weight:600;color:var(--text);cursor:pointer}
+.ha-board-note-author:hover{color:var(--accent)}
+.ha-board-note-role{font-size:11px;color:var(--text-muted)}
+.ha-board-note-ts{margin-left:auto;font-family:var(--font-mono);font-size:11px;color:var(--text-muted)}
+.ha-board-note-body{font-size:12.5px;line-height:1.5;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
+.ha-board-notes-empty{padding:12px 10px;text-align:center;color:var(--text-muted);font-size:12px}
 @media (max-width:1180px){
   .ha-board-grid{grid-template-columns:repeat(5,minmax(210px,1fr));overflow-x:auto;padding-bottom:6px;-webkit-overflow-scrolling:touch}
 }

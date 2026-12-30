@@ -393,6 +393,9 @@ pub struct SwarmBoardQuery {
     pub limit: Option<usize>,
     #[serde(rename = "includeRoster")]
     pub include_roster: Option<bool>,
+    pub kind: Option<String>,
+    #[serde(rename = "fromTaskId")]
+    pub from_task_id: Option<String>,
 }
 
 /// Shared Swarm Board read API (`GET /api/projects/{project_id}/swarm-board`).
@@ -414,26 +417,25 @@ pub async fn get_project_swarm_board(
     });
     let limit = q.limit.unwrap_or(100);
     let include_roster = q.include_roster.unwrap_or(true);
+    let kind_filter = q
+        .kind
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let from_tid_filter = q
+        .from_task_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let payload = tokio::task::spawn_blocking(move || {
-        let resolved_root = root_tid.or_else(|| rt.resolve_project_swarm_root_task_id(&project_id));
-        match resolved_root.as_deref() {
-            Some(rid) => rt.read_swarm_board(
-                rid,
-                since,
-                parsed_seqs.as_deref(),
-                limit,
-                include_roster,
-            ),
-            None => json!({
-                "ok": true,
-                "rootTaskId": Value::Null,
-                "headSeq": 0,
-                "totalMessages": 0,
-                "messages": [],
-                "screenshots": [],
-                "roster": [],
-            }),
-        }
+        rt.read_project_swarm_board_filtered(
+            &project_id,
+            root_tid.as_deref(),
+            since,
+            parsed_seqs.as_deref(),
+            limit,
+            include_roster,
+            kind_filter.as_deref(),
+            from_tid_filter.as_deref(),
+        )
     })
     .await
     .unwrap_or_else(|_| json!({ "ok": false, "error": "swarm board read failed" }));

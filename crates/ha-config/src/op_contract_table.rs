@@ -849,12 +849,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Post timestamped message to Swarm Board with mentions.",
         &[req("text", Str, "Message text."), opt("kind", StrEnum(&["progress", "brief", "question", "handoff", "blocker", "note"]), "Message kind."), opt("mentions", StrArray, "Mentioned taskId or role targets.")])
         .with_group(G::Swarm).with_hot(R::NONE)
-        .with_l2("Example: swarm.post(kind=\"progress\", text=\"@leader step 1 done\", mentions=[\"leader\"])."),
+        .with_l2("Non-waking note example: swarm.post(kind=\"note\", text=\"milestone & pitfall\"). Mention example: swarm.post(kind=\"question\", text=\"@leader need input\", mentions=[\"leader\"])."),
     kr_ro_alias("swarm.board", &["board.messages"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Read Swarm Board.",
-        &[opt("since", Int, "Board seq cursor."), opt("seqs", IntArray, "Exact seq numbers."), opt("limit", Num, "Max messages."), opt("includeRoster", Bool, "Include live member roster."), opt("keyword", Str, "Search messages")])
+        &[opt("since", Int, "Board seq cursor."), opt("seqs", IntArray, "Exact seq numbers."), opt("limit", Num, "Max messages."), opt("includeRoster", Bool, "Include live member roster."), opt("keyword", Str, "Search messages"), opt("kind", StrEnum(&["progress", "brief", "question", "handoff", "blocker", "note"]), "Filter by message kind."), opt("fromTaskId", Str, "Filter by author taskId or 'self'.")])
         .with_group(G::Swarm).with_hot(R::NONE)
-        .with_l2("Example: swarm.board(since=0, limit=20, includeRoster=true)."),
+        .with_l2("Examples: swarm.board(kind=\"note\", fromTaskId=\"self\"); swarm.board(kind=\"note\", includeRoster=true)."),
     kr_mut("swarm.model", R::ORCH, perm("explicit", "non_closed_only", SRC),
         "Switch a non-running task's providerId / model.",
         &[req("taskId", Str, "Target taskId."), opt("providerId", Str, "New providerId."), opt("model", Str, "New model."), opt("reason", Str, "Reason."), opt("resume", Bool, "Resume immediately.")])

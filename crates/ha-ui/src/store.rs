@@ -1734,6 +1734,17 @@ impl UiV2Action {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SwarmBoardNoteEntry {
+    pub seq: u64,
+    pub ts: String,
+    pub from_task_id: Option<String>,
+    pub from_name: String,
+    pub from_role: String,
+    pub kind: String,
+    pub text: String,
+}
+
 pub struct UiV2AppStore {
     pub scene: PrimaryScene,
     pub drawer: DrawerSheetState,
@@ -1783,6 +1794,10 @@ pub struct UiV2AppStore {
     pub approval_selection: BatchSelection,
     pub bug_selection: BatchSelection,
     pub memory_selection: BatchSelection,
+    pub swarm_board_project_id: Option<String>,
+    pub swarm_board_root_task_id: Option<String>,
+    pub swarm_board_notes: Vec<SwarmBoardNoteEntry>,
+    pub swarm_board_latest_by_task: BTreeMap<String, SwarmBoardNoteEntry>,
     pub scroll_anchor: ScrollAnchorState,
     pub hosts: Vec<DiscoveredHostNode>,
     pub node_metrics: Vec<NodeMetricRow>,
@@ -2004,6 +2019,10 @@ impl UiV2AppStore {
             approval_selection: BatchSelection::new(),
             bug_selection: BatchSelection::new(),
             memory_selection: BatchSelection::new(),
+            swarm_board_project_id: None,
+            swarm_board_root_task_id: None,
+            swarm_board_notes: Vec::new(),
+            swarm_board_latest_by_task: BTreeMap::new(),
             scroll_anchor: ScrollAnchorState::default(),
             hosts: Vec::new(),
             node_metrics: Vec::new(),
@@ -2504,6 +2523,10 @@ impl UiV2AppStore {
             approval_selection,
             bug_selection: BatchSelection::new(),
             memory_selection,
+            swarm_board_project_id: None,
+            swarm_board_root_task_id: None,
+            swarm_board_notes: Vec::new(),
+            swarm_board_latest_by_task: BTreeMap::new(),
             scroll_anchor: ScrollAnchorState::default(),
             hosts,
             node_metrics: Vec::new(),

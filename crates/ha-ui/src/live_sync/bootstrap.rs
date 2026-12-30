@@ -777,6 +777,22 @@ pub fn on_load_older_chat(store: &mut UiV2AppStore, agent_key: &str, before_seq:
     );
 }
 
+pub fn queue_project_swarm_board(store: &mut UiV2AppStore) {
+    let Some(()) = store.live_sync_enabled.then_some(()) else {
+        return;
+    };
+    let pid = store.active_project_id.trim().to_string();
+    let Some(()) = (!pid.is_empty()).then_some(()) else {
+        return;
+    };
+    let enc_pid = urlencode_component(&pid);
+    push_get_effect(
+        store,
+        &format!("swarm_board:{pid}"),
+        &format!("api/projects/{enc_pid}/swarm-board?limit=60&includeRoster=true"),
+    );
+}
+
 pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_agent_key: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_session_hydration(store, explicit_agent_key);
@@ -788,6 +804,9 @@ pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_
         &format!("design:{project_id}"),
         &format!("design/list?projectId={enc_pid}"),
     );
+    when(store.active_center_tab == "board", || {
+        queue_project_swarm_board(store);
+    });
 }
 
 pub fn on_session_selected(store: &mut UiV2AppStore, agent_key: &str) {
@@ -833,6 +852,9 @@ pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
             "runtime_status",
             "api/runtime/status?includeTasks=true&limit=150",
         );
+    });
+    when(panel_tab == "board", || {
+        queue_project_swarm_board(store);
     });
     when(is_design, || {
         let pid = store.active_project_id.clone();
