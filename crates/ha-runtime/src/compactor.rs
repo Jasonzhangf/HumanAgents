@@ -382,9 +382,11 @@ fn compact_usage(
     }
     let hot_payload = if hot.is_empty() { String::new() } else { format!("{}\n", hot.join("\n")) };
     atomic_write(&path, hot_payload.as_bytes())?;
-    let _ = ha_types::atomic_fs::remove_file_if_exists(
+    if let Err(err) = ha_types::atomic_fs::remove_file_if_exists(
         &root.join("stats").join("task_live_stats.snapshot.json"),
-    );
+    ) {
+        eprintln!("[compactor] failed to remove live stats snapshot: {err:?}");
+    }
     report.bytes_saved_estimate += 1;
     Ok(())
 }
@@ -870,9 +872,11 @@ impl crate::KernelRuntime {
                 .usage_ledger_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = crate::stats::UsageLedgerIncrementalCache::default();
-            let _ = ha_types::atomic_fs::remove_file_if_exists(
+            if let Err(err) = ha_types::atomic_fs::remove_file_if_exists(
                 &self.task_live_stats_snapshot_path(),
-            );
+            ) {
+                eprintln!("[compactor] failed to remove live stats snapshot: {err:?}");
+            }
 
             if !report.packed_task_ids.is_empty() {
                 let mut evicted = Vec::new();

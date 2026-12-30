@@ -718,7 +718,9 @@ impl KernelRuntime {
                     consumed_len: consumed,
                     tasks: folded_tasks.clone(),
                 };
-                let _ = ha_store::write_json_document(&snap_path, &to_persist);
+                if let Err(err) = ha_store::write_json_document(&snap_path, &to_persist) {
+                    eprintln!("[stats] failed to persist live stats snapshot: {err:?}");
+                }
             }
         }
 
