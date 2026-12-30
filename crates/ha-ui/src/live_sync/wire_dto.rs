@@ -1977,7 +1977,7 @@ struct UiStateWire {
 fn clean_fold_keys(keys: Vec<String>) -> Vec<String> {
     keys.into_iter()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && s != "composer_more" && !s.starts_with("proj_menu:"))
+        .filter(|s| !s.is_empty() && !UiV2AppStore::is_transient_fold_key(s))
         .collect()
 }
 

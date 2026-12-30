@@ -2106,6 +2106,7 @@ fn is_foreground_interactive_task(vm: &StreamCanvasViewModel<'_>, task: &TaskSna
         .or(task.current_owner.as_deref());
     task.parent_task_id.is_none()
         && task.subagent_role.is_none()
+        && session_task_is_working(vm, task)
         && primary_actor
             .is_some_and(|k| k == vm.active_agent_key && is_interactive_session_role(k))
 }
@@ -2519,7 +2520,9 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                     },
                 );
             let section_head_html = mux::mux2_lazy(
-                foreground_cards.is_empty(),
+                foreground_cards.is_empty()
+                    && tile_items.is_empty()
+                    && expanded_from_tiles.is_empty(),
                 (all_working, all_waiting),
                 |_| String::new(),
                 |(all_w, all_wt)| {
@@ -2575,7 +2578,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                                     ),
                                     (
                                         tile_working == 0 && tile_waiting > 0,
-                                        |(_, twt, _)| format!("后台等待 {twt} 个任务 · 点击胶囊查看详情"),
+                                        |(_, twt, _)| format!("当前等待 {twt} 个任务 · 点击胶囊查看详情"),
                                     ),
                                     (
                                         tile_total > 1,

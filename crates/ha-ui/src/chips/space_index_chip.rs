@@ -183,7 +183,6 @@ fn session_rows_for_agent(
                 [
                     (pending > 0, "alert"),
                     (has_live, "live"),
-                    (has_waiting, "wait"),
                     (has_unreviewed, "unread"),
                 ],
                 "idle",
@@ -370,7 +369,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         );
         let default_expanded = store.is_space_project_default_open(&proj.id)
             || has_live_execution
-            || waiting_count > 0
             || pending_count > 0
             || upgrade_pending_count > 0
             || unreviewed_count > 0;
@@ -453,15 +451,6 @@ fn project_state_html(proj: &ProjectSessionsVm) -> String {
                 },
             ),
             (
-                !proj.is_expanded && proj.waiting_count > 0,
-                |p: &ProjectSessionsVm| {
-                    format!(
-                        r#"<span class="proj-busy-badge node-state ws-state-badge is-wait"><span class="dot wait" aria-hidden="true"></span>等待 {}</span>"#,
-                        p.waiting_count
-                    )
-                },
-            ),
-            (
                 proj.is_expanded && proj.unlisted_worker_count > 0,
                 |p: &ProjectSessionsVm| {
                     format!(
@@ -479,16 +468,7 @@ fn project_state_html(proj: &ProjectSessionsVm) -> String {
                 |_: &ProjectSessionsVm| String::from(r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>运行中</span>"#),
             ),
             (
-                proj.is_expanded && proj.unlisted_waiting_count > 0,
-                |p: &ProjectSessionsVm| {
-                    format!(
-                        r#"<span class="proj-busy-badge node-state ws-state-badge is-wait"><span class="dot wait" aria-hidden="true"></span>等待 {}</span>"#,
-                        p.unlisted_waiting_count
-                    )
-                },
-            ),
-            (
-                proj.is_expanded && proj.waiting_count > 0,
+                proj.waiting_count > 0,
                 |_: &ProjectSessionsVm| String::new(),
             ),
         ],
@@ -560,19 +540,7 @@ fn render_session_worker_badge(row: &SessionRowVm) -> String {
                 r#"<span class="worker-badge is-live"><span class="dot live" aria-hidden="true"></span>{text}</span>"#
             )
         },
-        |_| {
-            mux::mux2_lazy(
-                row.waiting_count > 0,
-                (),
-                |_| {
-                    format!(
-                        r#"<span class="worker-badge is-wait"><span class="dot wait" aria-hidden="true"></span>等待 {}</span>"#,
-                        row.waiting_count
-                    )
-                },
-                |_| String::new(),
-            )
-        },
+        |_| String::new(),
     );
     format!("{pending_badge}{worker_badge}")
 }
@@ -589,7 +557,6 @@ fn render_session_right_slot(row: &SessionRowVm) -> String {
             (row.archived, r#"<span class="session-arch-tag">已归档</span>"#),
             (row.dot_cls == "alert", r#"<span class="dot alert" aria-label="待审批"></span>"#),
             (row.dot_cls == "live", r#"<span class="dot live" aria-label="进行中"></span>"#),
-            (row.dot_cls == "wait", r#"<span class="dot wait" aria-label="等待中"></span>"#),
             (row.dot_cls == "unread", r#"<span class="dot unread" aria-label="未读更新"></span>"#),
         ],
         age_html.as_str(),
@@ -602,7 +569,6 @@ fn session_row_rank(r: &SessionRowVm) -> u8 {
         [
             (r.dot_cls == "alert", 5u8),
             (r.dot_cls == "live", 4u8),
-            (r.dot_cls == "wait", 3u8),
             (r.has_unreviewed, 2u8),
             (!r.is_history, 1u8),
         ],
@@ -628,8 +594,7 @@ fn session_row_html(row: &SessionRowVm) -> String {
         |_| String::new(),
     );
     let right_slot = render_session_right_slot(row);
-    let show_foot =
-        !row.archived && (row.worker_count > 0 || row.waiting_count > 0 || row.pending_count > 0);
+    let show_foot = !row.archived && (row.worker_count > 0 || row.pending_count > 0);
     let foot_html = mux::mux2_lazy(
         show_foot,
         (),
@@ -689,28 +654,15 @@ fn emit_ceo_pin_html(ceo: &ProjectSessionsVm) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or("全局总控");
     let esc_preview = escape_html(preview_raw);
-    let ceo_state = mux::priority_mux_lazy(
+    let ceo_state = mux::mux2_lazy(
+        ceo.worker_count > 0,
         ceo,
-        [
-            (
-                ceo.worker_count > 0,
-                |c: &ProjectSessionsVm| {
-                    format!(
-                        r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
-                        c.worker_count
-                    )
-                },
-            ),
-            (
-                ceo.waiting_count > 0,
-                |c: &ProjectSessionsVm| {
-                    format!(
-                        r#"<span class="proj-busy-badge node-state ws-state-badge is-wait"><span class="dot wait" aria-hidden="true"></span>等待 {}</span>"#,
-                        c.waiting_count
-                    )
-                },
-            ),
-        ],
+        |c: &ProjectSessionsVm| {
+            format!(
+                r#"<span class="proj-busy-badge node-state ws-state-badge is-live"><span class="dot live" aria-hidden="true"></span>{} workers</span>"#,
+                c.worker_count
+            )
+        },
         |_| String::new(),
     );
     let ceo_schedule = proj_schedule_badge_html(ceo);
