@@ -124,9 +124,11 @@ export function candidateCommitMessage(root, range) {
 export function runChipChangeGate(opts = {}) {
   const feature = runFeatureGate({ root: opts.root || REPO_ROOT, base: opts.base,
     range: opts.range || '', files: opts.files || [], message: opts.message || '',
-    messageFile: opts.messageFile || '', staged: opts.stamped || false });
+    messageFile: opts.messageFile || '', staged: opts.stamped || false,
+    prepareFeature: opts.prepareFeature || false, receipt: opts.receipt || '' });
   if (feature) return feature;
-  const bugOpts = { ...opts, message: opts.message || candidateCommitMessage(opts.root || REPO_ROOT, opts.range) };
+  const range = opts.range || (opts.base ? `${opts.base}...HEAD` : '');
+  const bugOpts = { ...opts, range, message: opts.message || candidateCommitMessage(opts.root || REPO_ROOT, range) };
   const res = spawnSync(gateBin(), buildCheckArgs(bugOpts), { encoding: 'utf8' });
   return {
     status: res.status ?? 1,
@@ -136,10 +138,11 @@ export function runChipChangeGate(opts = {}) {
 }
 
 function parseCliArgs(argv) {
-  const opts = { stamped: false, base: null, files: [], message: '', messageFile: '', receipt: '' };
+  const opts = { stamped: false, base: null, files: [], message: '', messageFile: '', receipt: '', prepareFeature: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--staged') opts.stamped = true;
+    else if (a === '--prepare-feature') opts.prepareFeature = true;
     else if (a === '--base') opts.base = argv[++i] ?? 'origin/main';
     else if (a.startsWith('--base=')) opts.base = a.slice(7);
     else if (a === '--files') opts.files = (argv[++i] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -158,7 +161,7 @@ const isMainModule = Boolean(process.argv[1]) && import.meta.url === pathToFileU
 if (isMainModule) {
   try {
     const o = parseCliArgs(process.argv.slice(2));
-    const range = o.base ? `${o.base}...HEAD` : '';
+    const range = o.base && !o.stamped ? `${o.base}...HEAD` : '';
     const res = runChipChangeGate({
       stamped: o.stamped,
       base: o.base,
@@ -167,6 +170,7 @@ if (isMainModule) {
       message: o.message,
       messageFile: o.messageFile,
       receipt: o.receipt,
+      prepareFeature: o.prepareFeature,
     });
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);

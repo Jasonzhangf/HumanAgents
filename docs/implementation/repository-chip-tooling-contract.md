@@ -1,40 +1,62 @@
 # Repository chip tooling contract
 
-## Canonical entry
+## Local Feature proof
 
-Use the checked-in entry point, not an installed `chip-change-gate` or scanner:
+The installed AppSDK verifies only this worktree's staged index. The repository hooks check existing proof; they do not grant approval or replace acceptance. Feature `--range`, `--run-live`, file-selected checks, portable CI and ambiguous or mixed Feature/Bugfix/Split requests fail closed. Keep the existing Bugfix and Split routes separate. A Bugfix still needs its same-candidate receipt, ledger entry, `verified_green` and live checks. Never retry a rejected route as another change type.
+
+Run from the worktree root. Only for a separately authorized new registration, first run `appsdk requirements apply . --input /absolute/path/to/authorized-request.json`. For existing registrations, start here:
 
 ```sh
-node scripts/chip-freeze-gate.mjs --staged --message-file /absolute/path/commit-message.txt
-node scripts/chip-freeze-gate.mjs --base <immutable-base-commit>
+appsdk requirements verify .
+appsdk requirements show .
 ```
 
-The canonical wrapper owns Feature selection, the vendored Python Feature lifecycle, and legacy Bug handling. It selects active requirements that intersect the changed files. Hooks and CI do not run a second Feature dispatcher. Keep registry, reuse, zero-branch, topology, and live acceptance checks enabled. Do not supply a gate override or create a manual authorization manifest.
+Stage the actual ledger, implementation and acceptance changes. The index must contain `.appsdk/project.json`, `.appsdk/requirements.json` and every declared input. Leave no unstaged source edits. The SDK uses the merge-base of `refs/remotes/origin/main` and `HEAD` with no fallback. Use the same baseline throughout. Every active `appsdk-feature:` declaration intersecting the complete baseline-to-index net change is required, including overlapping declarations. Cover every changed Chip path.
+
+The fixed external receipt is `$(git rev-parse --absolute-git-dir)/feature-receipt.json`. The lookup below resolves that worktree-local file, not a discovered Bugfix receipt. Start fresh: before a new preparation, archive any prior receipt outside the index. Never stage, hand-edit or transplant it. A changed base, index tree or projection policy requires fresh proof from the beginning.
+
+For a fresh receipt, `node scripts/chip-freeze-gate.mjs --staged --prepare-feature --message-file "$MSG_FILE"` requests the installed sequence below. Use one preparation method, not both. Without `--prepare-feature`, the staged wrapper and hooks only check the existing receipt.
+
+This installed command template illustrates two Features sharing `src/registry.rs`. Substitute the active IDs, requirement IDs (`RID1`, `RID2`), full declared file lists and exact command strings from `show`. Put every required Feature ID in the proposed message. Stop on any failure.
+
+```sh
+GATE="$HOME/.local/bin/chip-change-gate"
+BASE=$(git merge-base origin/main HEAD)
+RECEIPT=$(git rev-parse --git-path feature-receipt.json)
+MSG_FILE=/absolute/path/to/real-proposed-commit-message
+
+# Record all before verifying any: each record clears all previous results.
+"$GATE" record-feature --root . --base "$BASE" --receipt "$RECEIPT" \
+  --feature-id FEAT-example-1 --requirement-id "$RID1" --files src/registry.rs test.py
+"$GATE" record-feature --root . --base "$BASE" --receipt "$RECEIPT" \
+  --feature-id FEAT-example-2 --requirement-id "$RID2" --files src/registry.rs test2.py
+
+"$GATE" verify-feature --root . --base "$BASE" --receipt "$RECEIPT" \
+  --feature-id FEAT-example-1 --acceptance-cmd 'python3 test.py'
+"$GATE" verify-feature --root . --base "$BASE" --receipt "$RECEIPT" \
+  --feature-id FEAT-example-2 --acceptance-cmd 'python3 test2.py'
+
+"$GATE" check --root . --base "$BASE" --staged --receipt "$RECEIPT" \
+  --require-registry --enforce-reuse --enforce-zero-branch \
+  --commit-msg-file "$MSG_FILE"
+```
+
+The SDK runs each command against a projection of the recorded tree. A failed retry invalidates the earlier result. Require `pass_feature_verified`; `pass_non_chip` is not Feature verification. Do not use binary or receipt overrides. Direct success does not replace the normal hooks.
 
 ## Commit message boundary
 
-Git does not pass a message pathname to `pre-commit`. For a Feature change, prepare one message file containing every applicable Feature ID. Use that same file for the explicit pre-commit hint and Git's message input:
+Git does not give pre-commit a message pathname. For an authorized commit, use the same proposed message for the explicit hint and `git commit -F`:
 
 ```sh
-HA_COMMIT_MESSAGE_FILE=/absolute/path/commit-message.txt \
-  git commit -F /absolute/path/commit-message.txt
+node scripts/chip-freeze-gate.mjs --staged --message-file "$MSG_FILE"
+HA_COMMIT_MESSAGE_FILE="$MSG_FILE" git commit -F "$MSG_FILE"
 ```
 
-This is the supported commit interface, not an instruction to commit during read-only verification. The hook translates `HA_COMMIT_MESSAGE_FILE` into `--message-file`. A normal Bug commit can still use the canonical staged path without that hint. Missing Feature IDs must fail rather than fall back to a Bug invocation.
-
-`commit-msg` checks Git's actual `$1` file. It does not trust the earlier hint as the final message. Both hooks preserve the first failing gate's exit status and stderr. Neither suppresses errors nor retries without the message. Slow-evolution checks remain in both message-aware hook paths; permission-tool checks remain in pre-commit.
-
-## Candidate and proof identity
-
-Pin the base commit and candidate tree before generating proof. Staged checks refer to the index tree, not an unstaged working copy. Committed-range CI must use candidate messages from `base..HEAD`, not messages reachable only from the base side.
-
-Generated Feature proof belongs outside the candidate tree. The canonical lifecycle records all active intersecting requirements before verifying any of them. It must bind proof to the immutable base and exact candidate tree, then check that binding again after acceptance. A changed base, changed index, source mutation during acceptance, or dirty committed-range candidate invalidates the proof. A staged proof cannot stand in for a different committed tree. Keep the same base and exact tree when checking the committed candidate in CI.
-
-Only the canonical lifecycle may write generated receipts and results. Do not hand-edit requirements, ledgers, receipt files, command results, or verdicts. Acceptance failure must invalidate an earlier success before execution. A missing command result, extra result, different command, stale receipt, or non-Feature verdict is not successful Feature verification.
+Pre-commit translates the hint to `--message-file`. Commit-msg checks Git's actual `$1`, not the hint. Both require all Feature IDs. Preserve the first failing status and stderr; do not retry without a message. Slow-evolution checks remain in both hooks and permission-tool checks remain in pre-commit.
 
 ## CI integration
 
-`scripts/run-ci.mjs` invokes `scripts/chip-freeze-gate.mjs` once for chip checks. It passes `--base <ref>` and defaults to `HEAD~1` only when no base is supplied. Supply an immutable base commit for reproducible multi-commit verification. The canonical gate owns candidate-message extraction and every strict flag.
+The committed-range runner cannot verify a local Feature receipt. Fail closed rather than reporting a local staged pass as committed-tree or CI proof. The following checks concern the tooling suite only.
 
 Changes under `.githooks`, `scripts/chip-*`, and `scripts/tools` select the tooling behavior suite through the existing affected-CI table. The suite also runs in the Linux full plan. Hook argument tests cover process boundaries; they do not replace real canonical Feature lifecycle and Chain scanner tests.
 
@@ -53,4 +75,4 @@ The workflow must already be dispatchable on the default branch, and the candida
 
 ## Verification
 
-See the [repository tooling recipe](../../.agents/skills/verify-humanagent/features/repository-tooling.md). Run the real hook suite and affected-CI regression tests without daemon startup, index changes, or commits. Use the canonical Feature and scanner suites for acceptance and exact-tree claims. Report a missing prerequisite as a gap, never as a successful skipped run.
+See the [repository tooling recipe](../../.agents/skills/verify-humanagent/features/repository-tooling.md). Run real hook acceptance in a disposable fixture, separately from wiring tests. Report missing prerequisites as gaps.

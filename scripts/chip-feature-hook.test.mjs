@@ -1,22 +1,22 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const repository = resolve(scripts, '..');
-const evidence = '/Volumes/extension/tmp/humanagent/p4a-repo-gate-compat';
+const evidence = '/Volumes/extension/tmp/humanagent/feature-local-adapter';
 const source = 'src/chip.rs';
 const id = 'FEAT-negative-matrix';
 const secondId = 'FEAT-negative-second';
 const strict = ['--require-registry', '--enforce-reuse', '--enforce-zero-branch'];
-// Same live Chain2 shape as the strict scanner regression. Both circuits reuse
+// Installed scanner recognizes StaticChain::bind_chips. Both circuits reuse
 // the registered L0 steps. No tool, policy, requirement or receipt is mocked.
 const baselineSource = `// @chip:circuit-pure
-use ha_types::chip_chain::{Chain2, ChipChainSpec, ChipStepSpec};
-use pipeline_runtime::ontology::{CompositeChip, Effect};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 struct ColdPolicy { increment: u32 }
 // @${'table'}:objects
 const OBJECTS: &[(&str,&str,&str,&str,&str,&str)] = &[
@@ -31,16 +31,13 @@ const CHIPS: &[(&str,&str,&str,&str,&str,&str,&str,&str)] = &[
 ];
 fn first(cold: &ColdPolicy, value: u32) -> Result<u32, String> { Ok(value + cold.increment) }
 fn last(cold: &ColdPolicy, value: u32) -> Result<u32, String> { Ok(value + cold.increment) }
-const PRIMARY: ChipChainSpec<2> = ChipChainSpec::new("Primary", "request", "response", [
- ChipStepSpec::new("First", "request", "wire", Effect::Pure),
- ChipStepSpec::new("Last", "wire", "response", Effect::Pure),
-]);
-const REPLICA: ChipChainSpec<2> = ChipChainSpec::new("Replica", "request", "response", [
- ChipStepSpec::new("First", "request", "wire", Effect::Pure),
- ChipStepSpec::new("Last", "wire", "response", Effect::Pure),
-]);
-fn primary() -> impl CompositeChip<ColdPolicy, u32, u32> { Chain2::new(&PRIMARY, first, last) }
-fn replica() -> impl CompositeChip<ColdPolicy, u32, u32> { Chain2::new(&REPLICA, first, last) }
+${['Primary', 'Replica'].map((name) => `#[compile_chips(typed)]
+fn ${name.toLowerCase()}() -> impl CompositeChip<ColdPolicy, u32, u32> {
+ StaticChain::bind_chips("${name}", "request", "response", [
+  Chip::new("First", "request", "wire", Effect::Pure, first),
+  Chip::new("Last", "wire", "response", Effect::Pure, last),
+ ])
+}`).join('\n')}
 `;
 const candidateSource = `${baselineSource}// candidate version\n`;
 
@@ -52,6 +49,7 @@ function fixture(t, { two = false } = {}) {
   const root = join(dir, 'checkout');
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GIT_|CHIP_|HA_COMMIT_MESSAGE_FILE$)/.test(key)));
   Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+  env.TMPDIR = dir;
   const run = (bin, args, { cwd = root, extraEnv = {} } = {}) => {
     const result = spawnSync(bin, args, { cwd, env: { ...env, ...extraEnv }, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
     assert.ifError(result.error);
@@ -63,14 +61,16 @@ function fixture(t, { two = false } = {}) {
   const git = (...args) => ok(run('git', args)).stdout.trim();
   ok(run('appsdk', ['init', root], { cwd: dir }));
   mkdirSync(join(root, 'scripts'), { recursive: true });
-  ['chip-freeze-gate.mjs', 'chip-feature-gate.mjs', 'slow-evolution-gate.mjs', 'tools'].forEach((file) => cpSync(join(scripts, file), join(root, 'scripts', file), { recursive: true, filter: (path) => !path.includes('__pycache__') }));
+  ['chip-freeze-gate.mjs', 'chip-feature-gate.mjs', 'slow-evolution-gate.mjs', 'permission-tool-gate.mjs', 'tools'].forEach((file) => cpSync(join(scripts, file), join(root, 'scripts', file), { recursive: true, filter: (path) => !path.includes('__pycache__') }));
+  ['ha-compile-gate/src/lib.rs', 'ha-runtime/build.rs', 'ha-plugins/build.rs', 'ha-server/build.rs', 'ha-operators/build.rs'].forEach((path) =>
+    cpSync(join(repository, 'crates', path), join(root, 'crates', path)));
   cpSync(join(repository, '.githooks'), join(root, '.githooks'), { recursive: true });
   mkdirSync(join(root, 'config'), { recursive: true });
   cpSync(join(repository, 'config/slow-evolution-bedrock.json'), join(root, 'config/slow-evolution-bedrock.json'));
   git('init', '-q');
   git('config', 'user.name', 'Feature Matrix Fixture');
   git('config', 'user.email', 'feature-matrix@example.invalid');
-  git('config', 'core.hooksPath', '/dev/null');
+
   writeFileSync(join(root, source), baselineSource);
   const driver = join(dir, 'accept.mjs');
   const mode = join(dir, 'mode');
@@ -100,26 +100,33 @@ if(mode==='mutate') {
     }));
     ok(run('appsdk', ['requirements', 'apply', root, '--input', request]));
   });
-  git('add', '.');
+  // The installed gate appends to this audit log on each invocation.
+  git('add', '--', '.', ':(exclude).appsdk-control/command-invocations.jsonl');
   git('commit', '-qm', 'isolated fixture baseline');
   const ancestor = git('rev-parse', 'HEAD');
   writeFileSync(join(root, 'baseline.txt'), 'immutable base\n');
-  git('add', '.');
+  git('add', '--', 'baseline.txt');
   git('commit', '-qm', 'immutable baseline');
   const base = git('rev-parse', 'HEAD');
   git('update-ref', 'refs/remotes/origin/main', base);
   writeFileSync(join(root, source), candidateSource);
   git('add', '--', source);
   const tree = git('write-tree');
-  const receipt = join(root, '.git', 'official-feature.json');
-  const official = (command, args = [], selectedBase = base) => run('python3', [join(root, 'scripts/tools/chip-change-gate.py'), command,
+  const receipt = resolve(root, git('rev-parse', '--git-path', 'feature-receipt.json'));
+  const message = join(dir, 'intent');
+  writeFileSync(message, `feat: ${ids.join(' ')}\n`);
+  git('config', 'core.hooksPath', '.githooks');
+  const commit = (file = message) => run('git', ['commit', '-F', file], { extraEnv: { HA_COMMIT_MESSAGE_FILE: message } });
+  const pre = () => run('bash', ['.githooks/pre-commit'], { extraEnv: { HA_COMMIT_MESSAGE_FILE: message } });
+  const prepare = () => wrapper(['--staged', '--prepare-feature', '--message-file', message]);
+  const official = (command, args = [], selectedBase = base) => run(join(homedir(), '.local/bin/chip-change-gate'), [command,
     '--root', root, '--receipt', receipt, '--base', selectedBase, ...args]);
   const record = (fid = id, index = ids.indexOf(fid)) => official('record-feature', ['--feature-id', fid, '--requirement-id', `negative-feature-${index}`, '--files', source]);
   const verify = (fid = id, cmd = acceptance) => official('verify-feature', ['--feature-id', fid, `--acceptance-cmd=${cmd}`]);
   const check = (args = [], selectedBase = base) => official('check', ['--staged', ...strict, `--commit-msg=feat: ${ids.join(' ')}`, ...args], selectedBase);
   const wrapper = (args) => run(process.execPath, [join(root, 'scripts/chip-freeze-gate.mjs'), ...args]);
   const green = () => { ids.forEach((fid) => ok(record(fid))); ids.forEach((fid) => ok(verify(fid))); ok(check()); };
-  return { root, dir, env, logs, run, ok, git, base, ancestor, tree, receipt, acceptance, mode, calls, ids, record, verify, check, wrapper, green };
+  return { prepare, message, commit, pre, official, root, dir, env, logs, run, ok, git, base, ancestor, tree, receipt, acceptance, mode, calls, ids, record, verify, check, wrapper, green };
 }
 
 function rejects(result, reason) {
@@ -137,6 +144,8 @@ test('official lifecycle positive control passes staged-only strict check with t
 test('official proof rejects a changed immutable base', (t) => {
   const f = fixture(t); f.green();
   rejects(f.check([], f.ancestor), /BASE_MISMATCH/);
+  f.git('update-ref', 'refs/remotes/origin/main', f.ancestor);
+  rejects(f.pre(), /BASE_MISMATCH/);
 });
 
 test('official proof rejects a changed staged tree', (t) => {
@@ -144,27 +153,46 @@ test('official proof rejects a changed staged tree', (t) => {
   writeFileSync(join(f.root, source), `${candidateSource}// later version\n`);
   f.git('add', '--', source);
   rejects(f.check(), /STALE_FEATURE/);
+  rejects(f.pre(), /STALE_FEATURE/);
 });
 
 test('canonical wrapper rejects source/index mutation during real acceptance', (t) => {
   const f = fixture(t);
   writeFileSync(f.mode, 'mutate');
-  rejects(f.wrapper(['--staged', '--message', `feat: ${id}`]), /FEATURE_CANDIDATE_CHANGED|STALE_FEATURE/);
+  rejects(f.prepare(), /STALE_FEATURE/);
   assert.notEqual(f.git('write-tree'), f.tree);
-  // Verification and live-check each run the frozen projection. The wrapper
-  // must reject the caller's changed index when it rechecks its binding.
+  assert.equal(readFileSync(f.calls, 'utf8'), 'live\n');
+});
+
+test('normal hooked commit checks both overlapping Features without rerunning acceptance', (t) => {
+  const f = fixture(t, { two: true });
+  f.ok(f.prepare());
+  const proof = readFileSync(f.receipt, 'utf8');
+  const { base, tree, results } = JSON.parse(proof);
+  assert.equal(base, f.base);
+  assert.equal(tree, f.tree);
+  assert.deepEqual(Object.keys(results).sort(), f.ids);
+  const final = join(f.dir, 'final');
+  writeFileSync(final, `feat: ${id} ${secondId}-suffix\n`);
+  rejects(f.commit(final), /COMMIT_MSG_MISSING_FEATURE_ID/);
+  assert.equal(f.git('rev-parse', 'HEAD'), f.base);
+  const result = f.ok(f.commit());
+  assert.equal(`${result.stdout}\n${result.stderr}`.match(/pass_feature_verified/g)?.length, 2);
+  assert.equal(f.git('rev-parse', 'HEAD^{tree}'), tree);
+  assert.equal(readFileSync(f.receipt, 'utf8'), proof);
   assert.equal(readFileSync(f.calls, 'utf8'), 'live\nlive\n');
 });
 
 [
-  { name: 'dirty committed range checkout', mutate: (f) => writeFileSync(join(f.root, source), `${candidateSource}// dirty\n`), error: /FEATURE_DIRTY_CHECKOUT/ },
-  { name: 'committed range index different from HEAD', mutate: (f) => { writeFileSync(join(f.root, source), `${candidateSource}// indexed\n`); f.git('add', '--', source); }, error: /FEATURE_RANGE_INDEX_MISMATCH/ },
-].forEach(({ name, mutate, error }) => test(`canonical wrapper rejects ${name}`, (t) => {
+  { name: 'clean committed range', mutate: () => {} },
+  { name: 'dirty committed range checkout', mutate: (f) => writeFileSync(join(f.root, source), `${candidateSource}// dirty\n`) },
+  { name: 'committed range index different from HEAD', mutate: (f) => { writeFileSync(join(f.root, source), `${candidateSource}// indexed\n`); f.git('add', '--', source); } },
+].forEach(({ name, mutate }) => test(`canonical wrapper rejects ${name}`, (t) => {
   const f = fixture(t);
-  f.git('commit', '-qm', `feat: ${id}`);
+  f.ok(f.prepare()); f.ok(f.commit());
   mutate(f);
-  rejects(f.wrapper(['--base', f.base]), error);
-  assert.equal(existsSync(f.calls), false);
+  rejects(f.wrapper(['--base', f.base]), /FEATURE_RANGE_UNSUPPORTED/);
+  assert.equal(readFileSync(f.calls, 'utf8'), 'live\n');
 }));
 
 test('official lifecycle rejects missing active-intersecting Feature coverage', (t) => {
@@ -172,6 +200,7 @@ test('official lifecycle rejects missing active-intersecting Feature coverage', 
   f.ok(f.record());
   rejects(f.verify(), /INCOMPLETE_FEATURES/);
   rejects(f.check(), /INCOMPLETE_FEATURES/);
+  rejects(f.pre(), /INCOMPLETE_FEATURES/);
 });
 
 test('official lifecycle rejects missing result keys for a second required Feature', (t) => {
@@ -179,6 +208,21 @@ test('official lifecycle rejects missing result keys for a second required Featu
   f.ids.forEach((fid) => f.ok(f.record(fid)));
   f.ok(f.verify());
   rejects(f.check(), /RECEIPT_NOT_VERIFIED/);
+  rejects(f.pre(), /RECEIPT_NOT_VERIFIED/);
+});
+
+test('official requirement command replacement invalidates the previous proof', (t) => {
+  const f = fixture(t); f.green();
+  const request = join(f.dir, 'request-0.json');
+  const original = JSON.parse(readFileSync(request));
+  writeFileSync(request, JSON.stringify({ ...original, operation: 'replace', base_version: 1,
+    request_id: 'changed-command',
+    text: `appsdk-feature: ${JSON.stringify({ feature_id: id, files: [source], acceptance_cmd: `${f.acceptance} --different` })}`,
+  }));
+  f.ok(f.run('appsdk', ['requirements', 'apply', f.root, '--input', request]));
+  f.git('add', '--', '.appsdk/requirements.json');
+  rejects(f.pre(), /STALE_FEATURE/);
+  assert.equal(readFileSync(f.calls, 'utf8'), 'live\n');
 });
 
 test('official lifecycle rejects mismatched Feature key and acceptance command', (t) => {
@@ -189,17 +233,46 @@ test('official lifecycle rejects mismatched Feature key and acceptance command',
   assert.equal(existsSync(f.calls), false);
 });
 
-['verify', 'live-check'].forEach((entry) => test(`official ${entry} acceptance failure invalidates prior green and rejects stale green reuse`, (t) => {
+test('failed official retry invalidates prior green even after acceptance environment recovers', (t) => {
   const f = fixture(t); f.green();
   writeFileSync(f.mode, 'fail');
-  rejects(entry === 'verify' ? f.verify() : f.check(['--run-live']), /FEATURE_ACCEPTANCE_FAILED/);
+  rejects(f.verify(), /FEATURE_ACCEPTANCE_FAILED/);
   assert.deepEqual(JSON.parse(readFileSync(f.receipt)).results, {});
-  // The failure is external to source. Restoring the acceptance environment
-  // cannot make the old green reusable; only a fresh official verify can.
   writeFileSync(f.mode, 'pass');
   rejects(f.check(), /RECEIPT_NOT_VERIFIED/);
-  f.ok(f.verify()); f.ok(f.check());
+  rejects(f.pre(), /RECEIPT_NOT_VERIFIED/);
+  f.ok(f.verify()); f.ok(f.check()); f.ok(f.pre());
   assert.equal(readFileSync(f.calls, 'utf8'), 'live\nlive\nlive\n');
+});
+
+test('missing proof, omitted files and incorrect binding cannot authorize a commit', (t) => {
+  const f = fixture(t);
+  rejects(f.official('record-feature', ['--feature-id', id, '--requirement-id', 'negative-feature-0']), /required: --files/);
+  rejects(f.record(id, 1), /INVALID_BINDING/);
+  rejects(f.commit(), /RECEIPT_REQUIRED/);
+  assert.equal(existsSync(f.receipt), false);
+  assert.equal(existsSync(f.calls), false);
+});
+
+test('uncovered staged chip cannot be omitted from Feature coverage', (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, 'src/uncovered.rs'), baselineSource.replaceAll('Primary', 'Other').replaceAll('Replica', 'Secondary'));
+  f.git('add', '--', 'src/uncovered.rs');
+  rejects(f.prepare(), /UNCOVERED_CHIP_FILES/);
+  assert.equal(existsSync(f.calls), false);
+});
+
+[
+  ['topology', '"Last", "wire"', '"Last", "broken"', /NETLIST_TOPOLOGY_ERROR/],
+  ['registry', '"Primary", "L2"', '"Dead", "L2"', /REGISTRY_GATE_FAILED/],
+  ['reuse', '"first", "L0", "ColdPolicy"', '"first", "L0", "()"', /REUSE_GATE_FAILED/],
+  ['zero branch', 'Ok(value +', 'if value == 0 { return Ok(0); } Ok(value +', /ZERO_BRANCH_GATE_FAILED/],
+].forEach(([name, before, after, error]) => test(`real pre-commit rejects strict ${name} failure`, (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, source), candidateSource.replace(before, after));
+  f.git('add', '--', source);
+  f.ok(f.record()); f.ok(f.verify());
+  rejects(f.pre(), error);
 }));
 
 test('canonical CLI and actual hooks reject missing Feature message ID', (t) => {
@@ -212,14 +285,15 @@ test('canonical CLI and actual hooks reject missing Feature message ID', (t) => 
   assert.equal(existsSync(f.calls), false);
 });
 
-['pre-commit', 'commit-msg'].forEach((hook) => test(`actual ${hook} propagates real Feature acceptance failure without Bug fallback retry`, (t) => {
+['pre-commit', 'commit-msg'].forEach((hook) => test(`actual ${hook} rejects failed preparation without Bug fallback retry`, (t) => {
   const f = fixture(t);
   const message = join(f.dir, 'COMMIT_EDITMSG');
   writeFileSync(message, `feat: ${id}\n`);
   writeFileSync(f.mode, 'fail');
+  rejects(f.prepare(), /FEATURE_ACCEPTANCE_FAILED/);
   const args = hook === 'commit-msg' ? [`.githooks/${hook}`, message] : [`.githooks/${hook}`];
   const result = f.run('bash', args, { extraEnv: { HA_COMMIT_MESSAGE_FILE: message } });
-  rejects(result, /FEATURE_ACCEPTANCE_FAILED/);
+  rejects(result, /RECEIPT_NOT_VERIFIED/);
   assert.equal(readFileSync(f.calls, 'utf8'), 'live\n', 'failed Feature acceptance must execute exactly once');
   assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /pass_feature_verified|pass_chip_verified|BUG_ID_REQUIRED/);
 }));
@@ -249,11 +323,12 @@ test('canonical CLI and actual hooks reject missing Feature message ID', (t) => 
     const message = join(f.dir, 'COMMIT_EDITMSG');
     const text = `feat: ${id}\n`;
     writeFileSync(message, text);
+    f.ok(f.prepare());
     const result = f.ok(f.run(hook ? 'bash' : process.execPath,
       hook ? args(message, text) : [join(f.root, 'scripts/chip-freeze-gate.mjs'), ...args(message, text)],
       { extraEnv: { CHIP_FEATURE_MESSAGE_FILE: join(f.dir, 'missing-environment-message') } }));
     assert.equal(JSON.parse(result.stdout.split('\n[slow-bedrock]')[0]).gate, 'pass_feature_verified');
-    assert.equal(readFileSync(f.calls, 'utf8'), 'live\nlive\n');
+    assert.equal(readFileSync(f.calls, 'utf8'), 'live\n');
     assert.equal(f.git('write-tree'), f.tree);
     assert.equal(readFileSync(join(f.root, source), 'utf8'), candidateSource);
   });
