@@ -1283,7 +1283,7 @@ impl KernelRuntime {
             .list_tasks(None)
             .into_iter()
             .map(|mut pt| {
-                ha_operators::projection_op::compact_snapshot_for_list(&mut pt.snapshot);
+                compact_snapshot_for_list_preserving_active_plan(&mut pt.snapshot);
                 pt
             })
             .collect();

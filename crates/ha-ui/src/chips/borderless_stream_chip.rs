@@ -1969,16 +1969,37 @@ pub fn resolve_live_task_presentation(
     .unwrap_or(LiveTaskPresentation::CompactTile)
 }
 
+fn is_interactive_session_role(agent_key: &str) -> bool {
+    matches!(
+        ha_types::ConsoleAgentRole::from_agent_key(agent_key),
+        ha_types::ConsoleAgentRole::Ceo
+            | ha_types::ConsoleAgentRole::Explicit
+            | ha_types::ConsoleAgentRole::TechMaster
+    )
+}
+
+fn is_memory_agent_task(task: &TaskSnapshot) -> bool {
+    task.agent_key.as_deref().is_some_and(|k| {
+        ha_types::ConsoleAgentRole::from_agent_key(k) == ha_types::ConsoleAgentRole::Memory
+    }) || task.current_owner.as_deref().is_some_and(|k| {
+        ha_types::ConsoleAgentRole::from_agent_key(k) == ha_types::ConsoleAgentRole::Memory
+    })
+}
+
 fn is_foreground_interactive_task(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> bool {
+    let primary_actor = task
+        .agent_key
+        .as_deref()
+        .or(task.current_owner.as_deref());
     task.parent_task_id.is_none()
         && task.subagent_role.is_none()
-        && (task.agent_key.as_deref() == Some(vm.active_agent_key)
-            || task.current_owner.as_deref() == Some(vm.active_agent_key))
+        && primary_actor
+            .is_some_and(|k| k == vm.active_agent_key && is_interactive_session_role(k))
 }
 
 fn is_interactive_agent_outputting(
     vm: &StreamCanvasViewModel<'_>,
-    live_tasks: &[&TaskSnapshot],
+    _live_tasks: &[&TaskSnapshot],
 ) -> bool {
     let trailing_unanswered_user = vm.turns.last().is_some_and(|t| {
         t.turn_id.starts_with("turn-user-")
@@ -1987,14 +2008,8 @@ fn is_interactive_agent_outputting(
             && t.conclusion_outcome.is_none()
             && t.pending_ask.is_none()
     });
-    let foreground_live_output = live_tasks.iter().any(|t| {
-        is_foreground_interactive_task(vm, t)
-            && t.status.is_live()
-            && t.status != ha_types::TaskStatus::Waiting
-    });
     vm.pending_submission.is_some()
         || !vm.session_active_intakes.is_empty()
-        || foreground_live_output
         || trailing_unanswered_user
 }
 
@@ -2005,34 +2020,44 @@ fn live_task_needs_inline_attention(vm: &StreamCanvasViewModel<'_>, task: &TaskS
     let has_transient_error = task.status.is_live()
         && task.status != ha_types::TaskStatus::ReadyForReview
         && detail.is_some_and(|d| d.live_steps.iter().any(|s| s.status == "transient_error"));
-    task.pending_ask.is_some()
-        || waiting_question
-        || matches!(
-            task.status,
-            ha_types::TaskStatus::Failed | ha_types::TaskStatus::Blocked
-        )
-        || task.error.is_some()
-        || vm.task_anomalies.contains_key(&task.task_id)
-        || has_transient_error
+    let has_human_ask = task.pending_ask.is_some() || waiting_question;
+    has_human_ask
+        || (!is_memory_agent_task(task)
+            && (matches!(
+                task.status,
+                ha_types::TaskStatus::Failed | ha_types::TaskStatus::Blocked
+            ) || task.error.is_some()
+                || vm.task_anomalies.contains_key(&task.task_id)
+                || has_transient_error))
 }
 
 fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> String {
     let tid = escape_html(&task.task_id);
     let detail = vm.task_details.get(&task.task_id);
+    let is_memory = is_memory_agent_task(task);
     let is_running = task.status == ha_types::TaskStatus::Running;
-    let is_abnormal = matches!(
-        task.status,
-        ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
-    );
+    let is_abnormal = !is_memory
+        && matches!(
+            task.status,
+            ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
+        );
     let dot_cls = mux::mux2(
-        is_abnormal,
-        "v2-live-breathe-dot is-alert",
-        mux::mux2(is_running, "v2-live-breathe-dot", "v2-live-breathe-dot is-idle"),
+        is_memory,
+        "v2-live-breathe-dot is-memory",
+        mux::mux2(
+            is_abnormal,
+            "v2-live-breathe-dot is-alert",
+            mux::mux2(is_running, "v2-live-breathe-dot", "v2-live-breathe-dot is-idle"),
+        ),
     );
     let state_mod = mux::mux2(
-        is_abnormal,
-        " is-alert",
-        mux::mux2(is_running, " is-live", ""),
+        is_memory,
+        " is-memory",
+        mux::mux2(
+            is_abnormal,
+            " is-alert",
+            mux::mux2(is_running, " is-live", ""),
+        ),
     );
     let title = mux::mux2_lazy(
         task.title.trim().is_empty(),
@@ -2054,23 +2079,13 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
                 && plan_step_visual_meta(crate::live_sync::plan_step_status_str(s.status)).is_done
         })
         .count();
-    let task_steps_in_progress = task
-        .plan_steps
-        .iter()
-        .filter(|s| {
-            matches!(
-                s.status,
-                ha_types::PlanStepStatus::InProgress | ha_types::PlanStepStatus::Edited
-            )
-        })
-        .count();
     let detail_plan_steps: &[(String, String)] = detail
         .map(|d| d.plan_steps.as_slice())
         .unwrap_or(&[]);
-    let (plan_done, plan_in_progress, plan_total) = mux::mux2_lazy(
+    let (plan_done, plan_total) = mux::mux2_lazy(
         task_steps_len > 0,
         (),
-        |_| (task_steps_done, task_steps_in_progress, task_steps_len),
+        |_| (task_steps_done, task_steps_len),
         |_| {
             let total = detail_plan_steps
                 .iter()
@@ -2082,15 +2097,7 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
                     !st.eq_ignore_ascii_case("removed") && plan_step_visual_meta(st).is_done
                 })
                 .count();
-            let in_prog = detail_plan_steps
-                .iter()
-                .filter(|(st, _)| {
-                    st.eq_ignore_ascii_case("in_progress")
-                        || st.eq_ignore_ascii_case("running")
-                        || st.eq_ignore_ascii_case("edited")
-                })
-                .count();
-            (done, in_prog, total)
+            (done, total)
         },
     );
     let step_count = vm
@@ -2104,16 +2111,7 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
         plan_total > 0,
         (),
         |_| {
-            let raw_pct = (plan_done
-                .saturating_mul(100)
-                .saturating_add(plan_in_progress.saturating_mul(35)))
-                / plan_total;
-            let has_any = plan_done > 0 || plan_in_progress > 0 || is_running;
-            let pct = mux::mux2(
-                plan_done == plan_total,
-                100usize,
-                mux::mux2(has_any, raw_pct.clamp(5, 99), 0usize),
-            );
+            let pct = plan_done.saturating_mul(100) / plan_total;
             (format!("{pct}%"), pct)
         },
         |_| {
@@ -2122,12 +2120,7 @@ fn render_live_compact_tile_html(vm: &StreamCanvasViewModel<'_>, task: &TaskSnap
                 |n| format!("{n} 步"),
                 || status_lbl.to_string(),
             );
-            let fill = mux::mux_opt_lazy(
-                step_count,
-                |n| (n as usize).saturating_mul(12).clamp(10, 88),
-                || mux::mux2(is_running, 12usize, 0usize),
-            );
-            (lbl, fill)
+            (lbl, 0usize)
         },
     );
     let activity_text = detail
@@ -5588,7 +5581,25 @@ mod tests {
         assert!(html.contains(r#"data-tree-root="imp-root""#), "{html}");
         assert!(html.contains(r#"data-has-children="true""#), "{html}");
         assert!(html.contains("tree-join-node"), "{html}");
-        assert!(html.contains("tree-origin-node"), "{html}");
+        assert!(
+            html.contains(r#"data-live-tile-task="imp-root""#),
+            "non-interactive :implicit root must default to a compact capsule: {html}"
+        );
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_tile:imp-root".into(),
+            })
+            .unwrap();
+        let expanded_root_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(
+            expanded_root_html.contains("tree-origin-node"),
+            "expanded :implicit root card must render tree-origin-node: {expanded_root_html}"
+        );
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "live_tile:imp-root".into(),
+            })
+            .unwrap();
         assert!(html.contains(r#"data-tree-root="exp-root""#), "{html}");
         assert!(html.contains("session-tree-anchor-row"), "{html}");
         assert!(html.contains(r#"class="session-tree-branch" data-tree-depth="1""#), "{html}");

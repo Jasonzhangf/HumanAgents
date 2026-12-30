@@ -106,7 +106,7 @@ test('WASM UI renders compact bottom tiles for stabilized tasks, hides them duri
   assert.ok(steady.includes('v2-live-capsule-pill'), 'Tier 1 must render capsule pill');
   assert.ok(steady.includes('v2-live-capsule-fill'), 'Tier 1 must render capsule progress fill');
   assert.ok(steady.includes('v2-live-capsule-activity'), 'Tier 1 must render capsule live activity');
-  assert.ok(steady.includes('67%'), 'Tier 1 must show 67% progress ((100+35)/2)');
+  assert.ok(steady.includes('50%'), 'Tier 1 must show exact 50% progress (1*100/2)');
   assert.ok(!steady.includes('v2-live-plan-list'), 'collapsed capsule must hide full plan checklist');
 
   callWasm(ex, {
@@ -167,12 +167,93 @@ test('WASM UI renders compact bottom tiles for stabilized tasks, hides them duri
   const css = fs.readFileSync(CSS_PATH, 'utf8');
   const tileRuleStart = css.indexOf('.v2-live-tile-dock');
   assert.ok(tileRuleStart >= 0, 'styles.css must define .v2-live-tile-dock');
-  const tileCssSlice = css.slice(tileRuleStart, tileRuleStart + 2600);
+  const tileCssSlice = css.slice(tileRuleStart, tileRuleStart + 3600);
   assert.ok(tileCssSlice.includes('.v2-live-tile'), 'styles.css must define .v2-live-tile');
   assert.ok(tileCssSlice.includes('.v2-live-capsule-pill'), 'styles.css must define .v2-live-capsule-pill');
   assert.ok(tileCssSlice.includes('.v2-live-capsule-fill'), 'styles.css must define .v2-live-capsule-fill');
+  assert.ok(tileCssSlice.includes('.v2-live-tile.is-memory .v2-live-capsule-pill'), 'styles.css must define .v2-live-tile.is-memory .v2-live-capsule-pill');
+  assert.ok(tileCssSlice.includes('var(--status-warning)'), 'memory capsule CSS must use var(--status-warning)');
   assert.ok(tileCssSlice.includes('border-radius:999px'), 'capsule pills must use 999px radius');
   assert.ok(!tileCssSlice.includes('box-shadow'), 'capsule CSS must stay strictly flat (no box-shadow)');
   assert.ok(!tileCssSlice.includes('linear-gradient'), 'capsule CSS must stay strictly flat (no linear-gradient)');
   assert.ok(!tileCssSlice.includes('#3b82f6'), 'capsule CSS must not use banned blue tokens');
+});
+
+test('WASM UI renders blocked handed-off global:memory task as orange capsule rather than expanded inline', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  assert.equal(callWasm(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true }).ok, true);
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        globalProjects: [{ id: 'global', name: '全局总控', agents: [{ key: 'global:ceo', role: 'ceo', name: 'CEO' }] }],
+        workspaces: [{
+          id: 'ws-bb',
+          name: 'blackbox',
+          cwd: '/srv/blackbox',
+          projects: [{
+            id: 'proj-bb',
+            name: 'blackbox',
+            cwd: '/srv/blackbox',
+            agents: [
+              { key: 'proj-bb:explicit', role: 'explicit', name: '交互' },
+              { key: 'proj-bb:implicit', role: 'implicit', name: '后台编排' },
+            ],
+          }],
+        }],
+      }),
+    },
+  });
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'proj-bb' } });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'chat:proj-bb:explicit',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        messages: [
+          { seq: 1, kind: 'chat.message', data: { role: 'user', content: '检查记忆任务' } },
+          { seq: 2, kind: 'chat.message', data: { role: 'assistant', content: '正在核对。' } },
+        ],
+        hasMoreBefore: false,
+      }),
+    },
+  });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'runtime_status',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasks: [{
+          taskId: 'task-bb-mem',
+          projectId: 'proj-bb',
+          agentKey: 'global:memory',
+          currentOwner: 'proj-bb:explicit',
+          creatorId: 'global:memory',
+          title: '[用户情绪与纠偏即时复盘] 黑盒样本',
+          status: 'blocked',
+          stage: 'blocked_escalated',
+          createdAt: '2026-12-30T01:00:00Z',
+          updatedAt: '2026-12-30T01:05:00Z',
+        }],
+      }),
+    },
+  });
+
+  const html = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(!html.includes('data-live-turn-task="task-bb-mem"'), 'blocked memory task must NOT expand inline');
+  assert.ok(html.includes('v2-live-capsule-row is-memory'), 'blocked memory task must render with .v2-live-capsule-row.is-memory');
+  assert.ok(html.includes('data-live-tile-task="task-bb-mem"'), 'blocked memory task must render as clickable capsule tile');
+  assert.ok(html.includes('v2-live-breathe-dot is-memory'), 'blocked memory task must render orange memory dot');
 });

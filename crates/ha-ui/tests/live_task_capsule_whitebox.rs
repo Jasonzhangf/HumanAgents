@@ -149,12 +149,12 @@ fn concurrent_task_capsule_supports_three_tier_progressive_disclosure() {
         "Tier 1 must render capsule pill: {tier1}"
     );
     assert!(
-        tier1.contains("v2-live-capsule-fill") && tier1.contains("width:33%"),
-        "Tier 1 must render 33% fill ((1*100 + 1*35)/4 = 33): {tier1}"
+        tier1.contains("v2-live-capsule-fill") && tier1.contains("width:25%"),
+        "Tier 1 must render exact 25% fill (1*100/4 = 25): {tier1}"
     );
     assert!(
-        tier1.contains(">33%<"),
-        "Tier 1 must show 33% progress label: {tier1}"
+        tier1.contains(">25%<"),
+        "Tier 1 must show exact 25% progress label: {tier1}"
     );
     assert!(
         tier1.contains("v2-live-capsule-activity") && tier1.contains("borderless_stream_chip.rs"),
@@ -213,5 +213,485 @@ fn concurrent_task_capsule_supports_three_tier_progressive_disclosure() {
     assert!(
         collapsed.contains("v2-live-capsule-pill") && !collapsed.contains("v2-live-stream-steps"),
         "Collapsing from Tier 3 must return cleanly to Tier 1 capsule pill"
+    );
+
+    // Exact scale checks: 1/5 -> 20%, 0/5 -> 0%, no plan -> width:0% (no synthetic fill).
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "tasks": [
+                    {
+                        "taskId": "task-one-of-five",
+                        "projectId": "proj-ha",
+                        "agentKey": "proj-ha:implicit",
+                        "currentOwner": "proj-ha:implicit",
+                        "sessionId": "main",
+                        "title": "五步完成一步",
+                        "status": "running",
+                        "stage": "executing",
+                        "createdAt": "2026-12-29T06:00:00Z",
+                        "updatedAt": "2026-12-29T08:01:00Z",
+                        "planSteps": [
+                            { "id": "p1", "title": "步骤1", "status": "done" },
+                            { "id": "p2", "title": "步骤2", "status": "in_progress" },
+                            { "id": "p3", "title": "步骤3", "status": "pending" },
+                            { "id": "p4", "title": "步骤4", "status": "pending" },
+                            { "id": "p5", "title": "步骤5", "status": "pending" }
+                        ]
+                    },
+                    {
+                        "taskId": "task-zero-of-five",
+                        "projectId": "proj-ha",
+                        "agentKey": "proj-ha:implicit",
+                        "currentOwner": "proj-ha:implicit",
+                        "sessionId": "main",
+                        "title": "五步未完成",
+                        "status": "running",
+                        "stage": "executing",
+                        "createdAt": "2026-12-29T06:00:00Z",
+                        "updatedAt": "2026-12-29T08:02:00Z",
+                        "planSteps": [
+                            { "id": "z1", "title": "步骤1", "status": "in_progress" },
+                            { "id": "z2", "title": "步骤2", "status": "pending" },
+                            { "id": "z3", "title": "步骤3", "status": "pending" },
+                            { "id": "z4", "title": "步骤4", "status": "pending" },
+                            { "id": "z5", "title": "步骤5", "status": "pending" }
+                        ]
+                    },
+                    {
+                        "taskId": "task-no-plan",
+                        "projectId": "proj-ha",
+                        "agentKey": "proj-ha:implicit",
+                        "currentOwner": "proj-ha:implicit",
+                        "sessionId": "main",
+                        "title": "无计划任务",
+                        "status": "running",
+                        "stage": "executing",
+                        "createdAt": "2026-12-29T06:00:00Z",
+                        "updatedAt": "2026-12-29T08:03:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    let scale_html = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        scale_html.contains("width:20%") && scale_html.contains(">20%<"),
+        "1 done out of 5 must render exact 20%: {scale_html}"
+    );
+    assert!(
+        scale_html.contains("width:0%") && scale_html.contains(">0%<"),
+        "0 done out of 5 must render exact 0% without 5% floor: {scale_html}"
+    );
+    let no_plan_pos = scale_html
+        .find(r#"data-live-tile-task="task-no-plan""#)
+        .expect("no-plan capsule present");
+    let no_plan_start = scale_html[..no_plan_pos]
+        .rfind("<button")
+        .expect("no-plan capsule button start");
+    let no_plan_end = no_plan_pos
+        + scale_html[no_plan_pos..]
+            .find("</button>")
+            .expect("no-plan capsule button end");
+    let no_plan_slice = &scale_html[no_plan_start..no_plan_end];
+    assert!(
+        no_plan_slice.contains("width:0%"),
+        "no-plan task must NOT render fake step_count*12 fill bar: {no_plan_slice}"
+    );
+}
+
+#[test]
+fn memory_agent_renders_as_orange_capsule_alongside_expanded_foreground_explicit_task() {
+    assert_eq!(
+        call_abi(json!({
+            "cmd": "boot",
+            "viewport_width_px": 1440,
+            "form_factor": "desktop",
+            "live_sync": true
+        }))["ok"],
+        true
+    );
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "globalProjects": [{
+                    "id": "global",
+                    "name": "全局总控",
+                    "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }]
+                }],
+                "workspaces": [{
+                    "id": "ws-ha",
+                    "name": "humanagent",
+                    "cwd": "/srv/humanagent",
+                    "projects": [{
+                        "id": "proj-ha",
+                        "name": "humanagent",
+                        "cwd": "/srv/humanagent",
+                        "agents": [
+                            { "key": "proj-ha:explicit", "role": "explicit", "name": "交互" },
+                            { "key": "proj-ha:implicit", "role": "implicit", "name": "后台编排" }
+                        ]
+                    }]
+                }]
+            }).to_string()
+        }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-ha" }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "chat:proj-ha:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "messages": [
+                    { "seq": 1, "kind": "chat.message", "data": { "role": "user", "content": "继续主线" } },
+                    { "seq": 2, "kind": "chat.message", "data": { "role": "assistant", "content": "正在处理主线任务。" } }
+                ],
+                "hasMoreBefore": false
+            }).to_string()
+        }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "tasks": [
+                    {
+                        "taskId": "task-fg-explicit",
+                        "projectId": "proj-ha",
+                        "agentKey": "proj-ha:explicit",
+                        "currentOwner": "proj-ha:explicit",
+                        "sessionId": "main",
+                        "title": "前台交互主线任务",
+                        "status": "running",
+                        "stage": "executing",
+                        "createdAt": "2026-12-30T01:00:00Z",
+                        "updatedAt": "2026-12-30T01:10:00Z",
+                        "planSteps": [
+                            { "id": "f1", "title": "定位问题", "status": "done" },
+                            { "id": "f2", "title": "修复主干", "status": "in_progress" }
+                        ]
+                    },
+                    {
+                        "taskId": "task-mem-blocked",
+                        "projectId": "proj-ha",
+                        "agentKey": "global:memory",
+                        "currentOwner": "proj-ha:explicit",
+                        "creatorId": "global:memory",
+                        "title": "[用户情绪与纠偏即时复盘] 阻塞样本",
+                        "status": "blocked",
+                        "stage": "blocked_escalated",
+                        "createdAt": "2026-12-30T01:05:00Z",
+                        "updatedAt": "2026-12-30T01:11:00Z"
+                    },
+                    {
+                        "taskId": "task-mem-running",
+                        "projectId": "proj-ha",
+                        "agentKey": "global:memory",
+                        "currentOwner": "global:memory",
+                        "creatorId": "global:memory",
+                        "title": "[记忆复盘] 进度样本",
+                        "status": "running",
+                        "stage": "executing",
+                        "createdAt": "2026-12-30T01:06:00Z",
+                        "updatedAt": "2026-12-30T01:12:00Z",
+                        "planSteps": [
+                            { "id": "m1", "title": "读取轨迹", "status": "done" },
+                            { "id": "m2", "title": "归因分析", "status": "done" },
+                            { "id": "m3", "title": "对比证据", "status": "in_progress" },
+                            { "id": "m4", "title": "提炼规则", "status": "pending" },
+                            { "id": "m5", "title": "落盘汇报", "status": "pending" }
+                        ]
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    let html = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Foreground interactive explicit task stays expanded inline.
+    assert!(
+        html.contains(r#"data-live-turn-task="task-fg-explicit""#),
+        "foreground explicit task must stay expanded: {html}"
+    );
+    assert!(
+        html.contains("v2-live-plan-list"),
+        "foreground explicit task must show its expanded plan list: {html}"
+    );
+
+    // Both blocked handed-off memory task and running unhanded memory task render as orange capsules.
+    assert!(
+        html.contains(r#"class="v2-live-tile-dock" data-live-tile-dock="bottom""#),
+        "capsule dock must still render alongside running foreground explicit task: {html}"
+    );
+    assert!(
+        !html.contains(r#"data-live-turn-task="task-mem-blocked""#)
+            && !html.contains(r#"data-live-turn-task="task-mem-running""#),
+        "memory tasks must NOT auto-expand inline: {html}"
+    );
+    let blocked_pos = html
+        .find(r#"data-live-tile-task="task-mem-blocked""#)
+        .expect("blocked memory task must render as capsule");
+    let blocked_start = html[..blocked_pos]
+        .rfind("<button")
+        .expect("blocked capsule button start");
+    let blocked_end = blocked_pos
+        + html[blocked_pos..]
+            .find("</button>")
+            .expect("blocked capsule button end");
+    let blocked_slice = &html[blocked_start..blocked_end];
+    assert!(
+        blocked_slice.contains("v2-live-capsule-row is-memory"),
+        "blocked memory task must use is-memory capsule class: {blocked_slice}"
+    );
+    assert!(
+        blocked_slice.contains("v2-live-breathe-dot is-memory"),
+        "blocked memory task must use orange memory dot: {blocked_slice}"
+    );
+
+    let running_pos = html
+        .find(r#"data-live-tile-task="task-mem-running""#)
+        .expect("running global:memory task must render as capsule before handoff");
+    let running_start = html[..running_pos]
+        .rfind("<button")
+        .expect("running capsule button start");
+    let running_end = running_pos
+        + html[running_pos..]
+            .find("</button>")
+            .expect("running capsule button end");
+    let running_slice = &html[running_start..running_end];
+    assert!(
+        running_slice.contains("v2-live-capsule-row is-memory"),
+        "running memory task must use is-memory capsule class: {running_slice}"
+    );
+    assert!(
+        running_slice.contains("v2-live-breathe-dot is-memory")
+            && running_slice.contains("width:40%")
+            && running_slice.contains(">40%<"),
+        "running memory task must show orange dot and exact 40% progress (2*100/5): {running_slice}"
+    );
+
+    // Click orange memory capsule -> expands to Tier 2; click collapse -> returns to Tier 1 orange capsule.
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "live_tile:task-mem-running" }
+    }));
+    let expanded = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        expanded.contains(r#"data-live-turn-task="task-mem-running""#)
+            && expanded.contains("v2-live-inline-collapse"),
+        "clicking memory capsule must expand to Tier 2 card: {expanded}"
+    );
+
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "live_tile:task-mem-running" }
+    }));
+    let collapsed = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        collapsed.contains(r#"data-live-tile-task="task-mem-running""#)
+            && !collapsed.contains(r#"data-live-turn-task="task-mem-running""#),
+        "collapsing memory card must return to Tier 1 orange capsule: {collapsed}"
+    );
+}
+
+#[test]
+fn sse_nested_tasks_version_prevents_plan_row_jitter_from_stale_polls_and_events() {
+    assert_eq!(
+        call_abi(json!({
+            "cmd": "boot",
+            "viewport_width_px": 1440,
+            "form_factor": "desktop",
+            "live_sync": true
+        }))["ok"],
+        true
+    );
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "globalProjects": [{
+                    "id": "global",
+                    "name": "全局总控",
+                    "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }]
+                }],
+                "workspaces": [{
+                    "id": "ws-plan",
+                    "name": "planproj",
+                    "cwd": "/srv/planproj",
+                    "projects": [{
+                        "id": "proj-plan",
+                        "name": "planproj",
+                        "cwd": "/srv/planproj",
+                        "agents": [
+                            { "key": "proj-plan:explicit", "role": "explicit", "name": "交互" }
+                        ]
+                    }]
+                }]
+            }).to_string()
+        }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-plan" }
+    }));
+
+    // SSE task.updated carries nested data.tasksVersion = 200 and 3 plan steps.
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 10,
+            "data_json": json!({
+                "seq": 10,
+                "kind": "task.updated",
+                "data": {
+                    "taskId": "task-plan-jitter",
+                    "tasksVersion": 200,
+                    "planSteps": [
+                        { "id": "s1", "title": "步骤一", "status": "done" },
+                        { "id": "s2", "title": "步骤二", "status": "in_progress" },
+                        { "id": "s3", "title": "步骤三", "status": "pending" }
+                    ],
+                    "task": {
+                        "taskId": "task-plan-jitter",
+                        "projectId": "proj-plan",
+                        "agentKey": "proj-plan:explicit",
+                        "currentOwner": "proj-plan:explicit",
+                        "sessionId": "main",
+                        "title": "验证计划防抖动",
+                        "status": "running",
+                        "stage": "executing",
+                        "ownerEpoch": 2,
+                        "turnCount": 5,
+                        "createdAt": "2026-12-30T01:00:00Z",
+                        "updatedAt": "2026-12-30T01:10:00Z",
+                        "planSteps": [
+                            { "id": "s1", "title": "步骤一", "status": "done" },
+                            { "id": "s2", "title": "步骤二", "status": "in_progress" },
+                            { "id": "s3", "title": "步骤三", "status": "pending" }
+                        ]
+                    }
+                }
+            }).to_string()
+        }
+    }));
+
+    // Stale HTTP runtime_status (tasksVersion = 199, only 2 steps).
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "tasksVersion": 199,
+                "tasks": [{
+                    "taskId": "task-plan-jitter",
+                    "projectId": "proj-plan",
+                    "agentKey": "proj-plan:explicit",
+                    "currentOwner": "proj-plan:explicit",
+                    "sessionId": "main",
+                    "title": "验证计划防抖动",
+                    "status": "running",
+                    "stage": "executing",
+                    "ownerEpoch": 2,
+                    "turnCount": 5,
+                    "createdAt": "2026-12-30T01:00:00Z",
+                    "updatedAt": "2026-12-30T01:09:00Z",
+                    "planSteps": [
+                        { "id": "s1", "title": "步骤一", "status": "done" },
+                        { "id": "s2", "title": "步骤二", "status": "in_progress" }
+                    ]
+                }]
+            }).to_string()
+        }
+    }));
+
+    // Stale SSE task.updated (nested data.tasksVersion = 198, only 2 planSteps).
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 11,
+            "data_json": json!({
+                "seq": 11,
+                "kind": "task.updated",
+                "data": {
+                    "taskId": "task-plan-jitter",
+                    "tasksVersion": 198,
+                    "planSteps": [
+                        { "id": "s1", "title": "步骤一", "status": "done" },
+                        { "id": "s2", "title": "步骤二", "status": "in_progress" }
+                    ],
+                    "task": {
+                        "taskId": "task-plan-jitter",
+                        "projectId": "proj-plan",
+                        "agentKey": "proj-plan:explicit",
+                        "currentOwner": "proj-plan:explicit",
+                        "sessionId": "main",
+                        "title": "验证计划防抖动",
+                        "status": "running",
+                        "stage": "executing",
+                        "ownerEpoch": 2,
+                        "turnCount": 5,
+                        "createdAt": "2026-12-30T01:00:00Z",
+                        "updatedAt": "2026-12-30T01:08:00Z",
+                        "planSteps": [
+                            { "id": "s1", "title": "步骤一", "status": "done" },
+                            { "id": "s2", "title": "步骤二", "status": "in_progress" }
+                        ]
+                    }
+                }
+            }).to_string()
+        }
+    }));
+
+    let html = call_abi(json!({ "cmd": "render_surface", "surface": "c3" }))["payload"]["html"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        html.contains("1/3") && html.contains("步骤三"),
+        "stale HTTP and SSE payloads must NOT drop the 3-step plan to 2 rows: {html}"
     );
 }

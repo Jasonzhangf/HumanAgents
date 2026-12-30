@@ -6,7 +6,15 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     let task_val = val.get("task").unwrap_or(val);
     let snap_val = task_val.get("snapshot").unwrap_or(task_val);
     on_some(extract_task_live_telemetry(task_val), |(tid, tele)| { merge_task_live_telemetry(store, tid, tele); });
-    on_some(project_task_snapshot_value(task_val), |snap| { let _merged = store.sse_store.upsert_task_snapshot(None, snap); });
+    let mut stale_snapshot = false;
+    on_some(project_task_snapshot_value(task_val), |snap| {
+        let outcome = store.sse_store.upsert_task_snapshot(None, snap);
+        stale_snapshot = matches!(
+            outcome,
+            crate::ops::SseMergeOutcome::StaleTaskEpoch
+                | crate::ops::SseMergeOutcome::StaleTasksVersion
+        );
+    });
 
     let title = str_or(snap_val, "title", "directive")
         .unwrap_or(task_id)
@@ -620,6 +628,18 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     });
     when(recovery_class.as_deref().is_none_or(|s| s.trim().is_empty()), || {
         recovery_class = latest_journal_recovery_class.clone();
+    });
+    when(stale_snapshot, || {
+        on_some(
+            store
+                .task_details
+                .get(task_id)
+                .map(|d| d.plan_steps.clone())
+                .filter(|v| !v.is_empty()),
+            |prev_steps| {
+                plan_steps = prev_steps;
+            },
+        );
     });
     store.task_details.insert(
         task_id.to_string(),

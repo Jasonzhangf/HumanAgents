@@ -1771,7 +1771,10 @@ pub fn ingest_sse_event(
         let mut inline_task_id: Option<String> = None;
         let mut inline_task_status: Option<TaskStatus> = None;
         let mut inline_needs_human_decision = false;
-        let inline_tasks_version = val.get("tasksVersion").and_then(Value::as_u64);
+        let inline_tasks_version = val
+            .get("tasksVersion")
+            .or_else(|| val.get("data").and_then(|d| d.get("tasksVersion")))
+            .and_then(Value::as_u64);
         // A stale-version frame must never roll back an already newer authoritative task state.
         let inline_stale_version =
             inline_tasks_version.is_some_and(|v| v < store.sse_store.last_tasks_version());
@@ -1802,6 +1805,7 @@ pub fn ingest_sse_event(
                 });
             },
         );
+        when(!inline_stale_version, || {
         on_some(
             val.get("planSteps")
                 .or_else(|| val.get("plan_steps"))
@@ -1830,6 +1834,7 @@ pub fn ingest_sse_event(
                 });
             },
         );
+        });
         let kind = val.get("kind").and_then(Value::as_str).unwrap_or(event_name);
         when(kind == "task.updated" || kind == "task.model_switched", || {
             let d = val.get("data").unwrap_or(&val);
