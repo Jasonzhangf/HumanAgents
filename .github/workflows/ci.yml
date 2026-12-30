@@ -17,6 +17,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  tooling-hooks-linux:
+    name: Tooling Hooks (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install AppSDK Table Engine, Sealed WASM Chips and Chromium
+        run: bash scripts/install-ci-tools.sh
+
+      - name: Verify CI scratch provisioning contract
+        run: node --test scripts/install-ci-tools.test.mjs
+
+      - name: Run tooling hooks suite
+        run: node --test .agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs scripts/chip-feature-gate.test.mjs scripts/chip-feature-hook.test.mjs tests/release/chip-netlist-chain.test.mjs
+
   affected:
     name: Affected Module CI
     runs-on: ubuntu-latest
