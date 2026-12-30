@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-0213-hint-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0213",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/code_intel/nncode.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-config --lib bug0213_code_search_contract -- --nocapture",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest op_contract_table::routecodex_selection_tests::bug0213_code_search_contract_documents_literal_default_and_regex_opt_in ... FAILED\n\nfailures:\n\nfailures:\n    op_contract_table::routecodex_selection_tests::bug0213_code_search_contract_documents_literal_default_and_regex_opt_in\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/fix-0213-hint-20261229/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.67s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-fix-0213-hint/debug/deps/ha_config-8969328632645d72)\n\nthread 'op_contract_table::routecodex_selection_tests::bug0213_code_search_contract_documents_literal_default_and_regex_opt_in' (244876158) panicked at crates/ha-config/src/op_contract_table.rs:2718:13:\nassertion failed: description.contains(\"literal matching\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nerror: test failed, to rerun pass `-p ha-config --lib`\n",
+    "ran_at": "2026-12-29T16:30:17Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-operators --test nncode_code_intel_backend_blackbox bug0213_normalize -- --nocapture",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest bug0213_normalize_preserves_complete_diagnostic_hint ... FAILED\n\nfailures:\n\nfailures:\n    bug0213_normalize_preserves_complete_diagnostic_hint\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.73s\n     Running tests/nncode_code_intel_backend_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fix-0213-hint/debug/deps/nncode_code_intel_backend_blackbox-42c95e8b4df1040a)\n\nthread 'bug0213_normalize_preserves_complete_diagnostic_hint' (244880181) panicked at crates/ha-operators/tests/nncode_code_intel_backend_blackbox.rs:807:5:\nassertion `left == right` failed: {\"backend\":\"nn-code\",\"matches\":[],\"pattern\":\"a|b\",\"rc\":1,\"status\":\"not_found\",\"subcmd\":\"search\"}\n  left: None\n right: Some(Object {\"code\": String(\"LITERAL_PATTERN_LOOKS_REGEX\"), \"message\": String(\"Use regex: true\"), \"patterns\": Array [String(\"|\"), String(\".*\"), String(\"\\\\.\"), String(\"^\")]})\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nerror: test failed, to rerun pass `-p ha-operators --test nncode_code_intel_backend_blackbox`\n",
+    "ran_at": "2026-12-29T16:30:29Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-config --lib bug0213_code_search_contract -- --nocapture",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest op_contract_table::routecodex_selection_tests::bug0213_code_search_contract_documents_literal_default_and_regex_opt_in ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/fix-0213-hint-20261229/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.25s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-fix-0213-hint/debug/deps/ha_config-8969328632645d72)\n",
+    "ran_at": "2026-12-29T16:31:18Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-operators --test nncode_code_intel_backend_blackbox bug0213_normalize -- --nocapture",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest bug0213_normalize_preserves_complete_diagnostic_hint ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.02s\n     Running tests/nncode_code_intel_backend_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fix-0213-hint/debug/deps/nncode_code_intel_backend_blackbox-42c95e8b4df1040a)\n",
+    "ran_at": "2026-12-29T16:31:25Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-29T16:31:30Z",
+  "bug_bound_at": "2026-12-29T16:31:12Z",
+  "verified_at": "2026-12-29T16:31:30Z"
+}
