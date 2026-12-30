@@ -2580,3 +2580,96 @@
             .iter()
             .any(|e| e.tag == "nodes_metrics"));
     }
+
+    #[test]
+    fn hydrate_task_detail_matches_parallel_tool_results_by_call_id() {
+        let mut store = UiV2AppStore::demo(1280);
+        let detail_json = json!({
+            "task": {
+                "taskId": "task-par-tools",
+                "snapshot": {
+                    "taskId": "task-par-tools",
+                    "agentKey": "proj-x:worker",
+                    "status": "succeeded",
+                    "stage": "closed",
+                    "title": "并行工具调用回执匹配"
+                }
+            },
+            "journal": [
+                {
+                    "seq": 1,
+                    "kind": "tool.call",
+                    "ts": "2026-12-30T08:00:01Z",
+                    "data": { "callId": "c1", "name": "plan.update", "arguments": { "steps": [] } }
+                },
+                {
+                    "seq": 2,
+                    "kind": "tool.call",
+                    "ts": "2026-12-30T08:00:01Z",
+                    "data": { "callId": "c2", "name": "read_file", "arguments": { "path": "a.rs" } }
+                },
+                {
+                    "seq": 3,
+                    "kind": "tool.result",
+                    "ts": "2026-12-30T08:00:02Z",
+                    "data": { "callId": "c1", "name": "plan.update", "ok": true, "output": "ok" }
+                },
+                {
+                    "seq": 4,
+                    "kind": "tool.result",
+                    "ts": "2026-12-30T08:00:02Z",
+                    "data": { "callId": "c2", "name": "read_file", "ok": true, "output": "contents" }
+                }
+            ]
+        });
+        hydrate_task_detail(&mut store, "task-par-tools", &detail_json);
+        let detail = store.task_details.get("task-par-tools").expect("detail");
+        assert!(
+            detail.live_steps.iter().all(|s| s.status != "running"),
+            "no live_step may stay running after matched parallel results: {:?}",
+            detail.live_steps
+        );
+        assert_eq!(detail.live_steps.len(), 2);
+        assert_eq!(detail.live_steps[0].status, "ok");
+        assert_eq!(detail.live_steps[1].status, "ok");
+    }
+
+    #[test]
+    fn hydrate_task_detail_settles_unmatched_running_steps_on_terminal_task() {
+        let mut store = UiV2AppStore::demo(1280);
+        let detail_json = json!({
+            "task": {
+                "taskId": "task-unclosed-tool",
+                "snapshot": {
+                    "taskId": "task-unclosed-tool",
+                    "agentKey": "proj-x:worker",
+                    "status": "failed",
+                    "stage": "closed",
+                    "title": "未闭合工具调用终态收口",
+                    "planSteps": [
+                        { "id": "s1", "title": "更新计划", "status": "in_progress" }
+                    ]
+                }
+            },
+            "journal": [
+                {
+                    "seq": 1,
+                    "kind": "tool.call",
+                    "ts": "2026-12-30T08:00:01Z",
+                    "data": { "callId": "c1", "name": "plan.update", "arguments": { "steps": [] } }
+                }
+            ]
+        });
+        hydrate_task_detail(&mut store, "task-unclosed-tool", &detail_json);
+        let detail = store.task_details.get("task-unclosed-tool").expect("detail");
+        assert!(
+            detail.live_steps.iter().all(|s| s.status != "running"),
+            "terminal task must settle unmatched running live_steps: {:?}",
+            detail.live_steps
+        );
+        assert!(
+            detail.plan_steps.iter().all(|(st, _)| st != "in_progress"),
+            "terminal task must not expose in_progress plan_steps: {:?}",
+            detail.plan_steps
+        );
+    }

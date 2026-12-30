@@ -272,11 +272,21 @@ impl KernelRuntime {
     ) -> Result<crate::ProjectedTask, ha_types::KernelError> {
         let prev_steps = {
             let st = self.read_scheduler();
-            st.tasks
+            let snap = st
+                .tasks
                 .get(task_id)
-                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?
-                .plan_steps
-                .clone()
+                .ok_or_else(|| ha_types::KernelError::UnknownTask(task_id.to_string()))?;
+            if snap.stage == Some(ha_types::TaskStage::Closed)
+                || matches!(
+                    snap.status,
+                    ha_types::TaskStatus::Failed | ha_types::TaskStatus::Stopped
+                )
+            {
+                return Err(ha_types::KernelError::Invalid(format!(
+                    "task {task_id} is already terminal/closed; plan.update refused"
+                )));
+            }
+            snap.plan_steps.clone()
         };
         let (merged, any_done) = merge_task_plan_steps_chronological(prev_steps, incoming);
         let mut data = BTreeMap::new();

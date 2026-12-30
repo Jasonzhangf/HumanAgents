@@ -90,6 +90,14 @@ test('WASM UI renders compact bottom tiles for stabilized tasks, hides them duri
             stage: 'executing',
             createdAt: '2026-12-28T06:00:00Z',
             updatedAt: '2026-12-28T08:00:00Z',
+            lastExecutionAt: '2026-12-28T07:59:10Z',
+            liveStats: {
+              model: 'omlx.DeepSeek-V4.1-Flash',
+              lastRequestInputTokens: 100000,
+              lastRequestOutputTokens: 2000,
+              lastRequestCachedInputTokens: 95000,
+              lastExecutionAt: '2026-12-28T07:59:10Z',
+            },
             planSteps: [
               { id: 's1', title: '步骤1', status: 'done' },
               { id: 's2', title: '步骤2', status: 'in_progress' },
@@ -103,9 +111,15 @@ test('WASM UI renders compact bottom tiles for stabilized tasks, hides them duri
   const steady = callWasm(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   assert.ok(steady.includes('data-live-tile-dock="bottom"'), 'bottom tile dock must render in steady state');
   assert.ok(steady.includes('data-live-tile-task="task-bg-leader"'), 'background leader must render as compact capsule');
+  assert.ok(steady.includes('v2-live-capsule-main'), 'Tier 1 must wrap pill/activity/role in .v2-live-capsule-main');
   assert.ok(steady.includes('v2-live-capsule-pill'), 'Tier 1 must render capsule pill');
   assert.ok(steady.includes('v2-live-capsule-fill'), 'Tier 1 must render capsule progress fill');
   assert.ok(steady.includes('v2-live-capsule-activity'), 'Tier 1 must render capsule live activity');
+  assert.ok(steady.includes('v2-live-capsule-telemetry'), 'Tier 1 must render always-visible telemetry row below capsule');
+  assert.ok(steady.includes('data-live-activity-at="2026-12-28T07:59:10Z"'), 'telemetry row must show last execution timestamp');
+  assert.ok(steady.includes('缓存命中'), 'telemetry row must show cache hit rate');
+  assert.ok(steady.includes('单次请求 102.0K tok'), 'telemetry row must show latest single request size');
+  assert.ok(steady.includes('模型 omlx.DeepSeek-V4.1-Flash'), 'telemetry row must show model name');
   assert.ok(steady.includes('50%'), 'Tier 1 must show exact 50% progress (1*100/2)');
   assert.ok(!steady.includes('v2-live-plan-list'), 'collapsed capsule must hide full plan checklist');
 
@@ -169,6 +183,8 @@ test('WASM UI renders compact bottom tiles for stabilized tasks, hides them duri
   assert.ok(tileRuleStart >= 0, 'styles.css must define .v2-live-tile-dock');
   const tileCssSlice = css.slice(tileRuleStart, tileRuleStart + 3600);
   assert.ok(tileCssSlice.includes('.v2-live-tile'), 'styles.css must define .v2-live-tile');
+  assert.ok(tileCssSlice.includes('.v2-live-capsule-main'), 'styles.css must define .v2-live-capsule-main');
+  assert.ok(tileCssSlice.includes('.v2-live-capsule-telemetry'), 'styles.css must define .v2-live-capsule-telemetry');
   assert.ok(tileCssSlice.includes('.v2-live-capsule-pill'), 'styles.css must define .v2-live-capsule-pill');
   assert.ok(tileCssSlice.includes('.v2-live-capsule-fill'), 'styles.css must define .v2-live-capsule-fill');
   assert.ok(tileCssSlice.includes('.v2-live-tile.is-memory .v2-live-capsule-pill'), 'styles.css must define .v2-live-tile.is-memory .v2-live-capsule-pill');
@@ -177,6 +193,7 @@ test('WASM UI renders compact bottom tiles for stabilized tasks, hides them duri
   assert.ok(!tileCssSlice.includes('box-shadow'), 'capsule CSS must stay strictly flat (no box-shadow)');
   assert.ok(!tileCssSlice.includes('linear-gradient'), 'capsule CSS must stay strictly flat (no linear-gradient)');
   assert.ok(!tileCssSlice.includes('#3b82f6'), 'capsule CSS must not use banned blue tokens');
+  assert.ok(!tileCssSlice.includes('.v2-live-tile:hover .v2-live-capsule-telemetry'), 'telemetry row must always be visible without hover');
 });
 
 test('WASM UI renders blocked handed-off global:memory task as orange capsule rather than expanded inline', async () => {
