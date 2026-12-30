@@ -241,6 +241,14 @@ async fn blackbox_no_artificial_request_budget_allows_14_consecutive_tool_calls_
         .await
         .unwrap();
     assert_eq!(rt_status["contextWindowTokens"], 262_144);
+    assert!(
+        rt_status.get("projection").is_some(),
+        "GET /api/runtime/status must include authoritative projection: {rt_status}"
+    );
+    assert_eq!(
+        rt_status["projection"]["tasksVersion"], rt_status["tasksVersion"],
+        "projection.tasksVersion must match top-level tasksVersion"
+    );
 
     // 2. Register workspace strictly via public HTTP gateway
     let ws_created: Value = client

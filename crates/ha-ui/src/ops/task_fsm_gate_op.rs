@@ -1855,6 +1855,9 @@ pub struct GlobalWorkersDistribution {
     pub pending_groups: Vec<GlobalWorkerProjectGroup>,
     project_running_map: std::collections::BTreeMap<String, usize>,
     ceo_running: usize,
+    project_waiting_map: std::collections::BTreeMap<String, usize>,
+    ceo_waiting: usize,
+    pub working_task_ids: std::collections::BTreeSet<String>,
 }
 
 impl GlobalWorkersDistribution {
@@ -1864,6 +1867,18 @@ impl GlobalWorkersDistribution {
 
     pub fn ceo_running_count(&self) -> usize {
         self.ceo_running
+    }
+
+    pub fn project_waiting_count(&self, project_id: &str) -> usize {
+        self.project_waiting_map.get(project_id).copied().unwrap_or(0)
+    }
+
+    pub fn ceo_waiting_count(&self) -> usize {
+        self.ceo_waiting
+    }
+
+    pub fn is_task_working(&self, task_id: &str) -> bool {
+        self.working_task_ids.contains(task_id)
     }
 
     pub fn non_running_total(&self) -> usize {
@@ -1886,6 +1901,11 @@ pub fn build_global_workers_distribution(
     let mut ceo_running = 0usize;
     let mut project_running_map: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
+    let mut ceo_waiting = 0usize;
+    let mut project_waiting_map: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut working_task_ids: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     let mut role_counts_arr = [0usize; 8];
     let mut running_buckets: std::collections::BTreeMap<String, GlobalWorkerProjectGroup> =
         std::collections::BTreeMap::new();
@@ -1922,16 +1942,32 @@ pub fn build_global_workers_distribution(
     };
 
     let auth_proj = store.authoritative_projection.as_ref();
+    let auth_is_behind = auth_proj
+        .is_some_and(|p| store.sse_store.last_tasks_version() > p.tasks_version);
     if let Some(proj) = auth_proj {
         for (auth_pid, p_proj) in &proj.projects {
             for rt in &p_proj.reasoning_tasks {
                 let Some(tid) = rt.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
                     continue;
                 };
+                let snap_opt = store.sse_store.get_task(tid);
+                if snap_opt.is_some_and(|s| s.archived || s.status.is_terminal()) {
+                    continue;
+                }
+                if auth_is_behind {
+                    if let Some(snap) = snap_opt {
+                        if !crate::ops::is_task_runtime_actively_working(
+                            snap,
+                            store.task_runtime_status_for(&snap.task_id),
+                        ) {
+                            continue;
+                        }
+                    }
+                }
                 if !counted_running_ids.insert(tid.to_string()) {
                     continue;
                 }
-                let snap_opt = store.sse_store.get_task(tid);
+                working_task_ids.insert(tid.to_string());
                 let (proj_id, proj_name, is_global) = if store.projects.iter().any(|p| p.id == *auth_pid) {
                     (
                         auth_pid.clone(),
@@ -2060,6 +2096,7 @@ pub fn build_global_workers_distribution(
 
         if is_working {
             running_total += 1;
+            working_task_ids.insert(task.task_id.clone());
             role_counts_arr[role.order as usize] += 1;
             if is_global {
                 ceo_running += 1;
@@ -2068,6 +2105,11 @@ pub fn build_global_workers_distribution(
             }
             push_item(&mut running_buckets, proj_id, proj_name, is_global, item);
         } else {
+            if is_global {
+                ceo_waiting += 1;
+            } else {
+                *project_waiting_map.entry(proj_id.clone()).or_insert(0) += 1;
+            }
             match st.status_key {
                 "blocked" => blocked_total += 1,
                 "queued" => queued_total += 1,
@@ -2114,6 +2156,9 @@ pub fn build_global_workers_distribution(
         pending_groups: finalize_groups(pending_buckets),
         project_running_map,
         ceo_running,
+        project_waiting_map,
+        ceo_waiting,
+        working_task_ids,
     }
 }
 
