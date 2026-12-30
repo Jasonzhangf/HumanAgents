@@ -1582,7 +1582,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         ])
         .with_group(G::Workspace),
     ws_ro("code.op", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
-        "Code AST & search.",
+        "Code AST & search. search pattern (or query) defaults to literal matching; regex syntax (|, .*, \\., ^) requires params.regex: true.",
         &[
             req("action", StrEnum(&["query", "search", "symbols", "calls", "value_flow"]), ""),
             opt("query", Str, ""),
@@ -1590,7 +1590,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("scope", Str, ""),
             opt("file", Str, ""),
             opt("limit", Num, ""),
-            opt("params", AnyObj, ""),
+            opt("params", AnyObj, "search: {pattern: string, regex?: boolean}; pattern defaults to literal matching. Regex patterns (|, .*, \\., ^) require regex: true."),
         ])
         .with_group(G::Code).expose(R::ALL),
     kr_mut("exec.op", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
@@ -2709,6 +2709,19 @@ pub fn lookup_tool_group_by_code(code: &str) -> Option<&'static ToolGroupRow> {
 #[cfg(test)]
 mod routecodex_selection_tests {
     use super::*;
+
+    #[test]
+    fn bug0213_code_search_contract_documents_literal_default_and_regex_opt_in() {
+        let row = lookup_op_contract("code.op").unwrap();
+        let params = row.params.iter().find(|p| p.name == "params").unwrap();
+        for description in [row.description, params.desc] {
+            assert!(description.contains("literal matching"));
+            assert!(description.contains("regex: true"));
+            for syntax in ["|", ".*", "\\.", "^"] {
+                assert!(description.contains(syntax), "missing {syntax}: {description}");
+            }
+        }
+    }
 
     #[test]
     fn ambiguous_operation_contract_match_is_rejected() {

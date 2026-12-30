@@ -31,6 +31,7 @@ const COPIED_ENVELOPE_KEYS: &[&str] = &[
     "kinds",
     "resolvedAnchor",
     "terminalReason",
+    "diagnosticHint",
     "provenanceCommand",
     "unverifiedCandidates",
     "unverifiedTruncated",
