@@ -4760,6 +4760,10 @@ impl UiV2AppStore {
                 self.session_subview = match clean {
                     "orchestrator" => "orchestrator".to_string(),
                     "workers" => "workers".to_string(),
+                    "board" => {
+                        live_sync::queue_project_swarm_board(self);
+                        "board".to_string()
+                    }
                     _ => "interactive".to_string(),
                 };
                 self.active_worker_focus.clear();

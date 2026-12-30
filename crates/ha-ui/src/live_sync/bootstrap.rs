@@ -804,9 +804,7 @@ pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_
         &format!("design:{project_id}"),
         &format!("design/list?projectId={enc_pid}"),
     );
-    when(store.active_center_tab == "board", || {
-        queue_project_swarm_board(store);
-    });
+    queue_project_swarm_board(store);
 }
 
 pub fn on_session_selected(store: &mut UiV2AppStore, agent_key: &str) {

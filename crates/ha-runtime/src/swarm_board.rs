@@ -93,10 +93,12 @@ fn task_matches_mention_list(t: &TaskSnapshot, root_task_id: &str, mentions: &[S
         .as_deref()
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
+    let is_leader_like = role_tag == "leader" || role_tag == "lead";
     mentions.iter().any(|m| {
         m == &id_low
             || m == role_tag
-            || (role_tag == "leader" && (m == "coordinator" || m == "implicit"))
+            || (is_leader_like
+                && (m == "leader" || m == "lead" || m == "coordinator" || m == "implicit"))
             || (!agent_low.is_empty() && m == &agent_low)
     })
 }

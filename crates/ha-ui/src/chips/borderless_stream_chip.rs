@@ -53,6 +53,8 @@ pub struct StreamCanvasViewModel<'a> {
     pub session_subview: &'a str,
     pub active_worker_focus: &'a str,
     pub session_worker_tasks: Vec<&'a TaskSnapshot>,
+    pub board_notes_count: usize,
+    pub embedded_board_html: String,
     pub header_title: String,
     pub header_subtitle: String,
     pub startup_gate_reason: Option<&'a str>,
@@ -424,6 +426,13 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
             lane_tasks.truncate(48);
             lane_tasks
         },
+        board_notes_count: store.swarm_board_notes.len(),
+        embedded_board_html: mux::mux2_lazy(
+            store.session_subview == "board",
+            store,
+            |s| crate::chips::project_global_panels_chip::render_embedded_board_panel(s),
+            |_| String::new(),
+        ),
         header_title,
         header_subtitle,
         startup_gate_reason: store.startup_gate_reason.as_deref(),
@@ -3189,7 +3198,7 @@ fn render_interactive_mode_role_strip(
 fn render_stream_head_ceo(vm: &StreamCanvasViewModel<'_>) -> String {
     let role_strip_html = render_interactive_mode_role_strip(vm, "CEO");
     format!(
-        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="board">Board ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
         escape_html(&vm.header_title),
         escape_html(&vm.header_subtitle),
     )
@@ -3230,7 +3239,7 @@ fn render_stream_head_project(vm: &StreamCanvasViewModel<'_>) -> String {
         },
     );
     format!(
-        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="board">Board ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
         escape_html(&vm.header_title),
         escape_html(&vm.header_subtitle),
     )
@@ -3907,6 +3916,7 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
         ("interactive", interactive_tab_label, None::<usize>),
         ("orchestrator", "编排", Some(orchestrator_count)),
         ("workers", "Workers", Some(working_count)),
+        ("board", "Board", Some(vm.board_notes_count)),
     ];
     let mut out = String::from(r#"<div class="session-view-tabs" role="tablist" aria-label="Session 视图">"#);
     for (key, label, count) in rows {
@@ -4817,12 +4827,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(9600);
     out.push_str(r#"<div class="session-stream-region" id="ha-stream-region">"#);
     let show_session_views = vm.scene != PrimaryScene::ImplicitReadonlyDrill;
-    let (orchestrator_cnt, workers_cnt) = session_subview_counts(&vm);
-    let toolbar_cls = mux::mux2(
-        orchestrator_cnt == 0 && workers_cnt == 0 && vm.session_subview == "interactive",
-        "session-view-toolbar is-idle-collapsed",
-        "session-view-toolbar",
-    );
+    let toolbar_cls = "session-view-toolbar";
     mux::mux2_lazy(
         show_session_views,
         (),
@@ -5012,6 +5017,11 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 "workers",
                 render_session_workers_pane(&vm),
             ));
+            out.push_str(&render_session_subview_pane(
+                &vm,
+                "board",
+                vm.embedded_board_html.clone(),
+            ));
         },
         |_| (),
     );
@@ -5077,7 +5087,7 @@ mod tests {
         assert!(!ceo_html.contains("ceo-tile-grid"));
         assert!(!ceo_html.contains(r#"data-toggle-fold="ceo_proj_tile:humanagent""#));
         assert!(ceo_html.contains("跨机项目实时脉冲"));
-        assert!(ceo_html.contains(r#"data-goto-panel="board""#));
+        assert!(ceo_html.contains(r#"data-session-subview="board""#));
 
         store
             .apply_action(UiV2Action::SelectProject {
@@ -5088,6 +5098,27 @@ mod tests {
         assert!(proj_html.contains("session-view-tabs"));
         assert!(proj_html.contains(r#"data-session-subview="interactive""#));
         assert!(proj_html.contains(r#"data-session-subview="workers""#));
+        assert!(proj_html.contains(r#"data-session-subview="board""#));
+        store
+            .apply_action(UiV2Action::SetSessionSubview {
+                subview: "board".into(),
+            })
+            .unwrap();
+        let board_tab_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(
+            board_tab_html.contains(r#"data-session-pane="board""#),
+            "board subview pane must be mounted: {board_tab_html}"
+        );
+        assert!(
+            board_tab_html.contains("ha-board-page")
+                && board_tab_html.contains("data-board-notes=\"panel\""),
+            "board subview must reuse render_board_panel swimlanes and notes panel"
+        );
+        store
+            .apply_action(UiV2Action::SetSessionSubview {
+                subview: "interactive".into(),
+            })
+            .unwrap();
         assert!(proj_html.contains("task-worker-chips"));
         assert!(!proj_html.contains("v2-task-dock"));
         assert!(!proj_html.contains("[Worker]"));
@@ -5690,7 +5721,7 @@ mod tests {
     }
 
     #[test]
-    fn session_view_toolbar_collapses_when_idle_interactive_and_expands_with_live_tasks() {
+    fn session_view_toolbar_stays_visible_for_board_tab_even_when_idle() {
         let mut store = UiV2AppStore::new(390);
         crate::live_sync::clear_demo_seeds_for_live_mode(&mut store);
         store.scene = PrimaryScene::CeoOriginHome;
@@ -5698,8 +5729,10 @@ mod tests {
         store.session_subview = "interactive".into();
 
         let idle_html = render_borderless_stream_chip(&store).unwrap();
-        assert!(idle_html.contains(r#"class="session-view-toolbar is-idle-collapsed""#));
+        assert!(idle_html.contains(r#"class="session-view-toolbar""#));
         assert!(idle_html.contains(r#"class="session-view-tabs""#));
+        assert!(idle_html.contains(r#"data-session-subview="board""#));
+        assert!(!idle_html.contains("is-idle-collapsed"));
 
         let _outcome = store
             .sse_store
