@@ -10,6 +10,7 @@
     ".appsdk/chip-change-receipt-restart-recovery-20261229.json",
     ".appsdk/chip-change-receipt-reuse-table-guards-20261229.json",
     ".appsdk/chip-change-receipt-silence-stall-and-anomaly-cards-20261229.json",
+    ".appsdk/chip-change-receipt-state-machine-structural-20261229.json",
     ".appsdk/chip-change-receipt-turbo-writescope-and-deadlock-20261229.json",
     "crates/ha-compile-gate/src/lib.rs",
     "crates/ha-config/prompts/items/core_identity.md",
@@ -20,6 +21,7 @@
     "crates/ha-operators/src/fsm/mod.rs",
     "crates/ha-operators/src/fsm/patrol_fsm_op.rs",
     "crates/ha-operators/src/fsm/stall_watchdog_op.rs",
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
     "crates/ha-operators/src/fsm/tool_permission_policy_op.rs",
     "crates/ha-operators/src/mcp_op.rs",
     "crates/ha-operators/src/runtime_policy_tables.rs",
@@ -28,6 +30,7 @@
     "crates/ha-operators/tests/bedrock_context_assembly_whitebox.rs",
     "crates/ha-operators/tests/patrol_status_tables.rs",
     "crates/ha-operators/tests/s5_turn_context_concurrency_notice.rs",
+    "crates/ha-operators/tests/task_journal_reducer_contract.rs",
     "crates/ha-runtime/src/boot_recovery.rs",
     "crates/ha-runtime/src/dispatch/edge_tools.rs",
     "crates/ha-runtime/src/dispatch/mod.rs",
@@ -35,14 +38,21 @@
     "crates/ha-runtime/src/dispatch/task/close_turn.rs",
     "crates/ha-runtime/src/dispatch/tech_master_evolution.rs",
     "crates/ha-runtime/src/escalation/escalate_flow.rs",
+    "crates/ha-runtime/src/lib.rs",
     "crates/ha-runtime/src/patrol_timer_runtime/watchdog/auto_recovery.rs",
     "crates/ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs",
+    "crates/ha-runtime/src/runtime_fault.rs",
     "crates/ha-runtime/src/task_lifecycle/transitions.rs",
     "crates/ha-runtime/src/turn_loop/context.rs",
+    "crates/ha-runtime/src/turn_loop/mod.rs",
     "crates/ha-runtime/tests/boot_quarantine_and_sweep.rs",
+    "crates/ha-runtime/tests/ontology_gates.rs",
     "crates/ha-runtime/tests/store_lifecycle_error_recovery_blackbox.rs",
     "crates/ha-runtime/tests/turbo_writescope_and_deadlock_blackbox.rs",
     "crates/ha-store/src/journal.rs",
+    "crates/ha-store/src/lib.rs",
+    "crates/ha-store/src/snapshot.rs",
+    "crates/ha-store/tests/task_journal_reducers.rs",
     "crates/ha-types/src/atomic_fs.rs",
     "crates/ha-types/src/bedrock_tunables.rs",
     "crates/ha-types/src/task.rs",
@@ -51,6 +61,7 @@
     "crates/ha-ui/src/live_sync/wire_dto.rs",
     "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
     "crates/ha-ui/tests/error_recovery_ui_whitebox.rs",
+    "docs/architecture/quality-baseline.json",
     "docs/audits/2026-12-29-restart-recovery-state-machine-audit.md",
     "docs/chip-netlist.md",
     "docs/plans/2026-12-29-restart-recovery-fix-plan.md"
@@ -70,21 +81,21 @@
     "ran_at": "2026-12-29T14:18:34Z"
   },
   "whitebox_green": {
-    "cmd": "RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo PATH=/Users/fanzhang/.cargo/bin:$PATH TMPDIR=/Volumes/extension/tmp/humanagent CARGO_TARGET_DIR=/Volumes/extension/code/humanagent/target cargo test -p ha-operators --test patrol_status_tables",
+    "cmd": "RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo PATH=/Users/fanzhang/.cargo/bin:$PATH TMPDIR=/Volumes/extension/tmp/humanagent CARGO_TARGET_DIR=/Volumes/extension/code/humanagent/target cargo test -p ha-operators --test task_journal_reducer_contract",
     "exit_code": 0,
-    "stdout_tail": "\nrunning 2 tests\ntest ready_for_review_is_non_terminal_and_not_live_active ... ok\ntest every_task_status_is_covered_by_patrol_tables_without_panicking ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
-    "stderr_tail": "...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.28s\n     Running tests/patrol_status_tables.rs (/Volumes/extension/code/humanagent/target/debug/deps/patrol_status_tables-b01f264c02562f05)\n",
-    "ran_at": "2026-12-29T15:46:46Z"
+    "stdout_tail": "\nrunning 1 test\ntest every_task_fsm_event_kind_has_snapshot_reducer ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "elegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variants `DenyProtectedReadonly` and `DenyOutsideRestrictedScope` are never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:391:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variants in this enum\n...\n391 |     DenyProtectedReadonly,\n    |     ^^^^^^^^^^^^^^^^^^^^^\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 42 warnings (run `cargo fix --lib -p ha-operators` to apply 38 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.13s\n     Running tests/task_journal_reducer_contract.rs (/Volumes/extension/code/humanagent/target/debug/deps/task_journal_reducer_contract-a92e376f3a606331)\n",
+    "ran_at": "2026-12-30T00:26:49Z"
   },
   "blackbox_green": {
-    "cmd": "RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo PATH=/Users/fanzhang/.cargo/bin:$PATH TMPDIR=/Volumes/extension/tmp/humanagent CARGO_TARGET_DIR=/Volumes/extension/code/humanagent/target cargo test -p ha-config --test lean_role_contract",
+    "cmd": "RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo PATH=/Users/fanzhang/.cargo/bin:$PATH TMPDIR=/Volumes/extension/tmp/humanagent CARGO_TARGET_DIR=/Volumes/extension/code/humanagent/target cargo test -p ha-runtime --test boot_quarantine_and_sweep --test lifecycle_audit_fixes_blackbox",
     "exit_code": 0,
-    "stdout_tail": "for_every_role ... ok\ntest adaptive_ceremony_scales_by_tier_l0_exempt_vs_l1_l2_4d_review ... ok\ntest project_agents_md_fits_runtime_budget_and_no_duplicate_skills ... ok\ntest isomorphic_scope_bounded_managers_and_tagged_checkpoint_buoy_contract ... ok\ntest compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication ... ok\ntest durable_agent_vocabulary_contracts_stay_locked ... ok\ntest parallel_fanout_and_shared_worktree_worker_contract ... ok\ntest standalone_prompts_line_lengths_and_skill_descriptions_stay_lean ... ok\ntest builtin_skills_invoke_cold_tools_via_tool_call_and_preserve_artistic_exploration_stance ... ok\ntest p0_contracts_no_wake_policy_any_shards_visible_and_wide_dag_protocol ... ok\ntest two_tier_charter_prompt_and_cold_tool_contract ... ok\ntest builtin_prompt_items_do_not_reference_deprecated_chat_reply ... ok\ntest all_builtin_prompts_and_skills_are_pure_english_with_chinese_user_reply_rule ... ok\ntest compiled_role_prompts_only_reference_role_exposed_tools ... ok\ntest builtin_prompts_and_skills_enforce_single_track_exec_closeout_review_and_spec_confirm ... ok\n\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
-    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/lean_role_contract.rs (/Volumes/extension/code/humanagent/target/debug/deps/lean_role_contract-4e57afc1b7075941)\n",
-    "ran_at": "2026-12-29T15:46:46Z"
+    "stdout_tail": "tines_task_and_clean_turn_resets_strikes ... ok\ntest single_crashing_task_quarantines_while_healthy_sibling_continues ... ok\ntest quarantined_parent_prunes_unsettled_child_with_terminal_wal_event ... ok\ntest unplanned_restart_storm_pauses_auto_resume_without_quarantining_tasks ... ok\ntest planned_ota_restarts_do_not_quarantine_running_task ... ok\ntest boot_sweeps_stale_live_turn_context_but_preserves_ask_user_and_midturn ... ok\ntest startup_gate_deferred_survives_restart_and_retains_pending_tasks ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s\n\n\nrunning 5 tests\ntest server_calibrated_token_budget_triggers_75pct_rotation_when_local_underestimates ... ok\ntest global_memory_cross_project_shares_byte_identical_system_prompt_without_workspace_contamination ... ok\ntest usage_ledger_boot_hydration_streams_incrementally_via_snapshot_and_compaction_resets ... ok\ntest tech_master_live_turn_context_cold_disk_reload_preserves_mode_and_clones_worker_context ... ok\ntest utf8_goal_short_tag_and_default_main_session_intake_fastpath_regression ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s\n\n",
+    "stderr_tail": "^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `extract_panic_payload_message` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:448:15\n    |\n448 | pub(crate) fn extract_panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {\n    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:915:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n915 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 6 warnings (run `cargo fix --lib -p ha-runtime` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.03s\n     Running tests/boot_quarantine_and_sweep.rs (/Volumes/extension/code/humanagent/target/debug/deps/boot_quarantine_and_sweep-673b934abb1ca3e6)\n     Running tests/lifecycle_audit_fixes_blackbox.rs (/Volumes/extension/code/humanagent/target/debug/deps/lifecycle_audit_fixes_blackbox-4f8f9571c7e79d75)\n",
+    "ran_at": "2026-12-30T00:27:05Z"
   },
   "netlist_summary": {
-    "files_scanned": 618,
+    "files_scanned": 619,
     "circuits": 120,
     "chips": 262,
     "registered_chips": 126,
@@ -104,7 +115,7 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2026-12-29T15:46:52Z",
+  "updated_at": "2026-12-30T00:27:11Z",
   "bug_bound_at": "2026-12-29T14:18:34Z",
-  "verified_at": "2026-12-29T15:46:52Z"
+  "verified_at": "2026-12-30T00:27:11Z"
 }

@@ -3546,9 +3546,15 @@ async fn gate_global_startup_restart_storm_pauses_once_without_per_task_approval
         "restart storm must NOT create per-task/per-agent approval items"
     );
 
-    // Resolving with allow_inference = false clears the global gate cleanly without starting inference
-    let cleared = rt.resolve_startup_inference_gate(false);
+    // Resolving with allow_inference = false pauses auto-inference now but durably retains
+    // pending tasks as deferred so a later resolve(true) can still resume them.
+    let deferred = rt.resolve_startup_inference_gate(false);
+    assert!(!deferred.paused);
+    assert!(deferred.deferred);
+    assert_eq!(deferred.pending_task_ids.len(), 1);
+    let cleared = rt.resolve_startup_inference_gate(true);
     assert!(!cleared.paused);
+    assert!(!cleared.deferred);
     assert!(cleared.pending_task_ids.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);

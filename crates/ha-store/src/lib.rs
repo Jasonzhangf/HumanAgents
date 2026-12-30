@@ -17,7 +17,7 @@ pub use document::{
     read_json_document, remove_dir_all_if_exists, remove_file_if_exists, write_file_atomic,
     write_json_document, IncrementalJsonlFoldCache, StampedFileCache,
 };
-pub use snapshot::snapshot_after_checkpoint;
+pub use snapshot::{has_task_journal_reducer, snapshot_after_checkpoint};
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -191,6 +191,7 @@ pub struct JsonlStore {
     pub(crate) snapshot_cache: Mutex<BoundedLruMap<PathBuf, snapshot::CachedTaskSnapshotAcc>>,
     pub(crate) input_scan_cache: Mutex<BoundedLruMap<PathBuf, CachedJournalInputScan>>,
     file_meta_cache: Mutex<BoundedLruMap<PathBuf, FileMeta>>,
+    corrupt_journal_cache: Mutex<HashMap<PathBuf, String>>,
     pub(crate) archive_index_cache: Mutex<Option<archive_pack::ArchivePackIndex>>,
 }
 
@@ -221,6 +222,7 @@ impl JsonlStore {
             snapshot_cache: Mutex::new(BoundedLruMap::new(snapshot_cap.max(1))),
             input_scan_cache: Mutex::new(BoundedLruMap::new(snapshot_cap.max(1))),
             file_meta_cache: Mutex::new(BoundedLruMap::new(meta_cap.max(1))),
+            corrupt_journal_cache: Mutex::new(HashMap::new()),
             archive_index_cache: Mutex::new(None),
         }
     }

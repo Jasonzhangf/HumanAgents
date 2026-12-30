@@ -189,15 +189,25 @@ impl KernelRuntime {
         // Step 3: Short write-lock state commit and error handling
         let mut st = self.write_scheduler();
         let freezing = self.is_restarting_freeze();
-        if *abort.borrow() || !st.abort_txs.contains_key(id) || freezing {
+        if freezing {
+            // Planned OTA freeze must keep the task Running in WAL so the next boot's
+            // planned-restart recovery resumes it; writing task.stopped here would turn it
+            // into a terminal Stopped record and break seamless restart recovery.
+            if let Ok(Some((_, started))) = journal_result {
+                st.tasks.insert(id.into(), Arc::new(started));
+            }
+            drop(st);
+            self.finalize_turn(id, None);
+            return Ok(None);
+        }
+        if *abort.borrow() || !st.abort_txs.contains_key(id) {
             if let Ok(Some((_, started))) = journal_result {
                 st.tasks.insert(id.into(), Arc::new(started.clone()));
                 drop(st);
-                let (reason, msg) = if freezing {
-                    ("restarting_freeze", "Task stopped cleanly due to restarting freeze immediately after start")
-                } else {
-                    ("aborted_after_start", "Task aborted immediately after start before entering turn loop")
-                };
+                let (reason, msg) = (
+                    "aborted_after_start",
+                    "Task aborted immediately after start before entering turn loop",
+                );
                 match self.store.cas_task_transition(id, started.owner_epoch, "task.stopped", |_, _| {
                     BTreeMap::from([
                         ("reason".into(), json!(reason)),
@@ -317,79 +327,121 @@ impl KernelRuntime {
         self: &Arc<Self>,
         task_id: &str,
         epoch: u64,
-        mut abort_rx: watch::Receiver<bool>,
+        abort_rx: watch::Receiver<bool>,
     ) {
-        use futures_util::FutureExt;
-
-        let turn_outcome = std::panic::AssertUnwindSafe(async {
-            {
-                let mut st = self.write_scheduler();
-                st.pending_context_resets.remove(task_id);
-                st.pending_atomic_checkpoint_saves.remove(task_id);
-                st.checkpoint_loads_by_task.remove(task_id);
-            }
-            let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {
-                Ok(Some(started)) => started,
-                Ok(None) => return None,
-                Err((failure, err)) => {
-                    self.report_admission_error(task_id, failure, &err);
-                    return None;
-                }
-            };
-            if *abort_rx.borrow() {
-                return Some(None);
-            }
-
-            let ws_root = snap
-                .workspace_cwd
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| {
-                    snap.project_id
-                        .as_deref()
-                        .and_then(|pid| self.find_project_cwd(pid))
-                        .map(PathBuf::from)
-                })
-                .unwrap_or_else(|| self.config.agent_cwd.clone());
-
-            let live_turn_out = if self.config.provider_mode == "fake" {
-                if let Err(err) = self.run_fake_turn(task_id, &snap, &holder) {
-                    let failure = BTreeMap::from([("message".into(), json!(err.to_string()))]);
-                    if let Err(write_err) = self.store.append(
+        let guarded = std::panic::AssertUnwindSafe(
+            self.run_task_with_abort_inner(task_id, epoch, abort_rx),
+        );
+        let outcome = futures_util::FutureExt::catch_unwind(guarded).await;
+        if let Err(payload) = outcome {
+            let panic_msg = crate::runtime_fault::format_panic_payload(payload.as_ref());
+            eprintln!(
+                "[ha-runtime][turn_loop] uncaught task panic task={task_id} panic={panic_msg}"
+            );
+            self.record_task_runtime_fault(
+                task_id,
+                "turn_loop",
+                "run_task_with_abort",
+                &panic_msg,
+                None,
+            );
+            if self.store.has_task_quarantine(task_id).is_none() {
+                let needs_failure = self
+                    .store
+                    .rebuild_task_snapshot(task_id)
+                    .map_or(true, |snap| {
+                        !(snap.status.is_terminal() && snap.stage == Some(ha_types::TaskStage::Closed))
+                    });
+                if needs_failure {
+                    let mut failure = BTreeMap::new();
+                    failure.insert("code".into(), json!("runtime_panic"));
+                    failure.insert("message".into(), json!(panic_msg));
+                    failure.insert("retryable".into(), json!(false));
+                    failure.insert("recoveryClass".into(), json!("terminal_logic"));
+                    if let Err(err) = self.store.append(
                         &self.store.journal_path(task_id),
                         "task.failed",
                         failure,
                     ) {
                         eprintln!(
-                            "fake turn {task_id} failed: {err}; failure journal: {write_err}"
+                            "[ha-runtime][turn_loop] failed to persist runtime_panic task.failed for {task_id}: {err}"
                         );
                     }
                 }
-                None
-            } else {
-                self.run_live_turn(task_id, &snap, &holder, &ws_root, &mut abort_rx)
-                    .await
-            };
-            Some(live_turn_out)
-        })
-        .catch_unwind()
-        .await;
-
-        match turn_outcome {
-            Ok(None) => {}
-            Ok(Some(live_turn_out)) => {
-                // Single unified exit funnel: ALWAYS rebuilds snapshot, persists/clears LiveTurnContext,
-                // removes `active`/`abort_txs`, and broadcasts `task.updated`.
-                self.finalize_turn(task_id, live_turn_out);
             }
-            Err(panic_payload) => {
-                let panic_msg = extract_panic_payload_message(panic_payload.as_ref());
-                self.isolate_task_panic_failure(task_id, &panic_msg);
-                self.finalize_turn(task_id, None);
-            }
+            self.broadcast_update(
+                "task.state_anomaly",
+                json!({
+                    "taskId": task_id,
+                    "reason": "runtime_panic",
+                    "message": panic_msg,
+                }),
+            );
+            self.finalize_turn(task_id, None);
         }
+    }
+
+    async fn run_task_with_abort_inner(
+        self: &Arc<Self>,
+        task_id: &str,
+        epoch: u64,
+        mut abort_rx: watch::Receiver<bool>,
+    ) {
+        {
+            let mut st = self.write_scheduler();
+            st.pending_context_resets.remove(task_id);
+            st.pending_atomic_checkpoint_saves.remove(task_id);
+            st.checkpoint_loads_by_task.remove(task_id);
+        }
+        let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {
+            Ok(Some(started)) => started,
+            Ok(None) => return,
+            Err((failure, err)) => {
+                self.report_admission_error(task_id, failure, &err);
+                return;
+            }
+        };
+        if *abort_rx.borrow() {
+            self.finalize_turn(task_id, None);
+            return;
+        }
+
+        let ws_root = snap
+            .workspace_cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                snap.project_id
+                    .as_deref()
+                    .and_then(|pid| self.find_project_cwd(pid))
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| self.config.agent_cwd.clone());
+
+        let live_turn_out = if self.config.provider_mode == "fake" {
+            if let Err(err) = self.run_fake_turn(task_id, &snap, &holder) {
+                let failure = BTreeMap::from([("message".into(), json!(err.to_string()))]);
+                if let Err(write_err) = self.store.append(
+                    &self.store.journal_path(task_id),
+                    "task.failed",
+                    failure,
+                ) {
+                    eprintln!(
+                        "fake turn {task_id} failed: {err}; failure journal: {write_err}"
+                    );
+                }
+            }
+            None
+        } else {
+            self.run_live_turn(task_id, &snap, &holder, &ws_root, &mut abort_rx)
+                .await
+        };
+
+        // Single unified exit funnel: ALWAYS rebuilds snapshot, persists/clears LiveTurnContext,
+        // removes `active`/`abort_txs`, and broadcasts `task.updated`.
+        self.finalize_turn(task_id, live_turn_out);
     }
 }
 
