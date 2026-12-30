@@ -1,0 +1,78 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-ui-sse-storm-and-boot-prune-20261229",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0220",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-sse-storm-and-boot-prune.json",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ha_ui.wasm",
+    "clients/harmony/entry/src/main/resources/rawfile/web/index.html",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ui-version.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/index.html",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-runtime/src/boot_recovery.rs",
+    "crates/ha-runtime/tests/boot_quarantine_and_sweep.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/tests/sse_activity_storm_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/index.html",
+    "docs/ui/v2/ui-version.json",
+    "tests/ui/v2-sse-activity-storm-blackbox.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --test sse_activity_storm_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest sse_activity_events_do_not_storm_snapshot_runtime_status_or_repeated_journals ... FAILED\n\nfailures:\n\n---- sse_activity_events_do_not_storm_snapshot_runtime_status_or_repeated_journals stdout ----\n\nthread 'sse_activity_events_do_not_storm_snapshot_runtime_status_or_repeated_journals' (256371112) panicked at crates/ha-ui/tests/sse_activity_storm_whitebox.rs:149:5:\nunchanged snapshot must not re-fetch already-hydrated live_journal: [\"live_journal:task-active\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    sse_activity_events_do_not_storm_snapshot_runtime_status_or_repeated_journals\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "0:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 45.93s\n     Running tests/sse_activity_storm_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-sse-boot/debug/deps/sse_activity_storm_whitebox-d0d9dad032163355)\nerror: test failed, to rerun pass `-p ha-ui --test sse_activity_storm_whitebox`\n",
+    "ran_at": "2026-12-30T03:47:02Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-sse-activity-storm-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "') !== openSessionSwipeKey) {\n              closeOpenSessionSwipe();\n            }\n          }, { passive: true, capture: true });\n    \n          rootEl.addEventListener('scroll', (ev) => {\n            if (openSessionSwipeKey && slotForEventTarget(ev.target) === 'left') {\n              closeOpenSessionSwipe();\n            }\n          }, { passive: true, capture: true });\n        }\n        initSessionSwipeActions();\n    \n        bootUiV2().catch((err) => {\n          rootEl.innerHTML = `<div style=\"padding:24px;color:#ffffff;font-family:monospace;\">UI V2 WASM 初始化失败: ${String(err)}</div>`;\n        });\n      </script>\n    </body>\n    </html>\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/fix-ui-sse-storm-and-boot-prune-20261229/tests/ui/v2-sse-activity-storm-blackbox.test.mjs:27:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 89.394667\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T03:47:03Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --test sse_activity_storm_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest sse_activity_events_do_not_storm_snapshot_runtime_status_or_repeated_journals ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.86s\n     Running tests/sse_activity_storm_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-sse-boot/debug/deps/sse_activity_storm_whitebox-d0d9dad032163355)\n",
+    "ran_at": "2026-12-30T03:50:14Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-sse-activity-storm-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: WASM UI and index.html throttle background HTTP hydration and avoid SSE activity storms\nok 1 - WASM UI and index.html throttle background HTTP hydration and avoid SSE activity storms\n  ---\n  duration_ms: 27.892875\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 110.546584\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-30T03:50:14Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 619,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 34,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 314,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-30T03:50:18Z",
+  "bug_bound_at": "2026-12-30T03:47:03Z",
+  "verified_at": "2026-12-30T03:50:18Z"
+}

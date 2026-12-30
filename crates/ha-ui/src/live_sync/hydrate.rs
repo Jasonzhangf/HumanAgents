@@ -858,7 +858,29 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
                 });
             when(has_live_for_ak, || { store.pending_submission = None; });
         });
-        queue_active_session_live_journal(store);
+        when(applied, || {
+            let needs_detail_ids: Vec<String> = store
+                .live_sync_enabled
+                .then(|| find_top_live_task_ids_for_session(store, 4))
+                .into_iter()
+                .flatten()
+                .filter(|tid| {
+                    let snap_status = store.sse_store.tasks().get(tid).map(|s| s.status);
+                    store.task_details.get(tid).is_none_or(|detail| {
+                        snap_status
+                            .is_some_and(|st| parse_task_status_str(&detail.status_label) != st)
+                    })
+                })
+                .collect();
+            needs_detail_ids.into_iter().for_each(|tid| {
+                let enc_tid = urlencode_component(&tid);
+                push_get_effect(
+                    store,
+                    &format!("live_journal:{tid}"),
+                    &format!("api/tasks/{enc_tid}"),
+                );
+            });
+        });
     });
 }
 

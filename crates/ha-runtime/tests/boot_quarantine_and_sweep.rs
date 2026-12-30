@@ -776,3 +776,109 @@ async fn startup_gate_deferred_survives_restart_and_retains_pending_tasks() {
     drop(rt_restart);
     drop(std::fs::remove_dir_all(&dir));
 }
+
+#[tokio::test]
+async fn pruned_blocked_orphan_child_refreshes_in_memory_snapshot_and_leaves_active_projection() {
+    let (dir, cfg) = test_cfg("orphan-prune-mem-sync");
+    let rt_seed = KernelRuntime::new(cfg.clone(), true);
+    let parent = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Quarantined parent for blocked child".into(),
+                directive: "crash loop".into(),
+                project_id: Some("proj-orphan-sync".into()),
+                agent_key: Some("proj-orphan-sync:worker".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let parent_id = parent.snapshot.task_id.clone();
+    let child = rt_seed
+        .create_task(
+            TaskCreateInput {
+                title: "Blocked orphan child".into(),
+                directive: "awaiting approval before parent died".into(),
+                project_id: Some("proj-orphan-sync".into()),
+                agent_key: Some("proj-orphan-sync:worker-child".into()),
+                parent_task_id: Some(parent_id.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let child_id = child.snapshot.task_id.clone();
+    let p_journal = rt_seed.store.journal_path(&parent_id);
+    let c_journal = rt_seed.store.journal_path(&child_id);
+    rt_seed
+        .store
+        .append(&p_journal, "task.started", BTreeMap::new())
+        .unwrap();
+    for _ in 0..ha_types::POISON_PILL_CRASH_THRESHOLD {
+        rt_seed
+            .store
+            .append(&p_journal, "task.runtime_fault", BTreeMap::new())
+            .unwrap();
+    }
+    let mut blocked_data = BTreeMap::new();
+    blocked_data.insert(
+        "approval".into(),
+        serde_json::json!({
+            "approvalId": "apr-orphan-1",
+            "createdAt": "2026-12-30T02:00:00Z",
+            "currentApprover": "proj-orphan-sync:explicit",
+            "escalationChain": ["proj-orphan-sync:implicit", "proj-orphan-sync:explicit", "human"],
+            "kind": "feedback",
+            "reason": "waiting on parent"
+        }),
+    );
+    rt_seed
+        .store
+        .append(&c_journal, "task.blocked", blocked_data)
+        .unwrap();
+    drop(rt_seed);
+
+    let rt_boot = KernelRuntime::new(cfg, false);
+    assert!(rt_boot.store.has_task_quarantine(&parent_id).is_some());
+
+    // In-memory snapshot served by get_task / get_task_full must match WAL (Failed/Closed),
+    // never stale Blocked.
+    let child_mem = rt_boot.get_task(&child_id).expect("child in memory");
+    assert_eq!(
+        child_mem.snapshot.status,
+        TaskStatus::Failed,
+        "boot_recovery orphan prune must refresh scheduler.tasks in memory"
+    );
+    assert_eq!(child_mem.snapshot.stage, Some(ha_types::TaskStage::Closed));
+    assert_eq!(
+        child_mem.snapshot.error.as_ref().map(|e| e.code.as_str()),
+        Some("orphan_parent_unavailable")
+    );
+
+    let child_full = rt_boot.get_task_full(&child_id).expect("child full projection");
+    assert_eq!(child_full.snapshot.status, TaskStatus::Failed);
+    assert_eq!(child_full.snapshot.stage, Some(ha_types::TaskStage::Closed));
+
+    let rt_status = rt_boot.runtime_status();
+    let active_ids: Vec<String> = rt_status["tasks"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|t| {
+                    matches!(
+                        t["status"].as_str(),
+                        Some("running" | "waiting" | "blocked" | "queued" | "ready_for_review")
+                    )
+                })
+                .filter_map(|t| t["taskId"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !active_ids.iter().any(|id| id == &child_id),
+        "pruned orphan child must not remain in active/blocked projection: {active_ids:?}"
+    );
+    drop(std::fs::remove_dir_all(&dir));
+}
