@@ -202,8 +202,8 @@ pub const SPACE_PROJECT_HEADER_STATE_TABLE: &[SpaceProjectHeaderStateRule] = &[
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: true,  has_working: true,  has_waiting: true,  priority_rank: 1, dot_cls: "live",  state_cls: " is-live",  static_label: "运行中", label_mode: SpaceProjectLabelMode::RunningCount, badge_kind: SpaceProjectBadgeKind::StatusSpan },
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: true,  has_waiting: false, priority_rank: 1, dot_cls: "live",  state_cls: " is-live",  static_label: "运行中", label_mode: SpaceProjectLabelMode::RunningCount, badge_kind: SpaceProjectBadgeKind::StatusSpan },
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: true,  has_waiting: true,  priority_rank: 1, dot_cls: "live",  state_cls: " is-live",  static_label: "运行中", label_mode: SpaceProjectLabelMode::RunningCount, badge_kind: SpaceProjectBadgeKind::StatusSpan },
-    SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: true,  has_working: false, has_waiting: true,  priority_rank: 2, dot_cls: "wait",  state_cls: " is-wait",  static_label: "等待中", label_mode: SpaceProjectLabelMode::WaitingCount, badge_kind: SpaceProjectBadgeKind::ApprovalsButton },
-    SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: false, has_waiting: true,  priority_rank: 2, dot_cls: "wait",  state_cls: " is-wait",  static_label: "等待中", label_mode: SpaceProjectLabelMode::WaitingCount, badge_kind: SpaceProjectBadgeKind::StatusSpan },
+    SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: true,  has_working: false, has_waiting: true,  priority_rank: 0, dot_cls: "alert", state_cls: " is-alert", static_label: "待确认", label_mode: SpaceProjectLabelMode::Static,       badge_kind: SpaceProjectBadgeKind::ApprovalsButton },
+    SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: false, has_waiting: true,  priority_rank: 3, dot_cls: "idle",  state_cls: "",           static_label: "",       label_mode: SpaceProjectLabelMode::Static,       badge_kind: SpaceProjectBadgeKind::Hidden },
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: true,  has_working: false, has_waiting: false, priority_rank: 0, dot_cls: "alert", state_cls: " is-alert", static_label: "待确认", label_mode: SpaceProjectLabelMode::Static,       badge_kind: SpaceProjectBadgeKind::ApprovalsButton },
     SpaceProjectHeaderStateRule { has_alert: false, has_pending_approvals: false, has_working: false, has_waiting: false, priority_rank: 3, dot_cls: "idle",  state_cls: "",           static_label: "",       label_mode: SpaceProjectLabelMode::Static,       badge_kind: SpaceProjectBadgeKind::Hidden },
 ];
@@ -274,7 +274,7 @@ pub const SPACE_ROLE_HEADER_STATE_TABLE: &[SpaceRoleHeaderStateRule] = &[
     SpaceRoleHeaderStateRule { has_direct_alert: true,  is_working: true,  has_waiting: true,  edge_cls: "edge-alert", dot_cls: "alert", state_cls: " is-alert", label: "待确认", badge_kind: SpaceRoleBadgeKind::AlertJumpButton },
     SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: true,  has_waiting: false, edge_cls: "edge-live",  dot_cls: "live",  state_cls: " is-live",  label: "运行中", badge_kind: SpaceRoleBadgeKind::StatusPill },
     SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: true,  has_waiting: true,  edge_cls: "edge-live",  dot_cls: "live",  state_cls: " is-live",  label: "运行中", badge_kind: SpaceRoleBadgeKind::StatusPill },
-    SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: false, has_waiting: true,  edge_cls: "edge-wait",  dot_cls: "wait",  state_cls: " is-wait",  label: "等待中", badge_kind: SpaceRoleBadgeKind::StatusPill },
+    SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: false, has_waiting: true,  edge_cls: "edge-done",  dot_cls: "idle",  state_cls: "",           label: "",       badge_kind: SpaceRoleBadgeKind::Hidden },
     SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: false, has_waiting: false, edge_cls: "edge-done",  dot_cls: "idle",  state_cls: "",           label: "",       badge_kind: SpaceRoleBadgeKind::Hidden },
 ];
 
@@ -940,11 +940,11 @@ mod tests {
         assert_eq!(
             wait_proj,
             SpaceProjectHeaderState {
-                priority_rank: 2,
-                dot_cls: "wait",
-                state_cls: " is-wait",
-                state_text: "等待 3".to_string(),
-                badge_kind: SpaceProjectBadgeKind::StatusSpan,
+                priority_rank: 3,
+                dot_cls: "idle",
+                state_cls: "",
+                state_text: "".to_string(),
+                badge_kind: SpaceProjectBadgeKind::Hidden,
             }
         );
         let run_proj = resolve_space_project_header_state(false, false, 2, 1);
@@ -1004,11 +1004,11 @@ mod tests {
         assert_eq!(
             resolve_space_role_header_state(false, false, true),
             SpaceRoleHeaderState {
-                edge_cls: "edge-wait",
-                dot_cls: "wait",
-                state_cls: " is-wait",
-                label: "等待中",
-                badge_kind: SpaceRoleBadgeKind::StatusPill,
+                edge_cls: "edge-done",
+                dot_cls: "idle",
+                state_cls: "",
+                label: "",
+                badge_kind: SpaceRoleBadgeKind::Hidden,
             }
         );
         assert_eq!(
@@ -1054,9 +1054,6 @@ mod tests {
                     } else if is_working {
                         assert_eq!(got.badge_kind, SpaceRoleBadgeKind::StatusPill);
                         assert_eq!(got.label, "运行中");
-                    } else if has_waiting {
-                        assert_eq!(got.badge_kind, SpaceRoleBadgeKind::StatusPill);
-                        assert_eq!(got.label, "等待中");
                     } else {
                         assert_eq!(got.badge_kind, SpaceRoleBadgeKind::Hidden);
                         assert_eq!(got.label, "");
@@ -1105,17 +1102,6 @@ mod tests {
                             assert_eq!(got.priority_rank, 1);
                             assert_eq!(got.state_text, format!("运行 {working_count}"));
                             assert_eq!(got.badge_kind, SpaceProjectBadgeKind::StatusSpan);
-                        } else if waiting_count > 0 {
-                            assert_eq!(got.priority_rank, 2);
-                            assert_eq!(got.state_text, format!("等待 {waiting_count}"));
-                            assert_eq!(
-                                got.badge_kind,
-                                if has_pending_approvals {
-                                    SpaceProjectBadgeKind::ApprovalsButton
-                                } else {
-                                    SpaceProjectBadgeKind::StatusSpan
-                                }
-                            );
                         } else if has_pending_approvals {
                             assert_eq!(got.priority_rank, 0);
                             assert_eq!(got.state_text, "待确认");
