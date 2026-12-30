@@ -378,6 +378,24 @@ pub fn lookup_chat_session_role_policy_by_key(agent_key: &str) -> &'static ChatS
     lookup_chat_session_role_policy(role)
 }
 
+/// True when the role policy enforces a single active `"main"` session with no sub-sessions or sibling sessions.
+pub const fn is_sole_main_session_policy(policy: &ChatSessionRolePolicyRow) -> bool {
+    matches!(policy.mode, ChatSessionRolePolicyMode::LegacySingle)
+        && !policy.allow_create_sub
+        && !policy.allow_create_new
+}
+
+/// True when `agent_key` is a user-facing interactive agent governed by a sole-main-session policy.
+pub fn is_sole_main_session_agent_key(agent_key: &str) -> bool {
+    is_user_facing_session_agent_key(agent_key)
+        && is_sole_main_session_policy(lookup_chat_session_role_policy_by_key(agent_key))
+}
+
+/// True when `agent_key` owns a user-facing chat session ledger surface (`AGENT_ROLE_IDENTITY_TABLE.is_user_facing_session`).
+pub fn is_user_facing_session_agent_key(agent_key: &str) -> bool {
+    lookup_agent_role_identity_by_key(agent_key).is_some_and(|row| row.is_user_facing_session)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSessionRecord {

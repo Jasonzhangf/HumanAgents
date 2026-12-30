@@ -1667,6 +1667,7 @@ pub fn dispatch_bug_via_chip_with_mode(
                     "来自 Bug 中心的处理请求（{actor}）：请作为项目交互 Agent 接单 {bug_ref}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{bug_ref}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。"
                 );
                 let full_directive = format!("{directive}\n\n{bug_context}");
+                let target_sid = rt.resolve_external_ingress_session_id(&target);
                 let task = rt.create_task(
                     TaskCreateInput {
                         title: format!("[{bug_ref}] {}", bug.title),
@@ -1678,6 +1679,7 @@ pub fn dispatch_bug_via_chip_with_mode(
                         creator_id: Some(actor.to_string()),
                         initial_owner: Some(target.clone()),
                         agent_key: Some(target),
+                        session_id: Some(target_sid),
                         workspace_cwd: rt.find_project_cwd(project_ref.as_str()),
                         task_kind: Some(plan.task_kind),
                         ..Default::default()
@@ -1995,6 +1997,7 @@ pub fn dispatch_bugs_batch_to_explicit(
                     "来自 Bug 中心的批量处理请求（{actor}）：请作为项目交互 Agent 一次性接单本批次 {n} 个 Bug：{bug_list}。请使用 task.create 把每个 Bug 交给独立隐式 Agent（子任务保留各自 taskKind 与 bugIds；若适合也可合并子批次），等待各 Leader 交付并真实验收后，正式关闭本批次任务并更新所有 Bug 业务档案。"
                 );
                 let full_directive = format!("{directive}\n\n{context}");
+                let target_sid = rt.resolve_external_ingress_session_id(&explicit);
                 let task = rt.create_task(
                     TaskCreateInput {
                         title: format!("[Bug 批量派发] {n} 个 Bug"),
@@ -2006,6 +2009,7 @@ pub fn dispatch_bugs_batch_to_explicit(
                         creator_id: Some(actor.to_string()),
                         initial_owner: Some(explicit.clone()),
                         agent_key: Some(explicit.clone()),
+                        session_id: Some(target_sid),
                         workspace_cwd: rt.find_project_cwd(project_ref.as_str()),
                         task_kind: Some(first.2),
                         ..Default::default()

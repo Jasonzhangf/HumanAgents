@@ -723,6 +723,8 @@ pub fn allowed_swarm_roles_for_mask(mask: RoleSurfaceMask) -> &'static [&'static
 const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
     req("title", Str, ""),
     req("directive", Str, ""),
+    opt("goalId", Str, ""),
+    opt("tags", StrArray, ""),
     opt("writeScope", StrArray, ""),
     opt("dependsOn", StrArray, ""),
     opt_for("cloneContext", Bool, "", R::TECH_MASTER),
@@ -730,6 +732,8 @@ const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
     req("title", Str, ""),
     req("directive", Str, ""),
+    opt("goalId", Str, ""),
+    opt("tags", StrArray, ""),
     opt("role", StrEnum(SWARM_ROLES), ""),
     opt("subagentRole", StrEnum(SWARM_ROLES), ""),
     opt_for("taskKind", StrEnum(TASK_KINDS), "", R::MGR_PATROL),
@@ -1128,7 +1132,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("`evidence` must be a plain string (not JSON array/object). Before setting `status=\"resolved\"|\"closed\"` on code/debug bugs, ensure an independent Reviewer has written a `ReviewReceipt` (`verdict=\"ok\"` + `.md` report path); otherwise keep `status=\"in_progress\"` and record progress in `note`."),
     kr_mut("ticket.create", R::MGR_PATROL, perm("explicit", "project_scoped", SRC),
         "Create cross-principal collaboration Ticket.",
-        &[opt("projectId", Str, "Project ID."), req("title", Str, "Title."), req("kind", StrEnum(TICKET_KINDS), "Ticket kind."), req("description", Str, "Description."), opt("bugIds", StrArray, "Required open bugIds."), opt("assigneeAgentKey", Str, "Assignee agent key.")])
+        &[opt("projectId", Str, "Project ID."), req("title", Str, "Title."), req("kind", StrEnum(TICKET_KINDS), "Ticket kind."), req("description", Str, "Description."), opt("goalId", Str, ""), opt("tags", StrArray, ""), opt("bugIds", StrArray, "Required open bugIds."), opt("assigneeAgentKey", Str, "Assignee agent key.")])
         .with_group(G::BugTicket).with_hot(R::NONE),
     kr_mut("ticket.update", R::ORCH, perm("explicit", "ticket_holder_only", SRC),
         "Update ticket status, linkedTaskId, or append note.",
@@ -1711,6 +1715,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("bugIds", StrArray, ""),
             opt("ticketId", Str, ""),
             opt("projectId", Str, ""),
+            opt("goalId", Str, ""),
+            opt("tags", StrArray, ""),
             opt("severity", Str, ""),
             opt("kind", Str, ""),
             opt("title", Str, ""),

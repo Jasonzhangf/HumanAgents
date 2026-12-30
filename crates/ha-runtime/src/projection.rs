@@ -1703,7 +1703,11 @@ impl KernelRuntime {
             return Ok(());
         };
         let eff_ak = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
-        let sid_norm = ha_types::normalize_session_id(session_id);
+        let sid_norm = if ha_types::is_sole_main_session_agent_key(eff_ak) {
+            ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
+        } else {
+            ha_types::normalize_session_id(session_id)
+        };
         self.store.append(
             &self.chat_path_for_session(Some(eff_ak), Some(&sid_norm)),
             "chat.message",
@@ -1940,9 +1944,13 @@ impl KernelRuntime {
         tasks: &mut Vec<ProjectedTask>,
     ) -> Option<String> {
         let target_sid = ha_types::normalize_session_id(session_id);
-        tasks.retain(|pt| {
-            ha_types::normalize_session_id(pt.snapshot.session_id.as_deref()) == target_sid
-        });
+        let merge_sole_main = agent_key.is_some_and(ha_types::is_sole_main_session_agent_key)
+            && ha_types::is_main_session_id(&target_sid);
+        if !merge_sole_main {
+            tasks.retain(|pt| {
+                ha_types::normalize_session_id(pt.snapshot.session_id.as_deref()) == target_sid
+            });
+        }
         let cutoff = self.latest_chat_timeline_cutoff_ts_for_session(agent_key, Some(&target_sid))?;
         tasks.retain(|pt| should_retain_task_after_timeline_cutoff(&pt.snapshot, &cutoff));
         Some(cutoff)

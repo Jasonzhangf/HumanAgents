@@ -620,11 +620,13 @@ impl KernelRuntime {
         target_explicit_agent: &str,
         forwarded_user_chat: &str,
         system_ack_chat: &str,
-        task_input: TaskCreateInput,
+        mut task_input: TaskCreateInput,
     ) -> Result<Value, KernelError> {
+        let target_sid = self.resolve_external_ingress_session_id(target_explicit_agent);
+        task_input.session_id = Some(target_sid.clone());
         let images_ref = task_input.images.clone();
         let provider_ref = task_input.provider_id.clone();
-        self.append_chat_with_delivery_id_and_provider(crate::projection::ChatDeliveryAppendInput {
+        self.append_chat_with_delivery_id_and_provider_in_session(crate::projection::ChatAppendInSession {
             role: "user",
             content: forwarded_user_chat,
             agent_key: Some(target_explicit_agent),
@@ -632,6 +634,7 @@ impl KernelRuntime {
             images: &images_ref,
             delivery_event_id: None,
             provider_id: provider_ref.as_deref(),
+            session_id: Some(&target_sid),
         })?;
         let created = self.create_task(task_input, true, CreateTrustLevel::Internal)?;
         self.append_chat_with_delivery_id(
@@ -1069,6 +1072,7 @@ impl KernelRuntime {
         let requested_sid = ha_types::normalize_session_id(Some(session_id));
         let slash_policy = ha_types::lookup_chat_session_role_policy_by_key(agent_key);
         let eff_sid = if slash_policy.default_entry == ha_types::ChatSessionDefaultEntryMode::AlwaysMain
+            || ha_types::is_sole_main_session_policy(slash_policy)
         {
             ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
         } else {

@@ -7637,6 +7637,9 @@
                 },
                 "type": "array"
               },
+              "goalId": {
+                "type": "string"
+              },
               "kind": {
                 "type": "string"
               },
@@ -7654,6 +7657,12 @@
               },
               "summary": {
                 "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "ticketId": {
                 "type": "string"
@@ -11488,6 +11497,15 @@
                     "directive": {
                       "type": "string"
                     },
+                    "goalId": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "title": {
                       "type": "string"
                     },
@@ -11893,6 +11911,9 @@
               "forkFromTaskId": {
                 "type": "string"
               },
+              "goalId": {
+                "type": "string"
+              },
               "leaderAgentKey": {
                 "type": "string"
               },
@@ -11930,6 +11951,15 @@
                     "directive": {
                       "type": "string"
                     },
+                    "goalId": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "title": {
                       "type": "string"
                     },
@@ -11957,6 +11987,12 @@
                   "auditor"
                 ],
                 "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "targetTaskId": {
                 "type": "string"
@@ -13606,6 +13642,9 @@
                 "description": "Description.",
                 "type": "string"
               },
+              "goalId": {
+                "type": "string"
+              },
               "kind": {
                 "description": "Ticket kind.",
                 "enum": [
@@ -13624,6 +13663,12 @@
               "projectId": {
                 "description": "Project ID.",
                 "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "title": {
                 "description": "Title.",
