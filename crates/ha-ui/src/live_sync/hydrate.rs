@@ -236,22 +236,95 @@ pub(crate) fn extract_task_runtime_status(outer: &Value) -> Option<(String, ha_t
     Some((task_id, rt))
 }
 
-pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val: &Value) {
-    let Some(agents_obj) = val
+pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val: &Value) -> bool {
+    let Some(proj_val) = val
         .get("projection")
-        .and_then(|p| p.get("agents"))
-        .and_then(Value::as_object)
+        .or_else(|| val.get("data").and_then(|d| d.get("projection")))
     else {
-        return;
+        return false;
     };
-    let mut next = BTreeMap::new();
-    for (ak, info) in agents_obj {
-        on_some(str_or(info, "runtimeStatus", "runtime_status"), |rt_raw| { on_some(parse_agent_runtime_status(rt_raw), |rt| { next.insert(ak.clone(), rt); }); });
-    }
-    store.agent_runtime_status = next;
+    let has_projects_field = proj_val
+        .get("projects")
+        .and_then(Value::as_object)
+        .is_some();
+    let parsed_full = has_projects_field
+        .then(|| serde_json::from_value::<ha_types::AuthoritativeStatusProjection>(proj_val.clone()).ok())
+        .flatten();
+    let mut updated = false;
+    on_some(parsed_full.as_ref(), |proj| {
+        let accepts_version = store.authoritative_projection.is_none()
+            || proj.tasks_version == 0
+            || (proj.tasks_version >= store.authoritative_projection_version
+                && proj.tasks_version >= store.sse_store.last_tasks_version());
+        when(accepts_version, || {
+            store.authoritative_projection_version =
+                store.authoritative_projection_version.max(proj.tasks_version);
+            let mut next_agents = BTreeMap::new();
+            for (ak, info) in &proj.agents {
+                on_some(parse_agent_runtime_status(&info.runtime_status), |rt| {
+                    next_agents.insert(ak.clone(), rt);
+                });
+            }
+            when(!next_agents.is_empty(), || {
+                store.agent_runtime_status = next_agents;
+            });
+            let mut active_ids = std::collections::BTreeSet::new();
+            for p_proj in proj.projects.values() {
+                for rt in &p_proj.reasoning_tasks {
+                    on_some(
+                        rt.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                        |tid| {
+                            active_ids.insert(tid.to_string());
+                            store
+                                .task_runtime_status
+                                .insert(tid.to_string(), ha_types::AgentRuntimeStatus::Busy);
+                        },
+                    );
+                }
+            }
+            let stale_busy_ids: Vec<String> = store
+                .task_runtime_status
+                .iter()
+                .filter(|(tid, rt)| {
+                    **rt == ha_types::AgentRuntimeStatus::Busy && !active_ids.contains(*tid)
+                })
+                .map(|(tid, _)| tid.clone())
+                .collect();
+            for tid in stale_busy_ids {
+                let is_live = store
+                    .sse_store
+                    .get_task(&tid)
+                    .is_some_and(|t| !t.archived && t.status.is_live());
+                let next_rt = mux::mux2(
+                    is_live,
+                    ha_types::AgentRuntimeStatus::Idle,
+                    ha_types::AgentRuntimeStatus::Offline,
+                );
+                store.task_runtime_status.insert(tid, next_rt);
+            }
+            store.authoritative_projection = Some(proj.clone());
+            updated = true;
+        });
+    });
+    when(parsed_full.is_none(), || {
+        on_some(proj_val.get("agents").and_then(Value::as_object), |agents_obj| {
+            let mut next = BTreeMap::new();
+            for (ak, info) in agents_obj {
+                on_some(str_or(info, "runtimeStatus", "runtime_status"), |rt_raw| {
+                    on_some(parse_agent_runtime_status(rt_raw), |rt| {
+                        next.insert(ak.clone(), rt);
+                    });
+                });
+            }
+            store.agent_runtime_status = next;
+            updated = true;
+        });
+    });
+    updated
 }
 
 pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
+    let dist = crate::ops::build_global_workers_distribution(store);
     let tasks: Vec<ha_types::TaskSnapshot> = store
         .sse_store
         .tasks()
@@ -259,10 +332,8 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
         .filter(|t| !t.archived)
         .cloned()
         .collect();
-    let task_rt = store.task_runtime_status.clone();
     let all_approvals = store.synthesized_and_inbox_approvals();
     for proj in &mut store.projects {
-        let mut running = 0u32;
         let mut alert_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         for t in &tasks {
             let Some(()) = ha_types::shared_task_in_project_scope(t, &proj.id)
@@ -270,10 +341,6 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
             else {
                 continue;
             };
-            when(crate::ops::is_task_runtime_actively_working(
-                t,
-                task_rt.get(&t.task_id).copied(),
-            ), || { running = running.saturating_add(1); });
             when(
                 crate::ops::ui_task_needs_human_attention(t),
                 || { alert_ids.insert(t.task_id.clone()); },
@@ -284,7 +351,7 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
                 || (!proj.name.is_empty()
                     && (ap.project_name == proj.name || ap.project_id == proj.name)), || { alert_ids.insert(ap.id.clone()); });
         }
-        proj.running_count = running;
+        proj.running_count = dist.project_running_count(&proj.id) as u32;
         proj.alert_count = alert_ids.len() as u32;
     }
     store.sync_session_completion_watermarks();
@@ -828,10 +895,12 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     on_some(rt.pending_timers, |timers| { hydrate_pending_timers(store, &timers); });
 
     hydrate_active_intakes(store, val);
-    hydrate_projection_runtime_statuses(store, val);
 
     let has_tasks = rt.task_items.is_some();
-    when(!has_tasks, || { recompute_project_task_counts(store); });
+    when(!has_tasks, || {
+        let _proj_updated = hydrate_projection_runtime_statuses(store, val);
+        recompute_project_task_counts(store);
+    });
     when(has_tasks, || {
         let arr = rt.task_items.unwrap_or_default();
         let seq = rt.tasks_version;
@@ -842,7 +911,10 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
             seq,
             rt.truncated_task_page,
         );
-        when(applied, || { recompute_project_task_counts(store); });
+        // Apply authoritative projection AFTER task slice replacement so missing tasks' Busy
+        // markers and `authoritative_projection` remain intact.
+        let proj_updated = hydrate_projection_runtime_statuses(store, val);
+        when(applied || proj_updated, || { recompute_project_task_counts(store); });
         store.reconcile_interactive_mode_from_live_tasks();
         let pending_agent = store.pending_submission.as_ref().map(|p| p.agent_key.clone());
         on_some(pending_agent, |pending_ak| {

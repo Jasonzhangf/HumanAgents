@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
+const WASM_PATH = path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm');
+
+function callWasm(exportsObj, cmdObj) {
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const inputBytes = enc.encode(JSON.stringify(cmdObj));
+  const ptr = exportsObj.ha_ui_alloc(inputBytes.length);
+  try {
+    new Uint8Array(exportsObj.memory.buffer, ptr, inputBytes.length).set(inputBytes);
+    const outLen = exportsObj.ha_ui_dispatch(ptr, inputBytes.length);
+    const outPtr = exportsObj.ha_ui_output_ptr();
+    return JSON.parse(dec.decode(new Uint8Array(exportsObj.memory.buffer, outPtr, outLen)));
+  } finally {
+    exportsObj.ha_ui_dealloc(ptr, inputBytes.length);
+  }
+}
+
+test('WASM UI uses authoritative projection as single source for global, project, and drawer worker counts', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  assert.equal(callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true }).ok, true);
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        workspaces: [
+          {
+            id: 'ws-a',
+            name: 'proj-a',
+            cwd: '/srv/a',
+            projects: [{ id: 'proj-a', name: 'Alpha', cwd: '/srv/a', agents: [{ key: 'proj-a:explicit', role: 'explicit', name: '交互' }] }],
+          },
+          {
+            id: 'ws-b',
+            name: 'proj-b',
+            cwd: '/srv/b',
+            projects: [{ id: 'proj-b', name: 'Beta', cwd: '/srv/b', agents: [{ key: 'proj-b:explicit', role: 'explicit', name: '交互' }] }],
+          },
+        ],
+      }),
+    },
+  });
+
+  // Authoritative projection reports 3 active workers in proj-a, while activeTasks only has 2.
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'state_snapshot',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 50,
+        projection: {
+          tasksVersion: 50,
+          global: { liveCount: 3, waitingCount: 0, activeProjectCount: 1 },
+          projects: {
+            'proj-a': {
+              liveCount: 3,
+              waitingCount: 0,
+              isBusy: true,
+              reasoningTasks: [
+                { agentKey: 'proj-a:implicit', taskId: 'w-1', title: 'Worker 1', subagentRole: 'worker' },
+                { agentKey: 'proj-a:implicit', taskId: 'w-2', title: 'Worker 2', subagentRole: 'worker' },
+                { agentKey: 'proj-a:implicit', taskId: 'w-3', title: 'Worker 3 Missing', subagentRole: 'worker' },
+              ],
+            },
+          },
+          agents: {},
+        },
+        activeTasks: [
+          { taskId: 'w-1', title: 'Worker 1', projectId: 'proj-a', agentKey: 'proj-a:implicit', sessionId: 'main', subagentRole: 'worker', status: 'running', runtimeStatus: 'busy', ownerEpoch: 1 },
+          { taskId: 'w-2', title: 'Worker 2', projectId: 'proj-a', agentKey: 'proj-a:implicit', sessionId: 'main', subagentRole: 'worker', status: 'running', runtimeStatus: 'busy', ownerEpoch: 1 },
+        ],
+      }),
+    },
+  });
+  const c1First = callWasm(ex, { cmd: 'render_surface', surface: 'c1' }).payload.html;
+  const c2First = callWasm(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
+  assert.match(c1First, /3 Workers/, `topbar must show authoritative 3 Workers, got snippet: ${c1First.slice(0, 600)}`);
+  assert.match(c2First, /后台 \+1|3 workers/, `sidebar must account for w-3, got snippet: ${c2First.slice(0, 600)}`);
+
+  // Real-time SSE task.started updates projection to 4 workers (3 in proj-a + 1 in proj-b).
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_sse_event',
+      event_name: 'update',
+      seq: 51,
+      data_json: JSON.stringify({
+        seq: 51,
+        kind: 'task.started',
+        data: {
+          taskId: 'w-4',
+          tasksVersion: 51,
+          projection: {
+            tasksVersion: 51,
+            global: { liveCount: 4, waitingCount: 0, activeProjectCount: 2 },
+            projects: {
+              'proj-a': {
+                liveCount: 3,
+                waitingCount: 0,
+                isBusy: true,
+                reasoningTasks: [
+                  { agentKey: 'proj-a:implicit', taskId: 'w-1', title: 'Worker 1', subagentRole: 'worker' },
+                  { agentKey: 'proj-a:implicit', taskId: 'w-2', title: 'Worker 2', subagentRole: 'worker' },
+                  { agentKey: 'proj-a:implicit', taskId: 'w-3', title: 'Worker 3 Missing', subagentRole: 'worker' },
+                ],
+              },
+              'proj-b': {
+                liveCount: 1,
+                waitingCount: 0,
+                isBusy: true,
+                reasoningTasks: [
+                  { agentKey: 'proj-b:implicit', taskId: 'w-4', title: 'Worker 4 Beta', subagentRole: 'worker' },
+                ],
+              },
+            },
+            agents: {},
+          },
+        },
+      }),
+    },
+  });
+
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'open_preview', kind: 'global_workers', target: '' } });
+  const c1Second = callWasm(ex, { cmd: 'render_surface', surface: 'c1' }).payload.html;
+  assert.match(c1Second, /4 Workers/, `topbar must update live to 4 Workers on SSE task.started`);
+  assert.match(c1Second, /Worker 3 Missing/, 'drawer must include Worker 3 Missing from authoritative projection');
+  assert.match(c1Second, /Worker 4 Beta/, 'drawer must include Worker 4 Beta from SSE projection');
+});
