@@ -81,6 +81,7 @@ impl KernelRuntime {
         let mut consecutive_tool_failures: u8 = 0;
         let mut repeat_tool_chain = ha_operators::fsm::RepeatToolChain::default();
         let mut readonly_exploration_state = ha_operators::fsm::ReadonlyExplorationState::default();
+        let mut unsaved_progress_state = ha_operators::fsm::UnsavedProgressPacingState::default();
         let mut resource_ledger = super::super::tool_exec::IncrementalResourceLedger::default();
         let mut compaction_pressure_state = ha_operators::fsm::CompactionPressureState::default();
         let mut tool_fold_cache_state = super::super::tool_fold::ToolFoldCacheAnchorState::default();
@@ -651,7 +652,7 @@ impl KernelRuntime {
                                                             (task_id, snap, holder, ws_root, debug_path.as_path(), role),
                                                             (abort_rx, tool_policy, &mut messages, &mut prompt, layout),
                                                             (&mut endpoint, &mut resolved_provider_id, &mut resolved_key_id, turn, &mut tried_providers, is_ceo_emergency_pool, cache_key.as_deref(), session_id.as_deref()),
-                                                            (&mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace, &mut last_failed_tool, &mut consecutive_tool_failures, &mut repeat_tool_chain, &mut readonly_exploration_state, &mut resource_ledger, &mut compaction_pressure_state, &mut tool_fold_cache_state, &mut pending_rotation, &mut rotated_this_step),
+                                                            (&mut turn_file_changes, &mut turn_tool_calls_used, &mut turn_tool_trace, &mut last_failed_tool, &mut consecutive_tool_failures, &mut repeat_tool_chain, &mut readonly_exploration_state, &mut unsaved_progress_state, &mut resource_ledger, &mut compaction_pressure_state, &mut tool_fold_cache_state, &mut pending_rotation, &mut rotated_this_step),
                                                             (&mut active_atomic_save, &mut force_rotate_next_step, &mut unanswered_human_steps),
                                                             (stat_project_id.as_str(), stat_agent_cat, stat_work_role, call_latency_ms, sent_sticky_turn_state, cached_tool_tokens),
                                                             ok_out,
@@ -675,6 +676,7 @@ impl KernelRuntime {
                                                         if rotated_this_step && pending_rotation.is_none() {
                                                             repeat_tool_chain.clear();
                                                             readonly_exploration_state.clear();
+                                                            unsaved_progress_state.clear();
                                                             resource_ledger = Default::default();
                                                             tool_fold_cache_state.reset();
                                                             allow_fallback_usage_calibration = false;
@@ -918,7 +920,7 @@ impl KernelRuntime {
             Option<&str>,
             Option<&str>,
         ),
-        (turn_file_changes, turn_tool_calls_used, turn_tool_trace, last_failed_tool, consecutive_tool_failures, repeat_tool_chain, readonly_exploration_state, resource_ledger, compaction_pressure_state, tool_fold_cache_state, pending_rotation, rotated_this_step): (
+        (turn_file_changes, turn_tool_calls_used, turn_tool_trace, last_failed_tool, consecutive_tool_failures, repeat_tool_chain, readonly_exploration_state, unsaved_progress_state, resource_ledger, compaction_pressure_state, tool_fold_cache_state, pending_rotation, rotated_this_step): (
             &mut Vec<FileChangeRecord>,
             &mut usize,
             &mut Vec<String>,
@@ -926,6 +928,7 @@ impl KernelRuntime {
             &mut u8,
             &mut ha_operators::fsm::RepeatToolChain,
             &mut ha_operators::fsm::ReadonlyExplorationState,
+            &mut ha_operators::fsm::UnsavedProgressPacingState,
             &mut super::super::tool_exec::IncrementalResourceLedger,
             &mut ha_operators::fsm::CompactionPressureState,
             &mut super::super::tool_fold::ToolFoldCacheAnchorState,
@@ -1236,6 +1239,7 @@ impl KernelRuntime {
                             consecutive_tool_failures: *consecutive_tool_failures,
                             repeat_tool_chain: std::mem::take(repeat_tool_chain),
                             readonly_exploration_state: std::mem::take(readonly_exploration_state),
+                            unsaved_progress_state: std::mem::take(unsaved_progress_state),
                             resource_ledger: std::mem::take(resource_ledger),
                             consumed_journal_len: layout.journal_len,
                             checkpoint_count: layout.checkpoint_count,
@@ -1259,6 +1263,7 @@ impl KernelRuntime {
                 *consecutive_tool_failures = batch_outcome.state.consecutive_tool_failures;
                 *repeat_tool_chain = batch_outcome.state.repeat_tool_chain;
                 *readonly_exploration_state = batch_outcome.state.readonly_exploration_state;
+                *unsaved_progress_state = batch_outcome.state.unsaved_progress_state;
                 *resource_ledger = batch_outcome.state.resource_ledger;
                 if batch_outcome.turn_ended {
                     ControlFlow::Break(())
@@ -1279,6 +1284,7 @@ impl KernelRuntime {
                                 *layout = new_layout;
                                 repeat_tool_chain.clear();
                                 readonly_exploration_state.clear();
+                                unsaved_progress_state.clear();
                                 *resource_ledger = Default::default();
                                 tool_fold_cache_state.reset();
                                 *prompt = None;

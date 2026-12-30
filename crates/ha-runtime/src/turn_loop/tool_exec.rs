@@ -62,6 +62,7 @@ pub(crate) struct TurnToolState {
     pub consecutive_tool_failures: u8,
     pub repeat_tool_chain: ha_operators::fsm::RepeatToolChain,
     pub readonly_exploration_state: ha_operators::fsm::ReadonlyExplorationState,
+    pub unsaved_progress_state: ha_operators::fsm::UnsavedProgressPacingState,
     pub resource_ledger: IncrementalResourceLedger,
     pub consumed_journal_len: usize,
     pub checkpoint_count: usize,
@@ -891,6 +892,12 @@ impl KernelRuntime {
         let journal_path = self.store.journal_path(task_id);
         let mut tool_failure_nudge: Option<String> = None;
         let mut repeat_tool_reminder: Option<String> = None;
+        let can_proactive_save = tool_policy.allowed_names.contains(&"checkpoint.save");
+        let provider_est_tokens = self
+            .latest_task_usage_input_tokens(task_id, holder)
+            .map(|v| v as usize)
+            .unwrap_or(0);
+        let mut pacing_hint_for_batch: Option<String> = None;
         let messages_len_before_batch = state.messages.len();
         let prev_tool_calls_used = state.turn_tool_calls_used.saturating_sub(tool_calls.len());
         let mut batch_had_durable_mutation = !parallel;
@@ -1346,6 +1353,32 @@ impl KernelRuntime {
                     None => explore_reminder,
                 });
             }
+            let action_arg = call.arguments.get("action").and_then(Value::as_str);
+            let local_est_tokens = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
+                state.cached_tool_tokens,
+                &state.messages,
+                None,
+            )
+            .unwrap_or(state.cached_tool_tokens)
+            .max(provider_est_tokens);
+            let was_save_reset = ha_operators::fsm::is_checkpoint_save_tool_call(call) && tr.ok;
+            if let Some(pacing_hint) =
+                ha_operators::fsm::repeat_tool_guard_op::evaluate_unsaved_progress_pacing_hint(
+                    &mut state.unsaved_progress_state,
+                    ha_operators::fsm::repeat_tool_guard_op::UnsavedProgressPacingInput {
+                        operation,
+                        action: action_arg,
+                        tool_ok: tr.ok,
+                        output_chars: tr.output.chars().count(),
+                        can_proactive_save,
+                        estimated_tokens: local_est_tokens,
+                    },
+                )
+            {
+                pacing_hint_for_batch = Some(pacing_hint);
+            } else if was_save_reset {
+                pacing_hint_for_batch = None;
+            }
             let max_tool_model_chars =
                 effective_tool_output_inline_char_limit(&tr.name, &bedrock_tunables.context);
             // Normal-run recoverable spill persistence policy (skips read tools to avoid loops).
@@ -1553,6 +1586,12 @@ impl KernelRuntime {
                 }
             }
         }
+        if let Some(pacing_hint) = pacing_hint_for_batch {
+            repeat_tool_reminder = Some(match repeat_tool_reminder {
+                Some(existing) => format!("{existing}\n\n{pacing_hint}"),
+                None => pacing_hint,
+            });
+        }
         let prompt = if !turn_ended {
             if let Some(nudge_text) = tool_failure_nudge {
                 state.consecutive_tool_failures = 0;
@@ -1607,6 +1646,129 @@ impl KernelRuntime {
             state,
             prompt,
         }
+    }
+
+    /// Socket-free in-process turn-tool-batch driver for blackbox regression tests:
+    /// executes real `execute_turn_tools` + `take_pending_context_reset` + `rebuild_context_after_checkpoint_branch`
+    /// step-by-step and returns `(messages_plus_transient_reminder, transient_reminder_text, turn_ended)` per batch.
+    #[doc(hidden)]
+    pub async fn simulate_turn_tool_sequence_for_test(
+        self: &Arc<Self>,
+        task_id: &str,
+        holder: &str,
+        role: ConsoleAgentRole,
+        ws_root: &PathBuf,
+        batches: Vec<Vec<ToolCall>>,
+    ) -> Vec<(Vec<ModelMessage>, Option<String>, bool)> {
+        let snap0 = self
+            .store
+            .rebuild_task_snapshot(task_id)
+            .expect("task snapshot exists");
+        let holder_owned = holder.to_string();
+        let (mut messages, mut layout, _) = self
+            .assemble_turn_context(task_id, &snap0, &holder_owned, role)
+            .expect("assemble_turn_context");
+        let tool_policy = self.turn_tool_policy(role, Some(&snap0));
+        let cached_tool_tokens = ha_operators::context_op::budget::tool_tokens(&tool_policy.tools);
+        let (_tx, mut abort_rx) = tokio::sync::watch::channel(false);
+
+        let mut turn_file_changes: Vec<FileChangeRecord> = Vec::new();
+        let mut turn_tool_calls_used: usize = 0;
+        let mut turn_tool_trace: Vec<String> = Vec::new();
+        let mut last_failed_tool: Option<String> = None;
+        let mut consecutive_tool_failures: u8 = 0;
+        let mut repeat_tool_chain = ha_operators::fsm::RepeatToolChain::default();
+        let mut readonly_exploration_state = ha_operators::fsm::ReadonlyExplorationState::default();
+        let mut unsaved_progress_state = ha_operators::fsm::UnsavedProgressPacingState::default();
+        let mut resource_ledger = IncrementalResourceLedger::default();
+
+        let mut steps_out = Vec::with_capacity(batches.len());
+        for (bidx, calls) in batches.into_iter().enumerate() {
+            let snap = self
+                .store
+                .rebuild_task_snapshot(task_id)
+                .unwrap_or_else(|| snap0.clone());
+            messages.push(ModelMessage {
+                role: MessageRole::Assistant,
+                content: format!("batch-{bidx}"),
+                images: Vec::new(),
+                tool_calls: calls.clone(),
+                tool_call_id: None,
+            });
+            let outcome = self
+                .execute_turn_tools(
+                    (task_id, &snap, holder, role),
+                    (ws_root, &tool_policy),
+                    (calls, &json!({})),
+                    &mut abort_rx,
+                    TurnToolState {
+                        inbox: std::mem::take(&mut layout.inbox),
+                        messages: std::mem::take(&mut messages),
+                        turn_file_changes: std::mem::take(&mut turn_file_changes),
+                        turn_tool_calls_used,
+                        turn_tool_trace: std::mem::take(&mut turn_tool_trace),
+                        last_failed_tool: last_failed_tool.take(),
+                        consecutive_tool_failures,
+                        repeat_tool_chain: std::mem::take(&mut repeat_tool_chain),
+                        readonly_exploration_state: std::mem::take(&mut readonly_exploration_state),
+                        unsaved_progress_state: std::mem::take(&mut unsaved_progress_state),
+                        resource_ledger: std::mem::take(&mut resource_ledger),
+                        consumed_journal_len: layout.journal_len,
+                        checkpoint_count: layout.checkpoint_count,
+                        seen_goal_patch_seq: layout.seen_goal_patch_seq,
+                        folded_goal_patch_seq: layout.folded_goal_patch_seq,
+                        frozen_len: layout.frozen_len,
+                        cached_tool_tokens,
+                        unanswered_human_steps: None,
+                    },
+                )
+                .await;
+            layout.inbox = outcome.state.inbox;
+            messages = outcome.state.messages;
+            turn_file_changes = outcome.state.turn_file_changes;
+            turn_tool_calls_used = outcome.state.turn_tool_calls_used;
+            turn_tool_trace = outcome.state.turn_tool_trace;
+            last_failed_tool = outcome.state.last_failed_tool;
+            consecutive_tool_failures = outcome.state.consecutive_tool_failures;
+            repeat_tool_chain = outcome.state.repeat_tool_chain;
+            readonly_exploration_state = outcome.state.readonly_exploration_state;
+            unsaved_progress_state = outcome.state.unsaved_progress_state;
+            resource_ledger = outcome.state.resource_ledger;
+
+            let mut prompt_opt = outcome.prompt;
+            if !outcome.turn_ended {
+                if let Some(reset) = self.take_pending_context_reset(task_id) {
+                    let (new_msgs, new_layout) = self
+                        .rebuild_context_after_checkpoint_branch(
+                            task_id,
+                            &holder_owned,
+                            role,
+                            &tool_policy.tools,
+                            &reset,
+                        )
+                        .expect("rebuild_context_after_checkpoint_branch");
+                    messages = new_msgs;
+                    layout = new_layout;
+                    repeat_tool_chain.clear();
+                    readonly_exploration_state.clear();
+                    unsaved_progress_state.clear();
+                    resource_ledger = Default::default();
+                    prompt_opt = None;
+                }
+            }
+            let mut observed_messages = messages.clone();
+            let reminder_text = prompt_opt.as_ref().map(|p| {
+                let m = p.message();
+                let txt = m.content.clone();
+                observed_messages.push(m);
+                txt
+            });
+            steps_out.push((observed_messages, reminder_text, outcome.turn_ended));
+            if outcome.turn_ended {
+                break;
+            }
+        }
+        steps_out
     }
 }
 
@@ -1786,6 +1948,7 @@ mod code_intel_telemetry_tests {
                 consecutive_readonly_steps: 0,
                 has_any_write: false,
             },
+            unsaved_progress_state: ha_operators::fsm::UnsavedProgressPacingState::default(),
             resource_ledger: IncrementalResourceLedger::default(),
             consumed_journal_len: 0,
             checkpoint_count: 0,
