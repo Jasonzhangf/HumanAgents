@@ -122,9 +122,9 @@ function readMessageFile(path) {
 export function runFeatureGate({ root, base, range, files, message, messageFile, staged = false }) {
   root = realpathSync(root);
   const envMessageFile = process.env.CHIP_FEATURE_MESSAGE_FILE;
-  // Hook dispatch cannot receive the git commit message path from Git, so the
-  // committer names an immutable message file through the environment.
-  const explicitFile = envMessageFile || (messageFile && messageFile !== '/dev/null' ? messageFile : '');
+  // Git's actual final message is authoritative. The environment file is
+  // only a hint for pre-commit dispatch, which does not receive Git's $1.
+  const explicitFile = (messageFile && messageFile !== '/dev/null' ? messageFile : '') || envMessageFile;
   const supplied = message || (explicitFile ? readMessageFile(explicitFile) : '');
   const ref = base || upstream;
   if (!supplied.match(FEATURE_ID) && !detectIntersection(root, range, files)) return null;

@@ -40,6 +40,9 @@ jobs:
       - name: Install AppSDK Table Engine, Sealed WASM Chips and Chromium
         run: bash scripts/install-ci-tools.sh
 
+      - name: Verify CI scratch provisioning contract
+        run: node --test scripts/install-ci-tools.test.mjs
+
       - name: Run affected-module CI
         run: |
           BASE_REF="${{ github.event.pull_request.base.sha || github.event.before }}"

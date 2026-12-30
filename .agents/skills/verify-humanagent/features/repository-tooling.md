@@ -13,6 +13,10 @@ Verify the repository's hook and CI entry points separately from the runtime dae
 
 Run from the isolated repository worktree. Keep temporary evidence under `/Volumes/extension/tmp/humanagent/`. Do not launch a daemon or use the host runtime data directory. Do not modify the Git index merely to run hook wiring tests.
 
+Ubuntu Actions runners provision that exact scratch directory in `scripts/install-ci-tools.sh` before either CI plan. Setup grants only the scratch leaf to the invoking runner's UID/GID; no recursive ownership change or `/tmp` fallback is used. Local setup does not use sudo or change the extension volume. Run `node --test scripts/install-ci-tools.test.mjs` for the setup boundary regression. Its package-command doubles do not prove real AppSDK installation or Linux lifecycle execution.
+
+For a pushed candidate, the owner can run `gh workflow run release-ci.yml --ref <pushed-candidate-branch>` and inspect the `full-ci` Linux job; use the ordinary PR-to-`main` affected workflow as well. The workflow must be dispatchable from the default branch. See the [CI contract](../../../../docs/implementation/repository-chip-tooling-contract.md#ci-integration) for watch/log commands. Only an executed successful `tooling:hooks` step establishes Linux tooling success. Plan-only output or a failure before that step is not a pass.
+
 For a real authorized Feature commit, supply `HA_COMMIT_MESSAGE_FILE=/absolute/path/message.txt` and use that same file with `git commit -F`. Git's commit-msg hook checks the actual final message independently. See the tooling contract before generating proof or attempting a commit.
 
 ## Driving it with verify-humanagent.sh

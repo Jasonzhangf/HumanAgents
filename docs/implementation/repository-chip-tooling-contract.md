@@ -38,6 +38,19 @@ Only the canonical lifecycle may write generated receipts and results. Do not ha
 
 Changes under `.githooks`, `scripts/chip-*`, and `scripts/tools` select the tooling behavior suite through the existing affected-CI table. The suite also runs in the Linux full plan. Hook argument tests cover process boundaries; they do not replace real canonical Feature lifecycle and Chain scanner tests.
 
+Both Ubuntu workflows run `bash scripts/install-ci-tools.sh` before their plans. Only on GitHub Actions Linux (`GITHUB_ACTIONS=true`, `RUNNER_OS=Linux`), setup uses `sudo install -d` to create `/Volumes/extension/tmp/humanagent` with the invoking runner's UID/GID and mode `0755`. It does not recursively change ownership, change parent ownership, or substitute `/tmp`. Local setup does not provision or change ownership of the extension volume. Helpers and fixtures keep the mandated scratch path. `scripts/install-ci-tools.test.mjs` checks this setup boundary in both Ubuntu workflows; its package-command doubles are not real Linux tooling-suite proof.
+
+For genuine Ubuntu suite evidence, the owner must commit and push the reviewed candidate to the repository, then use an ordinary PR targeting `main` for affected CI. The existing full workflow supports a candidate branch:
+
+```sh
+gh workflow run release-ci.yml --ref <pushed-candidate-branch>
+gh run list --workflow release-ci.yml --branch <pushed-candidate-branch> --event workflow_dispatch
+gh run watch <run-id> --exit-status
+gh run view <run-id> --log
+```
+
+The workflow must already be dispatchable on the default branch, and the candidate ref must contain this setup fix. Inspect the `full-ci` job's Linux plan log for execution of `tooling:hooks`, not just workflow creation or plan selection. A failure before that step means the suite is unexecuted, not passed. These commands require the owner's authorized branch push; local dry runs, non-root provisioning probes, and macOS suite results do not establish a clean Ubuntu full-tooling pass.
+
 ## Verification
 
 See the [repository tooling recipe](../../.agents/skills/verify-humanagent/features/repository-tooling.md). Run the real hook suite and affected-CI regression tests without daemon startup, index changes, or commits. Use the canonical Feature and scanner suites for acceptance and exact-tree claims. Report a missing prerequisite as a gap, never as a successful skipped run.

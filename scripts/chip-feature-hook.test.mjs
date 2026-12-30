@@ -63,8 +63,10 @@ function fixture(t, { two = false } = {}) {
   const git = (...args) => ok(run('git', args)).stdout.trim();
   ok(run('appsdk', ['init', root], { cwd: dir }));
   mkdirSync(join(root, 'scripts'), { recursive: true });
-  ['chip-freeze-gate.mjs', 'chip-feature-gate.mjs', 'tools'].forEach((file) => cpSync(join(scripts, file), join(root, 'scripts', file), { recursive: true, filter: (path) => !path.includes('__pycache__') }));
+  ['chip-freeze-gate.mjs', 'chip-feature-gate.mjs', 'slow-evolution-gate.mjs', 'tools'].forEach((file) => cpSync(join(scripts, file), join(root, 'scripts', file), { recursive: true, filter: (path) => !path.includes('__pycache__') }));
   cpSync(join(repository, '.githooks'), join(root, '.githooks'), { recursive: true });
+  mkdirSync(join(root, 'config'), { recursive: true });
+  cpSync(join(repository, 'config/slow-evolution-bedrock.json'), join(root, 'config/slow-evolution-bedrock.json'));
   git('init', '-q');
   git('config', 'user.name', 'Feature Matrix Fixture');
   git('config', 'user.email', 'feature-matrix@example.invalid');
@@ -221,6 +223,41 @@ test('canonical CLI and actual hooks reject missing Feature message ID', (t) => 
   assert.equal(readFileSync(f.calls, 'utf8'), 'live\n', 'failed Feature acceptance must execute exactly once');
   assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /pass_feature_verified|pass_chip_verified|BUG_ID_REQUIRED/);
 }));
+
+[
+  { name: 'canonical explicit message', args: (message, text) => ['--staged', '--message', text], hook: false },
+  { name: 'canonical explicit message file', args: (message) => ['--staged', '--message-file', message], hook: false },
+  { name: 'actual commit-msg final message', args: (message) => ['.githooks/commit-msg', message], hook: true },
+].forEach(({ name, args, hook }) => {
+  test(`${name} rejects missing Feature ID despite valid environment message`, (t) => {
+    const f = fixture(t);
+    const message = join(f.dir, 'COMMIT_EDITMSG');
+    const hint = join(f.dir, 'environment-message');
+    const text = 'feat: actual final message missing id\n';
+    writeFileSync(message, text);
+    writeFileSync(hint, `feat: ${id}\n`);
+    const result = f.run(hook ? 'bash' : process.execPath,
+      hook ? args(message, text) : [join(f.root, 'scripts/chip-freeze-gate.mjs'), ...args(message, text)],
+      { extraEnv: { CHIP_FEATURE_MESSAGE_FILE: hint } });
+    rejects(result, /COMMIT_MSG_MISSING_FEATURE_ID/);
+    assert.equal(existsSync(f.calls), false, 'wrong final message must reject before acceptance');
+    assert.equal(f.git('write-tree'), f.tree);
+  });
+
+  test(`${name} succeeds despite unreadable environment message hint`, (t) => {
+    const f = fixture(t);
+    const message = join(f.dir, 'COMMIT_EDITMSG');
+    const text = `feat: ${id}\n`;
+    writeFileSync(message, text);
+    const result = f.ok(f.run(hook ? 'bash' : process.execPath,
+      hook ? args(message, text) : [join(f.root, 'scripts/chip-freeze-gate.mjs'), ...args(message, text)],
+      { extraEnv: { CHIP_FEATURE_MESSAGE_FILE: join(f.dir, 'missing-environment-message') } }));
+    assert.equal(JSON.parse(result.stdout.split('\n[slow-bedrock]')[0]).gate, 'pass_feature_verified');
+    assert.equal(readFileSync(f.calls, 'utf8'), 'live\nlive\n');
+    assert.equal(f.git('write-tree'), f.tree);
+    assert.equal(readFileSync(join(f.root, source), 'utf8'), candidateSource);
+  });
+});
 
 // The public lifecycle has no snapshot/restore/replay command for receipt
 // bytes. Deliberate signed receipt edits/restoration are not performed here.
