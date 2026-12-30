@@ -1522,6 +1522,40 @@ fn append_bug_center_dispatch_chat(
     }
 }
 
+fn bug_dispatch_creator_id(actor: &str) -> String {
+    let trimmed = actor.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("user") {
+        "bug-center".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sync_reused_task_bug_ids(
+    rt: &Arc<KernelRuntime>,
+    task: &crate::ProjectedTask,
+    expected_bug_ids: &[String],
+) -> Result<(), KernelError> {
+    let mut merged = task.snapshot.bug_ids.clone();
+    let mut changed = false;
+    for bid in expected_bug_ids {
+        let trimmed = bid.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !merged.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+            merged.push(trimmed.to_string());
+            changed = true;
+        }
+    }
+    if changed {
+        let mut update = BTreeMap::new();
+        update.insert("bugIds".into(), json!(merged));
+        rt.persist_task_update(&task.snapshot.task_id, update)?;
+    }
+    Ok(())
+}
+
 /// Adjudicates one Bug/Feature dispatch via `S2_BUG_DISPATCH` under `dispatch.lock`
 /// and creates/reuses the owning Task without synthesizing local Tickets.
 pub fn dispatch_bug_via_chip(
@@ -1667,31 +1701,40 @@ pub fn dispatch_bug_via_chip_with_mode(
                     "来自 Bug 中心的处理请求（{actor}）：请作为项目交互 Agent 接单 {bug_ref}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{bug_ref}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。"
                 );
                 let full_directive = format!("{directive}\n\n{bug_context}");
+                let existing_task_ids: std::collections::HashSet<String> = rt
+                    .list_tasks(Some(project_ref.as_str()))
+                    .into_iter()
+                    .map(|t| t.snapshot.task_id)
+                    .collect();
+                let target_sid = rt.resolve_external_ingress_session_id(&target);
                 let task = rt.create_task(
                     TaskCreateInput {
                         title: format!("[{bug_ref}] {}", bug.title),
                         directive: full_directive.clone(),
                         project_id: Some(project_ref.to_string()),
                         ticket_id: None,
-                        bug_ids,
+                        bug_ids: bug_ids.clone(),
                         canonical_dispatch_kind: Some(plan.canonical_kind.to_string()),
-                        creator_id: Some(actor.to_string()),
+                        creator_id: Some(bug_dispatch_creator_id(actor)),
                         initial_owner: Some(target.clone()),
                         agent_key: Some(target),
+                        session_id: Some(target_sid),
                         workspace_cwd: rt.find_project_cwd(project_ref.as_str()),
                         task_kind: Some(plan.task_kind),
                         ..Default::default()
                     },
-                    false,
+                    true,
                     CreateTrustLevel::Internal,
                 )?;
+                sync_reused_task_bug_ids(rt, &task, &bug_ids)?;
+                let reused_main = existing_task_ids.contains(&task.snapshot.task_id);
                 append_bug_center_dispatch_chat(
                     rt,
                     task.snapshot.agent_key.as_deref().unwrap_or(explicit.as_str()),
                     &task.snapshot.task_id,
                     &full_directive,
                 );
-                (false, task)
+                (reused_main, task)
             }
             BugDispatchReuseAction::CreateImplicitExecutionTask => {
                 let directive = format!(
@@ -1995,6 +2038,11 @@ pub fn dispatch_bugs_batch_to_explicit(
                     "来自 Bug 中心的批量处理请求（{actor}）：请作为项目交互 Agent 一次性接单本批次 {n} 个 Bug：{bug_list}。请使用 task.create 把每个 Bug 交给独立隐式 Agent（子任务保留各自 taskKind 与 bugIds；若适合也可合并子批次），等待各 Leader 交付并真实验收后，正式关闭本批次任务并更新所有 Bug 业务档案。"
                 );
                 let full_directive = format!("{directive}\n\n{context}");
+                let existing_task_ids: std::collections::HashSet<String> = existing_tasks
+                    .iter()
+                    .map(|t| t.snapshot.task_id.clone())
+                    .collect();
+                let target_sid = rt.resolve_external_ingress_session_id(&explicit);
                 let task = rt.create_task(
                     TaskCreateInput {
                         title: format!("[Bug 批量派发] {n} 个 Bug"),
@@ -2003,17 +2051,20 @@ pub fn dispatch_bugs_batch_to_explicit(
                         ticket_id: None,
                         bug_ids: ids.clone(),
                         canonical_dispatch_kind: Some(first.3.clone()),
-                        creator_id: Some(actor.to_string()),
+                        creator_id: Some(bug_dispatch_creator_id(actor)),
                         initial_owner: Some(explicit.clone()),
                         agent_key: Some(explicit.clone()),
+                        session_id: Some(target_sid),
                         workspace_cwd: rt.find_project_cwd(project_ref.as_str()),
                         task_kind: Some(first.2),
                         ..Default::default()
                     },
-                    false,
+                    true,
                     CreateTrustLevel::Internal,
                 )?;
+                sync_reused_task_bug_ids(rt, &task, &ids)?;
                 let task_id = task.snapshot.task_id.clone();
+                let reused_main = existing_task_ids.contains(&task_id);
                 append_bug_center_dispatch_chat(
                     rt,
                     task.snapshot.agent_key.as_deref().unwrap_or(explicit.as_str()),
@@ -2068,7 +2119,7 @@ pub fn dispatch_bugs_batch_to_explicit(
                         "projectId": project_ref.as_str(),
                         "explicitAgent": explicit,
                         "agentKey": after.agent_key,
-                        "reused": false,
+                        "reused": reused_main,
                         "forced": force,
                         "batch": true,
                         "batchSize": n,
@@ -2080,7 +2131,7 @@ pub fn dispatch_bugs_batch_to_explicit(
                     "taskId": after.task_id,
                     "projectId": project_ref.as_str(),
                     "bugIds": ids,
-                    "reused": false,
+                    "reused": reused_main,
                     "forced": force,
                     "deliveryState": delivery_state,
                     "taskStatus": after.status,
