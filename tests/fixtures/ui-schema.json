@@ -5238,7 +5238,7 @@
         "id": "code.op",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Code AST & search.",
+          "description": "Code AST & search. Pattern defaults to literal matching; regex (|, .*, \\., ^) needs params.regex: true.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -5260,6 +5260,7 @@
                 "type": "number"
               },
               "params": {
+                "description": "search: {pattern, regex?: bool}; pattern defaults to literal matching. Regex (|, .*, \\., ^) needs regex: true.",
                 "type": "object"
               },
               "query": {
@@ -18502,9 +18503,9 @@
     "ceo": {
       "allowArchiveMain": false,
       "allowCreateNew": false,
-      "allowCreateSub": true,
+      "allowCreateSub": false,
       "defaultEntry": "always_main",
-      "mode": "single_main_with_subs",
+      "mode": "legacy_single",
       "role": "ceo",
       "roleSegment": "ceo",
       "slashNew": "archive_current",
@@ -18513,9 +18514,9 @@
     "explicit": {
       "allowArchiveMain": true,
       "allowCreateNew": false,
-      "allowCreateSub": true,
+      "allowCreateSub": false,
       "defaultEntry": "always_main",
-      "mode": "single_main_with_subs",
+      "mode": "legacy_single",
       "role": "explicit",
       "roleSegment": "explicit",
       "slashNew": "archive_current",
@@ -18557,9 +18558,9 @@
     "tech_master": {
       "allowArchiveMain": true,
       "allowCreateNew": false,
-      "allowCreateSub": true,
+      "allowCreateSub": false,
       "defaultEntry": "always_main",
-      "mode": "single_main_with_subs",
+      "mode": "legacy_single",
       "role": "tech_master",
       "roleSegment": "tech_master",
       "slashNew": "archive_current",
