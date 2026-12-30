@@ -746,3 +746,135 @@ fn right_pane_waiting_parity_header_dot_status_pill_tab_dot_and_board_count() {
         "Board tab count must reflect active online tasks (2), not 0: {board_tab}"
     );
 }
+
+#[test]
+fn waiting_card_and_capsule_render_wait_detail_countdown_and_clear_on_resume() {
+    seed_workspaces();
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "now_ms": 1798630800000i64,
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "agent_sessions:proj-a:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "agentKey": "proj-a:explicit",
+                "sessions": [{
+                    "sessionId": "main",
+                    "title": "每日科技早晚报主会话",
+                    "isMain": true,
+                    "hasLiveTask": false,
+                    "acceptsExternalIngress": true,
+                    "lastMessagePreview": "waiting",
+                    "updatedAt": "2026-12-30T09:50:00Z",
+                    "archived": false
+                }]
+            }).to_string()
+        }
+    }));
+    // 11:52:00Z is 12 minutes after 11:40:00Z (1798630800000 ms)
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "now_ms": 1798630800000i64,
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 100,
+                "projection": {
+                    "tasksVersion": 100,
+                    "global": { "liveCount": 0, "waitingCount": 2, "activeProjectCount": 0 },
+                    "projects": {
+                        "proj-a": { "liveCount": 0, "waitingCount": 2, "isBusy": false, "reasoningTasks": [] }
+                    },
+                    "agents": {}
+                },
+                "activeTasks": [
+                    {
+                        "taskId": "t-w-timer", "title": "恢复 Ego 后台采集", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "waiting", "runtimeStatus": "idle",
+                        "waitingOnTimer": true,
+                        "semanticStage": "等待定时唤醒",
+                        "waitDetail": "定时唤醒：只读核对上海 19:45 自然晚报备稿",
+                        "waitFireAt": "2026-12-30T11:52:00Z",
+                        "createdAt": "2026-12-30T08:00:00Z", "updatedAt": "2026-12-30T09:50:00Z"
+                    },
+                    {
+                        "taskId": "t-w-peer", "title": "核查 08:00 早报未出报", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:explicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "waiting", "runtimeStatus": "idle",
+                        "semanticStage": "等待后台编排",
+                        "waitDetail": "等待后台编排：恢复 Ego 后台采集（等待定时唤醒）",
+                        "createdAt": "2026-12-30T07:00:00Z", "updatedAt": "2026-12-30T08:10:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    let c3 = render_surface("c3");
+    assert!(
+        c3.contains(r#"class="v2-live-wait-banner""#) && c3.contains("只读核对上海 19:45 自然晚报备稿"),
+        "waiting inline card must render v2-live-wait-banner with waitDetail: {c3}"
+    );
+    assert!(
+        c3.contains("约 12 分钟后触发"),
+        "waiting inline card for timer must render relative countdown: {c3}"
+    );
+    assert!(
+        c3.contains("等待后台编排：恢复 Ego 后台采集"),
+        "compact waiting capsule/card must show peer waitDetail: {c3}"
+    );
+
+    // Transition to running -> stale waitDetail/waitFireAt must clear!
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "now_ms": 1798631521000i64,
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "tasksVersion": 101,
+                "projection": {
+                    "tasksVersion": 101,
+                    "global": { "liveCount": 1, "waitingCount": 1, "activeProjectCount": 1 },
+                    "projects": {
+                        "proj-a": { "liveCount": 1, "waitingCount": 1, "isBusy": true, "reasoningTasks": ["t-w-timer"] }
+                    },
+                    "agents": {}
+                },
+                "activeTasks": [
+                    {
+                        "taskId": "t-w-timer", "title": "恢复 Ego 后台采集", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:implicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "running", "runtimeStatus": "busy",
+                        "waitingOnTimer": false,
+                        "semanticStage": "执行中",
+                        "createdAt": "2026-12-30T08:00:00Z", "updatedAt": "2026-12-30T11:52:01Z"
+                    },
+                    {
+                        "taskId": "t-w-peer", "title": "核查 08:00 早报未出报", "directive": "d",
+                        "projectId": "proj-a", "agentKey": "proj-a:explicit", "sessionId": "main",
+                        "ownerEpoch": 1, "status": "waiting", "runtimeStatus": "idle",
+                        "semanticStage": "等待后台编排",
+                        "waitDetail": "等待后台编排：恢复 Ego 后台采集（执行中）",
+                        "createdAt": "2026-12-30T07:00:00Z", "updatedAt": "2026-12-30T11:52:01Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+    let c3_after = render_surface("c3");
+    assert!(
+        !c3_after.contains(r#"data-wait-task="t-w-timer""#),
+        "running task must clear stale wait banner: {c3_after}"
+    );
+}

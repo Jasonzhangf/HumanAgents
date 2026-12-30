@@ -935,6 +935,8 @@ pub struct PendingSubmissionEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskLiveTelemetry {
     pub semantic_stage: String,
+    pub wait_detail: String,
+    pub wait_fire_at: String,
     pub progress_note: String,
     pub started_at: String,
     pub last_activity_at: String,
