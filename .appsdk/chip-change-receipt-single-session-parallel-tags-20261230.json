@@ -37,7 +37,9 @@
     "crates/ha-ui/src/store.rs",
     "docs/ui/v2/ha_ui.wasm",
     "docs/ui/v2/index.html",
-    "docs/ui/v2/ui-version.json"
+    "docs/ui/v2/ui-version.json",
+    "crates/ha-config/src/op_contract_table.rs",
+    ".appsdk/chip-change-receipt-code-op-l1-budget-20261230.json"
   ],
   "whitebox_repro": {
     "cmd": "cd /Volumes/extension/playground/humanagent/main-baseline-check && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-baseline-check cargo test -p ha-runtime --test single_ingress_session_and_comm_schema_blackbox single_external_ingress_stays_on_unique_main_across_side_sessions",
