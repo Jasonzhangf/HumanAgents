@@ -925,6 +925,9 @@ pub async fn get_agent_debug_context(
     let active_ckpt_id = latest
         .as_ref()
         .and_then(|t| t.snapshot.active_checkpoint_id.clone());
+    let active_ckpt_compaction_status = latest
+        .as_ref()
+        .and_then(|t| t.active_checkpoint_compaction_status);
     let abandoned_block = ha_operators::context_op::render_abandoned_branches_for_active(
         &ckpts,
         active_ckpt_id.as_deref(),
@@ -967,6 +970,7 @@ pub async fn get_agent_debug_context(
         .unwrap_or_default();
     Json(json!({
         "agentKey": key,
+        "activeCheckpointCompactionStatus": active_ckpt_compaction_status,
         "totalRequests": total_requests,
         "activeIndex": active_idx_opt,
         "requestIndex": request_index,

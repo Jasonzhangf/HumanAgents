@@ -274,6 +274,7 @@ pub(crate) struct TaskSchedulerState {
     pub(crate) completed_intake_results: HashMap<String, Value>,
     pub(crate) pending_context_resets: HashMap<String, PendingContextReset>,
     pub(crate) pending_atomic_checkpoint_saves: HashMap<String, PendingAtomicCheckpointSave>,
+    pub(crate) pending_compaction_notifies: HashMap<String, Arc<Notify>>,
     pub(crate) checkpoint_loads_by_task: HashMap<String, u8>,
 }
 
@@ -637,6 +638,7 @@ impl KernelRuntime {
                 completed_intake_results: HashMap::new(),
                 pending_context_resets: HashMap::new(),
                 pending_atomic_checkpoint_saves: HashMap::new(),
+                pending_compaction_notifies: HashMap::new(),
                 checkpoint_loads_by_task: HashMap::new(),
             }),
             mailbox_state: RwLock::new(MailboxHubState {

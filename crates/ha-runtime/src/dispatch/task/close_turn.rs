@@ -380,6 +380,8 @@ fn close_task(
     let (extra_file_changes, extra_changed_paths, extra_lookups) =
         ctx.rt.collect_subtree_checkpoint_evidence(tid, target_snap);
     let replay_entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(tid));
+    let has_pending_atomic_close = ctx.rt.has_pending_atomic_checkpoint_save(tid);
+    let mut close_compaction_policy: Option<ha_operators::checkpoint_op::TurnStopCompactionPolicyRow> = None;
     let closed = ctx
         .rt
         .store
@@ -393,23 +395,43 @@ fn close_task(
                 explicit_goal_id,
                 Some(&locked),
             );
-            let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_closeout_and_tags(
-                journal,
-                &locked,
-                crate::review_gate::TerminalSummaryInput {
+            let needs_compaction =
+                ha_operators::checkpoint_op::needs_turn_stop_semantic_compaction(
+                    &locked,
+                    &replay_entries,
                     outcome,
-                    summary: raw_summary,
-                    detail: effective_user_delivery,
-                    process_label: &process_label,
-                    file_changes: fc,
-                    extra_file_changes: &extra_file_changes,
-                    extra_changed_paths: &extra_changed_paths,
-                    extra_lookups: &extra_lookups,
-                    entries: &replay_entries,
-                },
-                closeout,
-                close_tags,
-            )?;
+                    has_pending_atomic_close,
+                );
+            let close_trigger = if has_pending_atomic_close {
+                ha_operators::checkpoint_op::TurnStopTrigger::PendingAtomicSave
+            } else {
+                ha_operators::checkpoint_op::TurnStopTrigger::TaskClose
+            };
+            let policy = ha_operators::checkpoint_op::evaluate_turn_stop_compaction_policy(
+                close_trigger,
+                true,
+                needs_compaction,
+            );
+            close_compaction_policy = Some(policy);
+            let _checkpoint =
+                crate::KernelRuntime::commit_terminal_summary_with_closeout_tags_and_status(
+                    journal,
+                    &locked,
+                    crate::review_gate::TerminalSummaryInput {
+                        outcome,
+                        summary: raw_summary,
+                        detail: effective_user_delivery,
+                        process_label: &process_label,
+                        file_changes: fc,
+                        extra_file_changes: &extra_file_changes,
+                        extra_changed_paths: &extra_changed_paths,
+                        extra_lookups: &extra_lookups,
+                        entries: &replay_entries,
+                    },
+                    closeout,
+                    close_tags,
+                    policy.initial_status,
+                )?;
             task_close_at_snapshot_op(
                 journal, &locked, ctx.holder, &admitted.close_roles, outcome,
                 Some(raw_summary), admitted.effective_delivery_outcome,
@@ -419,6 +441,20 @@ fn close_task(
     match closed {
         Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
+            if let Some(policy) = close_compaction_policy {
+                if policy.clear_live_turn_context {
+                    ctx.rt.clear_live_turn_context(tid);
+                }
+                if policy.execution
+                    == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
+                    || (has_pending_atomic_close && (!ctx.in_live_turn_loop || tid != ctx.task_id))
+                {
+                    ctx.rt.spawn_turn_stop_compaction_job(
+                        tid.to_string(),
+                        format!("task.close:{outcome}"),
+                    );
+                }
+            }
             ctx.rt.emit_explicit_session_conclusion_if_top_level(
                 tid,
                 &admitted.ui_conclusion_outcome,
@@ -648,6 +684,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let (extra_file_changes, extra_changed_paths, extra_lookups) =
         ctx.rt.collect_subtree_checkpoint_evidence(ctx.task_id, &effective_snap);
     let replay_entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(ctx.task_id));
+    let has_pending_atomic_end = ctx.rt.has_pending_atomic_checkpoint_save(ctx.task_id);
+    let mut turn_end_compaction_policy: Option<ha_operators::checkpoint_op::TurnStopCompactionPolicyRow> = None;
     let (committed, retain_from_queue, update_in_memory_task) = ctx.rt.store.with_task_journal(ctx.task_id, |journal| {
         let authorized = ctx.rt.turn_return_snapshot(ctx.task_id, &effective_snap).map_err(format_close_turn_operation_error_pure)?;
         let mutation_ctx = TurnEndJournalMutationContext {
@@ -693,6 +731,24 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 if !turn_tags.is_empty() {
                     prepared.set_tags(turn_tags);
                 }
+                let needs_compaction =
+                    ha_operators::checkpoint_op::needs_turn_stop_semantic_compaction(
+                        &authorized,
+                        &replay_entries,
+                        &admitted.outcome,
+                        has_pending_atomic_end,
+                    );
+                let end_trigger = if has_pending_atomic_end {
+                    ha_operators::checkpoint_op::TurnStopTrigger::PendingAtomicSave
+                } else {
+                    ha_operators::checkpoint_op::TurnStopTrigger::TurnEnd
+                };
+                let policy = ha_operators::checkpoint_op::evaluate_turn_stop_compaction_policy(
+                    end_trigger,
+                    admitted.effect == CloseTurnEffectKind::Close,
+                    needs_compaction,
+                );
+                turn_end_compaction_policy = Some(policy);
                 ha_operators::checkpoint_op::enrich_checkpoint_with_subtree_evidence(
                     &mut prepared,
                     &authorized,
@@ -703,6 +759,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     &extra_changed_paths,
                     &extra_lookups,
                 );
+                prepared.set_compaction_status(policy.initial_status);
                 prepared.commit(journal, ctx.task_id, turn_end_task_status).map_err(|e| {
                     err_text(AgentErrorCode::OperationFailed, &format!("checkpoint 落盘失败：{e}"))
                 })?;
@@ -768,6 +825,20 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .fold_task_standby_checkpoint(ctx.task_id, ctx.holder, &committed)
         {
             eprintln!("[close_turn] standby context fold failed for {}: {err}", ctx.task_id);
+        }
+    }
+    if let Some(policy) = turn_end_compaction_policy {
+        if policy.clear_live_turn_context {
+            ctx.rt.clear_live_turn_context(ctx.task_id);
+        }
+        if policy.execution
+            == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
+            || (has_pending_atomic_end && !ctx.in_live_turn_loop)
+        {
+            ctx.rt.spawn_turn_stop_compaction_job(
+                ctx.task_id.to_string(),
+                format!("turn.end:{}", admitted.outcome),
+            );
         }
     }
 

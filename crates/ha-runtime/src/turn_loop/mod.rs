@@ -27,6 +27,7 @@ use tokio::sync::watch;
 pub(crate) mod context;
 mod finalize;
 mod stream;
+pub(crate) mod terminal_compaction;
 pub(crate) mod tool_exec;
 pub(super) mod tool_fold;
 
@@ -387,12 +388,13 @@ impl KernelRuntime {
         epoch: u64,
         mut abort_rx: watch::Receiver<bool>,
     ) {
-        {
+        let carried_atomic_save = {
             let mut st = self.write_scheduler();
             st.pending_context_resets.remove(task_id);
-            st.pending_atomic_checkpoint_saves.remove(task_id);
+            let carried = st.pending_atomic_checkpoint_saves.remove(task_id);
             st.checkpoint_loads_by_task.remove(task_id);
-        }
+            carried
+        };
         let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {
             Ok(Some(started)) => started,
             Ok(None) => return,
@@ -435,8 +437,15 @@ impl KernelRuntime {
             }
             None
         } else {
-            self.run_live_turn(task_id, &snap, &holder, &ws_root, &mut abort_rx)
-                .await
+            self.run_live_turn(
+                task_id,
+                &snap,
+                &holder,
+                &ws_root,
+                carried_atomic_save,
+                &mut abort_rx,
+            )
+            .await
         };
 
         // Single unified exit funnel: ALWAYS rebuilds snapshot, persists/clears LiveTurnContext,

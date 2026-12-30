@@ -2486,7 +2486,7 @@ impl KernelRuntime {
                 .map(std::path::Path::new)
                 .filter(|p| p.is_dir())
                 .map(|p| self.capture_workspace_fingerprint(p));
-            ha_operators::checkpoint_op::enrich_checkpoint_from_spine_and_journal(
+            ha_operators::checkpoint_op::enrich_semantically_compacted_checkpoint(
                 &mut draft,
                 &base,
                 &entries,
@@ -2518,6 +2518,7 @@ impl KernelRuntime {
                 None,
                 None,
             );
+            draft.set_compaction_status(ha_types::CheckpointCompactionStatus::Compacted);
             draft.attach_task_target_spec_from_snapshot(&base, &entries);
         }
         // Preview the post-commit snapshot through the replay reducer so the next request

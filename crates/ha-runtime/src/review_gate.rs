@@ -426,6 +426,24 @@ impl KernelRuntime {
         closeout: ha_types::CloseoutMetadata,
         tags: Vec<String>,
     ) -> Result<ha_types::CheckpointData, KernelError> {
+        Self::commit_terminal_summary_with_closeout_tags_and_status(
+            journal,
+            snap,
+            input,
+            closeout,
+            tags,
+            ha_types::CheckpointCompactionStatus::MechanicalOnly,
+        )
+    }
+
+    pub(crate) fn commit_terminal_summary_with_closeout_tags_and_status(
+        journal: &dyn ha_types::JournalSink,
+        snap: &TaskSnapshot,
+        input: TerminalSummaryInput<'_>,
+        closeout: ha_types::CloseoutMetadata,
+        tags: Vec<String>,
+        compaction_status: ha_types::CheckpointCompactionStatus,
+    ) -> Result<ha_types::CheckpointData, KernelError> {
         let effective_detail = if input.detail.trim().is_empty() {
             input.summary
         } else {
@@ -460,6 +478,7 @@ impl KernelRuntime {
             input.extra_changed_paths,
             input.extra_lookups,
         );
+        prepared.set_compaction_status(compaction_status);
         prepared.commit(journal, &snap.task_id, None)
     }
 

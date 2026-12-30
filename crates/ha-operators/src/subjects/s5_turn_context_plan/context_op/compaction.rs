@@ -91,7 +91,7 @@ pub fn build_atomic_checkpoint_save_instruction(
         format!("\n## 调用方补充线索\n{}\n", hints.join("\n"))
     };
     format!(
-        "正在执行原子里程碑存档压缩（Atomic checkpoint.save）。请把当前已完成阶段的全部关键事实、结论、产物和未完主线浓缩成唯一一个合法 JSON 对象。严禁调用任何工具，严禁输出 JSON 以外的解释文字。\n\n{goal_anchor_section}{hint_block}\n## 历史已完成任务摘要（不重复执行）\n{completed_brief}\n\n请严格只输出以下结构的单个 JSON 对象：\n{{\n  \"title\": \"<=50字阶段标题\",\n  \"conclusion\": \"本阶段/里程碑事实核定结论与产出\",\n  \"verifiedFacts\": [\"精确文件路径:行号、关键符号、命令与实测结果\"],\n  \"artifacts\": [\"已完成的代码改动、提交/PR、构建或验证产物\"],\n  \"nextGoal\": \"紧接着要推进的下一步具体动作（未完原始主干总目标严禁丢失）\",\n  \"errorsAndCorrections\": [\"遇到的报错、失败分支及用户纠偏\"],\n  \"criticalContext\": [\"关键架构约束、已确认决策、待澄清项\"]\n}}"
+        "正在执行原子里程碑存档压缩（Atomic checkpoint.save）。请把当前已完成阶段的全部关键事实、结论、产物和未完主线浓缩成唯一一个合法 JSON 对象；必须重写、合并去重 verifiedFacts 并裁剪已过时/被取代的旧 artifacts（不要机械照抄历史条目）。严禁调用任何工具，严禁输出 JSON 以外的解释文字。\n\n{goal_anchor_section}{hint_block}\n## 历史已完成任务摘要（不重复执行）\n{completed_brief}\n\n请严格只输出以下结构的单个 JSON 对象：\n{{\n  \"title\": \"<=50字阶段标题\",\n  \"conclusion\": \"本阶段/里程碑事实核定结论与产出\",\n  \"verifiedFacts\": [\"去重后的精确文件路径:行号、关键符号、命令与实测结果（<=12条）\"],\n  \"artifacts\": [\"仅保留当前仍有效的代码改动、提交/PR、构建或验证产物（删除过时/被取代项）\"],\n  \"nextGoal\": \"紧接着要推进的下一步具体动作（未完原始主干总目标严禁丢失）\",\n  \"errorsAndCorrections\": [\"遇到的报错、失败分支及用户纠偏\"],\n  \"criticalContext\": [\"关键架构约束、已确认决策、待澄清项\"]\n}}"
     )
 }
 
