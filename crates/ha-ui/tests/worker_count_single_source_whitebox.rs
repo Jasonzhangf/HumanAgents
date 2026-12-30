@@ -628,8 +628,10 @@ fn waiting_delegated_task_shows_wait_state_and_never_marks_session_completed() {
         .find(|b| b.contains(r#"data-select-project="proj-b""#))
         .expect("proj-b block in sidebar");
     assert!(
-        !proj_b_blk.contains("等待 ") && !proj_b_blk.contains("dot wait"),
-        "left sidebar must hide internal waiting badges and wait dot: {proj_b_blk}"
+        proj_b_blk.contains("后台待命 1")
+            && !proj_b_blk.contains("等待 ")
+            && !proj_b_blk.contains("dot wait"),
+        "proj-b with waiting delegated task must show calm 后台待命 1 without yellow 等待 / dot wait: {proj_b_blk}"
     );
     assert!(
         !proj_b_blk.contains("已完成") && !proj_b_blk.contains("dot unread"),
@@ -713,24 +715,26 @@ fn right_pane_waiting_parity_header_dot_status_pill_tab_dot_and_board_count() {
         .find(|b| b.contains(r#"data-select-project="proj-a""#))
         .expect("proj-a block");
     assert!(
-        !proj_a_blk.contains("等待 ")
+        proj_a_blk.contains("定时 1")
+            && proj_a_blk.contains("后台待命 1")
+            && !proj_a_blk.contains("等待 ")
             && !proj_a_blk.contains("dot wait")
             && !proj_a_blk.contains("已完成"),
-        "left sidebar must stay quiet for internal waiting without falsely marking 已完成: {proj_a_blk}"
+        "left sidebar must separate 定时 1 and 后台待命 1 without yellow 等待 / dot wait or false 已完成: {proj_a_blk}"
     );
 
     let c3 = render_surface("c3");
     assert!(
-        c3.contains(r#"class="v2-live-section-head""#) && c3.contains("等待中（2）"),
-        "right pane must render section header 等待中（2） above waiting inline cards: {c3}"
+        c3.contains(r#"data-live-tile-task="t-news-timer""#) && c3.contains(r#"data-live-tile-task="t-news-exp""#),
+        "right pane waiting tasks must default to compact capsules until clicked: {c3}"
     );
     assert!(
         c3.contains("v2-live-breathe-dot is-wait"),
-        "waiting inline cards must render amber is-wait dot (not grey is-idle): {c3}"
+        "waiting capsules must render amber is-wait dot (not grey is-idle): {c3}"
     );
     assert!(
-        c3.contains("v2-live-inline-status is-wait") && c3.contains("等待定时唤醒"),
-        "waiting inline card must render explicit status pill with semantic stage 等待定时唤醒: {c3}"
+        c3.contains("等待定时唤醒"),
+        "waiting capsule must render explicit semantic stage 等待定时唤醒: {c3}"
     );
     let interactive_tab = c3
         .split(r#"data-session-subview="interactive""#)
@@ -824,8 +828,10 @@ fn waiting_card_and_capsule_render_wait_detail_countdown_and_clear_on_resume() {
 
     let c3 = render_surface("c3");
     assert!(
-        c3.contains("v2-live-capsule-pill") && c3.contains("只读核对上海 19:45 自然晚报备稿"),
-        "waiting capsule must render waitDetail directly: {c3}"
+        c3.contains(r#"data-live-tile-task="t-w-timer""#)
+            && c3.contains("v2-live-capsule-pill")
+            && c3.contains("只读核对上海 19:45 自然晚报备稿"),
+        "waiting timer capsule must render waitDetail directly inside capsule pill: {c3}"
     );
     assert!(
         c3.contains("约 12 分钟后触发"),

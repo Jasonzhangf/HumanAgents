@@ -1141,7 +1141,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
 
     if span_tool_calls >= 5 && !has_verified_facts && conclusion.chars().count() < 80 {
         return Err(format!(
-            "checkpoint.save 质量不足：本段已执行 {span_tool_calls} 次工具调用，请先提炼具体 verifiedFacts（已核验的文件路径、符号、命令与实测结果）及重要成果 artifacts，或写出 >=80 字的事实核定 conclusion，再执行交接保存。"
+            "checkpoint.save 质量不足：本段已执行 {span_tool_calls} 次工具调用，请先提炼具体 verifiedFacts（已核验的文件路径、符号、命令与实测结果）及重要成果 artifacts，或写出 >=80 字的事实核定 conclusion，再执行保存阶段进度。"
         ));
     }
 

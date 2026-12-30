@@ -368,7 +368,7 @@ test('WASM UI ignores stale live_tile folds on hydration, collapses waiting inte
   assert.ok(html.includes('data-live-tile-task="t-bg-wait"'), 'stale live_tile fold in ui_state must not force-expand capsule');
   assert.ok(html.includes('v2-live-tile v2-live-capsule-row is-wait'), 'waiting capsules must include is-wait class');
   assert.ok(html.includes('v2-live-capsule-pill'), 'waiting capsules must render .v2-live-capsule-pill');
-  assert.ok(html.includes('等待中（2）'), 'waiting capsule-only view must keep 等待中（2） section head');
+  assert.ok(html.includes('后台待命（1）· 定时（1）'), 'waiting capsule-only view must separate 后台待命（1）· 定时（1） in section head');
 
   callWasm(ex, {
     cmd: 'dispatch_action',

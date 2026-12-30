@@ -951,8 +951,8 @@ fn waiting_interactive_task_defaults_to_capsule_and_expands_on_click() {
         "waiting capsules must carry is-wait pill styling: {c3}"
     );
     assert!(
-        c3.contains("等待中（2）"),
-        "section header 等待中（2） must stay visible above capsule-only views: {c3}"
+        c3.contains("后台待命（1）· 定时（1）") && !c3.contains("等待中（2）"),
+        "section header must separate 后台待命（1）· 定时（1） above capsule-only views: {c3}"
     );
     assert!(
         c3.contains("等待后台编排：恢复采集") && c3.contains("晚报备稿") && c3.contains("约 12 分钟后触发"),
