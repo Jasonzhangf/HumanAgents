@@ -96,6 +96,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub pending_submission: Option<&'a PendingSubmissionEntry>,
     pub queued_prompts: &'a [QueuedPromptEntry],
     pub task_runtime_status: &'a std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+    pub working_task_ids: std::collections::BTreeSet<String>,
     pub task_live_telemetry: &'a std::collections::BTreeMap<String, TaskLiveTelemetry>,
     pub task_details: &'a std::collections::BTreeMap<String, TaskDetailView>,
     pub task_live_reasoning_stream: &'a std::collections::BTreeMap<String, String>,
@@ -387,7 +388,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
                             &s.session_id,
                         ),
                     );
-                    s.has_live_task = s.has_live_task
+                    s.has_live_task = (!store.live_tasks_hydrated && s.has_live_task)
                         || store.session_has_live_execution(&store.active_agent_key, &s.session_id)
                         || workers > 0;
                     s
@@ -403,6 +404,8 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         .filter(|i| store.intake_belongs_to_active_session(i))
         .collect();
     let pending_submission = store.pending_submission_for_active_session();
+
+    let working_task_ids = crate::ops::build_global_workers_distribution(store).working_task_ids;
 
     Ok(StreamCanvasViewModel {
         scene: store.scene,
@@ -474,6 +477,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         pending_submission,
         queued_prompts: &store.queued_prompt_items,
         task_runtime_status: &store.task_runtime_status,
+        working_task_ids,
         task_live_telemetry: &store.task_live_telemetry,
         task_details: &store.task_details,
         task_live_reasoning_stream: &store.task_live_reasoning_stream,
@@ -3890,8 +3894,7 @@ fn session_task_is_working(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
 ) -> bool {
-    let rt = vm.task_runtime_status.get(&task.task_id).copied();
-    is_task_currently_active(task) && is_task_runtime_actively_working(task, rt)
+    vm.working_task_ids.contains(&task.task_id)
 }
 
 /// Overview panes only surface tasks that are currently online:

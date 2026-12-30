@@ -1972,8 +1972,11 @@ impl UiV2AppStore {
     }
 
     pub fn is_task_actually_working(&self, snap: &TaskSnapshot) -> bool {
+        if snap.archived || snap.status.is_terminal() {
+            return false;
+        }
         if let Some(active_ids) = self.authoritative_reasoning_task_ids() {
-            return !snap.archived && active_ids.contains(snap.task_id.as_str());
+            return active_ids.contains(snap.task_id.as_str());
         }
         crate::ops::is_task_runtime_actively_working(snap, self.task_runtime_status_for(&snap.task_id))
     }
@@ -3127,6 +3130,17 @@ impl UiV2AppStore {
         None
     }
 
+    /// Returns true only when `project_id` renders an isolated TechMaster session lane
+    /// (self-source projects). On normal projects TechMaster shares the `:explicit` session.
+    pub fn project_has_isolated_tech_master_lane(&self, project_id: &str) -> bool {
+        let target = project_id.trim();
+        !target.is_empty()
+            && self
+                .projects
+                .iter()
+                .any(|p| p.id == target && p.is_self_source)
+    }
+
     pub fn is_isolated_tech_master_task(&self, snap: &TaskSnapshot) -> bool {
         self.resolve_isolated_tech_master_owner(snap).is_some()
     }
@@ -3282,7 +3296,17 @@ impl UiV2AppStore {
             if is_direct_actor_match || is_live_memory {
                 return true;
             }
-            return !self.is_isolated_tech_master_task(snap) && !is_internal_bg_role;
+            let effective_pid = if !pid.is_empty() {
+                pid
+            } else {
+                ha_types::project_id_from_agent_key(ak)
+            };
+            if !self.project_has_isolated_tech_master_lane(effective_pid) {
+                return !is_internal_bg_role;
+            }
+            let has_explicit_ancestor = self.task_has_ancestor_owned_by(snap, ak);
+            return (has_explicit_ancestor || !self.is_isolated_tech_master_task(snap))
+                && !is_internal_bg_role;
         }
         is_direct_actor_match
     }
@@ -3361,10 +3385,14 @@ impl UiV2AppStore {
             return false;
         }
         let target_sid = ha_types::normalize_session_id(Some(session_id));
+        let pid = if self.is_ceo_agent_key(ak) {
+            "global"
+        } else {
+            ha_types::project_id_from_agent_key(ak)
+        };
         if self.sse_store.tasks().values().any(|t| {
             self.is_task_actually_working(t)
-                && (t.agent_key.as_deref() == Some(ak) || t.current_owner.as_deref() == Some(ak))
-                && self.resolve_task_session_id(t) == target_sid
+                && self.task_belongs_to_session(t, ak, pid, &target_sid)
         }) {
             return true;
         }
@@ -3378,6 +3406,49 @@ impl UiV2AppStore {
             p.agent_key == ak
                 && ha_types::normalize_session_id(Some(&p.session_id)) == target_sid
         })
+    }
+
+    pub fn count_waiting_online_tasks_for_session(
+        &self,
+        project_id: &str,
+        endpoint_agent_key: &str,
+        session_id: &str,
+    ) -> usize {
+        self.sse_store
+            .tasks()
+            .values()
+            .filter(|t| {
+                self.task_belongs_to_session(t, endpoint_agent_key, project_id, session_id)
+                    && self.is_task_online(t)
+                    && !self.is_task_actually_working(t)
+            })
+            .count()
+    }
+
+    pub fn owning_sidebar_session_slot(&self, snap: &TaskSnapshot) -> Option<String> {
+        let sid = self.resolve_task_session_id(snap);
+        let bucket_opt = crate::ops::resolve_online_task_project_bucket(self, snap);
+        let ak = match bucket_opt {
+            None => {
+                if self.ceo_agent_key.trim().is_empty() {
+                    "global:ceo".to_string()
+                } else {
+                    self.ceo_agent_key.clone()
+                }
+            }
+            Some(pid) => {
+                let explicit_ak = format!("{pid}:explicit");
+                if self.project_has_isolated_tech_master_lane(pid)
+                    && self.is_isolated_tech_master_task(snap)
+                    && !self.task_has_ancestor_owned_by(snap, &explicit_ak)
+                {
+                    format!("{pid}:tech_master")
+                } else {
+                    explicit_ak
+                }
+            }
+        };
+        Some(ha_types::effective_session_slot_key(&ak, Some(&sid)))
     }
 
     pub fn count_working_workers_for_session(
@@ -3642,17 +3713,19 @@ impl UiV2AppStore {
 
     pub fn sync_session_completion_watermarks(&mut self) {
         let mut current_live: BTreeSet<String> = BTreeSet::new();
-        for (ak, list) in &self.sessions_by_agent {
-            for s in list {
-                if !s.archived && s.has_live_task {
-                    current_live.insert(ha_types::effective_session_slot_key(
-                        ak,
-                        Some(&s.session_id),
-                    ));
+        if !self.live_tasks_hydrated {
+            for (ak, list) in &self.sessions_by_agent {
+                for s in list {
+                    if !s.archived && s.has_live_task {
+                        current_live.insert(ha_types::effective_session_slot_key(
+                            ak,
+                            Some(&s.session_id),
+                        ));
+                    }
                 }
             }
         }
-        let active_tasks: Vec<(String, String, ha_types::TaskStatus, String, bool, bool)> = self
+        let active_tasks: Vec<(Option<String>, String, String, ha_types::TaskStatus, String, bool, bool)> = self
             .sse_store
             .tasks()
             .values()
@@ -3665,15 +3738,19 @@ impl UiV2AppStore {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())?
                     .to_string();
-                let sid = ha_types::normalize_session_id(t.session_id.as_deref());
+                let sid = self.resolve_task_session_id(t);
+                let owner_slot = self.owning_sidebar_session_slot(t);
                 let is_root = t.parent_task_id.is_none() && t.subagent_role.is_none();
-                let working = self.is_task_actually_working(t);
-                Some((ak, sid, t.status, t.updated_at.clone(), is_root, working))
+                let online = self.is_task_online(t) || self.is_task_actually_working(t);
+                Some((owner_slot, ak, sid, t.status, t.updated_at.clone(), is_root, online))
             })
             .collect();
-        for (ak, sid, status, updated_at, is_root, working) in active_tasks {
+        for (owner_slot, ak, sid, status, updated_at, is_root, online) in active_tasks {
             let slot = ha_types::effective_session_slot_key(&ak, Some(&sid));
-            if working {
+            if online {
+                if let Some(os) = owner_slot {
+                    current_live.insert(os);
+                }
                 current_live.insert(slot.clone());
             }
             if is_root && status == TaskStatus::Succeeded {
@@ -3761,8 +3838,13 @@ impl UiV2AppStore {
                 if s.archived {
                     continue;
                 }
-                let is_live = s.has_live_task
-                    || self.session_has_live_execution(&explicit_ak, &s.session_id);
+                let is_live = (!self.live_tasks_hydrated && s.has_live_task)
+                    || self.session_has_live_execution(&explicit_ak, &s.session_id)
+                    || self.count_waiting_online_tasks_for_session(
+                        target,
+                        &explicit_ak,
+                        &s.session_id,
+                    ) > 0;
                 let is_active = self.active_agent_key == explicit_ak
                     && self.active_session_id == s.session_id
                     && self.active_center_tab != "board";
@@ -3779,7 +3861,9 @@ impl UiV2AppStore {
             }
         } else {
             let main_sid = ha_types::DEFAULT_MAIN_SESSION_ID;
-            let is_live = self.session_has_live_execution(&explicit_ak, main_sid);
+            let is_live = self.session_has_live_execution(&explicit_ak, main_sid)
+                || self.count_waiting_online_tasks_for_session(target, &explicit_ak, main_sid)
+                    > 0;
             let is_active = self.active_agent_key == explicit_ak
                 && self.active_session_id == main_sid
                 && self.active_center_tab != "board";

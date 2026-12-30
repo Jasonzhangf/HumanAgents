@@ -257,8 +257,9 @@ pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val:
     on_some(parsed_full.as_ref(), |proj| {
         let accepts_version = store.authoritative_projection.is_none()
             || proj.tasks_version == 0
-            || (proj.tasks_version >= store.authoritative_projection_version
-                && proj.tasks_version >= store.sse_store.last_tasks_version());
+            || proj.tasks_version >= store.authoritative_projection_version;
+        let projection_is_behind_sse = proj.tasks_version > 0
+            && proj.tasks_version < store.sse_store.last_tasks_version();
         when(accepts_version, || {
             store.authoritative_projection_version =
                 store.authoritative_projection_version.max(proj.tasks_version);
@@ -277,34 +278,48 @@ pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val:
                     on_some(
                         rt.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                         |tid| {
-                            active_ids.insert(tid.to_string());
-                            store
-                                .task_runtime_status
-                                .insert(tid.to_string(), ha_types::AgentRuntimeStatus::Busy);
+                            let is_terminal = store
+                                .sse_store
+                                .get_task(tid)
+                                .is_some_and(|t| t.archived || t.status.is_terminal());
+                            let can_mark_busy = !is_terminal
+                                && (!projection_is_behind_sse
+                                    || store
+                                        .sse_store
+                                        .get_task(tid)
+                                        .is_none_or(|t| t.status == TaskStatus::Running));
+                            when(can_mark_busy, || {
+                                active_ids.insert(tid.to_string());
+                                store
+                                    .task_runtime_status
+                                    .insert(tid.to_string(), ha_types::AgentRuntimeStatus::Busy);
+                            });
                         },
                     );
                 }
             }
-            let stale_busy_ids: Vec<String> = store
-                .task_runtime_status
-                .iter()
-                .filter(|(tid, rt)| {
-                    **rt == ha_types::AgentRuntimeStatus::Busy && !active_ids.contains(*tid)
-                })
-                .map(|(tid, _)| tid.clone())
-                .collect();
-            for tid in stale_busy_ids {
-                let is_live = store
-                    .sse_store
-                    .get_task(&tid)
-                    .is_some_and(|t| !t.archived && t.status.is_live());
-                let next_rt = mux::mux2(
-                    is_live,
-                    ha_types::AgentRuntimeStatus::Idle,
-                    ha_types::AgentRuntimeStatus::Offline,
-                );
-                store.task_runtime_status.insert(tid, next_rt);
-            }
+            when(!projection_is_behind_sse, || {
+                let stale_busy_ids: Vec<String> = store
+                    .task_runtime_status
+                    .iter()
+                    .filter(|(tid, rt)| {
+                        **rt == ha_types::AgentRuntimeStatus::Busy && !active_ids.contains(*tid)
+                    })
+                    .map(|(tid, _)| tid.clone())
+                    .collect();
+                for tid in stale_busy_ids {
+                    let is_live = store
+                        .sse_store
+                        .get_task(&tid)
+                        .is_some_and(|t| !t.archived && t.status.is_live());
+                    let next_rt = mux::mux2(
+                        is_live,
+                        ha_types::AgentRuntimeStatus::Idle,
+                        ha_types::AgentRuntimeStatus::Offline,
+                    );
+                    store.task_runtime_status.insert(tid, next_rt);
+                }
+            });
             store.authoritative_projection = Some(proj.clone());
             updated = true;
         });

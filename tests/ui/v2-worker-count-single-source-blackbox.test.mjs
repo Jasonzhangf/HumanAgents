@@ -140,3 +140,120 @@ test('WASM UI uses authoritative projection as single source for global, project
   assert.match(c1Second, /Worker 3 Missing/, 'drawer must include Worker 3 Missing from authoritative projection');
   assert.match(c1Second, /Worker 4 Beta/, 'drawer must include Worker 4 Beta from SSE projection');
 });
+
+test('WASM UI prevents stale projection double counting, unifies non-self-source tech_master, and shows waiting instead of completed', async () => {
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(WASM_PATH), {});
+  const ex = instance.exports;
+  assert.equal(callWasm(ex, { cmd: 'boot', viewport_width_px: 1440, live_sync: true }).ok, true);
+
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        workspaces: [
+          {
+            id: 'ws-a',
+            name: 'Alpha',
+            cwd: '/srv/a',
+            projects: [{ id: 'proj-a', name: 'Alpha', cwd: '/srv/a', agents: [{ key: 'proj-a:explicit', role: 'explicit', name: '交互' }] }],
+          },
+          {
+            id: 'ws-b',
+            name: 'Beta',
+            cwd: '/srv/b',
+            projects: [{ id: 'proj-b', name: 'Beta', cwd: '/srv/b', agents: [{ key: 'proj-b:explicit', role: 'explicit', name: '交互' }] }],
+          },
+        ],
+      }),
+    },
+  });
+  callWasm(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'proj-a' } });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'agent_sessions:proj-a:explicit',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        agentKey: 'proj-a:explicit',
+        sessions: [{ sessionId: 'main', title: 'Alpha 主会话', isMain: true, hasLiveTask: false, acceptsExternalIngress: true, lastMessagePreview: 'ok', updatedAt: '2026-12-30T03:00:00Z', archived: false }],
+      }),
+    },
+  });
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'agent_sessions:proj-b:explicit',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        agentKey: 'proj-b:explicit',
+        sessions: [{ sessionId: 'main', title: 'Beta 主会话', isMain: true, hasLiveTask: false, acceptsExternalIngress: true, lastMessagePreview: 'ok', updatedAt: '2026-12-30T03:00:00Z', archived: false }],
+      }),
+    },
+  });
+
+  // Initial snapshot v50: proj-a has running w-old, proj-b has running w-b.
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'state_snapshot',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 50,
+        projection: {
+          tasksVersion: 50,
+          global: { liveCount: 2, waitingCount: 0, activeProjectCount: 2 },
+          projects: {
+            'proj-a': { liveCount: 1, waitingCount: 0, isBusy: true, reasoningTasks: [{ agentKey: 'proj-a:implicit', taskId: 'w-old', title: 'Old', subagentRole: 'worker' }] },
+            'proj-b': { liveCount: 1, waitingCount: 0, isBusy: true, reasoningTasks: [{ agentKey: 'proj-b:implicit', taskId: 'w-b', title: 'Beta Lead', subagentRole: 'worker' }] },
+          },
+          agents: {},
+        },
+        activeTasks: [
+          { taskId: 'w-old', title: 'Old', projectId: 'proj-a', agentKey: 'proj-a:implicit', sessionId: 'main', subagentRole: 'worker', status: 'running', runtimeStatus: 'busy', ownerEpoch: 1 },
+          { taskId: 'w-b', title: 'Beta Lead', projectId: 'proj-b', agentKey: 'proj-b:implicit', sessionId: 'main', subagentRole: 'worker', status: 'running', runtimeStatus: 'busy', ownerEpoch: 1 },
+        ],
+      }),
+    },
+  });
+
+  // Newer projectionless runtime_status v55: w-old succeeded, w-tm running under proj-a:tech_master, w-b paused to waiting/idle.
+  callWasm(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'runtime_status',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 55,
+        tasksHasMore: true,
+        tasks: [
+          { taskId: 'w-old', title: 'Old', projectId: 'proj-a', agentKey: 'proj-a:implicit', sessionId: 'main', subagentRole: 'worker', status: 'succeeded', runtimeStatus: 'offline', ownerEpoch: 2 },
+          { taskId: 'w-exp', title: 'Root Exp', projectId: 'proj-a', agentKey: 'proj-a:explicit', sessionId: 'main', status: 'running', runtimeStatus: 'busy', ownerEpoch: 1 },
+          { taskId: 'w-tm', title: 'Shared TM Worker', projectId: 'proj-a', agentKey: 'proj-a:tech_master', parentTaskId: 'w-exp', sessionId: 'main', subagentRole: 'worker', status: 'running', runtimeStatus: 'busy', ownerEpoch: 1 },
+          { taskId: 'w-b', title: 'Beta Lead', projectId: 'proj-b', agentKey: 'proj-b:implicit', sessionId: 'main', subagentRole: 'worker', status: 'waiting', runtimeStatus: 'idle', ownerEpoch: 2 },
+        ],
+      }),
+    },
+  });
+
+  const c1 = callWasm(ex, { cmd: 'render_surface', surface: 'c1' }).payload.html;
+  const c2 = callWasm(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
+  assert.match(c1, /2 Workers/, `topbar must show exactly 2 Workers (w-exp + w-tm), not ghost w-old or waiting w-b`);
+  const projABlk = c2.split('<div class="proj-node ').find((b) => b.includes('data-select-project="proj-a"')) || '';
+  const projBBlk = c2.split('<div class="proj-node ').find((b) => b.includes('data-select-project="proj-b"')) || '';
+  assert.match(projABlk, /2 workers/, `proj-a shared session must include w-tm: ${projABlk}`);
+  assert.doesNotMatch(projABlk, /后台 \+1/, `proj-a must NOT show phantom 后台 +1: ${projABlk}`);
+  assert.match(projBBlk, /等待 1/, `proj-b must show 等待 1 when delegated task is waiting: ${projBBlk}`);
+  assert.doesNotMatch(projBBlk, /已完成|dot unread/, `proj-b must NOT show 已完成 when delegated task is waiting: ${projBBlk}`);
+});
