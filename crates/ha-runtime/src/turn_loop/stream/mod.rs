@@ -50,16 +50,19 @@ impl KernelRuntime {
             ("errorKind".into(), json!(ha_operators::fsm::classify_turn_error_kind(&err.code, &err.message))),
             ("error".into(), json!(err.message)),
         ]);
-        let entry = self.store.append(&self.store.journal_path(task_id), "task.retry", receipt.clone())
-            .map_err(|e| RetryError {
-                code: "retry.journal".into(),
-                message: e.to_string(),
-                retryable: false,
-            })?;
+        let ts = match self.store.append(&self.store.journal_path(task_id), "task.retry", receipt.clone()) {
+            Ok(entry) => entry.ts,
+            Err(e) => {
+                eprintln!(
+                    "[ha-runtime][turn_loop] record_turn_retry journal append failed for {task_id} (attempt {attempt}, continuing backoff): {e}"
+                );
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            }
+        };
         self.record_task_execution_activity(
             task_id,
             "task.retry",
-            &entry.ts,
+            &ts,
             Some(&format!("退避重试第 {attempt} 次")),
         );
         receipt.insert("taskId".into(), json!(task_id));
@@ -597,6 +600,50 @@ impl KernelRuntime {
             .data_root
             .join("debug")
             .join(format!("{safe}.trace.jsonl"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn record_turn_retry_degrades_gracefully_on_journal_io_error() {
+        let dir = PathBuf::from(ha_types::test_tmp_root())
+            .join(format!("ha-retry-journal-io-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+
+        let task_id = "task-retry-io-conflict";
+        let jpath = rt.store.journal_path(task_id);
+        std::fs::create_dir_all(&jpath).unwrap();
+
+        let err = RetryError {
+            code: "provider.network".into(),
+            message: "connection reset by peer".into(),
+            retryable: true,
+        };
+        let res = rt.record_turn_retry(task_id, 2, 1500, &err);
+        assert!(res.is_ok(), "record_turn_retry must not abort backoff on journal I/O error: {res:?}");
+
+        let activity = rt
+            .task_live_stats
+            .read()
+            .unwrap()
+            .get(task_id)
+            .cloned();
+        assert!(
+            activity.is_some(),
+            "expected in-memory live activity to be recorded even when journal append failed"
+        );
+
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
 

@@ -72,6 +72,12 @@ impl KernelRuntime {
             };
             // The write lock opens its journal with create=true. A timer is never a Task creator.
             if !self.store.journal_path(id).try_exists()? {
+                if st.tasks.contains_key(id) {
+                    return Err(KernelError::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("task journal temporarily unavailable on storage for {id}"),
+                    )));
+                }
                 return Err(KernelError::UnknownTask(id.into()));
             }
             self.store.with_task_journal(id, |journal| {
