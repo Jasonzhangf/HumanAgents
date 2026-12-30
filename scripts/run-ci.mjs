@@ -289,6 +289,9 @@ const STEPS = [
 ];
 
 function planCi(changedFiles, opts) {
+  const featureSuites = process.env.CI || process.env.GITHUB_ACTIONS
+    ? ['scripts/chip-feature-ci.test.mjs']
+    : ['scripts/chip-feature-gate.test.mjs', 'scripts/chip-feature-hook.test.mjs'];
   const full = opts.mode === 'full';
   const flags = new Set();
   for (const file of changedFiles) {
@@ -323,7 +326,7 @@ function planCi(changedFiles, opts) {
     tableAudit: () => buildTableAuditStep(opts.projectRoot),
     chipDocsDrift: () => buildChipDocsDriftStep(opts.projectRoot),
     chipFreezeGate: () => buildChipFreezeGateStep(opts.projectRoot, opts.base),
-    toolingHooks: () => ({ name: 'tooling:hooks', cmd: 'node', args: ['--test', '.agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs', 'scripts/chip-feature-gate.test.mjs', 'scripts/chip-feature-hook.test.mjs', 'tests/release/chip-netlist-chain.test.mjs'] }),
+    toolingHooks: () => ({ name: 'tooling:hooks', cmd: 'node', args: ['--test', '.agents/skills/verify-humanagent/scripts/tooling-hooks.test.mjs', ...featureSuites, 'tests/release/chip-netlist-chain.test.mjs'] }),
     appsdkVerify: () => buildAppsdkVerifyStep(opts.projectRoot),
     ui: () => pnpm('test:ui:syntax'),
     uiBehavior: () => pnpm('test:ui:behavior'),
