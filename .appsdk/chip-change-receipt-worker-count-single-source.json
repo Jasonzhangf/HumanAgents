@@ -26,6 +26,7 @@
     "docs/ui/v2/ha_ui.wasm",
     "docs/ui/v2/index.html",
     "docs/ui/v2/ui-version.json",
+    "tests/fixtures/ui-schema.json",
     "tests/ui/v2-worker-count-single-source-blackbox.test.mjs"
   ],
   "whitebox_repro": {

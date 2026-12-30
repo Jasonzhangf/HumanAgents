@@ -3271,7 +3271,7 @@
             "source": "crates/ha-operators/src/fsm/task_fsm_op.rs:341"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 11,
+          "roleMask": 75,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3311,7 +3311,7 @@
             "source": "crates/ha-operators/src/fsm/task_fsm_op.rs:341"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 11,
+          "roleMask": 75,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3351,7 +3351,7 @@
             "source": "crates/ha-operators/src/fsm/task_fsm_op.rs:341"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 11,
+          "roleMask": 75,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4567,7 +4567,7 @@
         "id": "checkpoint.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Structured handoff with lookup history: save(goalId,tags); search(tags,goalId,tagMatch,onlyCompleted,sort); trace/read inspect detail; rollback/load/tree.",
+          "description": "Structured handoff w/ lookup history; trace/read inspect.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -6309,6 +6309,15 @@
                   "inbox",
                   "comm_inbox"
                 ],
+                "type": "string"
+              },
+              "grantWriteScope": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "note": {
                 "type": "string"
               },
               "options": {
