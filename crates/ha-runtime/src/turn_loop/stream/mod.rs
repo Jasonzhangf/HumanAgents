@@ -315,8 +315,25 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         holder: &String,
         ws_root: &PathBuf,
+        carried_atomic_save: Option<crate::PendingAtomicCheckpointSave>,
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Option<crate::LiveTurnContext> {
+        let effective_snap = match self
+            .ensure_pre_reopen_compaction_barrier(task_id, snap, carried_atomic_save, abort_rx)
+            .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                if !*abort_rx.borrow() {
+                    self.report_turn_failure(task_id, &err.code, &err.message);
+                }
+                return None;
+            }
+        };
+        if *abort_rx.borrow() {
+            return None;
+        }
+        let snap = &effective_snap;
         let role = ConsoleAgentRole::from_agent_key(holder);
         // Single-owner Turn Tool Policy computed ONCE at turn entry so the `tools` prefix sent
         // to upstream LLMs stays byte-stable across steps (preserving Prompt KV Cache!).

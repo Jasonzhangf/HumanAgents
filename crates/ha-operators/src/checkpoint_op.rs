@@ -7,6 +7,124 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub const AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnStopTrigger {
+    PendingAtomicSave,
+    UiStop,
+    TaskClose,
+    TurnEnd,
+    Steered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnStopCompactionExecution {
+    SyncBeforeFinalize,
+    PersistPendingThenAsync,
+    SkipPreserveLiveBelowWatermark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnStopCompactionPolicyRow {
+    pub trigger: TurnStopTrigger,
+    pub close_tasks: bool,
+    pub needs_semantic_compaction: bool,
+    pub execution: TurnStopCompactionExecution,
+    pub initial_status: ha_types::CheckpointCompactionStatus,
+    pub clear_live_turn_context: bool,
+    pub enforce_pre_reopen_barrier: bool,
+}
+
+// @table:decisions object=TurnStopCompactionPolicy module=checkpoint_op
+pub const TURN_STOP_COMPACTION_POLICY_TABLE: &[TurnStopCompactionPolicyRow] = &[
+    // PendingAtomicSave (all 4 combos): flush synchronously before finalize.
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::PendingAtomicSave, close_tasks: false, needs_semantic_compaction: false, execution: TurnStopCompactionExecution::SyncBeforeFinalize,             initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::PendingAtomicSave, close_tasks: false, needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::SyncBeforeFinalize,             initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::PendingAtomicSave, close_tasks: true,  needs_semantic_compaction: false, execution: TurnStopCompactionExecution::SyncBeforeFinalize,             initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::PendingAtomicSave, close_tasks: true,  needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::SyncBeforeFinalize,             initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    // UiStop (all 4 combos): persist Pending immediately, clear live context, compact async.
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::UiStop,            close_tasks: false, needs_semantic_compaction: false, execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::UiStop,            close_tasks: false, needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::UiStop,            close_tasks: true,  needs_semantic_compaction: false, execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::UiStop,            close_tasks: true,  needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    // TaskClose: compact async when needed; clear live context always.
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::TaskClose,         close_tasks: false, needs_semantic_compaction: false, execution: TurnStopCompactionExecution::SkipPreserveLiveBelowWatermark, initial_status: ha_types::CheckpointCompactionStatus::MechanicalOnly, clear_live_turn_context: true,  enforce_pre_reopen_barrier: false },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::TaskClose,         close_tasks: false, needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::TaskClose,         close_tasks: true,  needs_semantic_compaction: false, execution: TurnStopCompactionExecution::SkipPreserveLiveBelowWatermark, initial_status: ha_types::CheckpointCompactionStatus::MechanicalOnly, clear_live_turn_context: true,  enforce_pre_reopen_barrier: false },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::TaskClose,         close_tasks: true,  needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    // TurnEnd: compact async when needed; keep live context when already freshly compacted.
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::TurnEnd,           close_tasks: false, needs_semantic_compaction: false, execution: TurnStopCompactionExecution::SkipPreserveLiveBelowWatermark, initial_status: ha_types::CheckpointCompactionStatus::MechanicalOnly, clear_live_turn_context: false, enforce_pre_reopen_barrier: false },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::TurnEnd,           close_tasks: false, needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::TurnEnd,           close_tasks: true,  needs_semantic_compaction: false, execution: TurnStopCompactionExecution::SkipPreserveLiveBelowWatermark, initial_status: ha_types::CheckpointCompactionStatus::MechanicalOnly, clear_live_turn_context: false, enforce_pre_reopen_barrier: false },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::TurnEnd,           close_tasks: true,  needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    // Steered: preserve live context below watermark when not closing tasks; otherwise compact async.
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::Steered,           close_tasks: false, needs_semantic_compaction: false, execution: TurnStopCompactionExecution::SkipPreserveLiveBelowWatermark, initial_status: ha_types::CheckpointCompactionStatus::MechanicalOnly, clear_live_turn_context: false, enforce_pre_reopen_barrier: false },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::Steered,           close_tasks: false, needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::SkipPreserveLiveBelowWatermark, initial_status: ha_types::CheckpointCompactionStatus::MechanicalOnly, clear_live_turn_context: false, enforce_pre_reopen_barrier: false },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::Steered,           close_tasks: true,  needs_semantic_compaction: false, execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+    TurnStopCompactionPolicyRow { trigger: TurnStopTrigger::Steered,           close_tasks: true,  needs_semantic_compaction: true,  execution: TurnStopCompactionExecution::PersistPendingThenAsync,        initial_status: ha_types::CheckpointCompactionStatus::Pending,        clear_live_turn_context: true,  enforce_pre_reopen_barrier: true  },
+];
+
+pub fn evaluate_turn_stop_compaction_policy(
+    trigger: TurnStopTrigger,
+    close_tasks: bool,
+    needs_semantic_compaction: bool,
+) -> TurnStopCompactionPolicyRow {
+    *appsdk_table_engine::find_rule(TURN_STOP_COMPACTION_POLICY_TABLE, |r| {
+        r.trigger == trigger
+            && r.close_tasks == close_tasks
+            && r.needs_semantic_compaction == needs_semantic_compaction
+    })
+    .expect("unique table rule")
+    .expect("total TURN_STOP_COMPACTION_POLICY_TABLE")
+}
+
+/// Determines whether stopping a turn requires semantic compaction to avoid carrying forward
+/// stale pre-compaction artifacts or uncompacted tool spans.
+/// Returns `false` when a fresh `Compacted` checkpoint sits at the tip of the active spine
+/// with zero intervening `tool.call` entries and the outcome is not `"stopped"`.
+pub fn needs_turn_stop_semantic_compaction(
+    snap: &TaskSnapshot,
+    entries: &[ha_types::JournalEntry],
+    outcome: &str,
+    has_pending_atomic_save: bool,
+) -> bool {
+    if has_pending_atomic_save || outcome.eq_ignore_ascii_case("stopped") {
+        return true;
+    }
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        &snap.checkpoints,
+        snap.active_checkpoint_id.as_deref(),
+    );
+    let Some(last_compacted_pos) = lineage
+        .active_spine
+        .iter()
+        .rposition(|c| c.compaction_status == ha_types::CheckpointCompactionStatus::Compacted)
+    else {
+        return entries.iter().any(|e| e.kind == "tool.call")
+            || !lineage.active_spine.is_empty();
+    };
+    if last_compacted_pos + 1 < lineage.active_spine.len() {
+        return true;
+    }
+    let compacted_to_seq = lineage.active_spine[last_compacted_pos]
+        .journal_to_seq
+        .unwrap_or(0);
+    entries
+        .iter()
+        .any(|e| e.seq > compacted_to_seq && e.kind == "tool.call")
+}
+
+/// Slices `active_spine` starting at the most recent `Compacted` checkpoint so pruned
+/// stale artifacts and deduplicated `key_facts` can never be resurrected by older entries.
+fn semantic_compaction_spine_floor<'a>(
+    active_spine: &'a [&'a CheckpointData],
+) -> &'a [&'a CheckpointData] {
+    let floor = active_spine
+        .iter()
+        .rposition(|c| c.compaction_status == ha_types::CheckpointCompactionStatus::Compacted)
+        .unwrap_or(0);
+    &active_spine[floor..]
+}
 pub const AGENT_SAVE_VERBATIM_RECENT_STEPS: usize = 3;
 pub const AGENT_SAVE_MIN_COMPACT_TOKENS: usize = 16_000;
 pub const AGENT_SAVE_MIN_COMPACT_SPAN_STEPS: usize = 5;
@@ -648,10 +766,11 @@ pub fn merge_checkpoint_facts_and_artifacts_from_spine(
     new_facts: &[String],
     new_artifacts: &[String],
 ) -> (Vec<String>, Vec<String>) {
+    let scoped_spine = semantic_compaction_spine_floor(active_spine);
     let mut facts_out = Vec::new();
     let mut seen_facts = BTreeMap::<String, ()>::new();
     for raw in new_facts.iter().chain(
-        active_spine
+        scoped_spine
             .iter()
             .rev()
             .filter_map(|c| c.compressed.as_ref())
@@ -675,7 +794,7 @@ pub fn merge_checkpoint_facts_and_artifacts_from_spine(
     let mut artifacts_out = Vec::new();
     let mut seen_artifacts = BTreeMap::<String, ()>::new();
     for raw in new_artifacts.iter().chain(
-        active_spine
+        scoped_spine
             .iter()
             .rev()
             .filter_map(|c| c.compressed.as_ref())
@@ -783,10 +902,11 @@ pub fn synthesize_checkpoint_state_facts_and_artifacts(
     new_artifacts: &[String],
     had_explicit_artifacts: bool,
 ) -> (Vec<String>, Vec<String>) {
+    let scoped_spine = semantic_compaction_spine_floor(active_spine);
     let facts_out = if had_explicit_facts {
         dedup_capped_strings(new_facts.iter().cloned(), MAX_ACTIVE_CHECKPOINT_KEY_FACTS)
     } else {
-        let nearest_parent_facts = active_spine
+        let nearest_parent_facts = scoped_spine
             .iter()
             .rev()
             .filter_map(|c| c.compressed.as_ref())
@@ -808,7 +928,7 @@ pub fn synthesize_checkpoint_state_facts_and_artifacts(
             MAX_ACTIVE_CHECKPOINT_ARTIFACTS,
         )
     } else {
-        let nearest_parent_artifacts = active_spine
+        let nearest_parent_artifacts = scoped_spine
             .iter()
             .rev()
             .filter_map(|c| c.compressed.as_ref())
@@ -1999,6 +2119,10 @@ impl PreparedCheckpoint {
         self.0.closeout_checklist = meta.closeout_checklist;
     }
 
+    pub fn set_compaction_status(&mut self, status: ha_types::CheckpointCompactionStatus) {
+        self.0.compaction_status = status;
+    }
+
     pub fn set_tree_metadata(
         &mut self,
         parent_checkpoint_id: Option<String>,
@@ -2092,6 +2216,54 @@ pub fn enrich_checkpoint_with_subtree_evidence(
     extra_changed_paths: &[String],
     extra_lookups: &[String],
 ) {
+    enrich_checkpoint_inner(
+        prepared,
+        snap,
+        entries,
+        kind,
+        workspace_fingerprint,
+        extra_file_changes,
+        extra_changed_paths,
+        extra_lookups,
+        false,
+    );
+}
+
+/// Enriches a semantically compacted checkpoint WITHOUT pulling superseded pre-compaction
+/// prose `key_facts` or stale `artifacts` back from ancestor checkpoints.
+pub fn enrich_semantically_compacted_checkpoint(
+    prepared: &mut PreparedCheckpoint,
+    snap: &TaskSnapshot,
+    entries: &[ha_types::JournalEntry],
+    kind: ha_types::CheckpointKind,
+    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+) {
+    enrich_checkpoint_inner(
+        prepared,
+        snap,
+        entries,
+        kind,
+        workspace_fingerprint,
+        &[],
+        &[],
+        &[],
+        true,
+    );
+    prepared.set_compaction_status(ha_types::CheckpointCompactionStatus::Compacted);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enrich_checkpoint_inner(
+    prepared: &mut PreparedCheckpoint,
+    snap: &TaskSnapshot,
+    entries: &[ha_types::JournalEntry],
+    kind: ha_types::CheckpointKind,
+    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+    extra_file_changes: &[ha_types::FileChangeRecord],
+    extra_changed_paths: &[String],
+    extra_lookups: &[String],
+    replace_spine_semantics: bool,
+) {
     let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
         &snap.checkpoints,
         snap.active_checkpoint_id.as_deref(),
@@ -2134,8 +2306,10 @@ pub fn enrich_checkpoint_with_subtree_evidence(
         ),
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
-    let had_explicit_facts = cur_facts.iter().any(|f| !f.trim().is_empty());
-    let had_explicit_artifacts = cur_artifacts.iter().any(|a| !a.trim().is_empty());
+    let had_explicit_facts = replace_spine_semantics
+        || cur_facts.iter().any(|f| !f.trim().is_empty());
+    let had_explicit_artifacts = replace_spine_semantics
+        || cur_artifacts.iter().any(|a| !a.trim().is_empty());
     if kind == ha_types::CheckpointKind::TurnTerminal && !had_explicit_facts {
         if let Some(seed) = derive_fallback_key_fact(&prepared.0.summary, prepared.0.compressed.as_ref()) {
             cur_facts.push(seed);
@@ -2210,6 +2384,7 @@ fn commit_with_outcomes(
         #[derive(Clone, Copy)]
         enum Action { Reuse, Edit, Reject, Append }
         struct Facts {
+            promoting_to_compacted: bool,
             closed: bool,
             terminal: Option<&'static str>,
             existing: bool,
@@ -2218,6 +2393,11 @@ fn commit_with_outcomes(
         }
         type CommitGuard = fn(&Facts, &str) -> bool;
         let existing = current_terminal_checkpoint(snap, &input.outcome);
+        let promoting_to_compacted = input.compaction_status
+            == ha_types::CheckpointCompactionStatus::Compacted
+            && existing.is_some_and(|c| {
+                c.compaction_status != ha_types::CheckpointCompactionStatus::Compacted
+            });
         let has_new_tags_to_merge = !input.tags.is_empty()
             && existing.is_some_and(|ex| {
                 input
@@ -2227,6 +2407,7 @@ fn commit_with_outcomes(
                     .any(|nt| !ex.tags.iter().any(|et| et.eq_ignore_ascii_case(&nt)))
             });
         const COMMIT: &[(CommitGuard, Action)] = &[
+            (|f, _| f.promoting_to_compacted, Action::Append),
             (|f, _| f.existing && f.closed, Action::Reuse),
             (|f, _| f.existing && f.same_summary, Action::Reuse),
             (|f, _| f.existing, Action::Edit),
@@ -2235,6 +2416,7 @@ fn commit_with_outcomes(
             (|_, _| true, Action::Append),
         ];
         let facts = Facts {
+            promoting_to_compacted,
             closed: snap.stage == Some(TaskStage::Closed),
             terminal: classify_task_status(snap.status).terminal_outcome_str,
             existing: existing.is_some(),

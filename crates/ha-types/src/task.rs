@@ -282,6 +282,21 @@ impl CheckpointKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum CheckpointCompactionStatus {
+    Compacted,
+    Pending,
+    #[default]
+    MechanicalOnly,
+}
+
+impl CheckpointCompactionStatus {
+    pub fn is_mechanical_only(&self) -> bool {
+        matches!(self, Self::MechanicalOnly)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckpointBranchStatus {
     #[default]
     Active,
@@ -430,6 +445,8 @@ pub struct CheckpointData {
     pub parent_checkpoint_id: Option<String>,
     #[serde(default, skip_serializing_if = "CheckpointKind::is_turn_terminal")]
     pub kind: CheckpointKind,
+    #[serde(default)]
+    pub compaction_status: CheckpointCompactionStatus,
     #[serde(default, skip_serializing_if = "CheckpointBranchStatus::is_active")]
     pub branch_status: CheckpointBranchStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]

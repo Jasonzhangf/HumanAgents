@@ -1266,6 +1266,28 @@ impl KernelRuntime {
                 *unsaved_progress_state = batch_outcome.state.unsaved_progress_state;
                 *resource_ledger = batch_outcome.state.resource_ledger;
                 if batch_outcome.turn_ended {
+                    if let Some(atomic_save) = self.take_pending_atomic_checkpoint_save(task_id) {
+                        let _policy = ha_operators::checkpoint_op::evaluate_turn_stop_compaction_policy(
+                            ha_operators::checkpoint_op::TurnStopTrigger::PendingAtomicSave,
+                            true,
+                            true,
+                        );
+                        if let Err(err) = self
+                            .run_semantic_compaction_for_task(
+                                task_id,
+                                Some(&atomic_save),
+                                Some(messages),
+                                turn_file_changes,
+                                Some(abort_rx),
+                            )
+                            .await
+                        {
+                            eprintln!(
+                                "[turn_stop_compaction] same-turn flush failed for {task_id}: {} — active checkpoint remains Pending for pre-reopen barrier",
+                                err.message
+                            );
+                        }
+                    }
                     ControlFlow::Break(())
                 } else {
                     if let Some(atomic_save) = self.take_pending_atomic_checkpoint_save(task_id) {

@@ -337,6 +337,12 @@ impl KernelRuntime {
             .remove(task_id)
     }
 
+    pub(crate) fn has_pending_atomic_checkpoint_save(&self, task_id: &str) -> bool {
+        self.read_scheduler()
+            .pending_atomic_checkpoint_saves
+            .contains_key(task_id)
+    }
+
     /// Captures a lightweight workspace fingerprint (Git HEAD + dirty file hashes, or
     /// bounded directory walk for non-Git directories) for checkpoint branch diffing.
     pub(crate) fn capture_workspace_fingerprint(

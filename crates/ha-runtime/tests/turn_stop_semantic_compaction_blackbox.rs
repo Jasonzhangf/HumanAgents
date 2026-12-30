@@ -1,0 +1,582 @@
+use ha_operators::task_ops::TaskCreateInput;
+use ha_runtime::{CreateTrustLevel, KernelRuntime};
+use ha_types::{CheckpointCompactionStatus, CheckpointKind, ConsoleAgentRole, TaskStatus};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+fn make_temp_dir(tag: &str) -> PathBuf {
+    let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        PathBuf::from(ha_types::test_tmp_root())
+    } else {
+        std::env::temp_dir().join("humanagent")
+    };
+    let dir = temp_root.join(format!(
+        "ha-stop-semantic-{tag}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp data root");
+    dir
+}
+
+fn mock_multi_tool_sse(calls: &[(&str, &str, Value)], resp_id: &str) -> String {
+    let mut out = String::new();
+    for (call_id, name, args) in calls {
+        let args_str = serde_json::to_string(args).unwrap();
+        out.push_str(&format!(
+            "event: response.output_item.done\ndata: {}\n\n",
+            json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "function_call",
+                    "call_id": call_id,
+                    "name": name,
+                    "arguments": args_str,
+                }
+            })
+        ));
+    }
+    out.push_str(&format!(
+        "event: response.completed\ndata: {}\n\n",
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": { "input_tokens": 500, "output_tokens": 80, "total_tokens": 580 }
+            }
+        })
+    ));
+    out
+}
+
+fn mock_text_sse(text: &str, resp_id: &str) -> String {
+    format!(
+        "event: response.output_text.delta\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({ "type": "response.output_text.delta", "delta": text }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": { "input_tokens": 420, "output_tokens": 60, "total_tokens": 480 }
+            }
+        })
+    )
+}
+
+async fn spawn_mock_server(
+    handler: impl Fn(usize, &Value) -> (u16, String) + Send + Sync + 'static,
+) -> (String, Arc<std::sync::Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock server");
+    let addr = listener.local_addr().expect("mock addr");
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seq = Arc::new(AtomicUsize::new(0));
+    let handler = Arc::new(handler);
+    let captured_bg = Arc::clone(&captured);
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let captured = Arc::clone(&captured_bg);
+            let seq = Arc::clone(&seq);
+            let handler = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end: Option<usize> = None;
+                let mut content_len: usize = 0;
+                loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines().skip(1) {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(hend) = header_end {
+                        if buf.len() >= hend + content_len {
+                            break;
+                        }
+                    }
+                }
+                let Some(hend) = header_end else { return };
+                let body_bytes = &buf[hend..(hend + content_len).min(buf.len())];
+                let body: Value = serde_json::from_slice(body_bytes).unwrap_or_else(|_| json!({}));
+                let idx = seq.fetch_add(1, Ordering::SeqCst);
+                captured.lock().unwrap().push(body.clone());
+                let (status, payload) = (handler)(idx, &body);
+                let resp = if status == 200 {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 {status} Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    )
+                };
+                drop(socket.write_all(resp.as_bytes()).await);
+                drop(socket.shutdown().await);
+            });
+        }
+    });
+
+    (format!("http://{addr}"), captured, handle)
+}
+
+fn seed_runtime(dir: &PathBuf, base_url: String) -> (Arc<KernelRuntime>, String, String) {
+    std::fs::write(
+        dir.join("node.json"),
+        r#"{"nodeId":"local-node","role":"active_ceo","leaseEpoch":1}"#,
+    )
+    .expect("seed node.json");
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).expect("create ws");
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("rcc".into()),
+        rcc_base_url: Some(base_url),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace_with_machine("WS", ws_dir.to_str().unwrap(), None, None);
+    let proj = rt.create_project(&ws.id, "StopCompactProj").expect("create proj");
+    let holder = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+    (rt, proj.id, holder)
+}
+
+fn seed_stale_checkpoint(rt: &KernelRuntime, tid: &str, outcome: &str) {
+    let mut seed_ckpt = ha_operators::checkpoint_op::prepare_checkpoint(
+        ha_operators::checkpoint_op::CommitCheckpointInput {
+            outcome: outcome.into(),
+            summary: "Old mechanical checkpoint".into(),
+            turn_count: 1,
+            compressed: Some(ha_types::CompressedCheckpoint {
+                summary: "Old mechanical checkpoint".into(),
+                purpose: Some("Old".into()),
+                process: None,
+                result: Some("Old".into()),
+                key_facts: (0..20).map(|i| format!("stale-fact-{i}-8174233e")).collect(),
+                artifacts: vec!["部分候选提交8174233e".into()],
+                file_changes: Vec::new(),
+            }),
+            recovery_state: None,
+        },
+    );
+    seed_ckpt.set_tree_metadata(None, CheckpointKind::TurnTerminal, Some(1), Some(1), None);
+    seed_ckpt.commit(&rt.store, tid, None).expect("commit seed ckpt");
+}
+
+#[tokio::test]
+async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compaction() {
+    let dir = make_temp_dir("same-turn-save-close");
+    let step = Arc::new(AtomicUsize::new(0));
+    let (base_url, _captured, srv) = spawn_mock_server(move |_idx, body| {
+        let s = body.to_string();
+        if s.contains("你是 HumanAgent 语义压缩器") {
+            return (
+                200,
+                mock_text_sse(
+                    r#"{"title":"Compacted Before Stop","conclusion":"Semantic compaction flushed before close","verifiedFacts":["src/turn_loop.rs verified"],"artifacts":["fresh-compacted-artifact"],"nextGoal":"Ready for clean reopen"}"#,
+                    "resp-compact-1",
+                ),
+            );
+        }
+        if !s.contains("SAME-TURN-SAVE-CLOSE-0241") {
+            return (
+                200,
+                mock_multi_tool_sse(
+                    &[(
+                        "other-end",
+                        "turn.end",
+                        json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "idle" }),
+                    )],
+                    "resp-other",
+                ),
+            );
+        }
+        match step.fetch_add(1, Ordering::SeqCst) {
+            0 => (
+                200,
+                mock_multi_tool_sse(
+                    &[
+                        (
+                            "call-save-1",
+                            "checkpoint.op",
+                            json!({
+                                "action": "save",
+                                "reason": "compact before stopping",
+                                "title": "Pre-stop compaction",
+                                "compact": true
+                            }),
+                        ),
+                        (
+                            "call-close-1",
+                            "task.close",
+                            json!({
+                                "outcome": "stopped",
+                                "summary": "Stopped after saving milestone",
+                                "stopReason": "cancelled",
+                                "nextStep": "resume from compacted checkpoint",
+                                "userReply": "Stopped cleanly after saving compacted checkpoint"
+                            }),
+                        ),
+                    ],
+                    "resp-batch-1",
+                ),
+            ),
+            _ => (
+                200,
+                mock_text_sse(
+                    r#"{"title":"Compacted Before Stop","conclusion":"Semantic compaction flushed before close","verifiedFacts":["src/turn_loop.rs verified"],"artifacts":["fresh-compacted-artifact"],"nextGoal":"Ready for clean reopen"}"#,
+                    "resp-compact-2",
+                ),
+            ),
+        }
+    })
+    .await;
+
+    let (rt, proj_id, holder) = seed_runtime(&dir, base_url);
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Same Turn Save Close".into(),
+                directive: "SAME-TURN-SAVE-CLOSE-0241: save and close in one batch".into(),
+                project_id: Some(proj_id),
+                creator_id: Some(holder.clone()),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    seed_stale_checkpoint(&rt, &tid, "continued");
+    rt.enqueue(&tid).expect("enqueue");
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let final_snap = loop {
+        let proj = rt.get_task(&tid).expect("task exists");
+        let snap = proj.snapshot;
+        let is_compacted = proj.active_checkpoint_compaction_status
+            == Some(CheckpointCompactionStatus::Compacted);
+        if snap.status == TaskStatus::Stopped && is_compacted {
+            break snap;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for Stopped+Compacted: status={:?}, comp={:?}, ckpts={:?}, tool_results={:?}",
+            snap.status,
+            proj.active_checkpoint_compaction_status,
+            snap.checkpoints
+                .iter()
+                .map(|c| (&c.checkpoint_id, c.kind, c.compaction_status, &c.outcome, &c.summary))
+                .collect::<Vec<_>>(),
+            rt.store
+                .replay(&rt.store.journal_path(&tid))
+                .into_iter()
+                .filter(|e| e.kind == "tool.result")
+                .map(|e| (e.seq, e.data.get("ok").cloned(), e.data.get("output").cloned()))
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    };
+
+    srv.abort();
+    assert_eq!(final_snap.status, TaskStatus::Stopped);
+    let active = final_snap
+        .checkpoints
+        .iter()
+        .find(|c| Some(c.checkpoint_id.as_str()) == final_snap.active_checkpoint_id.as_deref())
+        .expect("active checkpoint");
+    assert_eq!(active.kind, CheckpointKind::AgentSave);
+    assert_eq!(active.compaction_status, CheckpointCompactionStatus::Compacted);
+    let comp = active.compressed.as_ref().expect("compressed checkpoint");
+    assert!(comp.artifacts.contains(&"fresh-compacted-artifact".to_string()));
+    assert!(!comp.artifacts.iter().any(|a| a.contains("8174233e")));
+    assert!(comp.key_facts.len() <= 2);
+
+    let entries = rt.store.replay(&rt.store.journal_path(&tid));
+    assert!(entries.iter().any(|e| e.kind == "turn.compacted"));
+    assert!(!rt.has_live_turn_context(&tid));
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn ui_v2_stop_persists_pending_clears_live_context_compacts_async_and_reopens_cleanly() {
+    let dir = make_temp_dir("ui-v2-stop-async");
+    let compact_calls = Arc::new(AtomicUsize::new(0));
+    let cc_bg = Arc::clone(&compact_calls);
+    let (base_url, captured, srv) = spawn_mock_server(move |_idx, body| {
+        let s = body.to_string();
+        if s.contains("你是 HumanAgent 语义压缩器") {
+            cc_bg.fetch_add(1, Ordering::SeqCst);
+            return (
+                200,
+                mock_text_sse(
+                    r#"{"title":"Stopped & Compacted","conclusion":"Clean semantic stop handoff","verifiedFacts":["clean-fact-only"],"artifacts":["final-clean-artifact"],"nextGoal":"Resume cleanly"}"#,
+                    "resp-ui-stop-compact",
+                ),
+            );
+        }
+        (
+            200,
+            mock_multi_tool_sse(
+                &[(
+                    "end-reopen",
+                    "turn.end",
+                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "reopened ok" }),
+                )],
+                "resp-reopen-ok",
+            ),
+        )
+    })
+    .await;
+
+    let (rt, proj_id, holder) = seed_runtime(&dir, base_url);
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "UI Stop Compact Task".into(),
+                directive: "UI-STOP-COMPACT-0241: initial work".into(),
+                project_id: Some(proj_id),
+                creator_id: Some(holder.clone()),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    seed_stale_checkpoint(&rt, &tid, "continued");
+
+    rt.stop_task(&tid, "ui-v2-stop").await.expect("ui-v2-stop");
+    assert!(
+        !rt.has_live_turn_context(&tid),
+        "ui-v2-stop with close_tasks=true must clear live_turn_context"
+    );
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let compacted_snap = loop {
+        let proj = rt.get_task(&tid).expect("task exists");
+        if proj.active_checkpoint_compaction_status == Some(CheckpointCompactionStatus::Compacted) {
+            break proj.snapshot;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for async stop compaction: status={:?}, comp={:?}",
+            proj.snapshot.status,
+            proj.active_checkpoint_compaction_status
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    };
+    assert!(compact_calls.load(Ordering::SeqCst) >= 1);
+    let active = compacted_snap
+        .checkpoints
+        .iter()
+        .find(|c| Some(c.checkpoint_id.as_str()) == compacted_snap.active_checkpoint_id.as_deref())
+        .expect("active checkpoint");
+    let comp = active.compressed.as_ref().expect("compressed");
+    assert_eq!(comp.artifacts, vec!["final-clean-artifact".to_string()]);
+    assert!(!comp.key_facts.iter().any(|f| f.contains("8174233e")));
+
+    // Reopen and send a fresh user message: prompt must not carry stale 8174233e artifacts.
+    rt.store
+        .append(
+            &rt.store.journal_path(&tid),
+            "task.input",
+            BTreeMap::from([
+                ("source".into(), json!("user")),
+                ("isHumanOrigin".into(), json!(true)),
+                ("text".into(), json!("REOPEN-CHECK-0241: continue cleanly")),
+            ]),
+        )
+        .expect("append input");
+    rt.reopen_task_by_actor(&tid, "admin").expect("reopen task");
+
+    let reopen_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let cap = captured.lock().unwrap();
+        if cap.iter().any(|b| b.to_string().contains("REOPEN-CHECK-0241")) {
+            let req_str = cap
+                .iter()
+                .find(|b| b.to_string().contains("REOPEN-CHECK-0241"))
+                .unwrap()
+                .to_string();
+            assert!(
+                req_str.contains("final-clean-artifact") || req_str.contains("clean-fact-only"),
+                "reopened request should reference compacted checkpoint"
+            );
+            assert!(
+                !req_str.contains("部分候选提交8174233e"),
+                "reopened request must not replay stale pre-compaction artifact"
+            );
+            break;
+        }
+        drop(cap);
+        assert!(
+            tokio::time::Instant::now() < reopen_deadline,
+            "timed out waiting for reopened turn LLM request"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+
+    srv.abort();
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn fail_closed_pre_reopen_barrier_compacts_at_step_0_after_stop_time_failure() {
+    let dir = make_temp_dir("pre-reopen-barrier");
+    let compact_attempts = Arc::new(AtomicUsize::new(0));
+    let ca_bg = Arc::clone(&compact_attempts);
+    let order = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let ord_bg = Arc::clone(&order);
+    let (base_url, captured, srv) = spawn_mock_server(move |_idx, body| {
+        let s = body.to_string();
+        if s.contains("你是 HumanAgent 语义压缩器") {
+            let attempt = ca_bg.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                ord_bg.lock().unwrap().push("compact_fail_500".into());
+                return (500, r#"{"error":"transient upstream failure"}"#.into());
+            }
+            ord_bg.lock().unwrap().push("compact_ok_barrier".into());
+            return (
+                200,
+                mock_text_sse(
+                    r#"{"title":"Barrier Compacted","conclusion":"Compacted at step 0 before reopen","verifiedFacts":["barrier-fact"],"artifacts":["barrier-artifact"],"nextGoal":"Serve new turn"}"#,
+                    "resp-barrier-compact",
+                ),
+            );
+        }
+        ord_bg.lock().unwrap().push("turn_request".into());
+        (
+            200,
+            mock_multi_tool_sse(
+                &[(
+                    "end-after-barrier",
+                    "turn.end",
+                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "barrier ok" }),
+                )],
+                "resp-after-barrier",
+            ),
+        )
+    })
+    .await;
+
+    let (rt, proj_id, holder) = seed_runtime(&dir, base_url);
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Barrier Test Task".into(),
+                directive: "BARRIER-0241: initial work".into(),
+                project_id: Some(proj_id),
+                creator_id: Some(holder.clone()),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    seed_stale_checkpoint(&rt, &tid, "continued");
+
+    rt.stop_task(&tid, "ui-v2-stop").await.expect("ui-v2-stop");
+    // Wait until the first stop-time async compaction attempt fails (500) leaving Pending.
+    let fail_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if compact_attempts.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < fail_deadline);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(
+        rt.get_task(&tid).unwrap().active_checkpoint_compaction_status,
+        Some(CheckpointCompactionStatus::Pending),
+        "failed stop-time compaction must leave active checkpoint Pending"
+    );
+
+    // Reopen task: step-0 barrier MUST compact synchronously BEFORE sending the turn request.
+    rt.store
+        .append(
+            &rt.store.journal_path(&tid),
+            "task.input",
+            BTreeMap::from([
+                ("source".into(), json!("user")),
+                ("isHumanOrigin".into(), json!(true)),
+                ("text".into(), json!("BARRIER-TURN-0241: new request")),
+            ]),
+        )
+        .expect("input");
+    rt.reopen_task_by_actor(&tid, "admin").expect("reopen task");
+
+    let turn_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let ord = order.lock().unwrap();
+        if ord.iter().any(|x| x == "turn_request") {
+            let barrier_pos = ord.iter().position(|x| x == "compact_ok_barrier").expect("barrier must run");
+            let turn_pos = ord.iter().position(|x| x == "turn_request").unwrap();
+            assert!(barrier_pos < turn_pos, "barrier must finish before turn request: {:?}", *ord);
+            break;
+        }
+        drop(ord);
+        assert!(
+            tokio::time::Instant::now() < turn_deadline,
+            "timed out waiting for turn after barrier, order={:?}",
+            *order.lock().unwrap()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+
+    let req_str = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|b| b.to_string().contains("BARRIER-TURN-0241"))
+        .expect("captured barrier turn request")
+        .to_string();
+    assert!(!req_str.contains("部分候选提交8174233e"));
+    assert_eq!(
+        rt.get_task(&tid).unwrap().active_checkpoint_compaction_status,
+        Some(CheckpointCompactionStatus::Compacted)
+    );
+
+    srv.abort();
+    drop(std::fs::remove_dir_all(&dir));
+}

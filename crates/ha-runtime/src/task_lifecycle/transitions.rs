@@ -730,6 +730,16 @@ impl KernelRuntime {
                     recovery_state: None,
                 },
             );
+            let stop_trigger = if reason == "steered" {
+                ha_operators::checkpoint_op::TurnStopTrigger::Steered
+            } else {
+                ha_operators::checkpoint_op::TurnStopTrigger::UiStop
+            };
+            let stop_policy = ha_operators::checkpoint_op::evaluate_turn_stop_compaction_policy(
+                stop_trigger,
+                close_tasks,
+                true,
+            );
             ha_operators::checkpoint_op::enrich_checkpoint_with_subtree_evidence(
                 &mut prepared,
                 &snap_b,
@@ -740,6 +750,7 @@ impl KernelRuntime {
                 &extra_changed_paths,
                 &extra_lookups,
             );
+            prepared.set_compaction_status(stop_policy.initial_status);
             prepared.commit(&self.store, tid, None)?;
             if close_tasks {
                 ha_operators::task_ops::task_close_op(
@@ -751,7 +762,9 @@ impl KernelRuntime {
                 .rebuild_task_snapshot(tid)
                 .ok_or_else(|| KernelError::UnknownTask(tid.clone()))?;
             self.cache_task_snapshot(tid, rebuilt);
-            if reason == "steered" && !close_tasks {
+            if stop_policy.clear_live_turn_context {
+                self.clear_live_turn_context(tid);
+            } else if reason == "steered" && !close_tasks {
                 let retain_pct = self
                     .bedrock_tunables()
                     .context
@@ -765,6 +778,11 @@ impl KernelRuntime {
                 if watermark_tokens > 0 && latest_tokens >= watermark_tokens {
                     self.clear_live_turn_context(tid);
                 }
+            }
+            if stop_policy.execution
+                == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
+            {
+                self.spawn_turn_stop_compaction_job(tid.clone(), reason.to_string());
             }
             if reconcile_plan {
                 self.reconcile_plan_steps_on_terminal(tid, "stopped");

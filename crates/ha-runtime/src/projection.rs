@@ -269,6 +269,8 @@ pub struct ProjectedTask {
     pub attributed_agent_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<ha_types::TaskMilestoneProjection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_checkpoint_compaction_status: Option<ha_types::CheckpointCompactionStatus>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1068,6 +1070,12 @@ impl KernelRuntime {
                         },
                     )
                     .ok();
+                let active_checkpoint_compaction_status = effective
+                    .active_checkpoint_id
+                    .as_deref()
+                    .and_then(|cid| effective.checkpoints.iter().rev().find(|c| c.checkpoint_id == cid))
+                    .or_else(|| effective.checkpoint.as_ref())
+                    .map(|c| c.compaction_status);
                 ProjectedTask {
                     snapshot: effective,
                     runtime_status,
@@ -1092,6 +1100,7 @@ impl KernelRuntime {
                     attributed_project_id: Some(attributed_project_id),
                     attributed_agent_key: Some(attributed_agent_key),
                     milestone,
+                    active_checkpoint_compaction_status,
                 }
             })
             .collect()
@@ -2710,6 +2719,7 @@ mod plan_compaction_tests {
             attributed_agent_key: None,
             stall_diagnosis: None,
             milestone: None,
+            active_checkpoint_compaction_status: None,
         }
     }
 

@@ -1284,6 +1284,9 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         Some(journal_to_seq),
         fp,
     );
+    if mode != ha_operators::checkpoint_op::AgentSaveExecutionMode::DirectArchiveOnly {
+        prepared.set_compaction_status(ha_types::CheckpointCompactionStatus::Compacted);
+    }
     prepared.set_lookup_history(merged_lookups);
     prepared.attach_task_target_spec_from_snapshot(&snap, &entries);
     let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
@@ -1773,6 +1776,7 @@ fn compact_checkpoint_json(ckpt: &Option<ha_types::CheckpointData>) -> Value {
         "checkpointId": c.checkpoint_id,
         "outcome": c.outcome,
         "turnCount": c.turn_count,
+        "compactionStatus": c.compaction_status,
         "summary": summary,
         "createdAt": c.created_at,
     })
