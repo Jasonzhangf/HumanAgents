@@ -109,7 +109,7 @@ const STEERED_REQUEUE_FROM: &[TaskStatus] = &[
     TaskStatus::Failed,
 ];
 
-// @table:protocols id=ha_types.task_journal_closed_outcome_wire object=TaskJournalStatusTrigger direction=inbound
+// @table:protocols id=ha_types.task_journal_closed_outcome_wire object=TaskJournalStatusTrigger direction=inbound protocol=task-journal-closed-outcome-wire
 pub const TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE: &[(&str, TaskJournalStatusTrigger)] = &[
     ("failed", TaskJournalStatusTrigger::ClosedFailed),
     ("stopped", TaskJournalStatusTrigger::ClosedStopped),

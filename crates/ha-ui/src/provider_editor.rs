@@ -195,7 +195,7 @@ pub struct ProviderKindRule {
     pub supports_oauth: bool,
 }
 
-// @table:protocols object=ProviderKind module=provider_editor
+// @table:protocols id=ha_ui.provider_kind_wire object=ProviderKind direction=inbound protocol=provider-editor-kind
 pub const PROVIDER_EDITOR_KIND_TABLE: &[ProviderKindRule] = &[
     ProviderKindRule {
         kind: ProviderKind::Http,
@@ -236,7 +236,7 @@ pub struct ProviderProtocolRule {
     pub show_in_select: bool,
 }
 
-// @table:protocols object=ProviderWireProtocol module=provider_editor
+// @table:protocols id=ha_ui.provider_protocol_wire object=ProviderWireProtocol direction=inbound protocol=provider-editor-protocol
 pub const PROVIDER_EDITOR_PROTOCOL_TABLE: &[ProviderProtocolRule] = &[
     ProviderProtocolRule {
         protocol: ProviderWireProtocol::Responses,
@@ -290,7 +290,7 @@ pub struct PromptCacheKeyModeRule {
     pub json_bool: Option<bool>,
 }
 
-// @table:protocols object=PromptCacheKeyMode module=provider_editor
+// @table:protocols id=ha_ui.provider_cache_key_mode_wire object=PromptCacheKeyMode direction=inbound protocol=provider-editor-cache-key-mode
 pub const PROVIDER_CACHE_KEY_MODE_TABLE: &[PromptCacheKeyModeRule] = &[
     PromptCacheKeyModeRule {
         mode: PromptCacheKeyMode::Default,
@@ -312,7 +312,7 @@ pub const PROVIDER_CACHE_KEY_MODE_TABLE: &[PromptCacheKeyModeRule] = &[
     },
 ];
 
-// @table:protocols object=ProviderEditorField module=provider_editor
+// @table:protocols id=ha_ui.provider_editor_field_wire object=ProviderEditorField direction=inbound protocol=provider-editor-field
 pub const PROVIDER_EDITOR_FIELD_TABLE: &[(&'static str, ProviderEditorFieldKey)] = &[
     ("id", ProviderEditorFieldKey::Id),
     ("label", ProviderEditorFieldKey::Label),

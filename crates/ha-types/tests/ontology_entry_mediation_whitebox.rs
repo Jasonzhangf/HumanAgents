@@ -49,7 +49,7 @@ fn close_stop_reason_parse_str_uses_declarative_wire_table() {
     let ontology_src = fs::read_to_string(manifest_dir.join("src/ontology/mod.rs"))
         .expect("read ontology/mod.rs");
     assert!(
-        ontology_src.contains("// @table:protocols object=CloseStopReason module=ha_types"),
+        ontology_src.contains("// @table:protocols id=ha_types.close_stop_reason_wire object=CloseStopReason direction=inbound protocol=close-stop-reason-wire"),
         "CloseStopReason wire table must declare @table:protocols"
     );
     assert!(

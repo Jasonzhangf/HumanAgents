@@ -227,6 +227,7 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     rp("http_client", "http_gateway", "/api/tasks/{id}/kernel-tool", "allow", "kernel_tool_contract_gate"),
     rp("http_client", "http_gateway", "/api/tasks/{id}/steer", "allow", "explicit_or_ceo_target_only"),
     rp("http_client", "http_gateway", "/api/tasks/{id}/journal", "allow", "auth_middleware_readonly"),
+    rp("http_client", "http_gateway", "/api/checkpoints/backfill-three-tier", "allow", "human_only_law"),
     rp("http_client", "http_gateway", "/api/chat", "allow", "explicit_or_ceo_intake_gate"),
     rp("http_client", "http_gateway", "/api/chat/history", "allow", "auth_middleware_readonly"),
     rp("http_client", "http_gateway", "/api/chat/sessions/search", "allow", "auth_middleware_readonly"),

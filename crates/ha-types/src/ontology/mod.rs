@@ -868,7 +868,7 @@ pub enum CloseStopReason {
     Cancelled,
 }
 
-// @table:protocols object=CloseStopReason module=ha_types
+// @table:protocols id=ha_types.close_stop_reason_wire object=CloseStopReason direction=inbound protocol=close-stop-reason-wire
 pub const CLOSE_STOP_REASON_WIRE_TABLE: &[(&'static str, CloseStopReason)] = &[
     ("completed", CloseStopReason::Completed),
     ("blocked", CloseStopReason::Blocked),

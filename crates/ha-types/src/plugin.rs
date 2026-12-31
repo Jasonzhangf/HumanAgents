@@ -254,7 +254,7 @@ pub enum UpgradeInboxStatus {
     Rejected,
 }
 
-// @table:protocols id=ha_types.upgrade_inbox_status_wire object=UpgradeInboxStatus direction=inbound
+// @table:protocols id=ha_types.upgrade_inbox_status_wire object=UpgradeInboxStatus direction=inbound protocol=upgrade-inbox-status-wire
 const UPGRADE_INBOX_STATUS_WIRE_TABLE: &[(&str, UpgradeInboxStatus)] = &[
     ("pendingApproval", UpgradeInboxStatus::PendingApproval),
     ("pending_approval", UpgradeInboxStatus::PendingApproval),

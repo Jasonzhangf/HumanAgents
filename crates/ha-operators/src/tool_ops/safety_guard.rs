@@ -14,7 +14,7 @@ fn eval_flag_policy<O: Copy, const N: usize>(
         .unwrap_or_else(|e| std::panic::panic_any(format!("{table_name} must be disjoint and exhaustive: {e}")))
 }
 
-// @table:protocols object=ProtectedCharterPath module=safety_guard
+// @table:protocols id=safety_guard.protected_charter_path object=ProtectedCharterPath module=safety_guard direction=inbound protocol=safety-guard-charter-path
 pub const PROTECTED_CHARTER_PATH_TABLE: &[(&str, &str)] = &[
     (".agents", "CHARTER.md"),
     ("charters", "base_charter.md"),
@@ -58,7 +58,7 @@ pub enum DestructiveTargetKind {
     Wildcard,
 }
 
-// @table:protocols object=DangerousDestructiveTarget module=safety_guard
+// @table:protocols id=safety_guard.dangerous_destructive_target object=DangerousDestructiveTarget module=safety_guard direction=inbound protocol=safety-guard-destructive-target
 pub const DANGEROUS_DESTRUCTIVE_TARGETS_TABLE: &[(&str, DestructiveTargetKind)] = &[
     ("/", DestructiveTargetKind::Root),
     ("/*", DestructiveTargetKind::Root),
@@ -139,7 +139,7 @@ pub enum BlockedFlagScope {
     ProtectedOrWildcard,
 }
 
-// @table:protocols object=BlockedFlagScope module=safety_guard
+// @table:protocols id=safety_guard.blocked_flag_scope object=BlockedFlagScope module=safety_guard direction=inbound protocol=safety-guard-blocked-flag-scope
 pub const BLOCKED_FLAG_SCOPE_TABLE: &[(&str, BlockedFlagScope)] = &[
     ("protected_or_wildcard", BlockedFlagScope::ProtectedOrWildcard),
     ("any", BlockedFlagScope::Unconditional),

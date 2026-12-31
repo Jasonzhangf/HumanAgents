@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/wave0-table-audit-zero-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0270",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    "crates/ha-config/src/route_permission_table.rs",
+    "crates/ha-operators/src/tool_ops/safety_guard.rs",
+    "crates/ha-types/src/ontology/mod.rs",
+    "crates/ha-types/src/plugin.rs",
+    "crates/ha-types/src/task.rs",
+    "crates/ha-types/src/task_journal_status.rs",
+    "crates/ha-types/tests/ontology_entry_mediation_whitebox.rs",
+    "crates/ha-ui/src/provider_editor.rs",
+    "tests/fixtures/ui-schema.json"
+  ],
+  "whitebox_repro": {
+    "cmd": "/usr/bin/python3 -c 'import subprocess,sys; out=subprocess.run([\"/usr/bin/python3\",\"scripts/tools/table_tool.py\",\"audit\",\"--root\",\".\",\"--live\",\"--check-code\"],capture_output=True,text=True).stdout; bad=[ln for ln in out.splitlines() if (\"[ERROR]\" in ln or (\"[WARN]\" in ln and \"s5_tool_sandbox/policy.rs\" not in ln))]; sys.exit(1 if bad else 0)'",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T08:26:01Z"
+  },
+  "blackbox_repro": {
+    "cmd": "grep -q '/api/checkpoints/backfill-three-tier' crates/ha-config/src/route_permission_table.rs && CARGO_HOME=/Users/fanzhang/.cargo RUSTUP_HOME=/Users/fanzhang/.rustup PATH=\"/Users/fanzhang/.cargo/bin:$PATH\" CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-ota-startup-20261230 TMPDIR=/Volumes/extension/tmp/humanagent cargo test --quiet -p ha-server --lib every_http_gateway_route_and_acp_method_is_covered_by_permission_matrix",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T08:26:01Z"
+  },
+  "whitebox_green": {
+    "cmd": "/usr/bin/python3 -c 'import subprocess,sys; out=subprocess.run([\"/usr/bin/python3\",\"scripts/tools/table_tool.py\",\"audit\",\"--root\",\".\",\"--live\",\"--check-code\"],capture_output=True,text=True).stdout; bad=[ln for ln in out.splitlines() if (\"[ERROR]\" in ln or (\"[WARN]\" in ln and \"s5_tool_sandbox/policy.rs\" not in ln))]; sys.exit(1 if bad else 0)'",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T08:27:31Z"
+  },
+  "blackbox_green": {
+    "cmd": "grep -q '/api/checkpoints/backfill-three-tier' crates/ha-config/src/route_permission_table.rs && CARGO_HOME=/Users/fanzhang/.cargo RUSTUP_HOME=/Users/fanzhang/.rustup PATH=\"/Users/fanzhang/.cargo/bin:$PATH\" CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-ota-startup-20261230 TMPDIR=/Volumes/extension/tmp/humanagent cargo test --quiet -p ha-server --lib every_http_gateway_route_and_acp_method_is_covered_by_permission_matrix",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "^^^^^^^^^^^^^^\n   |\nnote: the name `build_pi_prompt_payload` in the value namespace is supposed to be publicly re-exported here\n  --> crates/ha-plugins/src/pi_backend/mod.rs:31:9\n   |\n31 | pub use cli_args::*;\n   |         ^^^^^^^^^^^\nnote: but the private item here shadows it\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:16\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                ^^^^^^^^^^^^^^^^^^^^^^^\n   = note: `#[warn(hidden_glob_reexports)]` on by default\n\nwarning: private item shadows public glob re-export\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n   |\nnote: the name `PiPromptPayloadInput` in the type namespace is supposed to be publicly re-exported here\n  --> crates/ha-plugins/src/pi_backend/mod.rs:31:9\n   |\n31 | pub use cli_args::*;\n   |         ^^^^^^^^^^^\nnote: but the private item here shadows it\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n\n",
+    "ran_at": "2026-12-31T08:27:55Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 631,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 334,
+    "sealed_refs": 8,
+    "indexed_files": 298,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T08:28:02Z",
+  "bug_bound_at": "2026-12-31T08:26:02Z",
+  "verified_at": "2026-12-31T08:28:02Z"
+}
