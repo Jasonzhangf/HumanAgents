@@ -130,6 +130,16 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 }
             }
         }
+
+        // G13c: forbid mint-seal usage anywhere outside `src/subjects/`.
+        if !in_subjects
+            && !rel.ends_with("/tests.rs")
+            && rel != "tests.rs"
+            && !rel.ends_with("_test.rs")
+            && !rel.contains("/tests/")
+        {
+            violations.extend(check_forbidden_mint_seal_usage(&rel, &content));
+        }
     }
 
     // G9: every #[compile_chips] function must be registered in REGISTERED_CHIPS_TABLE (subjects/mod.rs)

@@ -175,6 +175,7 @@ impl KernelRuntime {
                 )
                 .map_err(ha_types::KernelError::Invalid)
         }?;
+        let admitted = admitted.into_parts();
 
         if admitted.decision == PatrolIngestDecision::SkipDisabled {
             return Ok(json!({

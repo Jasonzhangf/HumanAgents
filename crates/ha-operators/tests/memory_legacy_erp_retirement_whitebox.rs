@@ -112,7 +112,7 @@ fn s8_memory_settlement_routes_present_entries_to_standard_doc_and_missing_to_sk
             },
         )
         .expect("present settlement");
-    assert_eq!(present.target, MemorySettlementTarget::StandardMemoryDoc);
+    assert_eq!(present.target(), MemorySettlementTarget::StandardMemoryDoc);
 
     let missing = s8_memory_settlement()
         .run(
@@ -126,5 +126,5 @@ fn s8_memory_settlement_routes_present_entries_to_standard_doc_and_missing_to_sk
             },
         )
         .expect("missing settlement");
-    assert_eq!(missing.target, MemorySettlementTarget::SkipMissing);
+    assert_eq!(missing.target(), MemorySettlementTarget::SkipMissing);
 }

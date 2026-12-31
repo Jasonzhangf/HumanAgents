@@ -311,10 +311,11 @@ fn resolve_qqbot_inbound_route<'a>(
         };
     };
 
-    Ok(AdmittedQqbotInbound {
-        inbound: validated.inbound,
+    Ok(AdmittedQqbotInbound::mint(
+        ha_types::ontology::__mint_seal(),
+        validated.inbound,
         route,
-    })
+    ))
 }
 
 pub const CHIP_CHAIN_S9_QQBOT_INBOUND: ChipChainSpec<2> = ChipChainSpec::new(
@@ -587,13 +588,14 @@ fn adjudicate_cluster_dispatch(
         };
     };
 
-    Ok(AdmittedClusterRoute {
-        route: validated.route,
+    Ok(AdmittedClusterRoute::mint(
+        ha_types::ontology::__mint_seal(),
+        validated.route,
         http_url,
         transport,
-        peer_known: validated.peer_known,
-        peer_online: validated.peer_online,
-    })
+        validated.peer_known,
+        validated.peer_online,
+    ))
 }
 
 pub const CHIP_CHAIN_S9_CLUSTER_ROUTE: ChipChainSpec<2> = ChipChainSpec::new(

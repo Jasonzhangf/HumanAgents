@@ -75,16 +75,19 @@ fn validate_provider_select_input<'a>(
 
     let role_key = ValidatedProviderSelect::validate_role_key(&role_key)?;
 
-    Ok(ValidatedProviderSelect {
-        mode: req.mode,
-        role_key,
-        is_subagent,
-        snap_provider_id,
-        snap_model_override,
-        allow_default_fallback: req.allow_default_fallback,
-        require_enabled: req.require_enabled,
-        require_auth_and_circuit: req.require_auth_and_circuit,
-    })
+    Ok(ValidatedProviderSelect::mint(
+        ha_types::ontology::__mint_seal(),
+        ha_types::ontology::ValidatedProviderSelectInput {
+            mode: req.mode,
+            role_key,
+            is_subagent,
+            snap_provider_id,
+            snap_model_override,
+            allow_default_fallback: req.allow_default_fallback,
+            require_enabled: req.require_enabled,
+            require_auth_and_circuit: req.require_auth_and_circuit,
+        },
+    ))
 }
 
 fn wire_protocol_for_transport(
@@ -155,22 +158,25 @@ fn admit_routing_validation_for_pool_spec(
         None,
     );
     let wire_protocol = wire_protocol_for_transport(ctx, spec, transport_mode);
-    Ok(AdmittedProviderSelect {
-        mode: validated.mode,
-        role_key: validated.role_key.clone(),
-        source: ProviderSelectionSource::PoolEntry,
-        selected_provider_id: spec.id.clone(),
-        transport_mode,
-        wire_protocol,
-        selected_model: chosen_model.or_else(|| spec.model.clone()),
-        effective_effort: None,
-        resolved_base_url: spec.base_url.clone(),
-        requires_oauth_token: cmp::eq(transport_mode, ProviderTransportMode::CodexOauth),
-        auth_and_probe_routable: routable,
-        static_config_lookup_id: None,
-        fallback_kind_for_default: None,
-        health_warning,
-    })
+    Ok(AdmittedProviderSelect::mint(
+        ha_types::ontology::__mint_seal(),
+        ha_types::ontology::AdmittedProviderSelectInput {
+            mode: validated.mode(),
+            role_key: validated.role_key().to_string(),
+            source: ProviderSelectionSource::PoolEntry,
+            selected_provider_id: spec.id.clone(),
+            transport_mode,
+            wire_protocol,
+            selected_model: chosen_model.or_else(|| spec.model.clone()),
+            effective_effort: None,
+            resolved_base_url: spec.base_url.clone(),
+            requires_oauth_token: cmp::eq(transport_mode, ProviderTransportMode::CodexOauth),
+            auth_and_probe_routable: routable,
+            static_config_lookup_id: None,
+            fallback_kind_for_default: None,
+            health_warning,
+        },
+    ))
 }
 
 fn build_admitted_for_pool_spec(
@@ -183,7 +189,7 @@ fn build_admitted_for_pool_spec(
     let provider_mode = ctx.effective_provider_mode();
     let transport_mode = resolve_provider_transport_mode(&spec.kind);
     let routable = is_candidate_auth_and_probe_routable(spec, provider_mode);
-    let is_routing_validation = cmp::eq(validated.mode, ProviderSelectMode::RoutingValidation);
+    let is_routing_validation = cmp::eq(validated.mode(), ProviderSelectMode::RoutingValidation);
     let routing_chosen_model = chosen_model.clone();
 
     mux::mux2_lazy(
@@ -200,7 +206,7 @@ fn build_admitted_for_pool_spec(
             )
         },
         |_| {
-            let enabled_ok = logic::implies(validated.require_enabled, spec.enabled);
+            let enabled_ok = logic::implies(validated.require_enabled(), spec.enabled);
             mux::mux2_lazy(
                 enabled_ok,
                 (),
@@ -212,7 +218,7 @@ fn build_admitted_for_pool_spec(
                     ))
                 },
             )?;
-            let routable_ok = logic::implies(validated.require_auth_and_circuit, routable);
+            let routable_ok = logic::implies(validated.require_auth_and_circuit(), routable);
             mux::mux2_lazy(
                 routable_ok,
                 (),
@@ -226,14 +232,14 @@ fn build_admitted_for_pool_spec(
             )?;
 
             let entry = to_pool_entry(spec);
-            let fallback_role_cfg = lookup_role_thinking_effort_policy(&validated.role_key)
+            let fallback_role_cfg = lookup_role_thinking_effort_policy(validated.role_key())
                 .and_then(|p| p.fallback_role_key)
                 .and_then(|fk| {
                     let defaults_map = to_subagent_defaults_map(&ctx.role_defaults);
                     resolve_role_default_config(fk, &defaults_map).cloned()
                 });
             let effective_effort = resolve_effective_thinking_effort_with_fallback(
-                &validated.role_key,
+                validated.role_key(),
                 role_cfg,
                 fallback_role_cfg.as_ref(),
                 &entry,
@@ -254,22 +260,25 @@ fn build_admitted_for_pool_spec(
                     })?;
                     let base_url = clean_opt(spec.base_url.as_deref())
                         .unwrap_or_else(|| CODEX_DEFAULT_BASE_URL.into());
-                    Ok(AdmittedProviderSelect {
-                        mode: validated.mode,
-                        role_key: validated.role_key.clone(),
-                        source: ProviderSelectionSource::PoolEntry,
-                        selected_provider_id: spec.id.clone(),
-                        transport_mode,
-                        wire_protocol: ProviderProtocol::CodexResponses,
-                        selected_model: Some(model),
-                        effective_effort: effective_effort.clone(),
-                        resolved_base_url: Some(base_url),
-                        requires_oauth_token: true,
-                        auth_and_probe_routable: routable,
-                        static_config_lookup_id: None,
-                        fallback_kind_for_default: None,
-                        health_warning: None,
-                    })
+                    Ok(AdmittedProviderSelect::mint(
+                        ha_types::ontology::__mint_seal(),
+                        ha_types::ontology::AdmittedProviderSelectInput {
+                            mode: validated.mode(),
+                            role_key: validated.role_key().to_string(),
+                            source: ProviderSelectionSource::PoolEntry,
+                            selected_provider_id: spec.id.clone(),
+                            transport_mode,
+                            wire_protocol: ProviderProtocol::CodexResponses,
+                            selected_model: Some(model),
+                            effective_effort: effective_effort.clone(),
+                            resolved_base_url: Some(base_url),
+                            requires_oauth_token: true,
+                            auth_and_probe_routable: routable,
+                            static_config_lookup_id: None,
+                            fallback_kind_for_default: None,
+                            health_warning: None,
+                        },
+                    ))
                 },
                 |_| {
                     mux::mux2_lazy(
@@ -292,22 +301,25 @@ fn build_admitted_for_pool_spec(
                                 .map(|eff| format!("?effort={eff}"))
                                 .unwrap_or_default();
                             let base_url = format!("agy://{pm}{suffix}");
-                            Ok(AdmittedProviderSelect {
-                                mode: validated.mode,
-                                role_key: validated.role_key.clone(),
-                                source: ProviderSelectionSource::PoolEntry,
-                                selected_provider_id: spec.id.clone(),
-                                transport_mode,
-                                wire_protocol: ProviderProtocol::Responses,
-                                selected_model: Some(model),
-                                effective_effort: agy_eff.map(ToString::to_string),
-                                resolved_base_url: Some(base_url),
-                                requires_oauth_token: false,
-                                auth_and_probe_routable: routable,
-                                static_config_lookup_id: None,
-                                fallback_kind_for_default: None,
-                                health_warning: None,
-                            })
+                            Ok(AdmittedProviderSelect::mint(
+                                ha_types::ontology::__mint_seal(),
+                                ha_types::ontology::AdmittedProviderSelectInput {
+                                    mode: validated.mode(),
+                                    role_key: validated.role_key().to_string(),
+                                    source: ProviderSelectionSource::PoolEntry,
+                                    selected_provider_id: spec.id.clone(),
+                                    transport_mode,
+                                    wire_protocol: ProviderProtocol::Responses,
+                                    selected_model: Some(model),
+                                    effective_effort: agy_eff.map(ToString::to_string),
+                                    resolved_base_url: Some(base_url),
+                                    requires_oauth_token: false,
+                                    auth_and_probe_routable: routable,
+                                    static_config_lookup_id: None,
+                                    fallback_kind_for_default: None,
+                                    health_warning: None,
+                                },
+                            ))
                         },
                         |_| {
                             mux::mux2_lazy(
@@ -330,22 +342,25 @@ fn build_admitted_for_pool_spec(
                                         .map(|eff| format!("?effort={eff}"))
                                         .unwrap_or_default();
                                     let base_url = format!("pi://{pm}{suffix}");
-                                    Ok(AdmittedProviderSelect {
-                                        mode: validated.mode,
-                                        role_key: validated.role_key.clone(),
-                                        source: ProviderSelectionSource::PoolEntry,
-                                        selected_provider_id: spec.id.clone(),
-                                        transport_mode,
-                                        wire_protocol: ProviderProtocol::Responses,
-                                        selected_model: Some(model),
-                                        effective_effort: pi_eff.map(ToString::to_string),
-                                        resolved_base_url: Some(base_url),
-                                        requires_oauth_token: false,
-                                        auth_and_probe_routable: routable,
-                                        static_config_lookup_id: None,
-                                        fallback_kind_for_default: None,
-                                        health_warning: None,
-                                    })
+                                    Ok(AdmittedProviderSelect::mint(
+                                        ha_types::ontology::__mint_seal(),
+                                        ha_types::ontology::AdmittedProviderSelectInput {
+                                            mode: validated.mode(),
+                                            role_key: validated.role_key().to_string(),
+                                            source: ProviderSelectionSource::PoolEntry,
+                                            selected_provider_id: spec.id.clone(),
+                                            transport_mode,
+                                            wire_protocol: ProviderProtocol::Responses,
+                                            selected_model: Some(model),
+                                            effective_effort: pi_eff.map(ToString::to_string),
+                                            resolved_base_url: Some(base_url),
+                                            requires_oauth_token: false,
+                                            auth_and_probe_routable: routable,
+                                            static_config_lookup_id: None,
+                                            fallback_kind_for_default: None,
+                                            health_warning: None,
+                                        },
+                                    ))
                                 },
                                 |_| -> Result<AdmittedProviderSelect, String> {
                                     let wire_protocol =
@@ -370,22 +385,25 @@ fn build_admitted_for_pool_spec(
                                     let model = primary_model
                                         .clone()
                                         .unwrap_or_else(|| ctx.default_model().to_string());
-                                    Ok(AdmittedProviderSelect {
-                                        mode: validated.mode,
-                                        role_key: validated.role_key.clone(),
-                                        source: ProviderSelectionSource::PoolEntry,
-                                        selected_provider_id: spec.id.clone(),
-                                        transport_mode,
-                                        wire_protocol,
-                                        selected_model: Some(model),
-                                        effective_effort: effective_effort.clone(),
-                                        resolved_base_url: Some(base_url),
-                                        requires_oauth_token: false,
-                                        auth_and_probe_routable: routable,
-                                        static_config_lookup_id: None,
-                                        fallback_kind_for_default: None,
-                                        health_warning: None,
-                                    })
+                                    Ok(AdmittedProviderSelect::mint(
+                                        ha_types::ontology::__mint_seal(),
+                                        ha_types::ontology::AdmittedProviderSelectInput {
+                                            mode: validated.mode(),
+                                            role_key: validated.role_key().to_string(),
+                                            source: ProviderSelectionSource::PoolEntry,
+                                            selected_provider_id: spec.id.clone(),
+                                            transport_mode,
+                                            wire_protocol,
+                                            selected_model: Some(model),
+                                            effective_effort: effective_effort.clone(),
+                                            resolved_base_url: Some(base_url),
+                                            requires_oauth_token: false,
+                                            auth_and_probe_routable: routable,
+                                            static_config_lookup_id: None,
+                                            fallback_kind_for_default: None,
+                                            health_warning: None,
+                                        },
+                                    ))
                                 },
                             )
                         },
@@ -435,22 +453,25 @@ fn admit_default_endpoint_fallback(
         ProviderSelectionSource::StaticConfigProvider,
         ProviderSelectionSource::DefaultEndpointFallback,
     );
-    AdmittedProviderSelect {
-        mode: validated.mode,
-        role_key: validated.role_key.clone(),
-        source,
-        selected_provider_id: pid,
-        transport_mode: resolve_provider_transport_mode(fallback_kind),
-        wire_protocol: ctx.default_protocol(),
-        selected_model: Some(ctx.default_model().to_string()),
-        effective_effort: ctx.default_reasoning_effort(),
-        resolved_base_url: Some(ctx.default_base_url().to_string()),
-        requires_oauth_token: false,
-        auth_and_probe_routable: true,
-        static_config_lookup_id,
-        fallback_kind_for_default: Some(fallback_kind),
-        health_warning: None,
-    }
+    AdmittedProviderSelect::mint(
+        ha_types::ontology::__mint_seal(),
+        ha_types::ontology::AdmittedProviderSelectInput {
+            mode: validated.mode(),
+            role_key: validated.role_key().to_string(),
+            source,
+            selected_provider_id: pid,
+            transport_mode: resolve_provider_transport_mode(fallback_kind),
+            wire_protocol: ctx.default_protocol(),
+            selected_model: Some(ctx.default_model().to_string()),
+            effective_effort: ctx.default_reasoning_effort(),
+            resolved_base_url: Some(ctx.default_base_url().to_string()),
+            requires_oauth_token: false,
+            auth_and_probe_routable: true,
+            static_config_lookup_id,
+            fallback_kind_for_default: Some(fallback_kind),
+            health_warning: None,
+        },
+    )
 }
 
 fn resolve_default_pool_only(
@@ -473,12 +494,11 @@ fn resolve_explicit_candidate(
     role_model: Option<&str>,
 ) -> Result<AdmittedProviderSelect, String> {
     let pid = validated
-        .snap_provider_id
-        .as_deref()
+        .snap_provider_id()
         .ok_or_else(|| "explicit providerId is required".to_string())?;
     let canon = canonical_provider_id(pid);
     let missing_err = mux::mux2_owned(
-        cmp::eq(validated.mode, ProviderSelectMode::RoutingValidation),
+        cmp::eq(validated.mode(), ProviderSelectMode::RoutingValidation),
         format!("路由 Provider `{canon}` 不在当前节点的 Provider Pool 中，无法生效。"),
         format!("provider `{canon}` not found in provider pool"),
     );
@@ -486,7 +506,7 @@ fn resolve_explicit_candidate(
     let entry = to_pool_entry(spec);
     let chosen_model = resolve_model_for_provider_entry(
         &entry,
-        validated.snap_model_override.as_deref(),
+        validated.snap_model_override(),
         role_model,
         role_provider,
         ctx.clean_default_provider_id(),
@@ -511,7 +531,7 @@ fn resolve_intake(
 
     let effective_pid = mux::mux2(
         cmp::eq(priority_rule.source, ProviderPrimarySource::TaskFirstThenRole),
-        validated.snap_provider_id.as_deref().or(role_provider),
+        validated.snap_provider_id().or(role_provider),
         role_provider,
     )
     .or(ctx.clean_default_provider_id());
@@ -521,12 +541,12 @@ fn resolve_intake(
             let entry = to_pool_entry(spec);
             let chosen = resolve_model_for_provider_entry(
                 &entry,
-                validated.snap_model_override.as_deref(),
+                validated.snap_model_override(),
                 role_model,
                 role_provider,
                 ctx.clean_default_provider_id(),
                 ctx.clean_default_model_id(),
-                validated.snap_provider_id.as_deref(),
+                validated.snap_provider_id(),
             );
             (spec, chosen)
         })
@@ -545,7 +565,7 @@ fn resolve_intake(
                 build_admitted_for_pool_spec(ctx, validated, spec, chosen_model, role_cfg);
             let oauth_fallback = logic::and(
                 cmp::eq(spec_transport, ProviderTransportMode::CodexOauth),
-                validated.allow_default_fallback,
+                validated.allow_default_fallback(),
             );
             let admission_is_ok = admission.is_ok();
             mux::mux2_lazy(
@@ -554,9 +574,9 @@ fn resolve_intake(
                 |res| {
                     res.map(|admitted| {
                         let unauthenticated_oauth_fallback = logic::and3(
-                            cmp::eq(admitted.transport_mode, ProviderTransportMode::CodexOauth),
+                            cmp::eq(admitted.transport_mode(), ProviderTransportMode::CodexOauth),
                             logic::not(spec.oauth_authorized),
-                            validated.allow_default_fallback,
+                            validated.allow_default_fallback(),
                         );
                         mux::mux2_owned(
                             unauthenticated_oauth_fallback,
@@ -610,12 +630,12 @@ fn resolve_task_turn(
 ) -> Result<AdmittedProviderSelect, String> {
     let priority_rule = appsdk_table_engine::find_rule(PROVIDER_SELECT_PRIORITY_TABLE, |r| {
         r.mode == ProviderSelectMode::TaskTurn
-            && r.is_subagent == Some(validated.is_subagent)
+            && r.is_subagent == Some(validated.is_subagent())
     })
     .map_err(str::to_string)?
     .ok_or_else(|| "PROVIDER_SELECT_PRIORITY_TABLE missing TaskTurn rule".to_string())?;
 
-    let task_first = validated.snap_provider_id.as_deref().or(role_provider);
+    let task_first = validated.snap_provider_id().or(role_provider);
     let effective_pid = mux::mux2(
         cmp::eq(priority_rule.source, ProviderPrimarySource::TaskFirstThenRole),
         task_first,
@@ -629,12 +649,12 @@ fn resolve_task_turn(
             let entry = to_pool_entry(spec);
             let chosen_model = resolve_model_for_provider_entry(
                 &entry,
-                validated.snap_model_override.as_deref(),
+                validated.snap_model_override(),
                 role_model,
                 role_provider,
                 ctx.clean_default_provider_id(),
                 ctx.clean_default_model_id(),
-                validated.snap_provider_id.as_deref(),
+                validated.snap_provider_id(),
             );
             build_admitted_for_pool_spec(ctx, validated, spec, chosen_model, role_cfg)
         })
@@ -654,7 +674,7 @@ fn resolve_task_turn(
                 (),
                 |_| Err("未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string()),
                 |_| {
-                    let static_lookup = validated.snap_provider_id.as_deref().and_then(|pid| {
+                    let static_lookup = validated.snap_provider_id().and_then(|pid| {
                         let canon = canonical_provider_id(pid);
                         ctx.static_provider_ids
                             .iter()
@@ -688,17 +708,17 @@ fn resolve_provider_endpoint_plan(
     validated: ValidatedProviderSelect,
 ) -> Result<AdmittedProviderSelect, String> {
     let defaults_map = to_subagent_defaults_map(&ctx.role_defaults);
-    let role_cfg = resolve_role_default_config(&validated.role_key, &defaults_map).cloned();
+    let role_cfg = resolve_role_default_config(validated.role_key(), &defaults_map).cloned();
     let role_provider = clean_opt(role_cfg.as_ref().and_then(|c| c.provider.as_deref()));
     let role_model = clean_opt(role_cfg.as_ref().and_then(|c| c.model.as_deref()));
     let role_cfg_ref = role_cfg.as_ref();
 
-    let is_default_pool = cmp::eq(validated.mode, ProviderSelectMode::DefaultPoolOnly);
+    let is_default_pool = cmp::eq(validated.mode(), ProviderSelectMode::DefaultPoolOnly);
     let is_explicit = logic::or(
-        cmp::eq(validated.mode, ProviderSelectMode::ExplicitCandidate),
-        cmp::eq(validated.mode, ProviderSelectMode::RoutingValidation),
+        cmp::eq(validated.mode(), ProviderSelectMode::ExplicitCandidate),
+        cmp::eq(validated.mode(), ProviderSelectMode::RoutingValidation),
     );
-    let is_intake = cmp::eq(validated.mode, ProviderSelectMode::Intake);
+    let is_intake = cmp::eq(validated.mode(), ProviderSelectMode::Intake);
     let args = (
         ctx,
         &validated,

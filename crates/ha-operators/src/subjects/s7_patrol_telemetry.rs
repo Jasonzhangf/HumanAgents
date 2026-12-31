@@ -282,20 +282,23 @@ fn adjudicate_patrol_silence_and_diff(
         };
     };
 
-    AdmittedPatrolEvent::new(ha_types::ontology::AdmittedPatrolEventInput {
-        sweep: validated.sweep,
-        pool_key: &validated.pool_key,
-        source_id: &validated.source_id,
-        dedup_key: &validated.dedup_key,
-        status,
-        severity: validated.severity,
-        summary: validated.summary,
-        fingerprint: &validated.fingerprint,
-        metrics: validated.metrics,
-        now_epoch: validated.now_epoch,
-        retry_after_secs: remaining_silence_secs,
-        decision,
-    })
+    AdmittedPatrolEvent::mint(
+        ha_types::ontology::__mint_seal(),
+        ha_types::ontology::AdmittedPatrolEventInput {
+            sweep: validated.sweep,
+            pool_key: &validated.pool_key,
+            source_id: &validated.source_id,
+            dedup_key: &validated.dedup_key,
+            status,
+            severity: validated.severity,
+            summary: validated.summary,
+            fingerprint: &validated.fingerprint,
+            metrics: validated.metrics,
+            now_epoch: validated.now_epoch,
+            retry_after_secs: remaining_silence_secs,
+            decision,
+        },
+    )
 }
 
 pub const CHIP_CHAIN_S7_PATROL_INGEST: ChipChainSpec<2> = ChipChainSpec::new(

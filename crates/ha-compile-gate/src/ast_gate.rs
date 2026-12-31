@@ -256,7 +256,9 @@ impl<'ast> Visit<'ast> for ProofLiteralVisitor<'_> {
     fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
         if let Some(seg) = expr.path.segments.last() {
             let ident_str = seg.ident.to_string();
-            if is_proof_struct_name(&ident_str) && !self.local_structs.contains(&ident_str) {
+            let is_local =
+                expr.path.segments.len() == 1 && self.local_structs.contains(&ident_str);
+            if is_proof_struct_name(&ident_str) && !is_local {
                 self.violations.push(format!(
                     "COMPILE_GATE_VIOLATION [G13]: src/{}:{}: direct struct-literal construction of ontology proof `{ident_str}` is forbidden outside `ha-operators/src/subjects/`; obtain it from the authoritative Subject chip.",
                     self.rel_path,
@@ -284,6 +286,135 @@ pub fn check_forbidden_proof_struct_literals(rel_path: &str, src: &str) -> Vec<S
     let mut visitor = ProofLiteralVisitor {
         rel_path,
         local_structs,
+        violations: Vec::new(),
+    };
+    visitor.visit_file(&ast);
+    visitor.violations
+}
+
+fn is_mint_seal_ident(name: &str) -> bool {
+    name == "SubjectMintSeal" || name == "__mint_seal"
+}
+
+struct MintSealVisitor<'a> {
+    rel_path: &'a str,
+    violations: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for MintSealVisitor<'_> {
+    fn visit_item_mod(&mut self, i: &'ast ItemMod) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_mod(self, i);
+    }
+    fn visit_item_fn(&mut self, i: &'ast ItemFn) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_fn(self, i);
+    }
+    fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_impl(self, i);
+    }
+    fn visit_item_const(&mut self, i: &'ast ItemConst) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_const(self, i);
+    }
+    fn visit_item_static(&mut self, i: &'ast ItemStatic) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_static(self, i);
+    }
+    fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_struct(self, i);
+    }
+    fn visit_item_enum(&mut self, i: &'ast syn::ItemEnum) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_enum(self, i);
+    }
+    fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_type(self, i);
+    }
+    fn visit_item_use(&mut self, i: &'ast syn::ItemUse) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_use(self, i);
+    }
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        for seg in &expr.path.segments {
+            let name = seg.ident.to_string();
+            if is_mint_seal_ident(&name) {
+                self.violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden reference to `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
+                    self.rel_path,
+                    line_of(&seg.ident)
+                ));
+            }
+        }
+        visit::visit_expr_path(self, expr);
+    }
+    fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
+        for seg in &ty.path.segments {
+            let name = seg.ident.to_string();
+            if is_mint_seal_ident(&name) {
+                self.violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden reference to `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
+                    self.rel_path,
+                    line_of(&seg.ident)
+                ));
+            }
+        }
+        visit::visit_type_path(self, ty);
+    }
+    fn visit_use_name(&mut self, u: &'ast syn::UseName) {
+        let name = u.ident.to_string();
+        if is_mint_seal_ident(&name) {
+            self.violations.push(format!(
+                "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden import of `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
+                self.rel_path,
+                line_of(&u.ident)
+            ));
+        }
+        visit::visit_use_name(self, u);
+    }
+    fn visit_use_rename(&mut self, u: &'ast syn::UseRename) {
+        let name = u.ident.to_string();
+        if is_mint_seal_ident(&name) {
+            self.violations.push(format!(
+                "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden import/rename of `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
+                self.rel_path,
+                line_of(&u.ident)
+            ));
+        }
+        visit::visit_use_rename(self, u);
+    }
+}
+
+/// G13c: forbids any reference (`ExprPath`, `TypePath`, `UseTree` name/rename) to
+/// `SubjectMintSeal` or `__mint_seal` outside `ha-operators/src/subjects/`. Zero allowlist.
+pub fn check_forbidden_mint_seal_usage(rel_path: &str, src: &str) -> Vec<String> {
+    let ast = match parse_ast(rel_path, src) {
+        Ok(ast) => ast,
+        Err(err) => return vec![err],
+    };
+    let mut visitor = MintSealVisitor {
+        rel_path,
         violations: Vec::new(),
     };
     visitor.visit_file(&ast);
@@ -624,6 +755,46 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert!(v[0].contains("demo.rs::Demo::parse"));
         assert!(check_handwritten_string_match("demo.rs", bad, &["demo.rs::Demo::parse"]).is_empty());
+    }
+
+    #[test]
+    fn g13b_rejects_qualified_path_even_when_local_struct_shares_name() {
+        let src = r#"
+            pub struct AdmittedShadow {
+                pub ok: bool,
+            }
+            pub fn ok_local() -> AdmittedShadow {
+                AdmittedShadow { ok: true }
+            }
+            pub fn bad_qualified() -> ha_types::AdmittedShadow {
+                ha_types::AdmittedShadow { ok: false }
+            }
+        "#;
+        let v = check_forbidden_proof_struct_literals("shadow.rs", src);
+        assert_eq!(v.len(), 1, "expected qualified literal rejection, got: {v:?}");
+        assert!(v[0].contains("AdmittedShadow"));
+    }
+
+    #[test]
+    fn g13c_catches_mint_seal_paths_types_and_imports_and_skips_cfg_test() {
+        let bad = r#"
+            use ha_types::ontology::seal::{__mint_seal, SubjectMintSeal as SealAlias};
+            fn forge(s: ha_types::SubjectMintSeal) -> ha_types::SubjectMintSeal {
+                let _ = ha_types::__mint_seal();
+                s
+            }
+            #[cfg(test)]
+            fn test_only() {
+                let _: SubjectMintSeal = __mint_seal();
+            }
+            #[cfg(not(test))]
+            fn prod_alias() {
+                let _ = __mint_seal();
+            }
+        "#;
+        let v = check_forbidden_mint_seal_usage("evil.rs", bad);
+        assert!(v.iter().all(|msg| msg.contains("[G13c]")), "unexpected: {v:?}");
+        assert_eq!(v.len(), 6, "expected 2 use + 2 type + 2 expr violations, got: {v:?}");
     }
 
     #[test]

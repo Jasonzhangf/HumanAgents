@@ -254,8 +254,8 @@ fn ceo_delegated_auto_approve_fsm_settlement_and_review_verdict() {
             },
         )
         .expect("CEO delegated approval must be admitted");
-    assert_eq!(ceo_admitted.next_status, MemoryApprovalStatus::Approved);
-    assert_eq!(ceo_admitted.ledger_event_kind, "memory.approved");
+    assert_eq!(ceo_admitted.next_status(), MemoryApprovalStatus::Approved);
+    assert_eq!(ceo_admitted.ledger_event_kind(), "memory.approved");
 
     // Unauthorized non-human non-CEO approval MUST still fail closed
     assert!(
@@ -287,8 +287,8 @@ fn ceo_delegated_auto_approve_fsm_settlement_and_review_verdict() {
             },
         )
         .expect("CEO delegated reject must be admitted");
-    assert_eq!(ceo_reject.ledger_event_kind, "memory.removed");
-    assert!(!ceo_reject.track_reflection);
+    assert_eq!(ceo_reject.ledger_event_kind(), "memory.removed");
+    assert!(!ceo_reject.track_reflection());
 
     // Auto trigger + APPROVE => should_auto_approve = true, advice_status = "auto_approved"
     let auto_snap: TaskSnapshot = serde_json::from_value(json!({

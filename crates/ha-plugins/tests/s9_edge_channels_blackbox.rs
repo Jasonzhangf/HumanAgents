@@ -386,24 +386,24 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
 
     let http_route = rt.admit_cluster_route( "peer-http", "qqbot.inbound", true).unwrap();
     assert_eq!(
-        http_route.transport,
+        *http_route.transport(),
         ClusterTransportPlan::DirectHttpWithZtermFallback {
             http_url: "https://100.77.1.5:18790/api/qqbot/inbound".into(),
             zterm_delivery_mode: "durable_queue",
         }
     );
-    assert!(http_route.peer_known);
-    assert!(http_route.peer_online);
+    assert!(http_route.peer_known());
+    assert!(http_route.peer_online());
 
     let zterm_route = rt.admit_cluster_route( "peer-zterm", "ha.ticket.dispatch.v1", true).unwrap();
     assert_eq!(
-        zterm_route.transport,
+        *zterm_route.transport(),
         ClusterTransportPlan::ZtermRelay {
             delivery_mode: "reliable",
         }
     );
-    assert!(zterm_route.peer_known);
-    assert!(zterm_route.peer_online);
+    assert!(zterm_route.peer_known());
+    assert!(zterm_route.peer_online());
 
     let outbox_route = rt.admit_cluster_route_with_options(
         "peer-offline",
@@ -412,9 +412,9 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
         true,
     )
     .unwrap();
-    assert_eq!(outbox_route.transport, ClusterTransportPlan::DurableOutboxQueue);
-    assert!(!outbox_route.peer_known);
-    assert!(!outbox_route.peer_online);
+    assert_eq!(*outbox_route.transport(), ClusterTransportPlan::DurableOutboxQueue);
+    assert!(!outbox_route.peer_known());
+    assert!(!outbox_route.peer_online());
 
     let local_id = rt.local_node_id();
     let self_err = rt.admit_cluster_route( &local_id, "qqbot.inbound", false).unwrap_err();
