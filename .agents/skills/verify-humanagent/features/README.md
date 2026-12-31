@@ -39,6 +39,8 @@ Each feature file uses an H1 title, one intro paragraph, and exactly four H2 sec
 
 ## Features
 
+- [Code intelligence](./code-intel.md) covers the read-only code.op contract, native batch requests, and trace replay.
+
 - [Daemon health and CLI](./daemon-health-and-cli.md) covers `/api/health`, single-node host isolation, CLI workspace/project/status subcommands, and PID-only cleanup.
 - [Workspace and chat routing](./workspace-and-chat-routing.md) covers workspace onboarding, `<projectId>:explicit` routing, chat conclusion persistence, and fail-closed `403`/`400` inbound guards.
 - [Task and approval lifecycle](./task-and-approval-lifecycle.md) covers HITL `[ask]` interrupts, `/api/approvals/inbox`, unified `/api/op/task/{id}` approval/reject resolution, and guarded terminal `resume` refusal.
