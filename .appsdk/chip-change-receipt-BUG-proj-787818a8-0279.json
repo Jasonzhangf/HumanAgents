@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/ui-thinking-clamp-modal-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0279",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "python3 -c \"import subprocess,sys; a=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:crates/ha-ui/src/chips/app_shell_chip.rs\\\"],text=True); b=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:crates/ha-ui/src/chips/borderless_stream_chip.rs\\\"],text=True); miss=[k for k,ok in [(\\\"ha-thinking-modal\\\",\\\"ha-thinking-modal\\\" in a),(\\\"open-thinking-modal\\\",\\\"open-thinking-modal\\\" in b)] if not ok]; print(\\\"missing:\\\", miss); sys.exit(1 if miss else 0)\"",
+    "exit_code": 1,
+    "stdout_tail": "missing: ['ha-thinking-modal', 'open-thinking-modal']\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:54:07Z"
+  },
+  "blackbox_repro": {
+    "cmd": "python3 -c \"import subprocess,sys; c=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:crates/ha-ui/tokens/ui-v2.styles.base.css\\\"],text=True); h=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:docs/ui/v2/index.html\\\"],text=True); miss=[k for k,ok in [(\\\"line-clamp-3\\\",\\\"-webkit-line-clamp:3\\\" in c),(\\\"ha-thinking-modal\\\",\\\"ha-thinking-modal\\\" in c),(\\\"open-thinking-modal\\\",\\\"open-thinking-modal\\\" in h)] if not ok]; print(\\\"missing:\\\", miss); sys.exit(1 if miss else 0)\"",
+    "exit_code": 1,
+    "stdout_tail": "missing: ['ha-thinking-modal', 'open-thinking-modal']\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:54:07Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ui-thinking-modal cargo test -p ha-ui --lib thinking_fullscreen_modal_renders_merged_markdown_and_closes_cleanly && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ui-thinking-modal cargo test -p ha-ui --lib live_turn_streams_sse_reasoning_as_thinking_only",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest chips::app_shell_chip::tests::thinking_fullscreen_modal_renders_merged_markdown_and_closes_cleanly ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest chips::borderless_stream_chip::tests::live_turn_streams_sse_reasoning_as_thinking_only ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 183 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    |\n    |     field in this variant\n    |\n    = note: `AskOptionWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n163 -     Other(Value),\n163 +     Other(()),\n    |\n\nwarning: field `0` is never read\n   --> crates/ha-ui/src/live_sync/wire_dto.rs:356:11\n    |\n356 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `ProviderModelWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n356 -     Other(Value),\n356 +     Other(()),\n    |\n\nwarning: `ha-ui` (lib test) generated 10 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-ui-thinking-modal/debug/deps/ha_ui-3b0c697332769a04)\n",
+    "ran_at": "2026-12-31T06:54:08Z"
+  },
+  "blackbox_green": {
+    "cmd": "pnpm run test:ui:syntax && pnpm run test:ui:behavior && pnpm run test:ui:design",
+    "exit_code": 0,
+    "stdout_tail": "g worker count\n  ---\n  duration_ms: 6.06575\n  type: 'test'\n  ...\n# Subtest: docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\nok 9 - docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\n  ---\n  duration_ms: 4.537584\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\nok 10 - shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\n  ---\n  duration_ms: 5.601958\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm left-rail CEO and project online counts conserve global Workers total including patrol and memory while excluding offline\nok 11 - shipped docs/ui/v2/ha_ui.wasm left-rail CEO and project online counts conserve global Workers total including patrol and memory while excluding offline\n  ---\n  duration_ms: 5.94675\n  type: 'test'\n  ...\n1..11\n# tests 11\n# suites 0\n# pass 11\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 205.396292\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:54:09Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 629,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 293,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T06:54:13Z",
+  "bug_bound_at": "2026-12-31T06:54:08Z",
+  "verified_at": "2026-12-31T06:54:13Z"
+}
