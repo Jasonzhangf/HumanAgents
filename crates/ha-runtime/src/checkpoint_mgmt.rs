@@ -328,13 +328,30 @@ impl KernelRuntime {
         self.write_scheduler().pending_context_resets.remove(task_id)
     }
 
-    pub(crate) fn take_pending_atomic_checkpoint_save(
+    pub(crate) fn peek_pending_atomic_checkpoint_save(
         &self,
         task_id: &str,
-    ) -> Option<crate::PendingAtomicCheckpointSave> {
-        self.write_scheduler()
+    ) -> Option<std::sync::Arc<crate::PendingAtomicCheckpointSave>> {
+        self.read_scheduler()
             .pending_atomic_checkpoint_saves
-            .remove(task_id)
+            .get(task_id)
+            .cloned()
+    }
+
+    /// A published rotation may only settle its own request, not a later identical save.
+    pub(crate) fn ack_pending_atomic_checkpoint_save(
+        &self,
+        task_id: &str,
+        published: &std::sync::Arc<crate::PendingAtomicCheckpointSave>,
+    ) {
+        let mut scheduler = self.write_scheduler();
+        let pending = &mut scheduler.pending_atomic_checkpoint_saves;
+        if pending
+            .get(task_id)
+            .is_some_and(|p| std::sync::Arc::ptr_eq(p, published))
+        {
+            pending.remove(task_id);
+        }
     }
 
     pub(crate) fn has_pending_atomic_checkpoint_save(&self, task_id: &str) -> bool {

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
 use ha_operators::{
+    checkpoint_op::{TurnStopCompactionExecution, TurnStopCompactionPolicyRow},
     closeout_checklist_op::{
         already_prompted_for_epoch, append_open_resources_handoff_note,
         derive_task_resource_ledger, evaluate_pre_close_checklist_gate, extract_closeout_metadata,
@@ -482,28 +483,7 @@ fn close_task(
         Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
             if let Some(policy) = close_compaction_policy {
-                let needs_async_job = policy.execution
-                    == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
-                    || (has_pending_atomic_close && (!ctx.in_live_turn_loop || tid != ctx.task_id));
-                let pre_clear_live = needs_async_job
-                    .then(|| ctx.rt.inspect_live_turn_messages(tid))
-                    .flatten();
-                if policy.clear_live_turn_context {
-                    ctx.rt.clear_live_turn_context(tid);
-                }
-                if needs_async_job {
-                    let trigger = if has_pending_atomic_close {
-                        ha_operators::checkpoint_op::CompactionLifecycleTrigger::PendingAtomicSave
-                    } else {
-                        ha_operators::checkpoint_op::CompactionLifecycleTrigger::TaskClose
-                    };
-                    ctx.rt.spawn_turn_stop_compaction_job(
-                        tid.to_string(),
-                        format!("task.close:{outcome}"),
-                        trigger,
-                        pre_clear_live,
-                    );
-                }
+                apply_stop_policy(ctx, tid, policy, format!("task.close:{outcome}"));
             }
             ctx.rt.emit_explicit_session_conclusion_if_top_level(
                 tid,
@@ -884,28 +864,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         }
     }
     if let Some(policy) = turn_end_compaction_policy {
-        let needs_async_job = policy.execution
-            == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
-            || (has_pending_atomic_end && !ctx.in_live_turn_loop);
-        let pre_clear_live = needs_async_job
-            .then(|| ctx.rt.inspect_live_turn_messages(ctx.task_id))
-            .flatten();
-        if policy.clear_live_turn_context {
-            ctx.rt.clear_live_turn_context(ctx.task_id);
-        }
-        if needs_async_job {
-            let trigger = if has_pending_atomic_end {
-                ha_operators::checkpoint_op::CompactionLifecycleTrigger::PendingAtomicSave
-            } else {
-                ha_operators::checkpoint_op::CompactionLifecycleTrigger::TurnEnd
-            };
-            ctx.rt.spawn_turn_stop_compaction_job(
-                ctx.task_id.to_string(),
-                format!("turn.end:{}", admitted.outcome()),
-                trigger,
-                pre_clear_live,
-            );
-        }
+        apply_stop_policy(ctx, ctx.task_id, policy, format!("turn.end:{}", admitted.outcome()));
     }
 
     if post_plan.ensure_checkpoint_index {
@@ -1076,6 +1035,34 @@ fn execute_hybrid_board_peer_handoff(
     match plan {
         AdmittedHybridPeerHandoffPlan::NotApplicable => Ok(None),
         AdmittedHybridPeerHandoffPlan::LeaderWakeReceipt(receipt) => Ok(Some(receipt)),
+    }
+}
+
+fn apply_stop_policy(
+    ctx: &KernelToolCtx<'_>,
+    tid: &str,
+    policy: TurnStopCompactionPolicyRow,
+    reason: String,
+) {
+    let execution = policy.execution_for_owner(ctx.in_live_turn_loop && tid == ctx.task_id);
+    let pre_clear_live = (execution == TurnStopCompactionExecution::PersistPendingThenAsync)
+        .then(|| ctx.rt.inspect_live_turn_messages(tid))
+        .flatten();
+    if policy.clear_live_turn_context {
+        ctx.rt.clear_live_turn_context(tid);
+    }
+    match execution {
+        // The stream owns the full message buffer until its synchronous flush.
+        TurnStopCompactionExecution::SyncBeforeFinalize => {}
+        TurnStopCompactionExecution::PersistPendingThenAsync => {
+            ctx.rt.spawn_turn_stop_compaction_job(
+                tid.to_string(),
+                reason,
+                policy.lifecycle_trigger(),
+                pre_clear_live,
+            );
+        }
+        TurnStopCompactionExecution::SkipPreserveLiveBelowWatermark => {}
     }
 }
 
