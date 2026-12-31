@@ -1389,8 +1389,19 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 &ctx_tunables,
             )
         });
+    let spec_suffix = prepared
+        .data()
+        .detail
+        .rfind("<task-target-spec")
+        .map(|pos| prepared.data().detail[pos..].trim().to_string())
+        .filter(|spec| !spec.is_empty() && !raw_full_detail.contains("<task-target-spec"));
+    let inline_limit = spec_suffix.as_deref().map_or(detail_limit, |spec| {
+        detail_limit.saturating_sub(spec.chars().count().saturating_add(2))
+    });
     let blob_path = if ha_operators::fsm::evaluate_lossless_blob_spill_policy(
-        raw_full_detail.chars().count(),
+        raw_full_detail.chars().count().saturating_add(
+            spec_suffix.as_deref().map_or(0, |spec| spec.chars().count().saturating_add(2)),
+        ),
         detail_limit,
     ) == ha_operators::fsm::LosslessBlobSpillAction::SpillLosslessBlobAndPreview
     {
@@ -1408,11 +1419,17 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     } else {
         None
     };
-    let bounded = ha_operators::checkpoint_op::apply_lossless_detail_bound(
+    let mut bounded = ha_operators::checkpoint_op::apply_lossless_detail_bound(
         &raw_full_detail,
-        detail_limit,
+        inline_limit,
         blob_path.as_deref(),
     );
+    if let Some(spec) = spec_suffix {
+        if !bounded.is_empty() {
+            bounded.push_str("\n\n");
+        }
+        bounded.push_str(&spec);
+    }
     prepared.set_detail(bounded);
     let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
         &raw_tags,
