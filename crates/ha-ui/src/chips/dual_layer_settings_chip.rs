@@ -3644,6 +3644,404 @@ fn render_appearance_sub_tab(store: &UiV2AppStore) -> String {
     out
 }
 
+fn render_provider_model_probe_cell(
+    probe: Option<&crate::provider_editor::ProviderModelProbeState>,
+) -> String {
+    mux::mux_opt_lazy(
+        probe,
+        |st| {
+            let is_probing =
+                st.status == crate::provider_editor::ProviderModelProbeStatus::Probing;
+            let is_ok = st.status == crate::provider_editor::ProviderModelProbeStatus::Ok;
+            let badge_cls = mux::mux2(
+                is_probing,
+                "v2-pw-probe-badge is-probing",
+                mux::mux2(
+                    is_ok,
+                    "v2-pw-probe-badge is-ok",
+                    "v2-pw-probe-badge is-err",
+                ),
+            );
+            let badge_txt = mux::mux2_owned(
+                is_probing,
+                "探活中…".to_string(),
+                mux::mux2_owned(
+                    is_ok,
+                    mux::mux_opt_lazy(
+                        st.latency_ms,
+                        |ms| format!("可用 · {ms}ms"),
+                        || "可用".to_string(),
+                    ),
+                    mux::mux_opt_lazy(
+                        st.latency_ms,
+                        |ms| format!("失败 · {ms}ms"),
+                        || "失败".to_string(),
+                    ),
+                ),
+            );
+            let detail_txt = mux::mux2_lazy(
+                is_ok && !st.reply_preview.is_empty(),
+                (),
+                |_| {
+                    format!(
+                        r#"<span class="v2-pw-probe-detail">{}</span>"#,
+                        escape_html(&st.reply_preview)
+                    )
+                },
+                |_| {
+                    mux::mux2_lazy(
+                        !is_ok && !is_probing && !st.error.is_empty(),
+                        (),
+                        |_| {
+                            format!(
+                                r#"<span class="v2-pw-probe-detail is-err">{}</span>"#,
+                                escape_html(&st.error)
+                            )
+                        },
+                        |_| String::new(),
+                    )
+                },
+            );
+            format!(r#"<span class="{badge_cls}">{badge_txt}</span>{detail_txt}"#)
+        },
+        || r#"<span class="v2-pw-probe-badge is-idle">未探活</span>"#.to_string(),
+    )
+}
+
+fn render_provider_workbench_list(store: &UiV2AppStore) -> String {
+    let draft = &store.provider_editor;
+    let mut rows = String::new();
+    rows.push_str(&mux::mux2_lazy(
+        draft.is_new,
+        (),
+        |_| {
+            let new_lbl = mux::mux2_owned(
+                !draft.label.trim().is_empty(),
+                draft.label.trim().to_string(),
+                "新建 Provider".to_string(),
+            );
+            let new_id = mux::mux2_owned(
+                !draft.id.trim().is_empty(),
+                draft.id.trim().to_string(),
+                "未命名 ID".to_string(),
+            );
+            format!(
+                r#"<button type="button" class="v2-pw-item is-active" data-bop="provider_ui::new_provider"><div class="v2-pw-item-top"><span class="dot prob" aria-hidden="true"></span><span class="v2-pw-item-name">{}</span><span class="v2-pw-pill">新建</span></div><div class="v2-pw-item-meta">{}</div></button>"#,
+                escape_html(&new_lbl),
+                escape_html(&new_id),
+            )
+        },
+        |_| String::new(),
+    ));
+    for p in &store.provider_pool {
+        let is_selected = !draft.is_new && draft.editing_id == p.id;
+        let is_default = p.id == store.default_provider_id;
+        let item_cls = mux::mux2(is_selected, "v2-pw-item is-active", "v2-pw-item");
+        let dot_cls = mux::mux2(!p.enabled, "off", mux::mux2(p.healthy, "ok", "prob"));
+        let pid_esc = escape_html(&p.id);
+        let def_pill = mux::mux2(is_default, r#"<span class="v2-pw-pill">默认</span>"#, "");
+        let off_pill = mux::mux2(!p.enabled, r#"<span class="v2-pw-pill is-muted">停用</span>"#, "");
+        let type_lbl = mux::mux2_owned(
+            p.kind == "http" && !p.protocol.is_empty(),
+            format!("HTTP · {}", p.protocol),
+            p.kind.clone(),
+        );
+        let url_html = mux::mux2_lazy(
+            !p.base_url.trim().is_empty(),
+            (),
+            |_| {
+                format!(
+                    r#"<div class="v2-pw-item-url">{}</div>"#,
+                    escape_html(p.base_url.trim())
+                )
+            },
+            |_| String::new(),
+        );
+        rows.push_str(&format!(
+            r#"<button type="button" class="{item_cls}" data-bop="provider_ui:{pid_esc}:select_provider"><div class="v2-pw-item-top"><span class="dot {dot_cls}" aria-hidden="true"></span><span class="v2-pw-item-name">{}</span>{def_pill}{off_pill}</div><div class="v2-pw-item-meta"><span class="v2-pw-mono">{pid_esc}</span><span>·</span><span>{}</span><span>·</span><span>{} 模型</span></div>{url_html}</button>"#,
+            escape_html(&p.label),
+            escape_html(&type_lbl),
+            p.models.len(),
+        ));
+    }
+    rows.push_str(&mux::mux2_lazy(
+        store.provider_pool.is_empty() && !draft.is_new,
+        (),
+        |_| r#"<div class="v2-pw-empty">连接池为空，点击「+ 添加 Provider」创建第一个服务商。</div>"#.to_string(),
+        |_| String::new(),
+    ));
+    format!(
+        r#"<aside class="v2-pw-list" aria-label="Provider 列表"><div class="v2-pw-list-head"><span>已配置服务商</span><span class="v2-pw-muted">{}</span></div><div class="v2-pw-list-body">{rows}</div></aside>"#,
+        store.provider_pool.len(),
+    )
+}
+
+fn render_provider_workbench_editor(store: &UiV2AppStore) -> String {
+    let draft = &store.provider_editor;
+    let probe_key = crate::provider_editor::provider_probe_key(draft);
+    let sel = |cur: &str, v: &str| mux::mux2(cur == v, " selected", "");
+    let title_txt = mux::mux2_owned(
+        draft.is_new,
+        mux::mux2_owned(
+            !draft.label.trim().is_empty(),
+            draft.label.trim().to_string(),
+            "新建 Provider".to_string(),
+        ),
+        mux::mux2_owned(
+            !draft.label.trim().is_empty(),
+            draft.label.trim().to_string(),
+            draft.editing_id.clone(),
+        ),
+    );
+    let is_default = !draft.is_new && draft.editing_id == store.default_provider_id;
+    let def_pill = mux::mux2(is_default, r#"<span class="v2-pw-pill">默认 Provider</span>"#, "");
+    let dirty_pill = mux::mux2(
+        draft.dirty,
+        r#"<span class="v2-pw-pill is-warn">未保存更改</span>"#,
+        "",
+    );
+    let saving_pill = mux::mux2(
+        draft.saving,
+        r#"<span class="v2-pw-pill is-info">保存中…</span>"#,
+        "",
+    );
+    let set_def_btn = mux::mux2_lazy(
+        !draft.is_new && draft.enabled && !is_default,
+        (),
+        |_| {
+            let pid_esc = escape_html(&draft.editing_id);
+            format!(
+                r#"<button type="button" class="v2-pw-btn" data-bop="provider:{pid_esc}:set_defaults">设为默认</button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    let toggle_lbl = mux::mux2(draft.enabled, "停用", "启用");
+    let reset_btn = mux::mux2(
+        draft.dirty,
+        r#"<button type="button" class="v2-pw-btn" data-bop="provider_ui::reset_draft">重置</button>"#,
+        "",
+    );
+    let delete_btn = mux::mux2_lazy(
+        !draft.is_new && !draft.editing_id.trim().is_empty(),
+        (),
+        |_| {
+            let pid_esc = escape_html(&draft.editing_id);
+            format!(
+                r#"<button type="button" class="v2-pw-btn is-danger" data-bop="provider:{pid_esc}:delete" data-bop-confirm="确认移除 Provider `{pid_esc}`？">删除</button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    let save_lbl = mux::mux2(draft.saving, "保存中…", "保存配置");
+    let save_disabled = mux::mux2(draft.saving, " disabled", "");
+    let id_readonly = mux::mux2(!draft.is_new, " readonly", "");
+    let key_input_type = mux::mux2(draft.show_api_key, "text", "password");
+    let key_toggle_lbl = mux::mux2(draft.show_api_key, "隐藏", "显示");
+    let key_badge = mux::mux2(
+        draft.has_api_key && !draft.is_new,
+        r#"<span class="v2-pw-hint">已配置密钥，留空保持不变</span>"#,
+        r#"<span class="v2-pw-hint">仅保存时发送，无鉴权可留空</span>"#,
+    );
+    let key_placeholder = mux::mux2(
+        draft.has_api_key && !draft.is_new,
+        "留空保持原 API Key 不变",
+        "sk-...",
+    );
+    let proto_norm = crate::provider_editor::normalize_editor_protocol(&draft.protocol);
+    let oauth_block = mux::mux2_lazy(
+        draft.kind == "codex-oauth" && !draft.is_new && !draft.editing_id.trim().is_empty(),
+        (),
+        |_| {
+            let pid_esc = escape_html(&draft.editing_id);
+            let auth_txt = mux::mux2_owned(
+                draft.oauth_authorized,
+                mux::mux2_owned(
+                    !draft.oauth_email.is_empty(),
+                    format!("已授权（{}）", escape_html(&draft.oauth_email)),
+                    "已完成 OAuth 授权".to_string(),
+                ),
+                "尚未完成 OAuth 授权".to_string(),
+            );
+            let disc_btn = mux::mux2_lazy(
+                draft.oauth_authorized,
+                (),
+                |_| {
+                    format!(
+                        r#"<button type="button" class="v2-pw-btn is-danger" data-bop="provider:{pid_esc}:oauth_disconnect">断开授权</button>"#
+                    )
+                },
+                |_| String::new(),
+            );
+            format!(
+                r#"<div class="v2-pw-oauth-bar"><div><strong>Codex OAuth 状态：</strong><span>{auth_txt}</span></div><div class="v2-pw-btn-row"><button type="button" class="v2-pw-btn" data-bop="provider:{pid_esc}:oauth_import_local">导入本机凭证</button><button type="button" class="v2-pw-btn" data-bop="provider:{pid_esc}:oauth_start">浏览器 OAuth 登录</button>{disc_btn}</div></div>"#
+            )
+        },
+        |_| String::new(),
+    );
+
+    let adv_lbl = mux::mux2(draft.show_advanced, "▾ 收起高级运行参数", "▸ 高级运行参数");
+    let adv_html = mux::mux2_lazy(
+        draft.show_advanced,
+        (),
+        |_| {
+            format!(
+                r#"<div class="v2-pw-adv-body"><div class="v2-pw-adv-grid"><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-maxtok">maxTokens</label><input type="number" id="input-prov-maxtok" class="v2-pw-input v2-pw-mono" data-prov-draft-field="max_tokens" data-sync-value="1" value="{}" min="1024" max="262144" /></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-first-timeout">首包超时 (ms)</label><input type="number" id="input-prov-first-timeout" class="v2-pw-input v2-pw-mono" data-prov-draft-field="first_response_timeout_ms" data-sync-value="1" value="{}" min="1000" step="1000" /></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-timeout">总超时 (ms)</label><input type="number" id="input-prov-timeout" class="v2-pw-input v2-pw-mono" data-prov-draft-field="timeout_ms" data-sync-value="1" value="{}" placeholder="默认不限" min="1000" step="1000" /></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-inflight">最大并发 (maxInFlight)</label><input type="number" id="input-prov-inflight" class="v2-pw-input v2-pw-mono" data-prov-draft-field="max_in_flight" data-sync-value="1" value="{}" placeholder="默认自动" min="0" /></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-cache-key">Prompt Cache Key</label><select id="input-prov-cache-key" class="v2-pw-input" data-prov-draft-field="send_prompt_cache_key" data-sync-value="1"><option value=""{}>默认</option><option value="true"{}>启用</option><option value="false"{}>禁用</option></select></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-cache-retention">Cache Retention</label><input type="text" id="input-prov-cache-retention" class="v2-pw-input v2-pw-mono" data-prov-draft-field="prompt_cache_retention" data-sync-value="1" value="{}" placeholder="例如 24h / in_memory" autocomplete="off" /></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-anthropic-ttl">Anthropic Cache TTL</label><input type="text" id="input-prov-anthropic-ttl" class="v2-pw-input v2-pw-mono" data-prov-draft-field="anthropic_cache_ttl" data-sync-value="1" value="{}" placeholder="例如 5m / 1h" autocomplete="off" /></div></div><div class="v2-pw-field" style="margin-top:8px;"><label class="v2-pw-label" for="input-prov-headers">自定义 Headers (JSON 对象)</label><textarea id="input-prov-headers" class="v2-pw-textarea v2-pw-mono" rows="3" data-prov-draft-field="headers_json" data-sync-value="1" placeholder='{{"X-Custom-Header": "value"}}'>{}</textarea></div></div>"#,
+                draft.max_tokens,
+                draft.first_response_timeout_ms,
+                escape_html(&draft.timeout_ms),
+                escape_html(&draft.max_in_flight),
+                sel(&draft.send_prompt_cache_key, ""),
+                sel(&draft.send_prompt_cache_key, "true"),
+                sel(&draft.send_prompt_cache_key, "false"),
+                escape_html(&draft.prompt_cache_retention),
+                escape_html(&draft.anthropic_cache_ttl),
+                escape_html(&draft.headers_json),
+            )
+        },
+        |_| String::new(),
+    );
+
+    let filter_lc = draft.model_filter.trim().to_ascii_lowercase();
+    let visible_models: Vec<&String> = draft
+        .models
+        .iter()
+        .filter(|m| filter_lc.is_empty() || m.to_ascii_lowercase().contains(&filter_lc))
+        .collect();
+    let model_count_lbl = mux::mux2_owned(
+        filter_lc.is_empty(),
+        format!("共 {} 个", draft.models.len()),
+        format!("显示 {} / {}", visible_models.len(), draft.models.len()),
+    );
+    let default_model_pill = mux::mux2_lazy(
+        !draft.default_model.trim().is_empty(),
+        (),
+        |_| {
+            format!(
+                r#"<span class="v2-pw-pill">默认：<span class="v2-pw-mono">{}</span></span>"#,
+                escape_html(&draft.default_model)
+            )
+        },
+        |_| String::new(),
+    );
+    let discover_lbl = mux::mux2(draft.discovering, "拉取中…", "自动拉取模型");
+    let discover_disabled = mux::mux2(draft.discovering, " disabled", "");
+    let clear_models_btn = mux::mux2(
+        !draft.models.is_empty(),
+        r#"<button type="button" class="v2-pw-btn" data-bop="provider_ui::clear_models" data-bop-confirm="确认清空当前列表中的所有模型？（需点击保存配置后生效）">清空列表</button>"#,
+        "",
+    );
+    let disc_notice_html = mux::mux_opt_lazy(
+        draft.discover_notice.as_deref(),
+        |msg| format!(r#"<div class="v2-pw-banner is-info">{}</div>"#, escape_html(msg)),
+        String::new,
+    );
+    let disc_error_html = mux::mux_opt_lazy(
+        draft.discover_error.as_deref(),
+        |msg| format!(r#"<div class="v2-pw-banner is-err">{}</div>"#, escape_html(msg)),
+        String::new,
+    );
+
+    let mut model_rows_html = String::new();
+    for model in &visible_models {
+        let model_str = model.as_str();
+        let m_esc = escape_html(model_str);
+        let is_def_model = draft.default_model.trim() == model_str;
+        let def_tag = mux::mux2(is_def_model, r#"<span class="v2-pw-pill">默认</span>"#, "");
+        let probe_state = store
+            .provider_model_probes
+            .get(&(probe_key.clone(), model_str.to_string()));
+        let is_probing = probe_state.is_some_and(|st| {
+            st.status == crate::provider_editor::ProviderModelProbeStatus::Probing
+        });
+        let probe_cell = render_provider_model_probe_cell(probe_state);
+        let set_def_model_btn = mux::mux2_lazy(
+            !is_def_model,
+            (),
+            |_| {
+                format!(
+                    r#"<button type="button" class="v2-pw-btn is-sm" data-bop="provider_ui::set_default_model" data-bop-arg1="{m_esc}">设为默认</button>"#
+                )
+            },
+            |_| String::new(),
+        );
+        let probe_btn_lbl = mux::mux2(is_probing, "探活中…", "探活");
+        let probe_disabled = mux::mux2(is_probing, " disabled", "");
+        model_rows_html.push_str(&format!(
+            r#"<div class="v2-pw-model-row" data-model-row="{m_esc}"><div class="v2-pw-model-id-col"><span class="v2-pw-model-id">{m_esc}</span>{def_tag}</div><div class="v2-pw-model-probe-col">{probe_cell}</div><div class="v2-pw-model-ops-col">{set_def_model_btn}<button type="button" class="v2-pw-btn is-sm" data-bop-form="provider-editor-probe-model" data-probe-model="{m_esc}"{probe_disabled}>{probe_btn_lbl}</button><button type="button" class="v2-pw-btn is-sm is-danger" data-bop="provider_ui::remove_model" data-bop-arg1="{m_esc}">删除</button></div></div>"#
+        ));
+    }
+    model_rows_html.push_str(&mux::mux2_lazy(
+        visible_models.is_empty(),
+        (),
+        |_| {
+            let empty_msg = mux::mux2(
+                draft.models.is_empty(),
+                "暂无展示模型。点击「自动拉取模型」获取列表，或直接在上方手动添加模型 ID。",
+                "筛选条件下没有匹配的模型，请修改或清空筛选词。",
+            );
+            format!(r#"<div class="v2-pw-empty">{empty_msg}</div>"#)
+        },
+        |_| String::new(),
+    ));
+
+    format!(
+        r#"<div class="v2-pw-editor"><div class="v2-pw-editor-head"><div class="v2-pw-editor-title-wrap"><button type="button" class="v2-pw-btn v2-pw-mobile-back" data-bop="provider_ui::mobile_back_list">‹ 列表</button><h2 class="v2-pw-editor-title">{}</h2>{def_pill}{dirty_pill}{saving_pill}</div><div class="v2-pw-btn-row">{set_def_btn}<button type="button" class="v2-pw-btn" data-bop="provider_ui::toggle_enabled">{toggle_lbl}</button>{reset_btn}{delete_btn}<button type="button" class="v2-pw-btn is-primary" data-bop-form="provider-editor-save"{save_disabled}>{save_lbl}</button></div></div><section class="v2-pw-section"><div class="v2-pw-section-head"><h3 class="v2-pw-section-title">连接与基础配置</h3><span class="v2-pw-hint">修改后需点击「保存配置」写入磁盘</span></div><div class="v2-pw-form-grid"><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-id">Provider ID</label><input type="text" id="input-prov-id" class="v2-pw-input v2-pw-mono" data-prov-draft-field="id" data-sync-value="1" value="{}" placeholder="例如 rcc-main"{id_readonly} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-label">显示名称</label><input type="text" id="input-prov-label" class="v2-pw-input" data-prov-draft-field="label" data-sync-value="1" value="{}" placeholder="例如 RCC Responses" autocomplete="off" /></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-kind">类型</label><select id="input-prov-kind" class="v2-pw-input" data-prov-draft-field="kind" data-sync-value="1"><option value="http"{}>HTTP / BYOM</option><option value="codex-oauth"{}>Codex OAuth</option><option value="agy"{}>AGY</option><option value="pi"{}>Pi</option></select></div><div class="v2-pw-field"><label class="v2-pw-label" for="input-prov-proto">协议</label><select id="input-prov-proto" class="v2-pw-input" data-prov-draft-field="protocol" data-sync-value="1"><option value="responses"{}>responses (OpenAI / RCC)</option><option value="openai-chat"{}>openai-chat (OpenAI Chat 兼容)</option><option value="anthropic"{}>anthropic (Anthropic Messages)</option><option value="codex-responses"{}>codex-responses (Codex OAuth)</option></select></div><div class="v2-pw-field is-span-2"><label class="v2-pw-label" for="input-prov-base"><span>Base URL</span><span class="v2-pw-hint">支持 Tailscale IP 与 /v1 路径</span></label><input type="url" id="input-prov-base" class="v2-pw-input v2-pw-mono" data-prov-draft-field="base_url" data-sync-value="1" value="{}" placeholder="http://127.0.0.1:4444/v1" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /></div><div class="v2-pw-field is-span-2"><label class="v2-pw-label" for="input-prov-key"><span>API Key</span>{key_badge}</label><div class="v2-pw-input-group"><input type="{key_input_type}" id="input-prov-key" class="v2-pw-input v2-pw-mono" data-prov-draft-field="api_key" data-sync-value="1" value="{}" placeholder="{key_placeholder}" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" /><button type="button" class="v2-pw-btn" data-bop="provider_ui::toggle_api_key">{key_toggle_lbl}</button></div></div></div>{oauth_block}<div class="v2-pw-adv-wrap"><button type="button" class="v2-pw-adv-toggle" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button>{adv_html}</div></section><section class="v2-pw-section v2-pw-models-section"><div class="v2-pw-section-head"><div class="v2-pw-models-title-group"><h3 class="v2-pw-section-title">展示模型列表</h3><span class="v2-pw-muted">{model_count_lbl}</span>{default_model_pill}</div><div class="v2-pw-btn-row"><button type="button" class="v2-pw-btn" data-bop-form="provider-editor-discover"{discover_disabled}>{discover_lbl}</button>{clear_models_btn}</div></div>{disc_notice_html}{disc_error_html}<div class="v2-pw-model-tools"><input type="text" id="input-prov-model-filter" class="v2-pw-input" data-prov-draft-field="model_filter" data-sync-value="1" value="{}" placeholder="筛选模型 ID…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /><div class="v2-pw-input-group"><input type="text" id="input-prov-new-model" class="v2-pw-input v2-pw-mono" data-prov-draft-field="new_model_input" data-sync-value="1" value="{}" placeholder="手动添加模型 ID（逗号可批量）" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" /><button type="button" class="v2-pw-btn" data-bop-form="provider-editor-add-model">+ 添加模型</button></div></div><div class="v2-pw-model-table"><div class="v2-pw-model-head"><span>模型 ID</span><span>单模型探活状态</span><span style="text-align:right;">操作</span></div>{model_rows_html}</div></section></div>"#,
+        escape_html(&title_txt),
+        escape_html(&draft.id),
+        escape_html(&draft.label),
+        sel(&draft.kind, "http"),
+        sel(&draft.kind, "codex-oauth"),
+        sel(&draft.kind, "agy"),
+        sel(&draft.kind, "pi"),
+        sel(proto_norm, "responses"),
+        sel(proto_norm, "openai-chat"),
+        sel(proto_norm, "anthropic"),
+        sel(proto_norm, "codex-responses"),
+        escape_html(&draft.base_url),
+        escape_html(&draft.api_key),
+        escape_html(&draft.model_filter),
+        escape_html(&draft.new_model_input),
+    )
+}
+
+pub fn render_provider_workbench_page(store: &UiV2AppStore) -> String {
+    let host_name = store
+        .hosts
+        .iter()
+        .find(|h| h.host_id == store.conn.connected_host_id)
+        .map(|h| h.display_name.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&store.conn.connected_host_id);
+    let target_lbl = mux::mux2_owned(
+        is_connected_to_local_android(store),
+        "本机手机".to_string(),
+        format!("远端 · {}", escape_html(host_name)),
+    );
+    let enabled_cnt = store.provider_pool.iter().filter(|p| p.enabled).count();
+    let grid_cls = mux::mux2(
+        store.provider_editor.mobile_detail_open,
+        "v2-pw-grid is-detail-open",
+        "v2-pw-grid",
+    );
+    let notice_html = mux::mux_opt_lazy(
+        store.remote_flags.status_error_notice.as_deref(),
+        |msg| format!(r#"<div class="v2-pw-banner is-err">{}</div>"#, escape_html(msg)),
+        || {
+            mux::mux_opt_lazy(
+                store.remote_flags.status_notice.as_deref(),
+                |msg| format!(r#"<div class="v2-pw-banner is-info">{}</div>"#, escape_html(msg)),
+                String::new,
+            )
+        },
+    );
+    let list_html = render_provider_workbench_list(store);
+    let editor_html = render_provider_workbench_editor(store);
+    format!(
+        r#"<div class="v2-pw-shell" id="ha-provider-workspace"><div class="v2-pw-topbar"><div class="v2-pw-topbar-left"><h1 class="v2-pw-title">Provider 连接池与模型管理</h1><span class="v2-pw-muted">当前配置：{target_lbl} · 已启用 {enabled_cnt} 个</span></div><div class="v2-pw-btn-row"><button type="button" class="v2-pw-btn" data-route="nav.settings.client">‹ 系统设置</button><button type="button" class="v2-pw-btn" data-server-tab="routing">角色路由 ›</button><button type="button" class="v2-pw-btn" data-bop="provider:all:health_probe">全部探活</button><button type="button" class="v2-pw-btn is-primary" data-bop="provider_ui::new_provider">+ 添加 Provider</button></div></div>{notice_html}<div class="{grid_cls}">{list_html}{editor_html}</div></div>"#
+    )
+}
+
 fn render_providers_pool_page(store: &UiV2AppStore) -> String {
     let host_name = store
         .hosts
@@ -3831,9 +4229,11 @@ mod tests {
         store
             .apply_action(UiV2Action::SetServerSettingsTab { tab: "providers".into() })
             .unwrap();
-        let srv_providers = render_dual_layer_settings_chip(&store).unwrap();
-        assert!(srv_providers.contains("v2-prov-pool-table"));
-        assert!(srv_providers.contains("Provider 连接池"));
+        assert_eq!(store.active_center_tab, "providers");
+        assert!(!store.drawer.drawer_open);
+        let srv_providers = render_provider_workbench_page(&store);
+        assert!(srv_providers.contains("id=\"ha-provider-workspace\""));
+        assert!(srv_providers.contains("Provider 连接池与模型管理"));
         assert!(!srv_providers.contains("input-role-prov"));
 
         store
@@ -3846,9 +4246,9 @@ mod tests {
             .apply_action(UiV2Action::SetServerSettingsTab { tab: "providers".into() })
             .unwrap();
         crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool_add", "open_cell", "", "", "");
-        let srv_pool_add = render_dual_layer_settings_chip(&store).unwrap();
-        assert!(srv_pool_add.contains("v2-prov-pool-table"));
-        assert!(srv_pool_add.contains("data-bop-form=\"provider-upsert\""));
+        let srv_pool_add = render_provider_workbench_page(&store);
+        assert!(srv_pool_add.contains("id=\"ha-provider-workspace\""));
+        assert!(srv_pool_add.contains("data-bop-form=\"provider-editor-save\""));
 
         for sub in ["mcp", "channels", "safety", "ota", "appearance"] {
             store
@@ -3991,16 +4391,17 @@ mod tests {
                 tab: "providers".into(),
             })
             .unwrap();
-        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool", "set_tab", "", "", "");
         crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool_add", "open_cell", "", "", "");
-        let byom_html = render_dual_layer_settings_chip(&store).unwrap();
+        let byom_html = render_provider_workbench_page(&store);
+        assert!(byom_html.contains("id=\"ha-provider-workspace\""));
         assert!(byom_html.contains("BYOM"));
         assert!(byom_html.contains("RCC"));
         assert!(byom_html.contains("openai-chat"));
         assert!(byom_html.contains("responses"));
         assert!(byom_html.contains("anthropic"));
-        assert!(byom_html.contains("100.66.1.82"));
-        assert!(byom_html.contains("toggle-prov-key-vis"));
+        assert!(byom_html.contains("provider_ui::toggle_api_key"));
+        assert!(byom_html.contains("data-bop-form=\"provider-editor-save\""));
+        assert!(byom_html.contains("data-bop-form=\"provider-editor-discover\""));
     }
 
     #[test]

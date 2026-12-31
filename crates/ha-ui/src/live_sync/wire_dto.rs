@@ -378,6 +378,13 @@ impl ProviderModelWire {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+struct OAuthStatusWire {
+    authorized: Option<bool>,
+    email: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct ProviderPoolOptionWire {
     id: Option<String>,
     label: Option<String>,
@@ -389,6 +396,23 @@ struct ProviderPoolOptionWire {
     enabled: Option<bool>,
     #[serde(alias = "max_tokens")]
     max_tokens: Option<u64>,
+    #[serde(alias = "has_api_key")]
+    has_api_key: Option<bool>,
+    #[serde(alias = "first_response_timeout_ms")]
+    first_response_timeout_ms: Option<u64>,
+    #[serde(alias = "timeout_ms")]
+    timeout_ms: Option<u64>,
+    #[serde(alias = "max_in_flight")]
+    max_in_flight: Option<usize>,
+    headers: Option<BTreeMap<String, String>>,
+    #[serde(alias = "send_prompt_cache_key")]
+    send_prompt_cache_key: Option<bool>,
+    #[serde(alias = "prompt_cache_retention")]
+    prompt_cache_retention: Option<String>,
+    #[serde(alias = "anthropic_cache_ttl")]
+    anthropic_cache_ttl: Option<String>,
+    #[serde(alias = "oauth_status")]
+    oauth_status: Option<OAuthStatusWire>,
     model: Option<String>,
     models: Option<Vec<ProviderModelWire>>,
     authorized: Option<bool>,
@@ -402,9 +426,6 @@ pub(crate) fn parse_provider_pool_entry(p: &Value) -> Option<ProviderPoolOption>
         .or_else(|| clean_opt(entry.name))
         .unwrap_or_else(|| id.clone());
     let mut models = Vec::new();
-    if let Some(model) = clean_opt(entry.model) {
-        models.push(model);
-    }
     for model in entry.models.unwrap_or_default() {
         if let Some(name) = model.into_name() {
             if !models.iter().any(|existing| existing == &name) {
@@ -412,11 +433,31 @@ pub(crate) fn parse_provider_pool_entry(p: &Value) -> Option<ProviderPoolOption>
             }
         }
     }
+    let explicit_model = clean_opt(entry.model);
+    if let Some(ref model) = explicit_model {
+        if !models.iter().any(|existing| existing == model) {
+            models.push(model.clone());
+        }
+    }
+    let default_model = explicit_model
+        .or_else(|| models.first().cloned())
+        .unwrap_or_default();
     let enabled = entry.enabled.unwrap_or(true);
-    let authorized = entry.authorized.unwrap_or(enabled);
-    let healthy = enabled && authorized;
+    let oauth_auth = entry.oauth_status.as_ref().and_then(|s| s.authorized);
+    let oauth_email = entry
+        .oauth_status
+        .as_ref()
+        .and_then(|s| clean_opt(s.email.clone()))
+        .unwrap_or_default();
     let kind = clean_or(entry.kind, "http");
+    let authorized = if kind == "codex-oauth" {
+        oauth_auth.or(entry.authorized).unwrap_or(false)
+    } else {
+        entry.authorized.or(oauth_auth).unwrap_or(enabled)
+    };
+    let healthy = enabled && authorized;
     let max_tokens = entry.max_tokens.unwrap_or(32_768);
+    let first_response_timeout_ms = entry.first_response_timeout_ms.unwrap_or(90_000);
     let max_k = max_tokens / 1024;
     let quota_note = if !enabled {
         format!("{kind} · 已停用 · {max_k}K")
@@ -433,7 +474,18 @@ pub(crate) fn parse_provider_pool_entry(p: &Value) -> Option<ProviderPoolOption>
         base_url: clean_default(entry.base_url),
         enabled,
         max_tokens,
+        default_model,
         models,
+        has_api_key: entry.has_api_key.unwrap_or(false),
+        first_response_timeout_ms,
+        timeout_ms: entry.timeout_ms,
+        max_in_flight: entry.max_in_flight,
+        headers: entry.headers.unwrap_or_default(),
+        send_prompt_cache_key: entry.send_prompt_cache_key,
+        prompt_cache_retention: clean_default(entry.prompt_cache_retention),
+        anthropic_cache_ttl: clean_default(entry.anthropic_cache_ttl),
+        oauth_authorized: oauth_auth.unwrap_or(authorized),
+        oauth_email,
         effort: clean_default(entry.effort),
         healthy,
         quota_note,
@@ -2168,6 +2220,7 @@ pub(crate) fn hydrate_provider_config_pool(store: &mut UiV2AppStore, val: &Value
             .filter_map(parse_provider_pool_entry)
             .collect();
         store.provider_pool = pool;
+        crate::provider_editor::ensure_provider_editor_selected(store);
     }
 }
 

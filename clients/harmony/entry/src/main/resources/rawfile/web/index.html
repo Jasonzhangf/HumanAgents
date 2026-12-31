@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="632d850a7ac484bb" />
+  <meta name="ha-ui-build-id" content="40b26fe9d382930e" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1705,12 +1705,48 @@
     }
 
     function isEditingStreamInput(el) {
-      return Boolean(
-        el && el.classList && (
-          el.classList.contains('v2-msg-edit-input')
-          || el.classList.contains('v2-ask-custom-input')
-        ),
-      );
+      if (!el) return false;
+      if (el.classList && (
+        el.classList.contains('v2-msg-edit-input')
+        || el.classList.contains('v2-ask-custom-input')
+      )) {
+        return true;
+      }
+      if (el.closest && el.closest('#ha-provider-workspace')) {
+        const tag = String(el.tagName || '').toUpperCase();
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      }
+      return false;
+    }
+
+    function collectProviderEditorDraftPatch() {
+      const read = (id) => {
+        const el = document.getElementById(id);
+        return el ? String(el.value ?? '') : undefined;
+      };
+      const patch = {};
+      const fields = [
+        ['id', 'input-prov-id'],
+        ['label', 'input-prov-label'],
+        ['kind', 'input-prov-kind'],
+        ['protocol', 'input-prov-proto'],
+        ['base_url', 'input-prov-base'],
+        ['api_key', 'input-prov-key'],
+        ['max_tokens', 'input-prov-maxtok'],
+        ['first_response_timeout_ms', 'input-prov-first-timeout'],
+        ['timeout_ms', 'input-prov-timeout'],
+        ['max_in_flight', 'input-prov-inflight'],
+        ['send_prompt_cache_key', 'input-prov-cache-key'],
+        ['prompt_cache_retention', 'input-prov-cache-retention'],
+        ['anthropic_cache_ttl', 'input-prov-anthropic-ttl'],
+        ['headers_json', 'input-prov-headers'],
+        ['new_model_input', 'input-prov-new-model'],
+      ];
+      for (const [k, elId] of fields) {
+        const v = read(elId);
+        if (v !== undefined) patch[k] = v;
+      }
+      return JSON.stringify(patch);
     }
 
     function blurDrawerInputOnUserCommit() {
@@ -1956,11 +1992,24 @@
         const a = nxtAttrs[i];
         if (curEl.getAttribute(a.name) !== a.value) curEl.setAttribute(a.name, a.value);
       }
-      if (tag === 'INPUT' && curEl.getAttribute('data-sync-value') === '1' && document.activeElement !== curEl && nxtEl.hasAttribute('value')) {
-        const nextVal = nxtEl.getAttribute('value') || '';
+      if (tag === 'INPUT' && curEl.getAttribute('data-sync-value') === '1' && document.activeElement !== curEl) {
+        if (curEl.type === 'checkbox') {
+          const nextChecked = nxtEl.hasAttribute('checked');
+          if (curEl.checked !== nextChecked) curEl.checked = nextChecked;
+        } else if (nxtEl.hasAttribute('value')) {
+          const nextVal = nxtEl.getAttribute('value') || '';
+          if (curEl.value !== nextVal) curEl.value = nextVal;
+        }
+      }
+      if (tag === 'TEXTAREA' && curEl.getAttribute('data-sync-value') === '1' && document.activeElement !== curEl) {
+        const nextVal = nxtEl.value !== undefined ? nxtEl.value : (nxtEl.textContent || '');
         if (curEl.value !== nextVal) curEl.value = nextVal;
       }
       morphChildren(curEl, nxtEl);
+      if (tag === 'SELECT' && curEl.getAttribute('data-sync-value') === '1' && document.activeElement !== curEl) {
+        const selOpt = nxtEl.querySelector('option[selected]') || nxtEl.querySelector('option');
+        if (selOpt && curEl.value !== selOpt.value) curEl.value = selOpt.value;
+      }
     }
     function morphInto(curEl, nxtEl) {
       if (!curEl || !nxtEl) return;
@@ -2408,7 +2457,8 @@
               mergeDeferredDiff({ streamHtml: diff.streamHtml });
               deferredAny = true;
             } else {
-              const curIsPanelStage = Boolean(curStream.getAttribute('data-center-stage-tab'));
+              const curStageTab = curStream.getAttribute('data-center-stage-tab') || '';
+              const curIsPanelStage = Boolean(curStageTab);
               const tpl = document.createElement('template');
               tpl.innerHTML = diff.streamHtml.trim();
               const nxtStream = tpl.content.firstElementChild;
@@ -2422,7 +2472,8 @@
                 const scrollTarget = mountedRegion.id === 'ha-stream-scroll'
                   ? mountedRegion
                   : (mountedRegion.querySelector('#ha-stream-scroll') || mountedRegion);
-                const nextIsPanelStage = Boolean(mountedRegion.getAttribute('data-center-stage-tab'));
+                const nextStageTab = mountedRegion.getAttribute('data-center-stage-tab') || '';
+                const nextIsPanelStage = Boolean(nextStageTab);
                 const nextIsDrill = Boolean(mountedRegion.querySelector('[data-drill-view]'));
                 if (pendingPrependAnchor && !nextIsDrill) {
                   const { prevScrollHeight, prevScrollTop } = pendingPrependAnchor;
@@ -2434,7 +2485,11 @@
                   setProgrammaticScrollTop(scrollTarget, 0, 'stream');
                 } else if (nextIsPanelStage) {
                   streamStickyBottom = false;
-                  setProgrammaticScrollTop(scrollTarget, 0, 'stream');
+                  if (!curIsPanelStage || curStageTab !== nextStageTab) {
+                    setProgrammaticScrollTop(scrollTarget, 0, 'stream');
+                  } else {
+                    restoreScrollTopAfterSwap(scrollTarget, streamTop, 'stream', streamScrollTsBefore);
+                  }
                 } else if (curIsPanelStage && !nextIsPanelStage) {
                   streamStickyBottom = true;
                   setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
@@ -4028,6 +4083,28 @@
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'mcp', target_id: name, op: 'upsert', arg1: transport, arg2: target, arg3: args });
         }
+        if (f === 'provider-editor-save') {
+          const patch = collectProviderEditorDraftPatch();
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'provider_ui', target_id: '', op: 'save_draft', arg1: patch, arg2: '', arg3: '' });
+        }
+        if (f === 'provider-editor-discover') {
+          const patch = collectProviderEditorDraftPatch();
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'provider_ui', target_id: '', op: 'discover_draft_models', arg1: patch, arg2: '', arg3: '' });
+        }
+        if (f === 'provider-editor-probe-model') {
+          const model = ds.probeModel || '';
+          if (!model) return;
+          const patch = collectProviderEditorDraftPatch();
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'provider_ui', target_id: model, op: 'probe_model', arg1: patch, arg2: '', arg3: '' });
+        }
+        if (f === 'provider-editor-add-model') {
+          const model = valOf('input-prov-new-model');
+          clearEl('input-prov-new-model');
+          return void dispatchAction({ act: 'backend_op', resource: 'provider_ui', target_id: '', op: 'add_model', arg1: model, arg2: '', arg3: '' });
+        }
         if (f === 'provider-upsert') {
           const id = valOf('input-prov-id');
           if (!id) return;
@@ -4882,7 +4959,50 @@
             restored.setSelectionRange(selStart, selStart);
           }
         }
+        return;
       }
+      if (ev.target && ev.target.id === 'input-prov-model-filter') {
+        const selStart = typeof ev.target.selectionStart === 'number' ? ev.target.selectionStart : null;
+        const res = callWasm({
+          cmd: 'dispatch_action',
+          action: {
+            act: 'backend_op',
+            resource: 'provider_ui',
+            target_id: 'model_filter',
+            op: 'set_draft_field',
+            arg1: ev.target.value,
+            arg2: '',
+            arg3: '',
+          },
+          include_shell_html: false,
+          include_shell_diff: true,
+        });
+        processWasmResponse(res, false, true);
+        const restored = document.getElementById('input-prov-model-filter');
+        if (restored) {
+          restored.focus();
+          if (selStart !== null && typeof restored.setSelectionRange === 'function') {
+            try { restored.setSelectionRange(selStart, selStart); } catch {}
+          }
+        }
+      }
+    });
+
+    rootEl.addEventListener('change', (ev) => {
+      const el = ev.target;
+      if (!el || !el.getAttribute) return;
+      const field = el.getAttribute('data-prov-draft-field');
+      if (!field || field === 'model_filter') return;
+      const val = el.type === 'checkbox' ? (el.checked ? 'true' : 'false') : String(el.value ?? '');
+      dispatchAction({
+        act: 'backend_op',
+        resource: 'provider_ui',
+        target_id: field,
+        op: 'set_draft_field',
+        arg1: val,
+        arg2: '',
+        arg3: '',
+      }, true);
     });
 
     rootEl.addEventListener('input', (ev) => {
@@ -4929,6 +5049,12 @@
           if (btn) btn.click();
         }
         return;
+      }
+      if (ev.target && ev.target.id === 'input-prov-new-model' && ev.key === 'Enter' && !ev.isComposing) {
+        ev.preventDefault();
+        const model = String(ev.target.value || '');
+        ev.target.value = '';
+        return void dispatchAction({ act: 'backend_op', resource: 'provider_ui', target_id: '', op: 'add_model', arg1: model, arg2: '', arg3: '' }, true);
       }
       if (ev.target && ev.target.id === 'ha-composer-input' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();

@@ -706,6 +706,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
             ProviderPoolOption {
                 id: "p2".into(),
@@ -719,6 +720,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
         ];
         store.default_provider_id = "p1".into();
@@ -1293,6 +1295,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
             ProviderPoolOption {
                 id: "p_bottom".into(),
@@ -1306,6 +1309,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
         ];
         store.default_provider_id = "p_bottom".into();
@@ -1668,6 +1672,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
             ProviderPoolOption {
                 id: "p2".into(),
@@ -1681,6 +1686,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
         ];
         store.default_provider_id = "p1".into();
@@ -1857,6 +1863,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
             ProviderPoolOption {
                 id: "p-tm".into(),
@@ -1870,6 +1877,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
         ];
         store.default_provider_id = "p-exp".into();
@@ -1994,6 +2002,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
             ProviderPoolOption {
                 id: "p-tm".into(),
@@ -2007,6 +2016,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
         ];
         store.default_provider_id = "p-exp".into();
@@ -2100,6 +2110,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
             ProviderPoolOption {
                 id: "ceo-p".into(),
@@ -2113,6 +2124,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
         ];
         store.default_provider_id = "global-p".into();
@@ -2240,6 +2252,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
             ProviderPoolOption {
                 id: "rcc-10000".into(),
@@ -2253,6 +2266,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
         ];
         store.default_provider_id = "rcc-responses".into();
@@ -2334,6 +2348,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
             ProviderPoolOption {
                 id: "p2".into(),
@@ -2347,6 +2362,7 @@
                 effort: String::new(),
                 healthy: true,
                 quota_note: "ok".into(),
+                ..Default::default()
             },
         ];
         store.default_provider_id = "p1".into();
