@@ -21,6 +21,7 @@ mod escalation_comm;
 mod mcp_tools;
 mod patrol_timer;
 mod plugin_rsi;
+mod selected_task;
 #[path = "task/close_turn.rs"]
 mod task_close_turn;
 #[path = "task/create.rs"]
@@ -174,7 +175,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("swarm.model", "Task", None, "non_closed_only", sync_tool!(context_memory::op_swarm_model)),
     kt_op("swarm.rewire", "Task", None, "non_closed_only", sync_tool!(task_mutate::op_swarm_rewire)),
     kt_op("swarm.stop", "Task", None, "live_task_only", async_tool!(task_mutate::op_swarm_stop)),
-    // Task lifecycle, planning, review & turn end (11)
+    // Task lifecycle, planning, review, turn end & selected delegation
     kt_op("task.create", "Task", Some(("Task", "spawns", "downward")), "explicit_or_ceo_target_only", async_tool!(task_create::op_task_create)),
     kt_op("task.inspect", "Task", None, "scoped_read", sync_tool!(task_mutate::op_task_inspect)),
     kt_op("task.handoff", "Task", None, "owner_epoch_cas", sync_tool!(task_mutate::op_task_handoff)),
@@ -184,6 +185,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("task.update_goal", "Task", None, "non_closed_only", async_tool!(task_mutate::op_task_update_goal)),
     kt_op("task.accept", "Task", None, "manager_current_delivery_only", sync_tool!(task_mutate::op_task_accept)),
     kt_op("task.reject", "Task", None, "manager_current_delivery_only", sync_tool!(task_mutate::op_task_reject)),
+    kt_op("task.delegate_selected", "Task", None, "selected_task_transport_required", sync_tool!(selected_task::op_task_delegate_selected)),
     kt_op("plan.update", "Task", None, "live_task_only", sync_tool!(task_mutate::op_plan_update)),
     kt_op("task.close", "Task", None, "no_live_subtasks", sync_tool!(task_close_turn::op_task_close)),
     kt_op("review.write_report", "ReviewReceipt", Some(("Task", "evidences", "downward")), "review_md_contract", sync_tool!(task_close_turn::op_review_write_report)),

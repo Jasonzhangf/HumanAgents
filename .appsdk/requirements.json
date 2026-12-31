@@ -971,9 +971,63 @@
         "version": 1
       },
       "version": 36
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "我授权 HumanAgent 维护者在本仓库需求账本登记 FEAT-hub-selected-task-preparation。范围：task.delegate_selected 在无传输时返回本地能力不可用错误且不发送；覆盖 crates/ha-config/src/op_contract_table.rs、crates/ha-runtime/src/dispatch/mod.rs、crates/ha-runtime/src/dispatch/selected_task.rs；验收命令为 cargo test --offline -p ha-runtime --lib selected_task_kernel_entry_refuses_without_transport。本授权不涉及 close_turn.rs、WAL/租约改动，也不授权向 Hub 或 provider 发送。",
+          "role": "user",
+          "source": "Direct user reply to HumanAgent project approval, 2026-12-30T10:03:02.742Z: 授权：按下面这句原文登记并继续"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "hub-selected-task-preparation-user-20261230T100302Z",
+        "requirement_id": "tkt-proj-afb0f984-0002",
+        "text": "appsdk-feature: {\"feature_id\":\"FEAT-hub-selected-task-preparation\",\"files\":[\"crates/ha-config/src/op_contract_table.rs\",\"crates/ha-runtime/src/dispatch/mod.rs\",\"crates/ha-runtime/src/dispatch/selected_task.rs\"],\"acceptance_cmd\":\"cargo test --offline -p ha-runtime --lib selected_task_kernel_entry_refuses_without_transport\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "我授权 HumanAgent 维护者在本仓库需求账本登记 FEAT-hub-selected-task-preparation。范围：task.delegate_selected 在无传输时返回本地能力不可用错误且不发送；覆盖 crates/ha-config/src/op_contract_table.rs、crates/ha-runtime/src/dispatch/mod.rs、crates/ha-runtime/src/dispatch/selected_task.rs；验收命令为 cargo test --offline -p ha-runtime --lib selected_task_kernel_entry_refuses_without_transport。本授权不涉及 close_turn.rs、WAL/租约改动，也不授权向 Hub 或 provider 发送。",
+          "role": "user",
+          "source": "Direct user reply to HumanAgent project approval, 2026-12-30T10:03:02.742Z: 授权：按下面这句原文登记并继续"
+        },
+        "requirement_id": "tkt-proj-afb0f984-0002",
+        "status": "active",
+        "text": "appsdk-feature: {\"feature_id\":\"FEAT-hub-selected-task-preparation\",\"files\":[\"crates/ha-config/src/op_contract_table.rs\",\"crates/ha-runtime/src/dispatch/mod.rs\",\"crates/ha-runtime/src/dispatch/selected_task.rs\"],\"acceptance_cmd\":\"cargo test --offline -p ha-runtime --lib selected_task_kernel_entry_refuses_without_transport\"}",
+        "version": 1
+      },
+      "version": 37
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "授权：我同意 HumanAgent 维护者登记派发接入准备项，仅限任务派发入口及其注册。缺少派发能力时只报错、不发送；不授权修改任务关闭、日志与租约机制，也不授权运行派发中心、目标应用或发送真实任务。",
+          "role": "user",
+          "source": "HumanAgent main session latest-user-decisions, originating user answer to the AppSDK approval question, 2026-12-30T10:03:11.445Z"
+        },
+        "base_version": 1,
+        "operation": "replace",
+        "project_id": "humanagent",
+        "request_id": "hub-selected-task-preparation-provenance-20261230T100311Z",
+        "requirement_id": "tkt-proj-afb0f984-0002",
+        "text": "Provenance correction for requirement revision 1: the earlier source and quotation were not independently established. This revision retains the same no-send feature scope and acceptance command and uses the verified latest originating user decision.\nappsdk-feature: {\"feature_id\":\"FEAT-hub-selected-task-preparation\",\"files\":[\"crates/ha-config/src/op_contract_table.rs\",\"crates/ha-runtime/src/dispatch/mod.rs\",\"crates/ha-runtime/src/dispatch/selected_task.rs\"],\"acceptance_cmd\":\"cargo test --offline -p ha-runtime --lib selected_task_kernel_entry_refuses_without_transport\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "授权：我同意 HumanAgent 维护者登记派发接入准备项，仅限任务派发入口及其注册。缺少派发能力时只报错、不发送；不授权修改任务关闭、日志与租约机制，也不授权运行派发中心、目标应用或发送真实任务。",
+          "role": "user",
+          "source": "HumanAgent main session latest-user-decisions, originating user answer to the AppSDK approval question, 2026-12-30T10:03:11.445Z"
+        },
+        "requirement_id": "tkt-proj-afb0f984-0002",
+        "status": "active",
+        "text": "Provenance correction for requirement revision 1: the earlier source and quotation were not independently established. This revision retains the same no-send feature scope and acceptance command and uses the verified latest originating user decision.\nappsdk-feature: {\"feature_id\":\"FEAT-hub-selected-task-preparation\",\"files\":[\"crates/ha-config/src/op_contract_table.rs\",\"crates/ha-runtime/src/dispatch/mod.rs\",\"crates/ha-runtime/src/dispatch/selected_task.rs\"],\"acceptance_cmd\":\"cargo test --offline -p ha-runtime --lib selected_task_kernel_entry_refuses_without_transport\"}",
+        "version": 2
+      },
+      "version": 38
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 36
+  "version": 38
 }
