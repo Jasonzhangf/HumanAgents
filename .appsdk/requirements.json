@@ -944,9 +944,36 @@
         "version": 1
       },
       "version": 35
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "B) Resume FEAT-proj-787818a8-0008 P4-A S1–S9 + withTrace/trace + genuine Seatbelt black-box using restored signed ~/.nn-node/bin/nn-code.",
+          "role": "user",
+          "source": "Code-intel delivery authorization, clause B, relayed via project coordinator"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-p4a-installed-feature-20261230",
+        "requirement_id": "humanagent-p4a-code-intel-feature-0008",
+        "text": "Deliver P4-A S1–S9 code intelligence integration, preserve withTrace/trace, and verify genuine macOS Seatbelt execution through the real verification driver.\nappsdk-feature: {\"feature_id\":\"FEAT-proj-787818a8-0008\",\"files\":[\".agents/skills/verify-humanagent/features/code-intel.md\",\"crates/ha-config/src/op_contract_table.rs\",\"crates/ha-operators/src/code_intel/mod.rs\",\"crates/ha-operators/src/code_intel/nncode.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/boundary.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/chip.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/policy.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/surface.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/types.rs\",\"crates/ha-operators/src/tool_ops/mod.rs\",\"crates/ha-operators/src/tool_ops/vdag_op.rs\",\"crates/ha-operators/tests/nncode_p4a_blackbox.rs\",\"docs/implementation/p4-a-code-op-reserved-contract.md\",\"scripts/verify-p4a-code-intel.mjs\"],\"acceptance_cmd\":\"CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-p4a-final-integration node scripts/verify-p4a-code-intel.mjs\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "B) Resume FEAT-proj-787818a8-0008 P4-A S1–S9 + withTrace/trace + genuine Seatbelt black-box using restored signed ~/.nn-node/bin/nn-code.",
+          "role": "user",
+          "source": "Code-intel delivery authorization, clause B, relayed via project coordinator"
+        },
+        "requirement_id": "humanagent-p4a-code-intel-feature-0008",
+        "status": "active",
+        "text": "Deliver P4-A S1–S9 code intelligence integration, preserve withTrace/trace, and verify genuine macOS Seatbelt execution through the real verification driver.\nappsdk-feature: {\"feature_id\":\"FEAT-proj-787818a8-0008\",\"files\":[\".agents/skills/verify-humanagent/features/code-intel.md\",\"crates/ha-config/src/op_contract_table.rs\",\"crates/ha-operators/src/code_intel/mod.rs\",\"crates/ha-operators/src/code_intel/nncode.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/boundary.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/chip.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/policy.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/surface.rs\",\"crates/ha-operators/src/subjects/s5_tool_sandbox/types.rs\",\"crates/ha-operators/src/tool_ops/mod.rs\",\"crates/ha-operators/src/tool_ops/vdag_op.rs\",\"crates/ha-operators/tests/nncode_p4a_blackbox.rs\",\"docs/implementation/p4-a-code-op-reserved-contract.md\",\"scripts/verify-p4a-code-intel.mjs\"],\"acceptance_cmd\":\"CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-p4a-final-integration node scripts/verify-p4a-code-intel.mjs\"}",
+        "version": 1
+      },
+      "version": 36
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 35
+  "version": 36
 }

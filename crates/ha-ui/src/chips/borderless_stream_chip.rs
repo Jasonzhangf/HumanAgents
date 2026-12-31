@@ -994,7 +994,7 @@ fn render_live_turn_block_html(
 }
 
 
-fn merge_live_thinking(authoritative: &str, stream: &str) -> String {
+pub(crate) fn merge_live_thinking(authoritative: &str, stream: &str) -> String {
     let auth = authoritative.trim();
     let live = stream.trim();
     mux::mux2_lazy(
@@ -1041,7 +1041,7 @@ fn render_live_thinking_block(
         mux::mux2(active_live, "v2-live-thinking-body is-live-thinking", "v2-live-thinking-body"),
     );
     format!(
-        r#"<section class="{section_cls}" data-live-thinking-task="{tid}"><div class="v2-live-thinking-head">{icon}<span class="{title_cls}">{label}</span></div><div class="{body_cls} md-prose" data-live-autoscroll="1">{}</div></section>"#,
+        r#"<section class="{section_cls} is-clickable" data-live-thinking-task="{tid}" data-ui-act="open-thinking-modal" data-tid="{tid}" role="button" tabindex="0" title="点击全屏查看完整思考过程" aria-label="点击全屏查看完整思考过程"><div class="v2-live-thinking-head">{icon}<span class="{title_cls}">{label}</span><span class="v2-live-thinking-more">展开全文 ↗</span></div><div class="{body_cls} md-prose">{}</div></section>"#,
         render_safe_markdown_html(thinking)
     )
 }
@@ -5651,6 +5651,13 @@ mod tests {
             .unwrap();
         let expanded = render_borderless_stream_chip(&store).unwrap();
         assert!(expanded.contains("v2-live-thinking-body"), "{expanded}");
+        assert!(expanded.contains(r#"class="v2-live-thinking-body is-expanded md-prose""#), "{expanded}");
+        assert!(expanded.contains(r#"data-ui-act="open-thinking-modal""#), "{expanded}");
+        assert!(expanded.contains("展开全文"), "{expanded}");
+        assert!(
+            !expanded.contains(r#"data-live-autoscroll="1""#),
+            "clamped thinking body must not autoscroll: {expanded}"
+        );
         assert!(expanded.contains("思考中"), "{expanded}");
         assert!(expanded.contains("SSE 实时思考片段"), "{expanded}");
     }

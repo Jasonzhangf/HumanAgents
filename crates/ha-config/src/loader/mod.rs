@@ -241,10 +241,8 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, ov| if let Some(n) = ov.stop_timeout_ms { s.stop_timeout_ms = n; }),
     cfg_row(&[], &["memory", "execution", ""], &["memory_audit_trigger_mode", "memoryAuditTriggerMode"],
         |s, v, _| if let Some(raw) = val_as_str(v) {
-            match raw.trim().to_ascii_lowercase().as_str() {
-                "daily" => s.memory_audit_trigger_mode = ha_types::MemoryAuditTriggerMode::Daily,
-                "per_task" | "per-task" => s.memory_audit_trigger_mode = ha_types::MemoryAuditTriggerMode::PerTask,
-                _ => {}
+            if let Some(mode) = ha_types::MemoryAuditTriggerMode::parse_loose(raw) {
+                s.memory_audit_trigger_mode = mode;
             }
         },
         |s, ov| if let Some(m) = ov.memory_audit_trigger_mode { s.memory_audit_trigger_mode = m; }),

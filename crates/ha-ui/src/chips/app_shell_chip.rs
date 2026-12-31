@@ -20,9 +20,10 @@ use crate::chips::{
 };
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::ops::{
-    escape_html, is_remote_ui_only_client, lookup_remote_auth_issue_meta, ui_l0_dom_projection,
-    ui_l0_view_guard, DrawerKind, PrimaryScene, ShellFormFactor, ShellProjection,
-    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, is_remote_ui_only_client, lookup_remote_auth_issue_meta,
+    render_safe_markdown_html, ui_l0_dom_projection, ui_l0_view_guard, DrawerKind, PrimaryScene,
+    ShellFormFactor, ShellProjection, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
 };
 use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{CompositeChip, Effect};
@@ -502,6 +503,7 @@ fn step_assemble_slots_opts(
         String::new,
     ));
     danger_modal_html.push_str(&render_global_search_modal(store));
+    danger_modal_html.push_str(&render_thinking_fullscreen_modal(store));
 
     let search_ic = render_icon_svg(IconId::ToolSearch, 15, DotSemantic::None);
     let theme_ic = render_icon_svg(IconId::ActTheme, 15, DotSemantic::None);
@@ -702,6 +704,47 @@ pub fn ui_v2_app_shell_circuit<'a>(
 /// Executes the root `C1 AppShellChip` 3-stage compiled circuit, composing `C2`..`C7`.
 pub fn render_app_shell_chip(store: &UiV2AppStore) -> Result<String, String> {
     ui_v2_app_shell_circuit().run(&UI_V2_CHIP_POLICY_TABLE, AppShellCircuitReq(store))
+}
+
+fn render_thinking_fullscreen_modal(store: &UiV2AppStore) -> String {
+    mux::mux_opt_lazy(
+        store.thinking_modal_task_id.as_deref(),
+        |tid| {
+            let task = store.sse_store.tasks().get(tid);
+            let detail = store.task_details.get(tid);
+            let live_stream = store
+                .task_live_reasoning_stream
+                .get(tid)
+                .map(String::as_str)
+                .unwrap_or("");
+            let detail_thinking = detail.map(|d| d.live_thinking.as_str()).unwrap_or("");
+            let merged = crate::chips::borderless_stream_chip::merge_live_thinking(
+                detail_thinking,
+                live_stream,
+            );
+            let thinking = merged.trim();
+            let raw_title = task
+                .map(|t| t.title.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("思考过程");
+            let is_live_thinking = task.is_some_and(|t| t.status.is_live())
+                && !live_stream.trim().is_empty();
+            let badge = mux::mux2(is_live_thinking, "思考中", "思考过程");
+            let body_html = mux::mux2_lazy(
+                thinking.is_empty(),
+                (),
+                |_| r#"<p class="muted">暂无思考内容</p>"#.to_string(),
+                |_| render_safe_markdown_html(thinking),
+            );
+            let close_ic = render_icon_svg(IconId::ActClose, 15, DotSemantic::None);
+            let esc_tid = escape_html(tid);
+            let esc_title = escape_html(raw_title);
+            format!(
+                r#"<div class="ha-thinking-modal is-open" id="ha-thinking-modal" role="dialog" aria-modal="true" aria-labelledby="ha-thinking-modal-title" data-thinking-modal-task="{esc_tid}"><div class="ha-thinking-modal-backdrop" data-ui-act="close-thinking-modal" aria-hidden="true"></div><div class="ha-thinking-modal-card"><div class="ha-thinking-modal-head"><div class="ha-thinking-modal-title-wrap"><span class="ha-thinking-modal-title" id="ha-thinking-modal-title">{esc_title}</span><span class="ha-thinking-modal-badge">{badge}</span></div><button type="button" class="subtle-btn" data-ui-act="close-thinking-modal" title="关闭（Esc）" aria-label="关闭完整思考过程">{close_ic}<span>关闭</span></button></div><div class="ha-thinking-modal-body md-prose">{body_html}</div></div></div>"#
+            )
+        },
+        String::new,
+    )
 }
 
 #[cfg(test)]
@@ -964,5 +1007,59 @@ mod tests {
         let back_html = render_app_shell_chip(&store).unwrap();
         assert!(!back_html.contains(r#"id="btn-center-back-session""#));
         assert!(back_html.contains(r#"id="ha-composer-input""#));
+    }
+
+    #[test]
+    fn thinking_fullscreen_modal_renders_merged_markdown_and_closes_cleanly() {
+        let mut store = UiV2AppStore::demo(1280);
+        let tid = "task-think-modal-1";
+        let mut snap = store
+            .sse_store
+            .tasks()
+            .values()
+            .next()
+            .cloned()
+            .expect("demo task");
+        snap.task_id = tid.to_string();
+        snap.title = "验证全屏思考模态框".to_string();
+        let _ = store.sse_store.upsert_task_snapshot(None, snap);
+        store.task_details.insert(
+            tid.to_string(),
+            crate::store::TaskDetailView {
+                live_thinking: "第一段 **历史思考**".to_string(),
+                ..Default::default()
+            },
+        );
+        store
+            .task_live_reasoning_stream
+            .insert(tid.to_string(), "第二段实时推理".to_string());
+
+        let initial_html = render_app_shell_chip(&store).unwrap();
+        assert!(!initial_html.contains(r#"id="ha-thinking-modal""#));
+
+        store
+            .apply_action(UiV2Action::OpenThinkingModal {
+                task_id: tid.to_string(),
+            })
+            .unwrap();
+        let open_html = render_app_shell_chip(&store).unwrap();
+        assert!(open_html.contains(r#"id="ha-thinking-modal""#), "{open_html}");
+        assert!(open_html.contains("验证全屏思考模态框"), "{open_html}");
+        assert!(open_html.contains("<strong>历史思考</strong>"), "{open_html}");
+        assert!(open_html.contains("第二段实时推理"), "{open_html}");
+        assert!(open_html.contains(r#"data-ui-act="close-thinking-modal""#), "{open_html}");
+
+        store.apply_action(UiV2Action::CloseThinkingModal).unwrap();
+        let closed_html = render_app_shell_chip(&store).unwrap();
+        assert!(!closed_html.contains(r#"id="ha-thinking-modal""#));
+
+        store
+            .apply_action(UiV2Action::OpenThinkingModal {
+                task_id: tid.to_string(),
+            })
+            .unwrap();
+        store.apply_action(UiV2Action::CloseOverlays).unwrap();
+        let overlay_closed_html = render_app_shell_chip(&store).unwrap();
+        assert!(!overlay_closed_html.contains(r#"id="ha-thinking-modal""#));
     }
 }

@@ -1184,6 +1184,10 @@ pub enum UiV2Action {
         message: String,
     },
     DismissDanger,
+    OpenThinkingModal {
+        task_id: String,
+    },
+    CloseThinkingModal,
     DrillTask {
         task_id: String,
     },
@@ -1498,6 +1502,10 @@ impl UiV2Action {
                 message: str_field("message"),
             }),
             "dismiss_danger" => Ok(Self::DismissDanger),
+            "open_thinking_modal" => Ok(Self::OpenThinkingModal {
+                task_id: str_field("task_id"),
+            }),
+            "close_thinking_modal" => Ok(Self::CloseThinkingModal),
             "drill_task" => Ok(Self::DrillTask {
                 task_id: str_field("task_id"),
             }),
@@ -1810,6 +1818,7 @@ pub struct UiV2AppStore {
     pub preview_target: String,
     pub markdown_preview_title: String,
     pub markdown_preview_content: String,
+    pub thinking_modal_task_id: Option<String>,
     pub startup_gate_reason: Option<String>,
     pub sse_store: SseDeltaStore,
     pub conn: ClientConnectionState,
@@ -2069,6 +2078,7 @@ impl UiV2AppStore {
             preview_target: String::new(),
             markdown_preview_title: String::new(),
             markdown_preview_content: String::new(),
+            thinking_modal_task_id: None,
             startup_gate_reason: None,
             sse_store: SseDeltaStore::new(),
             conn: ClientConnectionState::default(),
@@ -2580,6 +2590,7 @@ impl UiV2AppStore {
             preview_target: String::new(),
             markdown_preview_title: String::new(),
             markdown_preview_content: String::new(),
+            thinking_modal_task_id: None,
             startup_gate_reason: None,
             sse_store,
             conn,
@@ -5054,6 +5065,15 @@ impl UiV2AppStore {
                 self.remote_flags.status_error_notice = None;
                 self.remote_flags.status_notice = None;
             }
+            UiV2Action::OpenThinkingModal { task_id } => {
+                let clean_tid = task_id.trim().to_string();
+                if !clean_tid.is_empty() {
+                    self.thinking_modal_task_id = Some(clean_tid);
+                }
+            }
+            UiV2Action::CloseThinkingModal => {
+                self.thinking_modal_task_id = None;
+            }
             UiV2Action::DrillTask { task_id } => {
                 let clean_tid = task_id.trim().to_string();
                 if clean_tid.is_empty() {
@@ -5107,6 +5127,7 @@ impl UiV2AppStore {
                 self.close_transient_popovers();
                 self.selected_context_layer = None;
                 self.selected_context_live_msg = None;
+                self.thinking_modal_task_id = None;
             }
             UiV2Action::ToggleDrawerFullscreen => {
                 self.drawer.drawer_fullscreen = !self.drawer.drawer_fullscreen;

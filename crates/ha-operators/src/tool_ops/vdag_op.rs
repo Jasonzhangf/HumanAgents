@@ -40,12 +40,20 @@ pub const HIGH_DENSITY_OP_LOWERING_TABLE: &[HighDensityOpLoweringRow] = &[
     mux("fs.op", "edit", "edit_file"),
     mux("fs.op", "multi_edit", "fs.multi_edit"),
     mux("fs.op", "regex_replace", "fs.regex_replace"),
-    // 2. code.op — In-process AST & symbol/call/value-flow intelligence
+    // 2. code.op — nn-code actions and trace replay
     mux("code.op", "query", "code.query"),
     mux("code.op", "search", "code.search"),
     mux("code.op", "symbols", "code.symbols"),
     mux("code.op", "calls", "code.calls"),
     mux("code.op", "value_flow", "code.value_flow"),
+    mux("code.op", "files", "code.files"),
+    mux("code.op", "slice", "code.slice"),
+    mux("code.op", "git", "code.git"),
+    mux("code.op", "struct", "code.struct"),
+    mux("code.op", "batch", "code.batch"),
+    mux("code.op", "diff_impact", "code.diff-impact"),
+    mux("code.op", "locate_read", "code.locate-read"),
+    mux("code.op", "trace", "code.trace"),
     // 3. exec.op — Unified local & remote shell + managed async job lifecycle
     mux("exec.op", "run", "exec_command"),
     mux("exec.op", "remote_run", "remote.exec"),
@@ -778,6 +786,51 @@ pub fn evaluate_vdag_when(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_op_lowers_all_actions_and_keeps_native_parameters() {
+        use serde_json::json;
+
+        let cases = [
+            ("query", "code.query", json!({"query": "find callers", "limit": 7})),
+            ("search", "code.search", json!({"pattern": "a|b", "regex": true, "multiline": false})),
+            ("symbols", "code.symbols", json!({"file": "src/lib.rs", "list": true})),
+            ("calls", "code.calls", json!({"symbol": "run", "direction": "both"})),
+            ("value_flow", "code.value_flow", json!({"symbol": "x", "autoAnchor": true})),
+            ("files", "code.files", json!({"scope": "src", "glob": "*.rs", "depth": 2})),
+            ("slice", "code.slice", json!({"ranges": ["src/lib.rs:1-4", "src/lib.rs:7-9"]})),
+            ("git", "code.git", json!({"subcmd": "log", "maxEntries": 2})),
+            ("struct", "code.struct", json!({"file": "Cargo.toml", "path": "package.name"})),
+            ("batch", "code.batch", json!({"requests": [
+                {"id": "b", "cmd": "search", "args": {"pattern": "a|b", "regex": true, "max-results": 2}},
+                {"id": "a", "cmd": "slice", "args": {"range": ["src/lib.rs:1-4"], "max-total-lines": 4}}
+            ]})),
+            ("diff_impact", "code.diff-impact", json!({"rev": "HEAD", "maxDepth": 3})),
+            ("locate_read", "code.locate-read", json!({"pattern": "a.b", "regex": false})),
+            ("trace", "code.trace", json!({"last": true})),
+            ("trace", "code.trace", json!({"runId": "nn-code-123"})),
+        ];
+        for (action, target, params) in cases {
+            let mut arguments = BTreeMap::from([("action".into(), json!(action))]);
+            if action == "search" {
+                arguments.insert("withTrace".into(), json!(true));
+                arguments.insert("compact".into(), json!(true));
+            }
+            let mut expected = arguments.clone();
+            expected.remove("action");
+            expected.extend(params.as_object().unwrap().clone());
+            arguments.insert("params".into(), params);
+            let call = ToolCall {
+                call_id: "p4a".into(),
+                name: "code.op".into(),
+                arguments,
+            };
+            let lowered = lower_high_density_tool_call(&call).unwrap();
+            assert_eq!(lowered.call_id, call.call_id);
+            assert_eq!(lowered.name, target, "{action}");
+            assert_eq!(lowered.arguments, expected, "{action}");
+        }
+    }
 
     #[test]
     fn exec_op_defaults_missing_action_to_run_when_command_present() {
