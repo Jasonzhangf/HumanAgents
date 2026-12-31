@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-local-slot-misclass-20261231",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0301",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0301.json",
+    "crates/ha-operators/src/cache_slot_op.rs",
+    "crates/ha-operators/tests/local_provider_classifier_whitebox.rs",
+    "crates/ha-runtime/src/provider_health.rs",
+    "crates/ha-runtime/tests/local_cache_concurrency_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-local-slot-misclass cargo test -p ha-operators --test local_provider_classifier_whitebox mixed_catalog_cloud_proxy_is_not_misclassified_as_local_provider",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest mixed_catalog_cloud_proxy_is_not_misclassified_as_local_provider ... FAILED\n\nfailures:\n\n---- mixed_catalog_cloud_proxy_is_not_misclassified_as_local_provider stdout ----\n\nthread 'mixed_catalog_cloud_proxy_is_not_misclassified_as_local_provider' (9882524) panicked at crates/ha-operators/tests/local_provider_classifier_whitebox.rs:21:5:\nmixed-catalog cloud proxy rcc-responses must not be classified as local-deployed\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    mixed_catalog_cloud_proxy_is_not_misclassified_as_local_provider\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "gineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s\n     Running tests/local_provider_classifier_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-local-slot-misclass/debug/build/ha-operators/157a2e2b5a0c6b02/out/local_provider_classifier_whitebox-157a2e2b5a0c6b02)\nerror: test failed, to rerun pass `-p ha-operators --test local_provider_classifier_whitebox`\n",
+    "ran_at": "2026-12-31T14:36:20Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-local-slot-misclass cargo test -p ha-runtime --test local_cache_concurrency_blackbox blackbox_mixed_catalog_rcc_responses_admits_five_concurrent_turns_without_slot_wait",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_mixed_catalog_rcc_responses_admits_five_concurrent_turns_without_slot_wait ... FAILED\n\nfailures:\n\n---- blackbox_mixed_catalog_rcc_responses_admits_five_concurrent_turns_without_slot_wait stdout ----\n\nthread 'blackbox_mixed_catalog_rcc_responses_admits_five_concurrent_turns_without_slot_wait' (9885272) panicked at crates/ha-runtime/tests/local_cache_concurrency_blackbox.rs:489:5:\nexpected >= 5 simultaneous in-flight requests to mixed-catalog rcc-responses, got peak=4 (saw_slot_wait=true)\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_mixed_catalog_rcc_responses_admits_five_concurrent_turns_without_slot_wait\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 3.55s\n\n",
+    "stderr_tail": "od.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/fix-local-slot-misclass-20261231/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.01s\n     Running tests/local_cache_concurrency_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fix-local-slot-misclass/debug/build/ha-runtime/da555d7c318c178c/out/local_cache_concurrency_blackbox-da555d7c318c178c)\nerror: test failed, to rerun pass `-p ha-runtime --test local_cache_concurrency_blackbox`\n",
+    "ran_at": "2026-12-31T14:36:35Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-local-slot-misclass cargo test -p ha-operators --test local_provider_classifier_whitebox mixed_catalog_cloud_proxy_is_not_misclassified_as_local_provider",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest mixed_catalog_cloud_proxy_is_not_misclassified_as_local_provider ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.14s\n     Running tests/local_provider_classifier_whitebox.rs (/Volumes/extension/tmp/humanagent/target-fix-local-slot-misclass/debug/build/ha-operators/157a2e2b5a0c6b02/out/local_provider_classifier_whitebox-157a2e2b5a0c6b02)\n",
+    "ran_at": "2026-12-31T14:37:03Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-fix-local-slot-misclass cargo test -p ha-runtime --test local_cache_concurrency_blackbox blackbox_mixed_catalog_rcc_responses_admits_five_concurrent_turns_without_slot_wait",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_mixed_catalog_rcc_responses_admits_five_concurrent_turns_without_slot_wait ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.60s\n\n",
+    "stderr_tail": "warning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.65s\n     Running tests/local_cache_concurrency_blackbox.rs (/Volumes/extension/tmp/humanagent/target-fix-local-slot-misclass/debug/build/ha-runtime/da555d7c318c178c/out/local_cache_concurrency_blackbox-da555d7c318c178c)\n",
+    "ran_at": "2026-12-31T14:37:15Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 633,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 334,
+    "sealed_refs": 8,
+    "indexed_files": 301,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T14:37:19Z",
+  "bug_bound_at": "2026-12-31T14:36:39Z",
+  "verified_at": "2026-12-31T14:37:19Z"
+}
