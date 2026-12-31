@@ -2737,3 +2737,182 @@ async fn blackbox_bug_batch_dispatch_creates_one_explicit_batch_task_per_project
     drop(rt);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn blackbox_project_chat_history_strips_workspace_fingerprint_and_pages_tail() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let workspace = rt.create_workspace_with_machine("Tail Hydration", &dir.display().to_string(), None, None);
+    let proj_id = workspace.projects[0].id.clone();
+    let explicit_key = format!("{proj_id}:explicit");
+    rt.pause_project(&proj_id).await;
+
+    let task = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "Large checkpoint task".into(),
+                directive: "Keep workspace fingerprint out of list responses".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let task_id = task.snapshot.task_id.clone();
+
+    // Build a >100 KB workspaceFingerprint payload and persist it via task journal checkpoint.
+    let mut dirty_files = serde_json::Map::new();
+    for i in 0..1400 {
+        dirty_files.insert(
+            format!("crates/ha-ui/src/generated_dirty_file_{i:04}.rs"),
+            json!({ "status": "M", "mtimeNs": 1735600000000000000u64 + i as u64, "sizeBytes": 1024 + i }),
+        );
+    }
+    let task_journal = dir.join("tasks").join(&task_id).join("journal.jsonl");
+    {
+        use std::io::Write;
+        let existing_lines = fs::read_to_string(&task_journal).unwrap_or_default();
+        let next_seq = existing_lines.lines().filter(|l| !l.trim().is_empty()).count() as u64 + 1;
+        let line = json!({
+            "seq": next_seq,
+            "ts": "2026-12-30T10:00:00Z",
+            "kind": "checkpoint",
+            "data": {
+                "checkpointId": "ckpt-big-fp-001",
+                "outcome": "yielded",
+                "title": "big fp",
+                "summary": "checkpoint with huge dirtyFiles",
+                "createdAt": "2026-12-30T10:00:00Z",
+                "workspaceFingerprint": {
+                    "isGitRepo": true,
+                    "gitHead": "deadbeef",
+                    "dirtyFiles": dirty_files
+                }
+            }
+        });
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(&task_journal).unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+
+    // Write >600 KB chat.jsonl with 260 messages so tail fast-path triggers.
+    let safe_key = explicit_key.replace(':', "_");
+    let chat_path = dir.join("chat").join(format!("{safe_key}.jsonl"));
+    fs::create_dir_all(chat_path.parent().unwrap()).unwrap();
+    let pad = "x".repeat(2400);
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&chat_path).unwrap();
+        for seq in 1..=260u64 {
+            let line = json!({
+                "seq": seq,
+                "ts": "2026-12-30T10:00:00Z",
+                "kind": "chat.message",
+                "data": {
+                    "role": if seq % 2 == 0 { "assistant" } else { "user" },
+                    "content": format!("message-{seq:03} {pad}"),
+                    "agentKey": explicit_key,
+                    "sessionId": "main"
+                }
+            });
+            writeln!(f, "{line}").unwrap();
+        }
+    }
+    assert!(
+        fs::metadata(&chat_path).unwrap().len() > 600 * 1024,
+        "chat.jsonl must exceed 600KB to exercise tail fast path"
+    );
+
+    // Reload server against the same data_root so the checkpoint journal entry is folded into snapshot.
+    handle.abort();
+    let _ = handle.await;
+    drop(rt);
+    let ui_dir = dir.join("ui");
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt2 = KernelRuntime::new(cfg, false);
+    let app2 = ha_server::build_router_with_options(
+        Arc::clone(&rt2),
+        Some(ui_dir),
+        std::sync::Arc::new(ha_server::auth::AllowAllPolicy),
+    );
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let base2 = format!("http://{addr2}");
+    let handle2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, app2).await;
+    });
+    let _ = base;
+
+    let client = reqwest::Client::new();
+    let tail_res: Value = client
+        .get(format!("{base2}/api/chat/history"))
+        .query(&[
+            ("agentKey", explicit_key.as_str()),
+            ("sessionId", "main"),
+            ("limit", "15"),
+            ("activeTasksOnly", "true"),
+            ("taskLimit", "40"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tail_msgs = tail_res["messages"].as_array().expect("messages array");
+    assert_eq!(tail_msgs.len(), 15, "initial chat history must return 15 tail entries");
+    assert_eq!(tail_res["hasMoreBefore"], true);
+    let last_content = tail_msgs.last().unwrap()["data"]["content"].as_str().unwrap();
+    assert!(last_content.starts_with("message-260"), "last message must be newest: {last_content}");
+    let tasks = tail_res["tasks"].as_array().expect("tasks array");
+    assert!(!tasks.is_empty(), "expected active task in chat history response");
+    for t in tasks {
+        let has_fp = t
+            .get("checkpoint")
+            .and_then(|c| c.get("workspaceFingerprint"))
+            .is_some();
+        assert!(
+            !has_fp,
+            "compact task in /api/chat/history must strip checkpoint.workspaceFingerprint"
+        );
+    }
+
+    // Page backwards across the 200-entry window boundary (260 -> 45).
+    let mut oldest_seq = tail_res["oldestSeq"].as_u64().unwrap();
+    let mut total_seen = 15usize;
+    for _ in 0..15 {
+        let page: Value = client
+            .get(format!("{base2}/api/chat/history"))
+            .query(&[
+                ("agentKey", explicit_key.as_str()),
+                ("sessionId", "main"),
+                ("beforeSeq", &oldest_seq.to_string()),
+                ("limit", "15"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let msgs = page["messages"].as_array().expect("older messages");
+        assert_eq!(msgs.len(), 15, "expected full 15-message older page before seq {oldest_seq}");
+        let page_seqs: Vec<u64> = msgs.iter().map(|m| m["seq"].as_u64().unwrap()).collect();
+        assert!(page_seqs.windows(2).all(|w| w[0] < w[1]), "older page must stay ascending");
+        assert!(*page_seqs.last().unwrap() < oldest_seq);
+        assert_eq!(page["hasMoreBefore"], true);
+        oldest_seq = page["oldestSeq"].as_u64().unwrap();
+        total_seen += msgs.len();
+    }
+    assert!(total_seen > 200, "must successfully paginate past 200 entries");
+
+    handle2.abort();
+    handle2.await.expect_err("server2 aborted");
+    drop(rt2);
+    fs::remove_dir_all(dir).unwrap();
+}

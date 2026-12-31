@@ -62,3 +62,14 @@ test('V2 prevents cross-IP failover reload ping-pong, hardens UI reload guard, a
   assert.match(INDEX, /Date\.now\(\) - at < 300000/);
   assert.match(INDEX, /MORPH_KEY_ATTRS = \[[^\]]*'data-model-row'/);
 });
+
+test('V2 pins project entry to newest bottom tail and anchors on-demand older history loads', () => {
+  assert.match(INDEX, /let pendingInitialBottomPin = true;/);
+  assert.match(INDEX, /function triggerLoadOlderChat\(/);
+  assert.match(INDEX, /if \(ds\.uiAct === 'load-older-chat'\)/);
+  assert.match(INDEX, /triggerLoadOlderChat\(document\.getElementById\('ha-stream-scroll'\)\)/);
+  assert.match(INDEX, /&& !pendingInitialBottomPin/);
+  assert.match(INDEX, /&& \(deltaTop < 0 \|\| \(now - lastUserUpwardScrollAt < 1200\)\)/);
+  assert.match(INDEX, /&& \(now - lastOlderChatTriggeredAt >= 450\)/);
+  assert.match(INDEX, /scheduleInitialBottomSettle\(\)/);
+});

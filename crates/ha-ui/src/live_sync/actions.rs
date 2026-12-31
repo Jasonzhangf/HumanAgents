@@ -91,6 +91,7 @@ pub fn on_prompt_submitted(
 }
 
 pub fn on_chat_session_selected(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
+    trim_session_slot_to_tail(store, agent_key, Some(session_id));
     dispatch_agent_session_mutation(store, agent_key, "session_select", session_id);
     queue_session_hydration(store, agent_key);
 }

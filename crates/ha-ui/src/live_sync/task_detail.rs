@@ -1297,34 +1297,72 @@ pub(crate) fn hydrate_chat_history(
         });
     }
 
-    when(min_seq != u64::MAX, || { let prev_min = store.chat_oldest_seq.get(&slot_key).copied().unwrap_or(u64::MAX);
-        store
-            .chat_oldest_seq
-            .insert(slot_key.clone(), mux2_lazy(prepend_older, || { min_seq.min(prev_min) }, || { min_seq })); });
-    let mut has_more = val
+    let server_has_more = val
         .get("hasMoreBefore")
         .and_then(Value::as_bool)
         .unwrap_or(min_seq != u64::MAX && min_seq > 1 && msgs.len() >= SESSION_INITIAL_TAIL_LIMIT);
+    let prev_min = store
+        .chat_oldest_seq
+        .get(&slot_key)
+        .copied()
+        .unwrap_or(u64::MAX);
+    let prev_has_more = store.chat_has_more.get(&slot_key).copied();
+    let existing_slot = store.session_turns.get(&slot_key).cloned();
 
-    let mut combined = std::mem::take(&mut turns);
+    let mut has_more = server_has_more;
+    let mut combined = Vec::new();
+    let incoming_turns = std::mem::take(&mut turns);
+
     when(prepend_older, || {
-        let existing_clone = store.session_turns.get(&slot_key).cloned();
-        on_some(existing_clone, |existing| {
+        combined.extend(incoming_turns.iter().cloned());
+        on_some(existing_slot.as_ref(), |existing| {
             for et in existing {
                 when(!combined.iter().any(|c| c.turn_id == et.turn_id), || {
                     combined.push(et.clone());
                 });
             }
         });
-        when(combined.len() > SESSION_MAX_MEMORY_TURNS, || {
-            let drop_n = combined.len() - SESSION_MAX_MEMORY_TURNS;
-            combined.drain(0..drop_n);
-            has_more = true;
-            on_some(combined.iter().filter_map(|t| t.seq).next(), |new_min| {
-                store.chat_oldest_seq.insert(slot_key.clone(), new_min);
+        has_more = server_has_more && combined.len() < SESSION_MAX_MEMORY_TURNS;
+        when(min_seq != u64::MAX, || {
+            store
+                .chat_oldest_seq
+                .insert(slot_key.clone(), min_seq.min(prev_min));
+        });
+    });
+
+    when(!prepend_older, || {
+        let can_preserve_older = min_seq != u64::MAX
+            && server_has_more
+            && existing_slot.as_ref().is_some_and(|existing| {
+                existing.iter().any(|t| t.seq.is_some_and(|s| s < min_seq))
+            });
+        when(can_preserve_older, || {
+            on_some(existing_slot.as_ref(), |existing| {
+                for et in existing {
+                    when(et.seq.is_some_and(|s| s < min_seq), || {
+                        combined.push(et.clone());
+                    });
+                }
+            });
+            for nt in &incoming_turns {
+                when(!combined.iter().any(|c| c.turn_id == nt.turn_id), || {
+                    combined.push(nt.clone());
+                });
+            }
+            has_more = prev_has_more.unwrap_or(server_has_more);
+            store
+                .chat_oldest_seq
+                .insert(slot_key.clone(), prev_min.min(min_seq));
+        });
+        when(!can_preserve_older, || {
+            combined.extend(incoming_turns.iter().cloned());
+            has_more = server_has_more;
+            when(min_seq != u64::MAX, || {
+                store.chat_oldest_seq.insert(slot_key.clone(), min_seq);
             });
         });
     });
+
     turns = combined;
     store.chat_has_more.insert(slot_key.clone(), has_more);
 
