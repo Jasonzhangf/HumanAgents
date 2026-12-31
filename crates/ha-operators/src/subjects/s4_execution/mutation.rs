@@ -187,34 +187,40 @@ fn plan_running_delivery_or_patch<'a>(
                     clean_line.chars().take(48).collect::<String>()
                 )
             });
-        return Ok(AdmittedTaskMutation {
-            task: validated.task,
-            mode: TaskMutationMode::QueueFollowup,
-            aligned_directive: validated.aligned_directive,
-            title: validated.title,
-            progress_note: validated.progress_note,
-            followup_title: Some(followup_title),
-            dedupe_followup_task_id: ctx.existing_queued_followup_id.map(ToString::to_string),
-            patch_stage: None,
-            unarchive_before_patch: false,
-            reopen_before_patch: false,
-            edited_in_queue: false,
-        });
+        return Ok(AdmittedTaskMutation::mint(
+            __mint_seal(),
+            AdmittedTaskMutationInput {
+                task: validated.task,
+                mode: TaskMutationMode::QueueFollowup,
+                aligned_directive: validated.aligned_directive,
+                title: validated.title,
+                progress_note: validated.progress_note,
+                followup_title: Some(followup_title),
+                dedupe_followup_task_id: ctx.existing_queued_followup_id.map(ToString::to_string),
+                patch_stage: None,
+                unarchive_before_patch: false,
+                reopen_before_patch: false,
+                edited_in_queue: false,
+            },
+        ));
     };
     let Some(()) = cmp::ne(delivery_mode, TaskMutationMode::SteerActive).then_some(()) else {
-        return Ok(AdmittedTaskMutation {
-            task: validated.task,
-            mode: TaskMutationMode::SteerActive,
-            aligned_directive: validated.aligned_directive,
-            title: validated.title,
-            progress_note: validated.progress_note,
-            followup_title: None,
-            dedupe_followup_task_id: None,
-            patch_stage: None,
-            unarchive_before_patch: false,
-            reopen_before_patch: false,
-            edited_in_queue: false,
-        });
+        return Ok(AdmittedTaskMutation::mint(
+            __mint_seal(),
+            AdmittedTaskMutationInput {
+                task: validated.task,
+                mode: TaskMutationMode::SteerActive,
+                aligned_directive: validated.aligned_directive,
+                title: validated.title,
+                progress_note: validated.progress_note,
+                followup_title: None,
+                dedupe_followup_task_id: None,
+                patch_stage: None,
+                unarchive_before_patch: false,
+                reopen_before_patch: false,
+                edited_in_queue: false,
+            },
+        ));
     };
 
     let edited_in_queue = logic::or(
@@ -254,19 +260,22 @@ fn plan_running_delivery_or_patch<'a>(
     let (patch_stage, unarchive_before_patch, reopen_before_patch) =
         stage_plan.unwrap_or((None, false, false));
 
-    Ok(AdmittedTaskMutation {
-        task: validated.task,
-        mode: TaskMutationMode::PatchInPlace,
-        aligned_directive: validated.aligned_directive,
-        title: validated.title,
-        progress_note: validated.progress_note,
-        followup_title: None,
-        dedupe_followup_task_id: None,
-        patch_stage,
-        unarchive_before_patch,
-        reopen_before_patch,
-        edited_in_queue,
-    })
+    Ok(AdmittedTaskMutation::mint(
+        __mint_seal(),
+        AdmittedTaskMutationInput {
+            task: validated.task,
+            mode: TaskMutationMode::PatchInPlace,
+            aligned_directive: validated.aligned_directive,
+            title: validated.title,
+            progress_note: validated.progress_note,
+            followup_title: None,
+            dedupe_followup_task_id: None,
+            patch_stage,
+            unarchive_before_patch,
+            reopen_before_patch,
+            edited_in_queue,
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S4_TASK_MUTATION: ChipChainSpec<2> = ChipChainSpec::new(

@@ -1379,19 +1379,20 @@ pub async fn mutate_task_via_chip(
         },
     )?;
 
-    let task_ref = &admitted.task;
-    match admitted.mode {
+    let admitted_parts = admitted.into_parts();
+    let task_ref = &admitted_parts.task;
+    match admitted_parts.mode {
         TaskMutationMode::QueueFollowup => {
-            let dir_text = admitted
+            let dir_text = admitted_parts
                 .aligned_directive
                 .as_deref()
                 .ok_or_else(|| "missing aligned directive for queue followup".to_string())?;
-            let follow_title = admitted
+            let follow_title = admitted_parts
                 .followup_title
                 .as_deref()
                 .ok_or_else(|| "missing followup title".to_string())?
                 .to_string();
-            if let Some(ref dup_id) = admitted.dedupe_followup_task_id {
+            if let Some(ref dup_id) = admitted_parts.dedupe_followup_task_id {
                 let mut um = BTreeMap::new();
                 um.insert("updatedBy".into(), Value::String(caller_agent_key.to_string()));
                 um.insert("title".into(), Value::String(follow_title));
@@ -1443,7 +1444,7 @@ pub async fn mutate_task_via_chip(
             }))
         }
         TaskMutationMode::SteerActive => {
-            let dir_text = admitted
+            let dir_text = admitted_parts
                 .aligned_directive
                 .as_deref()
                 .ok_or_else(|| "missing aligned directive for steer".to_string())?;
@@ -1460,32 +1461,32 @@ pub async fn mutate_task_via_chip(
             }))
         }
         TaskMutationMode::PatchInPlace => {
-            if admitted.unarchive_before_patch {
+            if admitted_parts.unarchive_before_patch {
                 rt.set_task_archived(task_ref.as_str(), false)
                     .map_err(|e| e.to_string())?;
             }
-            if admitted.reopen_before_patch {
+            if admitted_parts.reopen_before_patch {
                 rt.reopen_task_by_actor(task_ref.as_str(), caller_agent_key)
                     .map_err(|e| e.to_string())?;
             }
             let mut upd = BTreeMap::new();
-            if let Some(ref t) = admitted.title {
-                upd.insert("title".into(), Value::String(t.clone()));
+            if let Some(t) = admitted_parts.title {
+                upd.insert("title".into(), Value::String(t));
             }
-            if let Some(ref n) = admitted.progress_note {
-                upd.insert("progressNote".into(), Value::String(n.clone()));
+            if let Some(n) = admitted_parts.progress_note {
+                upd.insert("progressNote".into(), Value::String(n));
             }
-            if let Some(ref d) = admitted.aligned_directive {
-                upd.insert("directive".into(), Value::String(d.clone()));
+            if let Some(d) = admitted_parts.aligned_directive {
+                upd.insert("directive".into(), Value::String(d));
             }
-            if let Some(ref s) = admitted.patch_stage {
-                upd.insert("stage".into(), Value::String(s.clone()));
+            if let Some(s) = admitted_parts.patch_stage {
+                upd.insert("stage".into(), Value::String(s));
             }
             rt.persist_task_update(task_ref.as_str(), upd)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
                 "updated": true,
-                "editedInQueue": admitted.edited_in_queue,
+                "editedInQueue": admitted_parts.edited_in_queue,
                 "taskId": task_ref,
             }))
         }

@@ -35,7 +35,8 @@ use crate::review_op::{
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
-    AdmittedReviewAcceptance, AdmittedStreamStepRoute, AdmittedToolBatch, ConsoleAgentRole,
+    __mint_seal, AdmittedReviewAcceptance, AdmittedReviewAcceptanceInput, AdmittedStreamStepRoute,
+    AdmittedToolBatch, AdmittedToolBatchInput, ConsoleAgentRole,
     DeliveryOutcome, ProjectScopeId, ReviewAcceptanceDecision,
     SandboxConfig, StreamStepRoute, ToolCall, ToolResult, TurnStepRef,
 };

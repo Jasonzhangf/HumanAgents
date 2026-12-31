@@ -13,14 +13,7 @@ use std::path::Path;
 const ALLOWED_G12_TRANSPARENT_ONTOLOGY_STRUCTS: &[&str] = &[];
 
 /// G13a ratchet: legacy proof/stage structs currently exposing `pub` fields pending Wave 2 sealing.
-const ALLOWED_G13_PUB_PROOF_STRUCTS: &[&str] = &[
-    "AdmittedReviewAcceptance",
-    "AdmittedStreamStepRoute",
-    "AdmittedTaskCreate",
-    "AdmittedTaskMutation",
-    "AdmittedTaskWakeup",
-    "AdmittedToolBatch",
-];
+const ALLOWED_G13_PUB_PROOF_STRUCTS: &[&str] = &[];
 
 /// G14 ratchet: legacy ontology types exposing `Deref` / `DerefMut` / `From<T> for String`.
 const ALLOWED_G14_DEREF_TYPES: &[&str] = &[];

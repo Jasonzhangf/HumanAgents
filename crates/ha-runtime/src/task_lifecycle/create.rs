@@ -678,7 +678,7 @@ impl KernelRuntime {
                 &active_sid,
             );
         }
-        match &admitted.route {
+        match admitted.route() {
             ha_types::TaskCreateRoute::ReuseExisting {
                 target,
                 existing_status,
@@ -702,15 +702,16 @@ impl KernelRuntime {
                 .get_task(target.task_id())
                 .ok_or_else(|| KernelError::UnknownTask(target.task_id().to_string())),
             ha_types::TaskCreateRoute::CreateNew => {
-                input.task_id = Some(admitted.task.task_id().to_string());
-                input.agent_key = admitted.agent_key.clone();
-                input.initial_owner = admitted.initial_owner.clone();
-                input.task_kind = admitted.task_kind;
-                input.canonical_dispatch_kind = admitted.canonical_dispatch_kind.clone();
-                input.reviewed_delivery_version = admitted.reviewed_delivery_version;
+                input.task_id = Some(admitted.task().task_id().to_string());
+                input.agent_key = admitted.agent_key().map(ToOwned::to_owned);
+                input.initial_owner = admitted.initial_owner().map(ToOwned::to_owned);
+                input.task_kind = admitted.task_kind();
+                input.canonical_dispatch_kind =
+                    admitted.canonical_dispatch_kind().map(ToOwned::to_owned);
+                input.reviewed_delivery_version = admitted.reviewed_delivery_version();
 
                 if let (Some(proj), Some(wt_cwd)) =
-                    (admitted.task.project(), admitted.worktree_path.as_deref())
+                    (admitted.task().project(), admitted.worktree_path())
                 {
                     if let Err(err) = self.register_project_worktree_path(proj.as_str(), wt_cwd) {
                         eprintln!(
@@ -777,7 +778,7 @@ impl KernelRuntime {
                     }
                 }
 
-                if admitted.auto_dispatch {
+                if admitted.auto_dispatch() {
                     let abort_actor = self
                         .read_scheduler()
                         .tasks

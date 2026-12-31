@@ -10,6 +10,7 @@
 //!   `TurnCheckpointTail`, `CachedLiveTurnContext`, `ReusableAgySessionSnapshot`)
 
 use super::non_empty;
+use super::SubjectMintSeal;
 use crate::{
     ConsoleAgentRole, DeliveryOutcome, JournalEntry, KernelError, ModelMessage, ReviewReceipt,
     SandboxConfig, ToolCall, ToolResult,
@@ -242,14 +243,74 @@ pub enum ToolBatchExecutionMode {
     Sequential,
 }
 
-/// Final admitted tool execution batch produced by `S5_TOOL_EXEC_GATE`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AdmittedToolBatch {
+/// Inputs for minting an `AdmittedToolBatch` inside `ha-operators/src/subjects/`.
+pub struct AdmittedToolBatchInput {
     pub turn_step: TurnStepRef,
     pub effective_sandbox: SandboxConfig,
     pub mode: ToolBatchExecutionMode,
     pub authorized_calls: Vec<(usize, ToolCall)>,
     pub denied_results: Vec<(usize, ToolResult)>,
+}
+
+/// Owned fields extracted from `AdmittedToolBatch` via `into_parts`.
+pub struct ToolBatchParts {
+    pub turn_step: TurnStepRef,
+    pub effective_sandbox: SandboxConfig,
+    pub mode: ToolBatchExecutionMode,
+    pub authorized_calls: Vec<(usize, ToolCall)>,
+    pub denied_results: Vec<(usize, ToolResult)>,
+}
+
+/// Final admitted tool execution batch produced by `S5_TOOL_EXEC_GATE`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmittedToolBatch {
+    turn_step: TurnStepRef,
+    effective_sandbox: SandboxConfig,
+    mode: ToolBatchExecutionMode,
+    authorized_calls: Vec<(usize, ToolCall)>,
+    denied_results: Vec<(usize, ToolResult)>,
+}
+
+impl AdmittedToolBatch {
+    pub fn mint(_seal: SubjectMintSeal, input: AdmittedToolBatchInput) -> Self {
+        Self {
+            turn_step: input.turn_step,
+            effective_sandbox: input.effective_sandbox,
+            mode: input.mode,
+            authorized_calls: input.authorized_calls,
+            denied_results: input.denied_results,
+        }
+    }
+
+    pub fn turn_step(&self) -> &TurnStepRef {
+        &self.turn_step
+    }
+
+    pub fn effective_sandbox(&self) -> &SandboxConfig {
+        &self.effective_sandbox
+    }
+
+    pub fn mode(&self) -> ToolBatchExecutionMode {
+        self.mode
+    }
+
+    pub fn authorized_calls(&self) -> &[(usize, ToolCall)] {
+        &self.authorized_calls
+    }
+
+    pub fn denied_results(&self) -> &[(usize, ToolResult)] {
+        &self.denied_results
+    }
+
+    pub fn into_parts(self) -> ToolBatchParts {
+        ToolBatchParts {
+            turn_step: self.turn_step,
+            effective_sandbox: self.effective_sandbox,
+            mode: self.mode,
+            authorized_calls: self.authorized_calls,
+            denied_results: self.denied_results,
+        }
+    }
 }
 
 /// Typed routing outcome produced by `S5_STREAM_STEP_ROUTE` for one live stream step.
@@ -286,12 +347,54 @@ impl StreamStepRoute {
     }
 }
 
-/// Final admitted route produced by `S5_STREAM_STEP_ROUTE`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmittedStreamStepRoute {
+/// Owned fields extracted from `AdmittedStreamStepRoute` via `into_parts`.
+pub struct StreamStepRouteParts {
     pub turn_step: TurnStepRef,
     pub route: StreamStepRoute,
     pub continue_loop: bool,
+}
+
+/// Final admitted route produced by `S5_STREAM_STEP_ROUTE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedStreamStepRoute {
+    turn_step: TurnStepRef,
+    route: StreamStepRoute,
+    continue_loop: bool,
+}
+
+impl AdmittedStreamStepRoute {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        turn_step: TurnStepRef,
+        route: StreamStepRoute,
+        continue_loop: bool,
+    ) -> Self {
+        Self {
+            turn_step,
+            route,
+            continue_loop,
+        }
+    }
+
+    pub fn turn_step(&self) -> &TurnStepRef {
+        &self.turn_step
+    }
+
+    pub fn route(&self) -> StreamStepRoute {
+        self.route
+    }
+
+    pub fn continue_loop(&self) -> bool {
+        self.continue_loop
+    }
+
+    pub fn into_parts(self) -> StreamStepRouteParts {
+        StreamStepRouteParts {
+            turn_step: self.turn_step,
+            route: self.route,
+            continue_loop: self.continue_loop,
+        }
+    }
 }
 
 /// Typed failure classification mirrored from `ENGINEERING_DELIVERY_ACCEPTANCE_TABLE`.
@@ -324,9 +427,8 @@ pub enum ReviewAcceptanceDecision {
     },
 }
 
-/// Final adjudicated review acceptance port produced by `S5_REVIEW_ACCEPTANCE`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmittedReviewAcceptance {
+/// Inputs for minting an `AdmittedReviewAcceptance` inside `ha-operators/src/subjects/`.
+pub struct AdmittedReviewAcceptanceInput {
     pub subject_label: String,
     pub target_task_id: Option<String>,
     pub delivery_outcome: Option<DeliveryOutcome>,
@@ -334,9 +436,68 @@ pub struct AdmittedReviewAcceptance {
     pub decision: ReviewAcceptanceDecision,
 }
 
+/// Owned fields extracted from `AdmittedReviewAcceptance` via `into_parts`.
+pub struct ReviewAcceptanceParts {
+    pub subject_label: String,
+    pub target_task_id: Option<String>,
+    pub delivery_outcome: Option<DeliveryOutcome>,
+    pub current_delivery_version: u64,
+    pub decision: ReviewAcceptanceDecision,
+}
+
+/// Final adjudicated review acceptance port produced by `S5_REVIEW_ACCEPTANCE`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedReviewAcceptance {
+    subject_label: String,
+    target_task_id: Option<String>,
+    delivery_outcome: Option<DeliveryOutcome>,
+    current_delivery_version: u64,
+    decision: ReviewAcceptanceDecision,
+}
+
 impl AdmittedReviewAcceptance {
+    pub fn mint(_seal: SubjectMintSeal, input: AdmittedReviewAcceptanceInput) -> Self {
+        Self {
+            subject_label: input.subject_label,
+            target_task_id: input.target_task_id,
+            delivery_outcome: input.delivery_outcome,
+            current_delivery_version: input.current_delivery_version,
+            decision: input.decision,
+        }
+    }
+
+    pub fn subject_label(&self) -> &str {
+        &self.subject_label
+    }
+
+    pub fn target_task_id(&self) -> Option<&str> {
+        self.target_task_id.as_deref()
+    }
+
+    pub fn delivery_outcome(&self) -> Option<DeliveryOutcome> {
+        self.delivery_outcome
+    }
+
+    pub fn current_delivery_version(&self) -> u64 {
+        self.current_delivery_version
+    }
+
+    pub fn decision(&self) -> &ReviewAcceptanceDecision {
+        &self.decision
+    }
+
     pub fn is_allowed(&self) -> bool {
         matches!(self.decision, ReviewAcceptanceDecision::Allowed { .. })
+    }
+
+    pub fn into_parts(self) -> ReviewAcceptanceParts {
+        ReviewAcceptanceParts {
+            subject_label: self.subject_label,
+            target_task_id: self.target_task_id,
+            delivery_outcome: self.delivery_outcome,
+            current_delivery_version: self.current_delivery_version,
+            decision: self.decision,
+        }
     }
 }
 

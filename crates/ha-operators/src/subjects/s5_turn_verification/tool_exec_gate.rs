@@ -124,13 +124,16 @@ fn plan_tool_batch_execution_step(
         ha_types::ToolBatchExecutionMode::Sequential,
         planned_mode,
     );
-    Ok(AdmittedToolBatch {
-        turn_step: filtered.turn_step,
-        effective_sandbox: filtered.effective_sandbox,
-        mode,
-        authorized_calls: filtered.authorized_calls,
-        denied_results: filtered.denied_results,
-    })
+    Ok(AdmittedToolBatch::mint(
+        __mint_seal(),
+        AdmittedToolBatchInput {
+            turn_step: filtered.turn_step,
+            effective_sandbox: filtered.effective_sandbox,
+            mode,
+            authorized_calls: filtered.authorized_calls,
+            denied_results: filtered.denied_results,
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S5_TOOL_EXEC_GATE: ChipChainSpec<3> = ChipChainSpec::new(

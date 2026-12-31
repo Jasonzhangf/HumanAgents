@@ -90,14 +90,14 @@ fn verdict_denied_part(
 pub fn admitted_review_to_verdict(
     admitted: &AdmittedReviewAcceptance,
 ) -> EngineeringDeliveryAcceptanceVerdict {
-    review_acceptance_allowed_part(&admitted.decision)
+    review_acceptance_allowed_part(admitted.decision())
         .map(
             |verified_receipt| EngineeringDeliveryAcceptanceVerdict::Allow {
                 verified_receipt: verified_receipt.clone(),
             },
         )
         .unwrap_or_else(|| {
-            let (kind, reason) = review_acceptance_denied_part(&admitted.decision)
+            let (kind, reason) = review_acceptance_denied_part(admitted.decision())
                 .expect("review acceptance decision must be allowed or denied");
             EngineeringDeliveryAcceptanceVerdict::Deny {
                 kind: review_acceptance_failure_kind_to_engineering(kind),
@@ -198,13 +198,16 @@ fn adjudicate_engineering_delivery(
                 reason: reason.to_string(),
             }
         });
-    Ok(AdmittedReviewAcceptance {
-        subject_label: subj.subject_label,
-        target_task_id: subj.target_task_id,
-        delivery_outcome: subj.delivery_outcome,
-        current_delivery_version: subj.current_delivery_version,
-        decision,
-    })
+    Ok(AdmittedReviewAcceptance::mint(
+        __mint_seal(),
+        AdmittedReviewAcceptanceInput {
+            subject_label: subj.subject_label,
+            target_task_id: subj.target_task_id,
+            delivery_outcome: subj.delivery_outcome,
+            current_delivery_version: subj.current_delivery_version,
+            decision,
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S5_REVIEW_ACCEPTANCE: ChipChainSpec<2> = ChipChainSpec::new(

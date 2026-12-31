@@ -216,7 +216,7 @@ impl KernelRuntime {
                     *abort_rx.borrow(),
                 )?;
 
-                let step_flow = match entry_route.route {
+                let step_flow = match entry_route.route() {
                     StreamStepRoute::Abort => {
                         turn.transition(TurnOp::Abort)?;
                         ControlFlow::Break(())
@@ -490,7 +490,7 @@ impl KernelRuntime {
                                 let prepared_route = route_stream_step(
                                     task_id, turn, StreamStepStage::Prepared, *abort_rx.borrow(),
                                 )?;
-                                match prepared_route.route {
+                                match prepared_route.route() {
                                     StreamStepRoute::Abort => {
                                         turn.transition(TurnOp::Abort)?;
                                         ControlFlow::Break(())
@@ -763,7 +763,7 @@ impl KernelRuntime {
                     StreamStepStage::PostStep { step_ended: step_flow.is_break(), has_tool_calls: saw_tool_calls, rotated_checkpoint: rotated_this_step, },
                     *abort_rx.borrow(),
                 )?;
-                if !post_route.continue_loop {
+                if !post_route.continue_loop() {
                     if *abort_rx.borrow() && step_flow.is_continue() {
                         turn.transition(TurnOp::Abort)?;
                     }
@@ -775,7 +775,7 @@ impl KernelRuntime {
                 if let StreamStepRoute::RetryBackoffOrRotate {
                     reset_codec_session,
                     reset_backend_request,
-                } = post_route.route
+                } = post_route.route()
                 {
                     if reset_codec_session {
                         codec = self.seed_codec_session_for_endpoint(
@@ -1839,7 +1839,7 @@ mod tests {
             true,
         )
         .expect("PostStep route must accept Aborted phase");
-        assert!(!post.continue_loop);
+        assert!(!post.continue_loop());
         assert_eq!(turn.phase, ha_operators::fsm::TurnLoopState::Aborted);
     }
 

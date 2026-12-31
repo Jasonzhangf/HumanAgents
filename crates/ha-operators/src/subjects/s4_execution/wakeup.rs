@@ -174,14 +174,17 @@ fn plan_task_wakeup_route<'a>(
         evaluate_task_transition(snap, TaskOp::Reopen, &TaskOpContext::default()).map(|_| ())
     })?;
 
-    Ok(AdmittedTaskWakeup {
-        task: task_ref,
-        route,
-        source: checked.source,
-        delivery_event_id: checked.delivery_event_id,
-        reopen_reason: checked.reopen_reason,
-        progress_note: checked.progress_note,
-    })
+    Ok(AdmittedTaskWakeup::mint(
+        __mint_seal(),
+        AdmittedTaskWakeupInput {
+            task: task_ref,
+            route,
+            source: checked.source,
+            delivery_event_id: checked.delivery_event_id,
+            reopen_reason: checked.reopen_reason,
+            progress_note: checked.progress_note,
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S4_TASK_WAKEUP: ChipChainSpec<2> = ChipChainSpec::new(
