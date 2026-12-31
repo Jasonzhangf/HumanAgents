@@ -42,7 +42,7 @@ pub async fn liveness(State(st): State<AppState>) -> Json<Value> {
         let mut v = rt.runtime_status_without_tasks();
         let projection = rt.authoritative_status_projection();
         if let Some(obj) = v.as_object_mut() {
-            obj.insert("tasksVersion".into(), json!(projection.tasks_version));
+            obj.insert("tasksVersion".into(), json!(projection.tasks_version()));
             obj.insert("projection".into(), json!(projection));
         }
         v
@@ -86,7 +86,7 @@ pub async fn get_state_snapshot(
         json!({
             "ok": true,
             "unchanged": false,
-            "tasksVersion": projection.tasks_version,
+            "tasksVersion": projection.tasks_version(),
             "projection": projection,
             "activeTasks": active_tasks,
             "activeIntakes": active_intakes,
@@ -119,7 +119,7 @@ pub async fn runtime_status(
     let body = tokio::task::spawn_blocking(move || {
         let mut v = rt.runtime_status_without_tasks();
         let projection = rt.authoritative_status_projection();
-        let tasks_version = projection.tasks_version;
+        let tasks_version = projection.tasks_version();
         if let Some(obj) = v.as_object_mut() {
             obj.insert("tasksVersion".into(), json!(tasks_version));
             obj.insert("projection".into(), json!(projection));

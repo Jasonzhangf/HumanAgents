@@ -7,11 +7,12 @@ use ha_operators::subjects::s5_terminal_review_plan::{
     collect_live_delegated_peer_ids_pure, s5_cascade_close_children_plan, CascadeCloseContext,
     CascadeCloseRequest,
 };
+use ha_operators::subjects::s4_execution::{s4_task_close_turn};
 use ha_operators::task_ops::task_close_at_snapshot_op;
 use ha_types::{
-    AdmittedCloseTurn, CloseTurnEffectKind, CloseTurnHybridHandoffAction, CloseTurnMode,
-    ConsoleAgentRole, DeliveryOutcome, JournalEntry, JournalSink, KernelError,
-    TaskExecutionRef, TaskSnapshot, TaskSnapshotBuilder, TaskStage, TaskStatus,
+    AdmittedCloseTurn, CloseTurnContext, CloseTurnEffectKind, CloseTurnMode,
+    CloseTurnRequest, CloseTurnRequestBody, ConsoleAgentRole, JournalEntry,
+    JournalSink, KernelError, TaskSnapshot, TaskSnapshotBuilder, TaskStage, TaskStatus,
 };
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
@@ -66,45 +67,46 @@ fn mk_task(id: &str, agent_key: &str, creator: &str, session_id: &str, status: T
     s
 }
 
-fn mk_admitted_idle(task_id: &str) -> AdmittedCloseTurn {
-    AdmittedCloseTurn {
-        mode: CloseTurnMode::TurnEnd,
-        task: TaskExecutionRef::new(task_id, None).expect("task ref"),
-        closing_self: true,
-        effect: CloseTurnEffectKind::Idle,
-        outcome: "succeeded".to_string(),
-        ui_conclusion_outcome: "succeeded".to_string(),
-        summary: "done".to_string(),
-        user_summary: "All requested work completed.".to_string(),
-        explicit_user_summary_provided: true,
-        effective_user_delivery: "All requested work completed.".to_string(),
-        stop_reason: None,
-        next_step: None,
-        parsed_delivery_outcome: Some(DeliveryOutcome::InvestigatedOnly),
-        effective_delivery_outcome: Some(DeliveryOutcome::InvestigatedOnly),
-        close_roles: Vec::new(),
-        turn_end_task_status: Some(TaskStatus::Succeeded),
-        review_breaker_escalated: false,
+fn mk_admitted_close_turn(
+    task_id: &str,
+    mode: CloseTurnMode,
+    is_shared_main_session: bool,
+) -> AdmittedCloseTurn {
+    let target = mk_task(task_id, "proj-a:explicit", "user", "main", TaskStatus::Running);
+    let ctx = CloseTurnContext {
+        target_task: Some(target),
+        is_shared_main_session,
+        ..Default::default()
+    };
+    let req = CloseTurnRequest::new(CloseTurnRequestBody {
+        mode,
+        target_task_id: task_id,
+        caller_task_id: task_id,
+        holder: "proj-a:explicit",
+        outcome: "succeeded",
+        raw_summary: Some("done"),
+        user_reply: Some("All requested work completed."),
+        raw_stop_reason: None,
+        raw_next_step: None,
+        raw_delivery_outcome: Some("investigated_only"),
+        checkpoint_title: None,
+        should_rollback: false,
         explicit_verdict: None,
-        verified_review_report_path: None,
-        reviewed_delivery_version: None,
-        verified_review_receipt_id: None,
+        raw_report_path: None,
         wait_since_board_seq: None,
-        wake_on_board: None,
-        hybrid_handoff: CloseTurnHybridHandoffAction::NotApplicable,
-        auto_project_name: None,
-        emit_user_chat: true,
-        update_in_memory_task: true,
-        retain_from_queue: true,
-        check_board_lost_wakeup: false,
-        post_review_ok_board_message: false,
-    }
+        raw_wake_on_board: None,
+    });
+    s4_task_close_turn()
+        .run(&ctx, req)
+        .expect("s4_task_close_turn outer ok")
+        .expect("s4_task_close_turn inner ok")
 }
 
 #[test]
 fn turn_end_idle_never_routes_to_commit_admitted_close_or_conclusion_card() {
     let committed = mk_task("task-exp", "proj-a:explicit", "user", "main", TaskStatus::Succeeded);
-    let admitted = mk_admitted_idle("task-exp");
+    let admitted = mk_admitted_close_turn("task-exp", CloseTurnMode::TurnEnd, true);
+    assert_eq!(admitted.effect(), CloseTurnEffectKind::Idle);
     let ctx = TurnEndPostCommitContext {
         task_id: "task-exp",
         snap_project_id: Some("proj-a"),
@@ -149,8 +151,8 @@ fn turn_end_idle_never_routes_to_commit_admitted_close_or_conclusion_card() {
         );
     }
 
-    let mut close_admitted = mk_admitted_idle("task-exp");
-    close_admitted.effect = CloseTurnEffectKind::Close;
+    let close_admitted = mk_admitted_close_turn("task-exp", CloseTurnMode::TaskClose, true);
+    assert_eq!(close_admitted.effect(), CloseTurnEffectKind::Close);
     let close_ctx = TurnEndPostCommitContext {
         task_id: "task-exp",
         snap_project_id: Some("proj-a"),

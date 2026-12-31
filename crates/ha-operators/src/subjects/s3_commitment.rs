@@ -31,9 +31,10 @@ use crate::fsm::{
 use crate::review_op::EngineeringDeliveryAcceptanceVerdict;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
-    canonical_project_id, default_explicit_agent_for_project, project_id_from_agent_key,
-    AdmittedTicketDispatch, AdmittedTicketSettlement, BugArchiveRef, DeliveryOutcome,
-    ProjectScopeId, RemoteTicketOrigin, TaskKind, TicketCommitmentRef, TicketRecord, TicketStatus,
+    __mint_seal, canonical_project_id, default_explicit_agent_for_project,
+    project_id_from_agent_key, AdmittedTicketDispatch, AdmittedTicketSettlement, BugArchiveRef,
+    DeliveryOutcome, ProjectScopeId, RemoteTicketOrigin, TaskKind, TicketCommitmentRef,
+    TicketRecord, TicketStatus,
 };
 use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic};
@@ -296,7 +297,8 @@ fn adjudicate_kind_and_archive(
         bugs.push(BugArchiveRef::new(&bid, scope.project.clone())?);
     }
 
-    AdmittedTicketDispatch::new(
+    AdmittedTicketDispatch::mint(
+        __mint_seal(),
         scope.project,
         &scope.from_agent_key,
         &scope.assignee_agent_key,
@@ -328,7 +330,7 @@ fn adjudicate_delegation_reuse(
     delegation: &TicketDelegationContext,
     dispatch: AdmittedTicketDispatch,
 ) -> Result<AdmittedTicketDispatchPlan, String> {
-    let is_single_bug_archive = dispatch.bugs.len() == 1;
+    let is_single_bug_archive = dispatch.bugs().len() == 1;
     let active_reuse = logic::and(
         is_single_bug_archive,
         cmp::eq(
@@ -342,13 +344,13 @@ fn adjudicate_delegation_reuse(
             let identity = classify_ticket_delegation_identity(
                 existing_from,
                 delegation.existing_remote_origin.as_ref(),
-                &dispatch.from_agent_key,
+                dispatch.from_agent_key(),
                 delegation.incoming_remote_origin.as_ref(),
             );
             let upgrade = delegation
                 .existing_ticket_kind
                 .as_deref()
-                .is_some_and(|k| should_upgrade_ticket_kind_on_reuse(k, &dispatch.kind));
+                .is_some_and(|k| should_upgrade_ticket_kind_on_reuse(k, dispatch.kind()));
             (identity, upgrade)
         })
         .unwrap_or((TicketDelegationIdentity::SameCrossProjectDelegation, false));
@@ -368,7 +370,7 @@ fn adjudicate_delegation_reuse(
     };
 
     let parent_action = evaluate_ticket_parent_inheritance(delegation.parent_ticket_facts);
-    let default_task_kind = lookup_ticket_kind_spec(&dispatch.kind)
+    let default_task_kind = lookup_ticket_kind_spec(dispatch.kind())
         .map(|spec| spec.default_task_kind)
         .unwrap_or(TaskKind::Simple);
 
@@ -594,7 +596,8 @@ fn evaluate_settlement_transition<'a>(
         break 'status status;
     };
 
-    Ok(AdmittedTicketSettlement::new(
+    Ok(AdmittedTicketSettlement::mint(
+        __mint_seal(),
         verified.ticket_ref,
         next_status,
         verified.delivery_outcome,

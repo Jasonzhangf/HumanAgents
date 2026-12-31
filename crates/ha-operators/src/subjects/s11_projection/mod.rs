@@ -42,9 +42,10 @@ use crate::status_projection_op::{
     resolve_effective_task_status,
 };
 use ha_types::{
-    canonical_project_id, default_explicit_agent_for_project, is_global_project,
-    project_id_from_agent_key, AdmittedBoardProjection, AdmittedBugViewProjection,
-    AgentRuntimeStatus, BoardProjectionContext, BoardProjectionMode,
+    __mint_seal, canonical_project_id, default_explicit_agent_for_project, is_global_project,
+    project_id_from_agent_key, AdmittedBoardProjection, AdmittedBoardProjectionInput,
+    AdmittedBugViewProjection, AdmittedBugViewProjectionInput, AgentRuntimeStatus,
+    AuthoritativeStatusProjection, BoardProjectionContext, BoardProjectionMode,
     BoardProjectionRequest, BoardScopeRef, BoardSectionFilter, BugRecord, BugStatus,
     BugViewProjectionContext, BugViewProjectionRequest, DeadUpstreamAuditProjectionContext,
     DeadUpstreamAuditProjectionRequest, DeadUpstreamGraphAuditView,
@@ -52,7 +53,8 @@ use ha_types::{
     ProjectedBugDispatchGateStatus, ProjectedBugOpCapability, ProjectedBugViewCounts,
     ProjectedBugViewItem, ProjectedCenterBoardCounts, ProjectedCenterColumnKind,
     ProjectedTaskBoardFacts, ReasoningTarget, TaskSnapshot, TaskStage, TaskStatus,
-    ValidatedBoardProjectionScope, ValidatedBugViewInputs, DEFAULT_CEO_AGENT_KEY,
+    ValidatedBoardProjectionScope, ValidatedBoardProjectionScopeInput, ValidatedBugViewInput,
+    ValidatedBugViewInputs, DEFAULT_CEO_AGENT_KEY,
 };
 pub use super::s11_project_center::*;
 use pipeline_runtime::ontology::{CompositeChip, Effect};
@@ -402,30 +404,33 @@ fn validate_board_projection_scope(
         .map(ToString::to_string)
         .unwrap_or(default_viewer);
 
-    Ok(ValidatedBoardProjectionScope {
-        mode: req.mode,
-        scope,
-        scoped_project,
-        can_query_foreign_project_scope: vis.can_query_foreign_project_scope,
-        can_see_foreign_projects: vis.can_see_foreign_projects,
-        section: section_row.section,
-        need_overview: section_row.need_overview,
-        need_board: section_row.need_board,
-        need_members: section_row.need_members,
-        need_graph: section_row.need_graph,
-        root_task_id,
-        viewer_agent_key,
-        boot_check: req.boot_check,
-        include_tickets: req.include_tickets,
-        history_limit: (req.history_limit.unwrap_or(12) as usize).min(200),
-        history_offset: req.history_offset as usize,
-        done_limit: req
-            .done_limit
-            .map(|v| (v as usize).min(500))
-            .unwrap_or(usize::MAX),
-        done_offset: req.done_offset as usize,
-        deliverables_limit: (req.deliverables_limit.unwrap_or(12) as usize).min(100),
-    })
+    Ok(ValidatedBoardProjectionScope::mint(
+        __mint_seal(),
+        ValidatedBoardProjectionScopeInput {
+            mode: req.mode,
+            scope,
+            scoped_project,
+            can_query_foreign_project_scope: vis.can_query_foreign_project_scope,
+            can_see_foreign_projects: vis.can_see_foreign_projects,
+            section: section_row.section,
+            need_overview: section_row.need_overview,
+            need_board: section_row.need_board,
+            need_members: section_row.need_members,
+            need_graph: section_row.need_graph,
+            root_task_id,
+            viewer_agent_key,
+            boot_check: req.boot_check,
+            include_tickets: req.include_tickets,
+            history_limit: (req.history_limit.unwrap_or(12) as usize).min(200),
+            history_offset: req.history_offset as usize,
+            done_limit: req
+                .done_limit
+                .map(|v| (v as usize).min(500))
+                .unwrap_or(usize::MAX),
+            done_offset: req.done_offset as usize,
+            deliverables_limit: (req.deliverables_limit.unwrap_or(12) as usize).min(100),
+        },
+    ))
 }
 
 /// Step 2 (`s11_board_projection`): computes authoritative effective status, semantic stage,
@@ -434,6 +439,7 @@ fn evaluate_board_projection(
     ctx: &BoardProjectionContext,
     validated: ValidatedBoardProjectionScope,
 ) -> Result<AdmittedBoardProjection, String> {
+    let validated = validated.into_parts();
     let active_set: HashSet<String> = ctx.active_task_ids.iter().cloned().collect();
     let queued_set: HashSet<String> = ctx.queued_task_ids.iter().cloned().collect();
     let queued_deque: std::collections::VecDeque<String> =
@@ -664,19 +670,18 @@ fn evaluate_board_projection(
         .into_iter()
         .filter(|s| !s.archived && !shared_task_lifecycle_flags(s.status).is_terminal)
         .collect();
-    let mut auth_status = project_authoritative_status_snapshot_with_active(
-        &non_terminal_snaps,
-        &known_projects,
-        &known_agents,
-        &active_set,
-        ctx.tasks_version,
-    );
+    let (auth_ver, mut global, mut projects, mut agents) =
+        project_authoritative_status_snapshot_with_active(
+            &non_terminal_snaps,
+            &known_projects,
+            &known_agents,
+            &active_set,
+            ctx.tasks_version,
+        )
+        .into_parts();
     for intake in &ctx.active_intakes {
-        auth_status.global.live_count += 1;
-        let p = auth_status
-            .projects
-            .entry(intake.project_id.clone())
-            .or_default();
+        global.live_count += 1;
+        let p = projects.entry(intake.project_id.clone()).or_default();
         p.reasoning_tasks.push(ReasoningTarget {
             agent_key: intake.agent_key.clone(),
             task_id: None,
@@ -685,19 +690,22 @@ fn evaluate_board_projection(
         });
         p.live_count += 1;
         p.is_busy = true;
-        let a = auth_status
-            .agents
-            .entry(intake.agent_key.clone())
-            .or_default();
+        let a = agents.entry(intake.agent_key.clone()).or_default();
         a.live_count += 1;
         a.reasoning_count += 1;
         a.runtime_status = "busy".to_string();
     }
-    auth_status.global.active_project_count = auth_status
-        .projects
-        .values()
-        .filter(|p| p.live_count > 0)
-        .count();
+    global.active_project_count = projects.values().filter(|p| p.live_count > 0).count();
+    let global_live_count = global.live_count;
+    let global_waiting_count = global.waiting_count;
+    let active_project_count = global.active_project_count;
+    let auth_status = AuthoritativeStatusProjection::mint(
+        __mint_seal(),
+        auth_ver,
+        global,
+        projects,
+        agents,
+    );
 
     let has_needs_attention = ctx.design_paused_count > 0
         || projected_tasks.iter().any(|t| t.is_attention);
@@ -722,37 +730,40 @@ fn evaluate_board_projection(
         .map(|t| t.ticket_id.clone())
         .collect();
 
-    Ok(AdmittedBoardProjection {
-        mode: validated.mode,
-        scope: validated.scope,
-        scoped_project: validated.scoped_project,
-        can_query_foreign_project_scope: validated.can_query_foreign_project_scope,
-        can_see_foreign_projects: validated.can_see_foreign_projects,
-        section: validated.section,
-        need_overview: validated.need_overview,
-        need_board: validated.need_board,
-        need_members: validated.need_members,
-        need_graph: validated.need_graph,
-        root_task_id: validated.root_task_id,
-        viewer_agent_key: validated.viewer_agent_key,
-        boot_check: validated.boot_check,
-        include_tickets: validated.include_tickets,
-        tasks_version: ctx.tasks_version,
-        history_limit: validated.history_limit,
-        history_offset: validated.history_offset,
-        done_limit: validated.done_limit,
-        done_offset: validated.done_offset,
-        deliverables_limit: validated.deliverables_limit,
-        goal_stage,
-        global_live_count: auth_status.global.live_count,
-        global_waiting_count: auth_status.global.waiting_count,
-        active_project_count: auth_status.global.active_project_count,
-        authoritative_status: auth_status,
-        lane_counts,
-        center_counts,
-        in_flight_ticket_ids,
-        projected_tasks,
-    })
+    Ok(AdmittedBoardProjection::mint(
+        __mint_seal(),
+        AdmittedBoardProjectionInput {
+            mode: validated.mode,
+            scope: validated.scope,
+            scoped_project: validated.scoped_project,
+            can_query_foreign_project_scope: validated.can_query_foreign_project_scope,
+            can_see_foreign_projects: validated.can_see_foreign_projects,
+            section: validated.section,
+            need_overview: validated.need_overview,
+            need_board: validated.need_board,
+            need_members: validated.need_members,
+            need_graph: validated.need_graph,
+            root_task_id: validated.root_task_id,
+            viewer_agent_key: validated.viewer_agent_key,
+            boot_check: validated.boot_check,
+            include_tickets: validated.include_tickets,
+            tasks_version: ctx.tasks_version,
+            history_limit: validated.history_limit,
+            history_offset: validated.history_offset,
+            done_limit: validated.done_limit,
+            done_offset: validated.done_offset,
+            deliverables_limit: validated.deliverables_limit,
+            goal_stage,
+            global_live_count,
+            global_waiting_count,
+            active_project_count,
+            authoritative_status: auth_status,
+            lane_counts,
+            center_counts,
+            in_flight_ticket_ids,
+            projected_tasks,
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S11_BOARD_PROJECTION: ChipChainSpec<2> = ChipChainSpec::new(
@@ -849,15 +860,18 @@ fn validate_bug_view_projection_scope<'a>(
         .map(str::to_ascii_lowercase);
     let limit = req.limit.map(|n| (n as usize).min(500));
 
-    Ok(ValidatedBugViewInputs {
-        project,
-        kind_filter: req.kind_filter,
-        include_closed: req.include_closed,
-        status_group,
-        query,
-        limit,
-        offset: req.offset as usize,
-    })
+    Ok(ValidatedBugViewInputs::mint(
+        __mint_seal(),
+        ValidatedBugViewInput {
+            project,
+            kind_filter: req.kind_filter,
+            include_closed: req.include_closed,
+            status_group,
+            query,
+            limit,
+            offset: req.offset as usize,
+        },
+    ))
 }
 
 /// Step 2 (`s11_bug_view_projection`): filters/ranks bugs, derives `BugFSM` capabilities,
@@ -866,6 +880,7 @@ fn evaluate_bug_view_projection(
     ctx: &BugViewProjectionContext,
     validated: ValidatedBugViewInputs,
 ) -> Result<AdmittedBugViewProjection, String> {
+    let validated = validated.into_parts();
     let has_query = !validated.query.is_empty();
     let policy = appsdk_table_engine::find_rule(BUG_VIEW_FILTER_POLICY_TABLE, |r| {
         r.has_query == has_query && r.include_closed == validated.include_closed
@@ -1025,17 +1040,20 @@ fn evaluate_bug_view_projection(
         })
         .collect();
 
-    Ok(AdmittedBugViewProjection {
-        project: validated.project,
-        kind_filter: validated.kind_filter,
-        include_closed: validated.include_closed,
-        query: validated.query,
-        total_matched,
-        has_more,
-        counts,
-        items,
-        dispatch_gates,
-    })
+    Ok(AdmittedBugViewProjection::mint(
+        __mint_seal(),
+        AdmittedBugViewProjectionInput {
+            project: validated.project,
+            kind_filter: validated.kind_filter,
+            include_closed: validated.include_closed,
+            query: validated.query,
+            total_matched,
+            has_more,
+            counts,
+            items,
+            dispatch_gates,
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S11_BUG_VIEW_PROJECTION: ChipChainSpec<2> = ChipChainSpec::new(

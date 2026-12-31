@@ -4,7 +4,7 @@
 //! Zero filesystem or network IO; zero Envelope/Observation wrapper types.
 
 use std::sync::Arc;
-use super::{non_empty, ProjectScopeId};
+use super::{non_empty, ProjectScopeId, SubjectMintSeal};
 use crate::{
     AgentRuntimeStatus, BugKind, BugRecord, ConsoleAgentRole, JournalEntry, SubagentRole,
     TaskSnapshot, TaskStatus, TicketRecord,
@@ -70,10 +70,54 @@ pub struct AgentStatusProjection {
 #[serde(rename_all = "camelCase", default)]
 pub struct AuthoritativeStatusProjection {
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
-    pub tasks_version: u64,
-    pub global: GlobalStatusProjection,
-    pub projects: BTreeMap<String, ProjectStatusProjection>,
-    pub agents: BTreeMap<String, AgentStatusProjection>,
+    tasks_version: u64,
+    global: GlobalStatusProjection,
+    projects: BTreeMap<String, ProjectStatusProjection>,
+    agents: BTreeMap<String, AgentStatusProjection>,
+}
+
+impl AuthoritativeStatusProjection {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        tasks_version: u64,
+        global: GlobalStatusProjection,
+        projects: BTreeMap<String, ProjectStatusProjection>,
+        agents: BTreeMap<String, AgentStatusProjection>,
+    ) -> Self {
+        Self {
+            tasks_version,
+            global,
+            projects,
+            agents,
+        }
+    }
+
+    pub fn tasks_version(&self) -> u64 {
+        self.tasks_version
+    }
+
+    pub fn global(&self) -> &GlobalStatusProjection {
+        &self.global
+    }
+
+    pub fn projects(&self) -> &BTreeMap<String, ProjectStatusProjection> {
+        &self.projects
+    }
+
+    pub fn agents(&self) -> &BTreeMap<String, AgentStatusProjection> {
+        &self.agents
+    }
+
+    pub fn into_parts(
+        self,
+    ) -> (
+        u64,
+        GlobalStatusProjection,
+        BTreeMap<String, ProjectStatusProjection>,
+        BTreeMap<String, AgentStatusProjection>,
+    ) {
+        (self.tasks_version, self.global, self.projects, self.agents)
+    }
 }
 
 /// Active intake session fact passed into `S11_BOARD_PROJECTION`.
@@ -238,10 +282,9 @@ pub struct BoardProjectionRequest {
     pub deliverables_limit: Option<u32>,
 }
 
-/// Port emitted by `ValidateBoardProjectionScope` after validating caller scope,
-/// visibility boundaries, section routing, and pagination bounds.
+/// Inputs for minting a `ValidatedBoardProjectionScope` inside `ha-operators/src/subjects/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidatedBoardProjectionScope {
+pub struct ValidatedBoardProjectionScopeInput {
     pub mode: BoardProjectionMode,
     pub scope: BoardScopeRef,
     pub scoped_project: Option<ProjectScopeId>,
@@ -261,6 +304,81 @@ pub struct ValidatedBoardProjectionScope {
     pub done_limit: usize,
     pub done_offset: usize,
     pub deliverables_limit: usize,
+}
+
+/// Port emitted by `ValidateBoardProjectionScope` after validating caller scope,
+/// visibility boundaries, section routing, and pagination bounds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedBoardProjectionScope {
+    mode: BoardProjectionMode,
+    scope: BoardScopeRef,
+    scoped_project: Option<ProjectScopeId>,
+    can_query_foreign_project_scope: bool,
+    can_see_foreign_projects: bool,
+    section: BoardSectionFilter,
+    need_overview: bool,
+    need_board: bool,
+    need_members: bool,
+    need_graph: bool,
+    root_task_id: Option<String>,
+    viewer_agent_key: String,
+    boot_check: bool,
+    include_tickets: bool,
+    history_limit: usize,
+    history_offset: usize,
+    done_limit: usize,
+    done_offset: usize,
+    deliverables_limit: usize,
+}
+
+impl ValidatedBoardProjectionScope {
+    pub fn mint(_seal: SubjectMintSeal, input: ValidatedBoardProjectionScopeInput) -> Self {
+        Self {
+            mode: input.mode,
+            scope: input.scope,
+            scoped_project: input.scoped_project,
+            can_query_foreign_project_scope: input.can_query_foreign_project_scope,
+            can_see_foreign_projects: input.can_see_foreign_projects,
+            section: input.section,
+            need_overview: input.need_overview,
+            need_board: input.need_board,
+            need_members: input.need_members,
+            need_graph: input.need_graph,
+            root_task_id: input.root_task_id,
+            viewer_agent_key: input.viewer_agent_key,
+            boot_check: input.boot_check,
+            include_tickets: input.include_tickets,
+            history_limit: input.history_limit,
+            history_offset: input.history_offset,
+            done_limit: input.done_limit,
+            done_offset: input.done_offset,
+            deliverables_limit: input.deliverables_limit,
+        }
+    }
+
+    pub fn into_parts(self) -> ValidatedBoardProjectionScopeInput {
+        ValidatedBoardProjectionScopeInput {
+            mode: self.mode,
+            scope: self.scope,
+            scoped_project: self.scoped_project,
+            can_query_foreign_project_scope: self.can_query_foreign_project_scope,
+            can_see_foreign_projects: self.can_see_foreign_projects,
+            section: self.section,
+            need_overview: self.need_overview,
+            need_board: self.need_board,
+            need_members: self.need_members,
+            need_graph: self.need_graph,
+            root_task_id: self.root_task_id,
+            viewer_agent_key: self.viewer_agent_key,
+            boot_check: self.boot_check,
+            include_tickets: self.include_tickets,
+            history_limit: self.history_limit,
+            history_offset: self.history_offset,
+            done_limit: self.done_limit,
+            done_offset: self.done_offset,
+            deliverables_limit: self.deliverables_limit,
+        }
+    }
 }
 
 /// Purely derived per-task board projection metadata emitted inside `AdmittedBoardProjection`.
@@ -304,9 +422,9 @@ pub struct ProjectedCenterBoardCounts {
     pub done: usize,
 }
 
-/// Admitted read-model board projection plan emitted by `S11_BOARD_PROJECTION`.
+/// Inputs for minting an `AdmittedBoardProjection` inside `ha-operators/src/subjects/`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AdmittedBoardProjection {
+pub struct AdmittedBoardProjectionInput {
     pub mode: BoardProjectionMode,
     pub scope: BoardScopeRef,
     pub scoped_project: Option<ProjectScopeId>,
@@ -336,6 +454,144 @@ pub struct AdmittedBoardProjection {
     pub center_counts: ProjectedCenterBoardCounts,
     pub in_flight_ticket_ids: Vec<String>,
     pub projected_tasks: Vec<ProjectedTaskBoardFacts>,
+}
+
+/// Admitted read-model board projection plan emitted by `S11_BOARD_PROJECTION`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmittedBoardProjection {
+    mode: BoardProjectionMode,
+    scope: BoardScopeRef,
+    scoped_project: Option<ProjectScopeId>,
+    can_query_foreign_project_scope: bool,
+    can_see_foreign_projects: bool,
+    section: BoardSectionFilter,
+    need_overview: bool,
+    need_board: bool,
+    need_members: bool,
+    need_graph: bool,
+    root_task_id: Option<String>,
+    viewer_agent_key: String,
+    boot_check: bool,
+    include_tickets: bool,
+    tasks_version: u64,
+    history_limit: usize,
+    history_offset: usize,
+    done_limit: usize,
+    done_offset: usize,
+    deliverables_limit: usize,
+    goal_stage: String,
+    authoritative_status: AuthoritativeStatusProjection,
+    global_live_count: usize,
+    global_waiting_count: usize,
+    active_project_count: usize,
+    lane_counts: ProjectedBoardLaneCounts,
+    center_counts: ProjectedCenterBoardCounts,
+    in_flight_ticket_ids: Vec<String>,
+    projected_tasks: Vec<ProjectedTaskBoardFacts>,
+}
+
+impl AdmittedBoardProjection {
+    pub fn mint(_seal: SubjectMintSeal, input: AdmittedBoardProjectionInput) -> Self {
+        Self {
+            mode: input.mode,
+            scope: input.scope,
+            scoped_project: input.scoped_project,
+            can_query_foreign_project_scope: input.can_query_foreign_project_scope,
+            can_see_foreign_projects: input.can_see_foreign_projects,
+            section: input.section,
+            need_overview: input.need_overview,
+            need_board: input.need_board,
+            need_members: input.need_members,
+            need_graph: input.need_graph,
+            root_task_id: input.root_task_id,
+            viewer_agent_key: input.viewer_agent_key,
+            boot_check: input.boot_check,
+            include_tickets: input.include_tickets,
+            tasks_version: input.tasks_version,
+            history_limit: input.history_limit,
+            history_offset: input.history_offset,
+            done_limit: input.done_limit,
+            done_offset: input.done_offset,
+            deliverables_limit: input.deliverables_limit,
+            goal_stage: input.goal_stage,
+            authoritative_status: input.authoritative_status,
+            global_live_count: input.global_live_count,
+            global_waiting_count: input.global_waiting_count,
+            active_project_count: input.active_project_count,
+            lane_counts: input.lane_counts,
+            center_counts: input.center_counts,
+            in_flight_ticket_ids: input.in_flight_ticket_ids,
+            projected_tasks: input.projected_tasks,
+        }
+    }
+
+    pub fn mode(&self) -> BoardProjectionMode { self.mode }
+    pub fn scope(&self) -> &BoardScopeRef { &self.scope }
+    pub fn scoped_project(&self) -> Option<&ProjectScopeId> { self.scoped_project.as_ref() }
+    pub fn can_query_foreign_project_scope(&self) -> bool { self.can_query_foreign_project_scope }
+    pub fn can_see_foreign_projects(&self) -> bool { self.can_see_foreign_projects }
+    pub fn section(&self) -> BoardSectionFilter { self.section }
+    pub fn need_overview(&self) -> bool { self.need_overview }
+    pub fn need_board(&self) -> bool { self.need_board }
+    pub fn need_members(&self) -> bool { self.need_members }
+    pub fn need_graph(&self) -> bool { self.need_graph }
+    pub fn root_task_id(&self) -> Option<&str> { self.root_task_id.as_deref() }
+    pub fn viewer_agent_key(&self) -> &str { &self.viewer_agent_key }
+    pub fn boot_check(&self) -> bool { self.boot_check }
+    pub fn include_tickets(&self) -> bool { self.include_tickets }
+    pub fn tasks_version(&self) -> u64 { self.tasks_version }
+    pub fn history_limit(&self) -> usize { self.history_limit }
+    pub fn history_offset(&self) -> usize { self.history_offset }
+    pub fn done_limit(&self) -> usize { self.done_limit }
+    pub fn done_offset(&self) -> usize { self.done_offset }
+    pub fn deliverables_limit(&self) -> usize { self.deliverables_limit }
+    pub fn goal_stage(&self) -> &str { &self.goal_stage }
+    pub fn authoritative_status(&self) -> &AuthoritativeStatusProjection { &self.authoritative_status }
+    pub fn global_live_count(&self) -> usize { self.global_live_count }
+    pub fn global_waiting_count(&self) -> usize { self.global_waiting_count }
+    pub fn active_project_count(&self) -> usize { self.active_project_count }
+    pub fn lane_counts(&self) -> &ProjectedBoardLaneCounts { &self.lane_counts }
+    pub fn center_counts(&self) -> &ProjectedCenterBoardCounts { &self.center_counts }
+    pub fn in_flight_ticket_ids(&self) -> &[String] { &self.in_flight_ticket_ids }
+    pub fn projected_tasks(&self) -> &[ProjectedTaskBoardFacts] { &self.projected_tasks }
+
+    pub fn into_authoritative_status(self) -> AuthoritativeStatusProjection {
+        self.authoritative_status
+    }
+
+    pub fn into_parts(self) -> AdmittedBoardProjectionInput {
+        AdmittedBoardProjectionInput {
+            mode: self.mode,
+            scope: self.scope,
+            scoped_project: self.scoped_project,
+            can_query_foreign_project_scope: self.can_query_foreign_project_scope,
+            can_see_foreign_projects: self.can_see_foreign_projects,
+            section: self.section,
+            need_overview: self.need_overview,
+            need_board: self.need_board,
+            need_members: self.need_members,
+            need_graph: self.need_graph,
+            root_task_id: self.root_task_id,
+            viewer_agent_key: self.viewer_agent_key,
+            boot_check: self.boot_check,
+            include_tickets: self.include_tickets,
+            tasks_version: self.tasks_version,
+            history_limit: self.history_limit,
+            history_offset: self.history_offset,
+            done_limit: self.done_limit,
+            done_offset: self.done_offset,
+            deliverables_limit: self.deliverables_limit,
+            goal_stage: self.goal_stage,
+            authoritative_status: self.authoritative_status,
+            global_live_count: self.global_live_count,
+            global_waiting_count: self.global_waiting_count,
+            active_project_count: self.active_project_count,
+            lane_counts: self.lane_counts,
+            center_counts: self.center_counts,
+            in_flight_ticket_ids: self.in_flight_ticket_ids,
+            projected_tasks: self.projected_tasks,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -389,9 +645,9 @@ pub struct BugViewProjectionRequest<'a> {
     pub include_closed: bool,
 }
 
-/// Port emitted by `ValidateBugViewInputs` after normalizing scope, query, and pagination.
+/// Inputs for minting a `ValidatedBugViewInputs` inside `ha-operators/src/subjects/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidatedBugViewInputs {
+pub struct ValidatedBugViewInput {
     pub project: Option<ProjectScopeId>,
     pub kind_filter: Option<BugKind>,
     pub include_closed: bool,
@@ -399,6 +655,44 @@ pub struct ValidatedBugViewInputs {
     pub query: String,
     pub limit: Option<usize>,
     pub offset: usize,
+}
+
+/// Port emitted by `ValidateBugViewInputs` after normalizing scope, query, and pagination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedBugViewInputs {
+    project: Option<ProjectScopeId>,
+    kind_filter: Option<BugKind>,
+    include_closed: bool,
+    status_group: Option<String>,
+    query: String,
+    limit: Option<usize>,
+    offset: usize,
+}
+
+impl ValidatedBugViewInputs {
+    pub fn mint(_seal: SubjectMintSeal, input: ValidatedBugViewInput) -> Self {
+        Self {
+            project: input.project,
+            kind_filter: input.kind_filter,
+            include_closed: input.include_closed,
+            status_group: input.status_group,
+            query: input.query,
+            limit: input.limit,
+            offset: input.offset,
+        }
+    }
+
+    pub fn into_parts(self) -> ValidatedBugViewInput {
+        ValidatedBugViewInput {
+            project: self.project,
+            kind_filter: self.kind_filter,
+            include_closed: self.include_closed,
+            status_group: self.status_group,
+            query: self.query,
+            limit: self.limit,
+            offset: self.offset,
+        }
+    }
 }
 
 /// Read-model representation of one `BugOp` capability derived from `BugRecord`.
@@ -439,10 +733,9 @@ pub struct ProjectedBugViewCounts {
     pub unknown: usize,
 }
 
-/// Admitted Bug/Feature read-model projection emitted by `S11_BUG_VIEW_PROJECTION`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AdmittedBugViewProjection {
+/// Inputs for minting an `AdmittedBugViewProjection` inside `ha-operators/src/subjects/`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmittedBugViewProjectionInput {
     pub project: Option<ProjectScopeId>,
     pub kind_filter: Option<BugKind>,
     pub include_closed: bool,
@@ -452,6 +745,61 @@ pub struct AdmittedBugViewProjection {
     pub counts: ProjectedBugViewCounts,
     pub items: Vec<ProjectedBugViewItem>,
     pub dispatch_gates: Vec<ProjectedBugDispatchGateStatus>,
+}
+
+/// Admitted Bug/Feature read-model projection emitted by `S11_BUG_VIEW_PROJECTION`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdmittedBugViewProjection {
+    project: Option<ProjectScopeId>,
+    kind_filter: Option<BugKind>,
+    include_closed: bool,
+    query: String,
+    total_matched: usize,
+    has_more: bool,
+    counts: ProjectedBugViewCounts,
+    items: Vec<ProjectedBugViewItem>,
+    dispatch_gates: Vec<ProjectedBugDispatchGateStatus>,
+}
+
+impl AdmittedBugViewProjection {
+    pub fn mint(_seal: SubjectMintSeal, input: AdmittedBugViewProjectionInput) -> Self {
+        Self {
+            project: input.project,
+            kind_filter: input.kind_filter,
+            include_closed: input.include_closed,
+            query: input.query,
+            total_matched: input.total_matched,
+            has_more: input.has_more,
+            counts: input.counts,
+            items: input.items,
+            dispatch_gates: input.dispatch_gates,
+        }
+    }
+
+    pub fn project(&self) -> Option<&ProjectScopeId> { self.project.as_ref() }
+    pub fn kind_filter(&self) -> Option<&BugKind> { self.kind_filter.as_ref() }
+    pub fn include_closed(&self) -> bool { self.include_closed }
+    pub fn query(&self) -> &str { &self.query }
+    pub fn total_matched(&self) -> usize { self.total_matched }
+    pub fn has_more(&self) -> bool { self.has_more }
+    pub fn counts(&self) -> &ProjectedBugViewCounts { &self.counts }
+    pub fn items(&self) -> &[ProjectedBugViewItem] { &self.items }
+    pub fn dispatch_gates(&self) -> &[ProjectedBugDispatchGateStatus] { &self.dispatch_gates }
+
+    pub fn into_parts(self) -> AdmittedBugViewProjectionInput {
+        AdmittedBugViewProjectionInput {
+            project: self.project,
+            kind_filter: self.kind_filter,
+            include_closed: self.include_closed,
+            query: self.query,
+            total_matched: self.total_matched,
+            has_more: self.has_more,
+            counts: self.counts,
+            items: self.items,
+            dispatch_gates: self.dispatch_gates,
+        }
+    }
 }
 
 /// Cold read-only runtime state injected into `S11_DEAD_UPSTREAM_AUDIT_PROJECTION` via `&Context`.

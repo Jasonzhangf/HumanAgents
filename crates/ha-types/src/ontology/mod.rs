@@ -203,24 +203,105 @@ impl PolicyMutationRequest {
 /// Request whose scope has been resolved; authority not yet adjudicated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedPolicyScope {
-    pub request: PolicyMutationRequest,
-    pub scope: PolicyScope,
+    request: PolicyMutationRequest,
+    scope: PolicyScope,
+}
+
+impl ValidatedPolicyScope {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        request: PolicyMutationRequest,
+        scope: PolicyScope,
+    ) -> Self {
+        Self { request, scope }
+    }
+
+    pub fn request(&self) -> &PolicyMutationRequest {
+        &self.request
+    }
+
+    pub fn scope(&self) -> &PolicyScope {
+        &self.scope
+    }
+
+    pub fn into_parts(self) -> (PolicyMutationRequest, PolicyScope) {
+        (self.request, self.scope)
+    }
 }
 
 /// Scope that the policy authority table has granted to the actor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedPolicyScope {
-    pub request: PolicyMutationRequest,
-    pub scope: PolicyScope,
+    request: PolicyMutationRequest,
+    scope: PolicyScope,
+}
+
+impl AuthorizedPolicyScope {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        request: PolicyMutationRequest,
+        scope: PolicyScope,
+    ) -> Self {
+        Self { request, scope }
+    }
+
+    pub fn request(&self) -> &PolicyMutationRequest {
+        &self.request
+    }
+
+    pub fn scope(&self) -> &PolicyScope {
+        &self.scope
+    }
+
+    pub fn into_parts(self) -> (PolicyMutationRequest, PolicyScope) {
+        (self.request, self.scope)
+    }
 }
 
 /// Final executable governance plan produced by the S1 chip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedPolicyPlan {
-    pub actor_role: ConsoleAgentRole,
-    pub action: PolicyActionKind,
-    pub scope: PolicyScope,
-    pub target_project: Option<ProjectScopeId>,
+    actor_role: ConsoleAgentRole,
+    action: PolicyActionKind,
+    scope: PolicyScope,
+    target_project: Option<ProjectScopeId>,
+}
+
+impl AuthorizedPolicyPlan {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        actor_role: ConsoleAgentRole,
+        action: PolicyActionKind,
+        scope: PolicyScope,
+        target_project: Option<ProjectScopeId>,
+    ) -> Self {
+        Self {
+            actor_role,
+            action,
+            scope,
+            target_project,
+        }
+    }
+
+    pub fn actor_role(&self) -> ConsoleAgentRole {
+        self.actor_role
+    }
+
+    pub fn action(&self) -> PolicyActionKind {
+        self.action
+    }
+
+    pub fn scope(&self) -> &PolicyScope {
+        &self.scope
+    }
+
+    pub fn target_project(&self) -> Option<&ProjectScopeId> {
+        self.target_project.as_ref()
+    }
+
+    pub fn into_parts(self) -> (ConsoleAgentRole, PolicyActionKind, PolicyScope, Option<ProjectScopeId>) {
+        (self.actor_role, self.action, self.scope, self.target_project)
+    }
 }
 
 /// Raw `workspace.create` input and local path facts collected at the tool boundary.
@@ -243,12 +324,26 @@ pub struct WorkspaceCreateRequest {
 /// Role-authorized `workspace.create` request before directory boundary validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedWorkspaceRole {
-    pub request: WorkspaceCreateRequest,
+    request: WorkspaceCreateRequest,
 }
 
-/// Fully admitted `workspace.create` plan ready for optional directory creation and registry upsert.
+impl ValidatedWorkspaceRole {
+    pub fn mint(_seal: SubjectMintSeal, request: WorkspaceCreateRequest) -> Self {
+        Self { request }
+    }
+
+    pub fn request(&self) -> &WorkspaceCreateRequest {
+        &self.request
+    }
+
+    pub fn into_request(self) -> WorkspaceCreateRequest {
+        self.request
+    }
+}
+
+/// Inputs for minting an `AdmittedWorkspaceCreate` inside `ha-operators/src/subjects/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmittedWorkspaceCreate {
+pub struct AdmittedWorkspaceCreateInput {
     pub raw_cwd: String,
     pub name: String,
     pub project_name: Option<String>,
@@ -256,6 +351,72 @@ pub struct AdmittedWorkspaceCreate {
     pub need_mkdir_local: bool,
     pub machine_id: Option<String>,
     pub machine_name: Option<String>,
+}
+
+/// Fully admitted `workspace.create` plan ready for optional directory creation and registry upsert.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedWorkspaceCreate {
+    raw_cwd: String,
+    name: String,
+    project_name: Option<String>,
+    create_if_missing: bool,
+    need_mkdir_local: bool,
+    machine_id: Option<String>,
+    machine_name: Option<String>,
+}
+
+impl AdmittedWorkspaceCreate {
+    pub fn mint(_seal: SubjectMintSeal, input: AdmittedWorkspaceCreateInput) -> Self {
+        Self {
+            raw_cwd: input.raw_cwd,
+            name: input.name,
+            project_name: input.project_name,
+            create_if_missing: input.create_if_missing,
+            need_mkdir_local: input.need_mkdir_local,
+            machine_id: input.machine_id,
+            machine_name: input.machine_name,
+        }
+    }
+
+    pub fn raw_cwd(&self) -> &str {
+        &self.raw_cwd
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn project_name(&self) -> Option<&str> {
+        self.project_name.as_deref()
+    }
+
+    pub fn create_if_missing(&self) -> bool {
+        self.create_if_missing
+    }
+
+    pub fn need_mkdir_local(&self) -> bool {
+        self.need_mkdir_local
+    }
+
+    pub fn machine_id(&self) -> Option<&str> {
+        self.machine_id.as_deref()
+    }
+
+    pub fn machine_name(&self) -> Option<&str> {
+        self.machine_name.as_deref()
+    }
+
+    pub fn into_parts(self) -> AdmittedWorkspaceCreateInput {
+        AdmittedWorkspaceCreateInput {
+            raw_cwd: self.raw_cwd,
+            name: self.name,
+            project_name: self.project_name,
+            create_if_missing: self.create_if_missing,
+            need_mkdir_local: self.need_mkdir_local,
+            machine_id: self.machine_id,
+            machine_name: self.machine_name,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -288,16 +449,17 @@ impl_ontology_explicit_str_ref!(BugArchiveRef, bug_id);
 /// Bug/Feature creation that passed boundary parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedBugCreate {
-    pub project: ProjectScopeId,
-    pub kind: BugKind,
-    pub title: String,
-    pub description: String,
-    pub severity: String,
-    pub created_by: String,
+    project: ProjectScopeId,
+    kind: BugKind,
+    title: String,
+    description: String,
+    severity: String,
+    created_by: String,
 }
 
 impl AdmittedBugCreate {
-    pub fn new(
+    pub fn mint(
+        _seal: SubjectMintSeal,
         project: ProjectScopeId,
         kind: BugKind,
         title: &str,
@@ -314,38 +476,123 @@ impl AdmittedBugCreate {
             created_by: non_empty(created_by, "createdBy")?,
         })
     }
+
+    pub fn with_severity(mut self, _seal: SubjectMintSeal, severity: String) -> Self {
+        self.severity = severity;
+        self
+    }
+
+    pub fn project(&self) -> &ProjectScopeId {
+        &self.project
+    }
+
+    pub fn kind(&self) -> BugKind {
+        self.kind
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    pub fn severity(&self) -> &str {
+        &self.severity
+    }
+
+    pub fn created_by(&self) -> &str {
+        &self.created_by
+    }
+
+    pub fn into_parts(self) -> (ProjectScopeId, BugKind, String, String, String, String) {
+        (
+            self.project,
+            self.kind,
+            self.title,
+            self.description,
+            self.severity,
+            self.created_by,
+        )
+    }
 }
 
 /// Bug status transition admitted by the Bug FSM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedBugTransition {
-    pub bug: BugArchiveRef,
-    pub from: BugStatus,
-    pub to: BugStatus,
-    pub resolution: Option<String>,
+    bug: BugArchiveRef,
+    from: BugStatus,
+    to: BugStatus,
+    resolution: Option<String>,
 }
 
 impl AdmittedBugTransition {
-    pub fn new(bug: BugArchiveRef, from: BugStatus, to: BugStatus, resolution: Option<&str>) -> Self {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        bug: BugArchiveRef,
+        from: BugStatus,
+        to: BugStatus,
+        resolution: Option<&str>,
+    ) -> Self {
         Self {
             bug,
             from,
             to,
-            resolution:parse_gate::first_non_empty(&[resolution.as_deref()]).map(str::to_string),
+            resolution: parse_gate::first_non_empty(&[resolution.as_deref()]).map(str::to_string),
         }
+    }
+
+    pub fn bug(&self) -> &BugArchiveRef {
+        &self.bug
+    }
+
+    pub fn from(&self) -> BugStatus {
+        self.from
+    }
+
+    pub fn to(&self) -> BugStatus {
+        self.to
+    }
+
+    pub fn resolution(&self) -> Option<&str> {
+        self.resolution.as_deref()
+    }
+
+    pub fn into_parts(self) -> (BugArchiveRef, BugStatus, BugStatus, Option<String>) {
+        (self.bug, self.from, self.to, self.resolution)
     }
 }
 
 /// Bug dispatch admitted for one target agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedBugDispatch {
-    pub bug: BugArchiveRef,
-    pub target_agent_key: String,
+    bug: BugArchiveRef,
+    target_agent_key: String,
 }
 
 impl AdmittedBugDispatch {
-    pub fn new(bug: BugArchiveRef, target_agent_key: &str) -> Result<Self, String> {
-        Ok(Self { bug, target_agent_key: non_empty(target_agent_key, "targetAgentKey")? })
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        bug: BugArchiveRef,
+        target_agent_key: &str,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            bug,
+            target_agent_key: non_empty(target_agent_key, "targetAgentKey")?,
+        })
+    }
+
+    pub fn bug(&self) -> &BugArchiveRef {
+        &self.bug
+    }
+
+    pub fn target_agent_key(&self) -> &str {
+        &self.target_agent_key
+    }
+
+    pub fn into_parts(self) -> (BugArchiveRef, String) {
+        (self.bug, self.target_agent_key)
     }
 }
 
@@ -379,17 +626,18 @@ impl_ontology_explicit_str_ref!(TicketCommitmentRef, ticket_id);
 /// Ticket dispatch admitted from one principal to another project's explicit agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedTicketDispatch {
-    pub project: ProjectScopeId,
-    pub from_agent_key: String,
-    pub assignee_agent_key: String,
-    pub kind: String,
-    pub title: String,
-    pub description: String,
-    pub bugs: Vec<BugArchiveRef>,
+    project: ProjectScopeId,
+    from_agent_key: String,
+    assignee_agent_key: String,
+    kind: String,
+    title: String,
+    description: String,
+    bugs: Vec<BugArchiveRef>,
 }
 
 impl AdmittedTicketDispatch {
-    pub fn new(
+    pub fn mint(
+        _seal: SubjectMintSeal,
         project: ProjectScopeId,
         from_agent_key: &str,
         assignee_agent_key: &str,
@@ -407,6 +655,34 @@ impl AdmittedTicketDispatch {
             description: description.trim().to_string(),
             bugs,
         })
+    }
+
+    pub fn project(&self) -> &ProjectScopeId {
+        &self.project
+    }
+
+    pub fn from_agent_key(&self) -> &str {
+        &self.from_agent_key
+    }
+
+    pub fn assignee_agent_key(&self) -> &str {
+        &self.assignee_agent_key
+    }
+
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    pub fn bugs(&self) -> &[BugArchiveRef] {
+        &self.bugs
     }
 }
 
@@ -438,14 +714,15 @@ impl TicketCreationResult {
 /// Ticket settlement admitted by the delivery acceptance adjudicator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedTicketSettlement {
-    pub ticket: TicketCommitmentRef,
-    pub to: TicketStatus,
-    pub delivery_outcome: DeliveryOutcome,
-    pub resolution: Option<String>,
+    ticket: TicketCommitmentRef,
+    to: TicketStatus,
+    delivery_outcome: DeliveryOutcome,
+    resolution: Option<String>,
 }
 
 impl AdmittedTicketSettlement {
-    pub fn new(
+    pub fn mint(
+        _seal: SubjectMintSeal,
         ticket: TicketCommitmentRef,
         to: TicketStatus,
         delivery_outcome: DeliveryOutcome,
@@ -455,8 +732,28 @@ impl AdmittedTicketSettlement {
             ticket,
             to,
             delivery_outcome,
-            resolution:parse_gate::first_non_empty(&[resolution.as_deref()]).map(str::to_string),
+            resolution: parse_gate::first_non_empty(&[resolution.as_deref()]).map(str::to_string),
         }
+    }
+
+    pub fn ticket(&self) -> &TicketCommitmentRef {
+        &self.ticket
+    }
+
+    pub fn to(&self) -> TicketStatus {
+        self.to
+    }
+
+    pub fn delivery_outcome(&self) -> DeliveryOutcome {
+        self.delivery_outcome
+    }
+
+    pub fn resolution(&self) -> Option<&str> {
+        self.resolution.as_deref()
+    }
+
+    pub fn into_parts(self) -> (TicketCommitmentRef, TicketStatus, DeliveryOutcome, Option<String>) {
+        (self.ticket, self.to, self.delivery_outcome, self.resolution)
     }
 }
 
@@ -643,10 +940,9 @@ impl<'a> CloseTurnRequest<'a> {
     }
 }
 
-/// Port emitted by `ValidateCloseTurnOwnership` after verifying snapshot identity,
-/// turn ownership epoch, close authority, and reviewer report contract.
+/// Inputs for minting a `ValidatedCloseTurnOwnership` inside `ha-operators/src/subjects/`.
 #[derive(Debug, Clone)]
-pub struct ValidatedCloseTurnOwnership {
+pub struct ValidatedCloseTurnOwnershipInput {
     pub mode: CloseTurnMode,
     pub task: TaskExecutionRef,
     pub closing_self: bool,
@@ -678,11 +974,122 @@ pub struct ValidatedCloseTurnOwnership {
     pub parent_prior_valid_rejection_count: usize,
 }
 
-/// Port emitted by `AdjudicateCloseTurnConservation` after evaluating `CROSS_OBJECT_EXIT_TABLE`
-/// (turn-end conservation, ticket conservation, review circuit breaker) and
-/// `adjudicate_engineering_delivery_acceptance`.
+/// Port emitted by `ValidateCloseTurnOwnership` after verifying snapshot identity,
+/// turn ownership epoch, close authority, and reviewer report contract.
 #[derive(Debug, Clone)]
-pub struct AdjudicatedCloseTurnConservation {
+pub struct ValidatedCloseTurnOwnership {
+    mode: CloseTurnMode,
+    task: TaskExecutionRef,
+    closing_self: bool,
+    holder: String,
+    outcome: String,
+    summary: String,
+    user_summary: String,
+    explicit_user_summary_provided: bool,
+    user_reply: Option<String>,
+    parsed_stop_reason: Option<CloseStopReason>,
+    next_step: Option<String>,
+    parsed_delivery_outcome: Option<DeliveryOutcome>,
+    effective_delivery_outcome: Option<DeliveryOutcome>,
+    checkpoint_title: Option<String>,
+    should_rollback: bool,
+    explicit_verdict: Option<String>,
+    verified_review_report_path: Option<String>,
+    reviewed_delivery_version: Option<u64>,
+    wait_since_board_seq: Option<u64>,
+    wake_on_board: Option<String>,
+    is_shared_main_session: bool,
+    close_roles: Vec<TaskAuthorityRole>,
+    unsettled_inbound_ticket_id: Option<String>,
+    has_inflight_delegations: bool,
+    requires_engineering_review: bool,
+    has_valid_review_escalation_recipient: bool,
+    delivery_facts: Option<CloseTurnDeliveryFacts>,
+    delivery_facts_error: Option<String>,
+    parent_prior_valid_rejection_count: usize,
+}
+
+impl ValidatedCloseTurnOwnership {
+    pub fn mint(_seal: SubjectMintSeal, input: ValidatedCloseTurnOwnershipInput) -> Self {
+        Self {
+            mode: input.mode,
+            task: input.task,
+            closing_self: input.closing_self,
+            holder: input.holder,
+            outcome: input.outcome,
+            summary: input.summary,
+            user_summary: input.user_summary,
+            explicit_user_summary_provided: input.explicit_user_summary_provided,
+            user_reply: input.user_reply,
+            parsed_stop_reason: input.parsed_stop_reason,
+            next_step: input.next_step,
+            parsed_delivery_outcome: input.parsed_delivery_outcome,
+            effective_delivery_outcome: input.effective_delivery_outcome,
+            checkpoint_title: input.checkpoint_title,
+            should_rollback: input.should_rollback,
+            explicit_verdict: input.explicit_verdict,
+            verified_review_report_path: input.verified_review_report_path,
+            reviewed_delivery_version: input.reviewed_delivery_version,
+            wait_since_board_seq: input.wait_since_board_seq,
+            wake_on_board: input.wake_on_board,
+            is_shared_main_session: input.is_shared_main_session,
+            close_roles: input.close_roles,
+            unsettled_inbound_ticket_id: input.unsettled_inbound_ticket_id,
+            has_inflight_delegations: input.has_inflight_delegations,
+            requires_engineering_review: input.requires_engineering_review,
+            has_valid_review_escalation_recipient: input.has_valid_review_escalation_recipient,
+            delivery_facts: input.delivery_facts,
+            delivery_facts_error: input.delivery_facts_error,
+            parent_prior_valid_rejection_count: input.parent_prior_valid_rejection_count,
+        }
+    }
+
+    pub fn mode(&self) -> CloseTurnMode {
+        self.mode
+    }
+
+    pub fn task(&self) -> &TaskExecutionRef {
+        &self.task
+    }
+
+    pub fn into_parts(self) -> ValidatedCloseTurnOwnershipInput {
+        ValidatedCloseTurnOwnershipInput {
+            mode: self.mode,
+            task: self.task,
+            closing_self: self.closing_self,
+            holder: self.holder,
+            outcome: self.outcome,
+            summary: self.summary,
+            user_summary: self.user_summary,
+            explicit_user_summary_provided: self.explicit_user_summary_provided,
+            user_reply: self.user_reply,
+            parsed_stop_reason: self.parsed_stop_reason,
+            next_step: self.next_step,
+            parsed_delivery_outcome: self.parsed_delivery_outcome,
+            effective_delivery_outcome: self.effective_delivery_outcome,
+            checkpoint_title: self.checkpoint_title,
+            should_rollback: self.should_rollback,
+            explicit_verdict: self.explicit_verdict,
+            verified_review_report_path: self.verified_review_report_path,
+            reviewed_delivery_version: self.reviewed_delivery_version,
+            wait_since_board_seq: self.wait_since_board_seq,
+            wake_on_board: self.wake_on_board,
+            is_shared_main_session: self.is_shared_main_session,
+            close_roles: self.close_roles,
+            unsettled_inbound_ticket_id: self.unsettled_inbound_ticket_id,
+            has_inflight_delegations: self.has_inflight_delegations,
+            requires_engineering_review: self.requires_engineering_review,
+            has_valid_review_escalation_recipient: self.has_valid_review_escalation_recipient,
+            delivery_facts: self.delivery_facts,
+            delivery_facts_error: self.delivery_facts_error,
+            parent_prior_valid_rejection_count: self.parent_prior_valid_rejection_count,
+        }
+    }
+}
+
+/// Inputs for minting an `AdjudicatedCloseTurnConservation` inside `ha-operators/src/subjects/`.
+#[derive(Debug, Clone)]
+pub struct AdjudicatedCloseTurnConservationInput {
     pub mode: CloseTurnMode,
     pub task: TaskExecutionRef,
     pub closing_self: bool,
@@ -711,9 +1118,138 @@ pub struct AdjudicatedCloseTurnConservation {
     pub parent_prior_valid_rejection_count: usize,
 }
 
-/// Final admitted close/turn-end plan emitted by `S4_TASK_CLOSE_TURN`.
+/// Port emitted by `AdjudicateCloseTurnConservation` after evaluating `CROSS_OBJECT_EXIT_TABLE`
+/// (turn-end conservation, ticket conservation, review circuit breaker) and
+/// `adjudicate_engineering_delivery_acceptance`.
+#[derive(Debug, Clone)]
+pub struct AdjudicatedCloseTurnConservation {
+    mode: CloseTurnMode,
+    task: TaskExecutionRef,
+    closing_self: bool,
+    holder: String,
+    effect: CloseTurnEffectKind,
+    outcome: String,
+    ui_conclusion_outcome: String,
+    summary: String,
+    user_summary: String,
+    explicit_user_summary_provided: bool,
+    user_reply: Option<String>,
+    stop_reason: Option<CloseStopReason>,
+    next_step: Option<String>,
+    parsed_delivery_outcome: Option<DeliveryOutcome>,
+    effective_delivery_outcome: Option<DeliveryOutcome>,
+    checkpoint_title: Option<String>,
+    close_roles: Vec<TaskAuthorityRole>,
+    turn_end_task_status: Option<TaskStatus>,
+    review_breaker_escalated: bool,
+    explicit_verdict: Option<String>,
+    verified_review_report_path: Option<String>,
+    reviewed_delivery_version: Option<u64>,
+    verified_review_receipt_id: Option<String>,
+    wait_since_board_seq: Option<u64>,
+    wake_on_board: Option<String>,
+    parent_prior_valid_rejection_count: usize,
+}
+
+impl AdjudicatedCloseTurnConservation {
+    pub fn mint(_seal: SubjectMintSeal, input: AdjudicatedCloseTurnConservationInput) -> Self {
+        Self {
+            mode: input.mode,
+            task: input.task,
+            closing_self: input.closing_self,
+            holder: input.holder,
+            effect: input.effect,
+            outcome: input.outcome,
+            ui_conclusion_outcome: input.ui_conclusion_outcome,
+            summary: input.summary,
+            user_summary: input.user_summary,
+            explicit_user_summary_provided: input.explicit_user_summary_provided,
+            user_reply: input.user_reply,
+            stop_reason: input.stop_reason,
+            next_step: input.next_step,
+            parsed_delivery_outcome: input.parsed_delivery_outcome,
+            effective_delivery_outcome: input.effective_delivery_outcome,
+            checkpoint_title: input.checkpoint_title,
+            close_roles: input.close_roles,
+            turn_end_task_status: input.turn_end_task_status,
+            review_breaker_escalated: input.review_breaker_escalated,
+            explicit_verdict: input.explicit_verdict,
+            verified_review_report_path: input.verified_review_report_path,
+            reviewed_delivery_version: input.reviewed_delivery_version,
+            verified_review_receipt_id: input.verified_review_receipt_id,
+            wait_since_board_seq: input.wait_since_board_seq,
+            wake_on_board: input.wake_on_board,
+            parent_prior_valid_rejection_count: input.parent_prior_valid_rejection_count,
+        }
+    }
+
+    pub fn mode(&self) -> CloseTurnMode {
+        self.mode
+    }
+
+    pub fn task(&self) -> &TaskExecutionRef {
+        &self.task
+    }
+
+    pub fn effect(&self) -> CloseTurnEffectKind {
+        self.effect
+    }
+
+    pub fn outcome(&self) -> &str {
+        &self.outcome
+    }
+
+    pub fn effective_delivery_outcome(&self) -> Option<DeliveryOutcome> {
+        self.effective_delivery_outcome
+    }
+
+    pub fn explicit_verdict(&self) -> Option<&str> {
+        self.explicit_verdict.as_deref()
+    }
+
+    pub fn verified_review_report_path(&self) -> Option<&str> {
+        self.verified_review_report_path.as_deref()
+    }
+
+    pub fn parent_prior_valid_rejection_count(&self) -> usize {
+        self.parent_prior_valid_rejection_count
+    }
+
+    pub fn into_parts(self) -> AdjudicatedCloseTurnConservationInput {
+        AdjudicatedCloseTurnConservationInput {
+            mode: self.mode,
+            task: self.task,
+            closing_self: self.closing_self,
+            holder: self.holder,
+            effect: self.effect,
+            outcome: self.outcome,
+            ui_conclusion_outcome: self.ui_conclusion_outcome,
+            summary: self.summary,
+            user_summary: self.user_summary,
+            explicit_user_summary_provided: self.explicit_user_summary_provided,
+            user_reply: self.user_reply,
+            stop_reason: self.stop_reason,
+            next_step: self.next_step,
+            parsed_delivery_outcome: self.parsed_delivery_outcome,
+            effective_delivery_outcome: self.effective_delivery_outcome,
+            checkpoint_title: self.checkpoint_title,
+            close_roles: self.close_roles,
+            turn_end_task_status: self.turn_end_task_status,
+            review_breaker_escalated: self.review_breaker_escalated,
+            explicit_verdict: self.explicit_verdict,
+            verified_review_report_path: self.verified_review_report_path,
+            reviewed_delivery_version: self.reviewed_delivery_version,
+            verified_review_receipt_id: self.verified_review_receipt_id,
+            wait_since_board_seq: self.wait_since_board_seq,
+            wake_on_board: self.wake_on_board,
+            parent_prior_valid_rejection_count: self.parent_prior_valid_rejection_count,
+        }
+    }
+}
+
+/// Inputs for minting an `AdmittedCloseTurn` inside `ha-operators/src/subjects/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmittedCloseTurn {
+pub struct AdmittedCloseTurnInput {
     pub mode: CloseTurnMode,
     pub task: TaskExecutionRef,
     pub closing_self: bool,
@@ -744,5 +1280,143 @@ pub struct AdmittedCloseTurn {
     pub retain_from_queue: bool,
     pub check_board_lost_wakeup: bool,
     pub post_review_ok_board_message: bool,
+}
+
+/// Final admitted close/turn-end plan emitted by `S4_TASK_CLOSE_TURN`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedCloseTurn {
+    mode: CloseTurnMode,
+    task: TaskExecutionRef,
+    closing_self: bool,
+    effect: CloseTurnEffectKind,
+    outcome: String,
+    ui_conclusion_outcome: String,
+    summary: String,
+    user_summary: String,
+    explicit_user_summary_provided: bool,
+    effective_user_delivery: String,
+    stop_reason: Option<CloseStopReason>,
+    next_step: Option<String>,
+    parsed_delivery_outcome: Option<DeliveryOutcome>,
+    effective_delivery_outcome: Option<DeliveryOutcome>,
+    close_roles: Vec<TaskAuthorityRole>,
+    turn_end_task_status: Option<TaskStatus>,
+    review_breaker_escalated: bool,
+    explicit_verdict: Option<String>,
+    verified_review_report_path: Option<String>,
+    reviewed_delivery_version: Option<u64>,
+    verified_review_receipt_id: Option<String>,
+    wait_since_board_seq: Option<u64>,
+    wake_on_board: Option<String>,
+    hybrid_handoff: CloseTurnHybridHandoffAction,
+    auto_project_name: Option<String>,
+    emit_user_chat: bool,
+    update_in_memory_task: bool,
+    retain_from_queue: bool,
+    check_board_lost_wakeup: bool,
+    post_review_ok_board_message: bool,
+}
+
+impl AdmittedCloseTurn {
+    pub fn mint(_seal: SubjectMintSeal, input: AdmittedCloseTurnInput) -> Self {
+        Self {
+            mode: input.mode,
+            task: input.task,
+            closing_self: input.closing_self,
+            effect: input.effect,
+            outcome: input.outcome,
+            ui_conclusion_outcome: input.ui_conclusion_outcome,
+            summary: input.summary,
+            user_summary: input.user_summary,
+            explicit_user_summary_provided: input.explicit_user_summary_provided,
+            effective_user_delivery: input.effective_user_delivery,
+            stop_reason: input.stop_reason,
+            next_step: input.next_step,
+            parsed_delivery_outcome: input.parsed_delivery_outcome,
+            effective_delivery_outcome: input.effective_delivery_outcome,
+            close_roles: input.close_roles,
+            turn_end_task_status: input.turn_end_task_status,
+            review_breaker_escalated: input.review_breaker_escalated,
+            explicit_verdict: input.explicit_verdict,
+            verified_review_report_path: input.verified_review_report_path,
+            reviewed_delivery_version: input.reviewed_delivery_version,
+            verified_review_receipt_id: input.verified_review_receipt_id,
+            wait_since_board_seq: input.wait_since_board_seq,
+            wake_on_board: input.wake_on_board,
+            hybrid_handoff: input.hybrid_handoff,
+            auto_project_name: input.auto_project_name,
+            emit_user_chat: input.emit_user_chat,
+            update_in_memory_task: input.update_in_memory_task,
+            retain_from_queue: input.retain_from_queue,
+            check_board_lost_wakeup: input.check_board_lost_wakeup,
+            post_review_ok_board_message: input.post_review_ok_board_message,
+        }
+    }
+
+    pub fn mode(&self) -> CloseTurnMode { self.mode }
+    pub fn task(&self) -> &TaskExecutionRef { &self.task }
+    pub fn closing_self(&self) -> bool { self.closing_self }
+    pub fn effect(&self) -> CloseTurnEffectKind { self.effect }
+    pub fn outcome(&self) -> &str { &self.outcome }
+    pub fn ui_conclusion_outcome(&self) -> &str { &self.ui_conclusion_outcome }
+    pub fn summary(&self) -> &str { &self.summary }
+    pub fn user_summary(&self) -> &str { &self.user_summary }
+    pub fn explicit_user_summary_provided(&self) -> bool { self.explicit_user_summary_provided }
+    pub fn effective_user_delivery(&self) -> &str { &self.effective_user_delivery }
+    pub fn stop_reason(&self) -> Option<CloseStopReason> { self.stop_reason }
+    pub fn next_step(&self) -> Option<&str> { self.next_step.as_deref() }
+    pub fn parsed_delivery_outcome(&self) -> Option<DeliveryOutcome> { self.parsed_delivery_outcome }
+    pub fn effective_delivery_outcome(&self) -> Option<DeliveryOutcome> { self.effective_delivery_outcome }
+    pub fn close_roles(&self) -> &[TaskAuthorityRole] { &self.close_roles }
+    pub fn turn_end_task_status(&self) -> Option<TaskStatus> { self.turn_end_task_status }
+    pub fn review_breaker_escalated(&self) -> bool { self.review_breaker_escalated }
+    pub fn explicit_verdict(&self) -> Option<&str> { self.explicit_verdict.as_deref() }
+    pub fn verified_review_report_path(&self) -> Option<&str> { self.verified_review_report_path.as_deref() }
+    pub fn reviewed_delivery_version(&self) -> Option<u64> { self.reviewed_delivery_version }
+    pub fn verified_review_receipt_id(&self) -> Option<&str> { self.verified_review_receipt_id.as_deref() }
+    pub fn wait_since_board_seq(&self) -> Option<u64> { self.wait_since_board_seq }
+    pub fn wake_on_board(&self) -> Option<&str> { self.wake_on_board.as_deref() }
+    pub fn hybrid_handoff(&self) -> &CloseTurnHybridHandoffAction { &self.hybrid_handoff }
+    pub fn auto_project_name(&self) -> Option<&str> { self.auto_project_name.as_deref() }
+    pub fn emit_user_chat(&self) -> bool { self.emit_user_chat }
+    pub fn update_in_memory_task(&self) -> bool { self.update_in_memory_task }
+    pub fn retain_from_queue(&self) -> bool { self.retain_from_queue }
+    pub fn check_board_lost_wakeup(&self) -> bool { self.check_board_lost_wakeup }
+    pub fn post_review_ok_board_message(&self) -> bool { self.post_review_ok_board_message }
+
+    pub fn into_parts(self) -> AdmittedCloseTurnInput {
+        AdmittedCloseTurnInput {
+            mode: self.mode,
+            task: self.task,
+            closing_self: self.closing_self,
+            effect: self.effect,
+            outcome: self.outcome,
+            ui_conclusion_outcome: self.ui_conclusion_outcome,
+            summary: self.summary,
+            user_summary: self.user_summary,
+            explicit_user_summary_provided: self.explicit_user_summary_provided,
+            effective_user_delivery: self.effective_user_delivery,
+            stop_reason: self.stop_reason,
+            next_step: self.next_step,
+            parsed_delivery_outcome: self.parsed_delivery_outcome,
+            effective_delivery_outcome: self.effective_delivery_outcome,
+            close_roles: self.close_roles,
+            turn_end_task_status: self.turn_end_task_status,
+            review_breaker_escalated: self.review_breaker_escalated,
+            explicit_verdict: self.explicit_verdict,
+            verified_review_report_path: self.verified_review_report_path,
+            reviewed_delivery_version: self.reviewed_delivery_version,
+            verified_review_receipt_id: self.verified_review_receipt_id,
+            wait_since_board_seq: self.wait_since_board_seq,
+            wake_on_board: self.wake_on_board,
+            hybrid_handoff: self.hybrid_handoff,
+            auto_project_name: self.auto_project_name,
+            emit_user_chat: self.emit_user_chat,
+            update_in_memory_task: self.update_in_memory_task,
+            retain_from_queue: self.retain_from_queue,
+            check_board_lost_wakeup: self.check_board_lost_wakeup,
+            post_review_ok_board_message: self.post_review_ok_board_message,
+        }
+    }
 }
 

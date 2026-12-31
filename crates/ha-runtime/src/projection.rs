@@ -579,12 +579,15 @@ impl KernelRuntime {
             obj.insert("tasksVersion".into(), Value::from(next_tasks_version));
         }
         if !obj.contains_key("projection") {
-            let mut proj = self.authoritative_status_projection();
-            proj.tasks_version = obj
+            let proj = self.authoritative_status_projection();
+            let tasks_ver = obj
                 .get("tasksVersion")
                 .and_then(Value::as_u64)
                 .unwrap_or(next_tasks_version);
-            if let Ok(proj_val) = serde_json::to_value(&proj) {
+            if let Ok(mut proj_val) = serde_json::to_value(&proj) {
+                if let Some(proj_obj) = proj_val.as_object_mut() {
+                    proj_obj.insert("tasksVersion".into(), Value::from(tasks_ver));
+                }
                 obj.insert("projection".into(), proj_val);
             }
         }
@@ -1465,7 +1468,7 @@ impl KernelRuntime {
         );
         let admitted = pipeline_runtime::ontology::CompositeChip::run(&ha_operators::subjects::s11_projection::s11_board_projection(), &ctx, req)
             .expect("ScopeStatus projection admission must succeed for non-empty caller");
-        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
+        let scoped_project_id = admitted.scoped_project().map(|p| p.as_str());
         let tasks = self.list_tasks(scoped_project_id);
         self.render_scope_status_from_admitted(caller_agent_key, &admitted, &tasks)
     }
@@ -1476,7 +1479,7 @@ impl KernelRuntime {
         admitted: &ha_types::AdmittedBoardProjection,
         tasks: &[ProjectedTask],
     ) -> Value {
-        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
+        let scoped_project_id = admitted.scoped_project().map(|p| p.as_str());
         let (global_busy, active_snapshot, qset, proj_meta, workspaces_snapshot) = {
             let (meta, workspaces_snapshot) = {
                 let ws_st = self.read_workspaces();
@@ -1584,15 +1587,15 @@ impl KernelRuntime {
         );
         let admitted = pipeline_runtime::ontology::CompositeChip::run(&ha_operators::subjects::s11_projection::s11_board_projection(), &ctx, req)
             .expect("UnifiedStateSnapshot projection admission must succeed");
-        let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
+        let scoped_project_id = admitted.scoped_project().map(|p| p.as_str());
         let s11_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
-            .projected_tasks
+            .projected_tasks()
             .iter()
             .map(|f| (f.task_id.as_str(), f))
             .collect();
         let tasks = self.list_tasks(scoped_project_id);
         let scope = self.render_scope_status_from_admitted(caller_agent_key, &admitted, &tasks);
-        let tickets: Vec<Value> = if admitted.include_tickets {
+        let tickets: Vec<Value> = if admitted.include_tickets() {
             let raw_tickets = self.list_structured_tickets(scoped_project_id);
             let live_task_ids: HashSet<String> = tasks
                 .iter()
@@ -2482,7 +2485,7 @@ impl KernelRuntime {
             req,
         )
         .expect("AuthoritativeStatus projection admission must succeed")
-        .authoritative_status
+        .into_authoritative_status()
     }
 }
 

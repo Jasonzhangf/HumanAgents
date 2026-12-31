@@ -75,9 +75,9 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
     let plan = { use pipeline_runtime::ontology::CompositeChip; ha_operators::subjects::s1_governance::s1_policy_governance().run(&ha_operators::subjects::s1_governance::DEFAULT_S1_POLICY_GOVERNANCE_TABLE, 
         ha_types::PolicyMutationRequest::new(actor_role, actor_pid, requested_scope, target_pid, action),
     ) }?;
-    let plan_pid = plan.target_project.as_ref().map(|p| p.as_str());
+    let plan_pid = plan.target_project().map(|p| p.as_str());
 
-    match plan.action {
+    match plan.action() {
         ha_types::PolicyActionKind::AddAllowedPath => {
             let pid = plan_pid.ok_or("add_allowed_path 仅支持绑定到具体 projectId")?;
             let path = ctx.args.trimmed("path").ok_or("add_allowed_path 缺少非空 path 参数")?;
@@ -97,7 +97,7 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
                 .map_err(|e| e.to_string())?;
             ok_payload(json!({ "ok": true, "action": action, "projectId": pid, "allowedPaths": paths }))
         }
-        ha_types::PolicyActionKind::UpdatePolicy => match &plan.scope {
+        ha_types::PolicyActionKind::UpdatePolicy => match plan.scope() {
             ha_types::PolicyScope::Global => {
                 let mut cur = ctx.rt.get_runtime_policy_overrides();
                 if let Some(p) = ctx.args.parse_strict("roleSandboxUnrestricted")? {
@@ -2069,8 +2069,9 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     ..Default::default()
                 })
                 .map(|view| {
-                    open_bug_total = view.total_matched;
-                    view.items
+                    open_bug_total = view.total_matched();
+                    view.into_parts()
+                        .items
                         .into_iter()
                         .map(|item| {
                             if compact {
@@ -2755,11 +2756,11 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             },
         ) }?;
 
-        if admitted.need_mkdir_local {
-            ha_types::atomic_fs::ensure_dir(std::path::Path::new(&admitted.raw_cwd)).map_err(|e| {
+        if admitted.need_mkdir_local() {
+            ha_types::atomic_fs::ensure_dir(std::path::Path::new(admitted.raw_cwd())).map_err(|e| {
                 err_text(
                     AgentErrorCode::OperationFailed,
-                    &format!("创建本地目录失败（{}）：{e}", admitted.raw_cwd),
+                    &format!("创建本地目录失败（{}）：{e}", admitted.raw_cwd()),
                 )
             })?;
         }
@@ -2770,20 +2771,20 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .workspaces
             .workspaces
             .iter()
-            .find(|w| w.cwd.trim() == admitted.raw_cwd && w.machine_id == admitted.machine_id)
+            .find(|w| w.cwd.trim() == admitted.raw_cwd() && w.machine_id.as_deref() == admitted.machine_id())
             .cloned();
 
         let (ws, already_exists) = if let Some(ws) = existing {
             (ws, true)
         } else {
             let mut ws = ctx.rt.create_workspace_with_machine(
-                &admitted.name,
-                &admitted.raw_cwd,
-                admitted.machine_id.clone(),
-                admitted.machine_name.clone(),
+                admitted.name(),
+                admitted.raw_cwd(),
+                admitted.machine_id().map(ToString::to_string),
+                admitted.machine_name().map(ToString::to_string),
             );
             if let (Some(pname), Some(first_proj)) =
-                (admitted.project_name.as_deref(), ws.projects.first())
+                (admitted.project_name(), ws.projects.first())
             {
                 if let Ok(updated_proj) = ctx.rt.update_project(&first_proj.id, Some(pname), None) {
                     if let Some(p0) = ws.projects.first_mut() {
@@ -2816,7 +2817,7 @@ pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let remote_sync = match ws.machine_id.as_deref() {
             Some(rid) => Some(
                 ctx.rt
-                    .sync_workspace_to_remote_node(rid, &ws, admitted.create_if_missing)
+                    .sync_workspace_to_remote_node(rid, &ws, admitted.create_if_missing())
                     .await,
             ),
             None => None,

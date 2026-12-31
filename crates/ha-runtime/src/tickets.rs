@@ -255,25 +255,25 @@ impl KernelRuntime {
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let ticket_id = match effective_parent_ticket {
                     Some(pt) if !pt.trim().is_empty() => self.next_sub_ticket_id(pt),
-                    _ => self.next_root_ticket_id(&dispatch.from_agent_key),
+                    _ => self.next_root_ticket_id(dispatch.from_agent_key()),
                 };
-                let ticket_ref = TicketCommitmentRef::new(&ticket_id, dispatch.project.clone())
+                let ticket_ref = TicketCommitmentRef::new(&ticket_id, dispatch.project().clone())
                     .map_err(KernelError::Invalid)?;
                 let rec = TicketRecord {
                     ticket_id: ticket_ref.as_str().to_string(),
                     parent_ticket_id: effective_parent_ticket.map(ToString::to_string),
-                    project_id: dispatch.project.as_str().to_string(),
-                    kind: dispatch.kind.clone(),
-                    title: dispatch.title.clone(),
-                    description: dispatch.description.clone(),
+                    project_id: dispatch.project().as_str().to_string(),
+                    kind: dispatch.kind().to_string(),
+                    title: dispatch.title().to_string(),
+                    description: dispatch.description().to_string(),
                     status: TicketStatus::Open,
-                    assignee_agent_key: dispatch.assignee_agent_key.clone(),
-                    from_agent_key: dispatch.from_agent_key.clone(),
+                    assignee_agent_key: dispatch.assignee_agent_key().to_string(),
+                    from_agent_key: dispatch.from_agent_key().to_string(),
                     from_project_id: caller_proj.map(ToString::to_string),
                     from_task_id: from_task.map(ToString::to_string),
                     linked_task_id: None,
                     remote_origin: remote_origin.cloned(),
-                    bug_ids: dispatch.bugs.iter().map(ToString::to_string).collect(),
+                    bug_ids: dispatch.bugs().iter().map(ToString::to_string).collect(),
                     review_receipts: Vec::new(),
                     summary: None,
                     resolution: None,
@@ -1702,17 +1702,17 @@ pub fn create_ticket_via_chip(
                 KernelError::Invalid("TICKET_REUSE_DELEGATION_TABLE reuse fact disappeared".into())
             })?;
             let ticket_ref =
-                TicketCommitmentRef::new(&existing_tkt.ticket_id, plan.dispatch.project.clone())
+                TicketCommitmentRef::new(&existing_tkt.ticket_id, plan.dispatch.project().clone())
                     .map_err(KernelError::Invalid)?;
             if plan.reuse_action == TicketReuseDelegationAction::ReuseUpgradeKind {
                 let mut up = BTreeMap::new();
-                up.insert("kind".into(), Value::String(plan.dispatch.kind.clone()));
+                up.insert("kind".into(), Value::String(plan.dispatch.kind().to_string()));
                 up.insert(
                     "updatedBy".into(),
-                    Value::String(plan.dispatch.from_agent_key.clone()),
+                    Value::String(plan.dispatch.from_agent_key().to_string()),
                 );
                 rt.append_ticket_journal_event(&ticket_ref, "ticket.updated", up)?;
-                existing_tkt.kind = plan.dispatch.kind.clone();
+                existing_tkt.kind = plan.dispatch.kind().to_string();
                 rt.broadcast_update(
                     "ticket.updated",
                     json!({
@@ -1722,7 +1722,7 @@ pub fn create_ticket_via_chip(
                     }),
                 );
             }
-            if let Some(first_bug) = plan.dispatch.bugs.first() {
+            if let Some(first_bug) = plan.dispatch.bugs().first() {
                 if let Some(existing_bug) = rt.get_bug_by_ref(first_bug) {
                     if ha_operators::fsm::is_bug_op_enabled(
                         existing_bug.status,
@@ -1733,7 +1733,7 @@ pub fn create_ticket_via_chip(
                             crate::bugs::BugChipPatch {
                                 status: Some(ha_types::BugStatus::InProgress),
                                 linked_ticket_id: Some(ticket_ref.as_str()),
-                                updated_by: &plan.dispatch.from_agent_key,
+                                updated_by: plan.dispatch.from_agent_key(),
                                 ..Default::default()
                             },
                         )?;
@@ -1745,32 +1745,32 @@ pub fn create_ticket_via_chip(
                 && !rt.ticket_has_active_linked_task(&existing_tkt);
             if is_cross_project && should_wake_receiver {
                 let target_explicit =
-                    default_explicit_agent_for_project(plan.dispatch.project.as_str());
-                let target_cwd = rt.find_project_cwd(plan.dispatch.project.as_str());
-                let bug_context_block = rt.format_bugs_context_for_refs(&plan.dispatch.bugs);
+                    default_explicit_agent_for_project(plan.dispatch.project().as_str());
+                let target_cwd = rt.find_project_cwd(plan.dispatch.project().as_str());
+                let bug_context_block = rt.format_bugs_context_for_refs(plan.dispatch.bugs());
                 let resume_directive = format!(
                     "[续办已有持久化 Ticket {ticket_ref} · 来自 {}]\n类型：{}\n标题：{}\n详情：{}{bug_context_block}\n\n该 Bug 已存在未关闭的持久化 Ticket（{ticket_ref}），请直接沿用此工单继续推进（严禁新建重复单据）：\n1. 若尚未派发独立隐式执行任务，请立即调用 task.create(ticketId=\"{ticket_ref}\", ...) 派发执行；\n2. 完成后调用 ticket.resolve(ticketId=\"{ticket_ref}\", resolution=\"...\") 或 ticket.reject(ticketId=\"{ticket_ref}\", reason=\"...\") 收口。",
-                    plan.dispatch.from_agent_key,
+                    plan.dispatch.from_agent_key(),
                     existing_tkt.kind,
                     existing_tkt.title,
-                    plan.dispatch.description
+                    plan.dispatch.description()
                 );
                 let target_sid = rt.resolve_external_ingress_session_id(&target_explicit);
                 rt.create_task(
                     TaskCreateInput {
                         title: format!("续办 Ticket [{ticket_ref}] {}", existing_tkt.title),
                         directive: resume_directive,
-                        project_id: Some(plan.dispatch.project.to_string()),
+                        project_id: Some(plan.dispatch.project().to_string()),
                         parent_task_id: None,
                         ticket_id: Some(ticket_ref.to_string()),
-                        creator_id: Some(plan.dispatch.from_agent_key.clone()),
+                        creator_id: Some(plan.dispatch.from_agent_key().to_string()),
                         initial_owner: Some(target_explicit.clone()),
                         agent_key: Some(target_explicit),
                         session_id: Some(target_sid),
                         workspace_cwd: target_cwd,
                         task_kind: Some(plan.default_task_kind),
                         delivery_event_id: Some(format!("event:ticket_received:{ticket_ref}")),
-                        bug_ids: plan.dispatch.bugs.iter().map(ToString::to_string).collect(),
+                        bug_ids: plan.dispatch.bugs().iter().map(ToString::to_string).collect(),
                         ..Default::default()
                     },
                     true,
@@ -1796,9 +1796,9 @@ pub fn create_ticket_via_chip(
             )?;
 
             rt.link_bugs_to_ticket_and_advance(
-                &plan.dispatch.bugs,
+                plan.dispatch.bugs(),
                 &ticket_ref,
-                &plan.dispatch.from_agent_key,
+                plan.dispatch.from_agent_key(),
             )?;
 
             if !suppress_explicit_wakeup && rec.from_agent_key != rec.assignee_agent_key {
@@ -1934,8 +1934,8 @@ pub fn settle_ticket_via_chip(
         .run(&ctx, req)
         .map_err(KernelError::Invalid)?;
 
-    let settled_rejected = admitted.to == TicketStatus::Rejected;
-    let trimmed_res = admitted.resolution.as_deref().unwrap_or("");
+    let settled_rejected = admitted.to() == TicketStatus::Rejected;
+    let trimmed_res = admitted.resolution().unwrap_or("");
     let kind = if settled_rejected {
         "ticket.rejected"
     } else {
@@ -1966,9 +1966,9 @@ pub fn settle_ticket_via_chip(
     }
     data.insert(
         "deliveryOutcome".into(),
-        Value::String(admitted.delivery_outcome.as_str().to_string()),
+        Value::String(admitted.delivery_outcome().as_str().to_string()),
     );
-    let ticket_ref = &admitted.ticket;
+    let ticket_ref = admitted.ticket();
     let ticket_event = rt.append_ticket_journal_event(ticket_ref, kind, data)?;
     let updated = rt
         .get_structured_ticket_by_ref(ticket_ref)

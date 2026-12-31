@@ -85,7 +85,7 @@ async fn task_lifecycle_sse_broadcasts_attach_inline_task_version_and_projection
         assert_eq!(rt.tasks_version(), got_ver);
         assert_eq!(
             data["projection"]["global"]["liveCount"].as_u64(),
-            Some(rt.authoritative_status_projection().global.live_count as u64)
+            Some(rt.authoritative_status_projection().global().live_count as u64)
         );
     }
 

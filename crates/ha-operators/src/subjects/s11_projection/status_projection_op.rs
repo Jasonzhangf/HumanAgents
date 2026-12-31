@@ -1,5 +1,5 @@
 use ha_types::{
-    project_id_from_agent_key, AgentRuntimeStatus, TaskSnapshot, TaskStage,
+    __mint_seal, project_id_from_agent_key, AgentRuntimeStatus, TaskSnapshot, TaskStage,
     TaskStatus, TicketStatus, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 pub use ha_types::{
@@ -640,12 +640,13 @@ pub fn project_registry_status_with_active(
         active_task_ids,
         0,
     );
+    let (_ver, global, projects, agents) = snap.into_parts();
     let mut out = RegistryStatusSummary {
-        global_live_count: snap.global.live_count,
-        global_waiting_count: snap.global.waiting_count,
+        global_live_count: global.live_count,
+        global_waiting_count: global.waiting_count,
         ..Default::default()
     };
-    for (pid, p) in snap.projects {
+    for (pid, p) in projects {
         if p.live_count > 0 {
             out.project_live_counts.insert(pid.clone(), p.live_count);
         }
@@ -653,7 +654,7 @@ pub fn project_registry_status_with_active(
             out.project_waiting_counts.insert(pid, p.waiting_count);
         }
     }
-    for (akey, a) in snap.agents {
+    for (akey, a) in agents {
         if a.live_count > 0 {
             out.agent_live_counts.insert(akey.clone(), a.live_count);
         }
@@ -834,16 +835,17 @@ pub fn project_authoritative_status_snapshot_with_active(
     }
 
     let active_project_count = proj_map.values().filter(|p| p.live_count > 0).count();
-    AuthoritativeStatusProjection {
+    AuthoritativeStatusProjection::mint(
+        __mint_seal(),
         tasks_version,
-        global: GlobalStatusProjection {
+        GlobalStatusProjection {
             live_count: global_live,
             waiting_count: global_waiting,
             active_project_count,
         },
-        projects: proj_map,
-        agents: agent_map,
-    }
+        proj_map,
+        agent_map,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
