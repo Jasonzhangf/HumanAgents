@@ -62,11 +62,15 @@ pub fn adaptive_host_profile(low_power: bool) -> (&'static str, usize, usize, us
         .map(|n| n.get())
         .unwrap_or(4);
     let mem_mb = detect_host_memory_mb();
-    if low_power || mem_mb < 1_024 || cores <= 1 {
+    let is_small =
+        ha_operators::system_metrics_op::is_small_machine_for_throttling(cores, mem_mb);
+    if mem_mb < 1_024 || cores <= 1 {
         ("low-power", 1, 4, 2)
+    } else if low_power && is_small {
+        ("low-power", cores.clamp(2, 2), 6, 4)
     } else if mem_mb < 4_096 || cores <= 4 {
         ("compact", cores.clamp(2, 4), 8, 4)
-    } else if mem_mb < 24_576 || cores < 16 {
+    } else if low_power || mem_mb < 24_576 || cores < 16 {
         ("balanced", (cores / 2).clamp(4, 8), 24, 16)
     } else {
         (

@@ -814,14 +814,24 @@ fn detect_startup_power_tier(args: &[String]) -> ha_operators::system_metrics_op
     let data_root = read_arg(args, "--data-root")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".humanagent")));
+    let is_small_host = {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let mem_mb = ha_runtime::detect_host_memory_mb();
+        ha_operators::system_metrics_op::is_small_machine_for_throttling(cores, mem_mb)
+    };
     if let Some(root) = data_root {
         if let Ok(raw) = std::fs::read_to_string(root.join("power-mode.json")) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                 if let Some(t) = v.get("tier").and_then(|x| x.as_str()).and_then(PowerTier::parse_wire) {
+                    if t == PowerTier::LowPower && !is_small_host {
+                        return PowerTier::Normal;
+                    }
                     return t;
                 }
                 if let Some(enabled) = v.get("enabled").and_then(|x| x.as_bool()) {
-                    return if enabled {
+                    return if enabled && is_small_host {
                         PowerTier::LowPower
                     } else {
                         PowerTier::Normal

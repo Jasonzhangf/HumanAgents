@@ -399,6 +399,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev!("provider.health", "sse", "ProviderHealth", "WebUI", "RefreshProviders", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/provider_health.rs"),
     ev!("provider.error_reported", "sse", "ClusterSync", "WebUI", "NotifyProviderError", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/cluster/sync.rs"),
     ev!("cluster.updated", "sse", "ClusterSync", "WebUI", "RefreshCluster", "none", "sse_reconnect", false, Some("refresh_workspaces"), "crates/ha-runtime/src/cluster/sync.rs"),
+    ev!("cluster.local_self_protection", "sse", "ClusterSync", "WebUI", "RefreshCluster", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/plugins.rs"),
     ev!("hot_override.updated", "sse", "HotOverride", "WebUI", "RefreshSettings", "none", "sse_reconnect", false, None, "crates/ha-runtime/src/hot_override.rs"),
     ev!("connection_route.updated", "sse", "ConnectionRoute", "WebUI", "RefreshCluster", "none", "sse_reconnect", false, Some("refresh_workspaces"), "crates/ha-runtime/src/cluster/transport.rs"),
     ev!("qqbot.inbound", "sse", "QqbotBridge", "WebUI", "RefreshGateway", "none", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/qqbot.rs"),

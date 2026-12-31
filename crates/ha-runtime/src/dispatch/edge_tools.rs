@@ -138,6 +138,20 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                             &format!("无效的 tier `{tier_raw}`（支持 normal | low_power | ultra_low_power）"),
                         )
                     })?;
+                if tier != ha_operators::system_metrics_op::PowerTier::Normal {
+                    let cores = std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4);
+                    let mem_mb = crate::detect_host_memory_mb();
+                    if !ha_operators::system_metrics_op::is_small_machine_for_throttling(
+                        cores, mem_mb,
+                    ) {
+                        return Err(err_text(
+                            AgentErrorCode::InvalidInput,
+                            "低功耗限流仅适用于小机器/边缘节点（<=4核或<8GB内存），禁止在健康多核主机上启用 low_power/ultra_low_power 限流。",
+                        ));
+                    }
+                }
                 let mut next = ctx.rt.read_config().power_mode.clone();
                 next.tier = Some(tier);
                 next.enabled = tier != ha_operators::system_metrics_op::PowerTier::Normal;
