@@ -708,8 +708,23 @@ fn is_non_public_host(host: &str) -> bool {
     loopback || private_v4
 }
 
-/// Pure classifier identifying local-deployed model providers (never matches cloud proxies such
-/// as `rcc-responses` on `http://127.0.0.1:4444` with `model = "auto"`).
+fn is_concrete_model_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto")
+}
+
+fn catalog_is_exclusively_local(models: &[String]) -> bool {
+    let has_concrete = models.iter().any(|m| is_concrete_model_name(m));
+    has_concrete
+        && models
+            .iter()
+            .filter(|m| is_concrete_model_name(m))
+            .all(|m| contains_local_engine_marker(m))
+}
+
+/// Pure classifier identifying local-deployed model providers (never matches multi-model
+/// cloud proxies such as `rcc-responses` on `http://127.0.0.1:4444` with `model = "auto"`,
+/// even when their synced `models` catalog includes local image entries).
 pub fn is_local_deployed_provider(
     provider_id: &str,
     base_url: &str,
@@ -717,14 +732,17 @@ pub fn is_local_deployed_provider(
     model: &str,
     models: &[String],
 ) -> bool {
-    let marker_hit = contains_local_engine_marker(provider_id)
-        || contains_local_engine_marker(label)
-        || contains_local_engine_marker(model)
-        || models.iter().any(|m| contains_local_engine_marker(m));
     let (host, port) = extract_host_and_port(base_url);
+    let non_public_or_empty_host = host.is_empty() || is_non_public_host(&host);
+    let explicit_marker_hit = contains_local_engine_marker(provider_id)
+        || contains_local_engine_marker(label)
+        || contains_local_engine_marker(model);
+    let catalog_local_hit = !is_concrete_model_name(model)
+        && non_public_or_empty_host
+        && catalog_is_exclusively_local(models);
     let host_port_hit = is_non_public_host(&host)
         && port.is_some_and(|p| LOCAL_MODEL_INFERENCE_PORTS.contains(&p));
-    marker_hit || host_port_hit
+    explicit_marker_hit || catalog_local_hit || host_port_hit
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

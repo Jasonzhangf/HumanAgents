@@ -1190,13 +1190,20 @@ mod tests {
             "omlx/Qwen4-35B-A3B-oQ8e-mtp",
         ))
         .expect("upsert rcc-10000");
-        rt.upsert_provider_pool_entry(mk_entry(
+        let mut rcc_responses_entry = mk_entry(
             "rcc-responses",
             "http://127.0.0.1:4444",
             "RCC Responses",
             "auto",
-        ))
-        .expect("upsert rcc-responses");
+        );
+        rcc_responses_entry.models = vec![
+            "deepseek-v4.1-flash-1214".into(),
+            "gpt-6.2-sol".into(),
+            "mlx-community/Ideogram-4.6-dev-8bit".into(),
+            "local-image.ideogram-4.6-dev-mlx-8bit".into(),
+        ];
+        rt.upsert_provider_pool_entry(rcc_responses_entry)
+            .expect("upsert rcc-responses");
 
         // Local rcc-10000 caps at 4 by default.
         let mut local_permits = Vec::new();
