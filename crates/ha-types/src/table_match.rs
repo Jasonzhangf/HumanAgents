@@ -117,3 +117,19 @@ pub fn find_alias_exact<T: Copy>(
         .expect(table_name)
         .map(|&(_, value)| value)
 }
+
+/// Reverse-looks up the unique canonical label for a typed value in a `(label, value)` table.
+pub fn find_label_by_value<T: Copy + PartialEq>(
+    table: &[(&'static str, T)],
+    value: T,
+    table_name: &'static str,
+) -> &'static str {
+    let mut matched = None;
+    for &(label, entry) in table {
+        if entry == value {
+            assert!(matched.is_none(), "{table_name} must have unique values");
+            matched = Some(label);
+        }
+    }
+    matched.unwrap_or_else(|| panic!("{table_name} missing label"))
+}

@@ -663,6 +663,48 @@ pub enum PlanStepStatus {
     Skipped,
 }
 
+// @table:protocols id=ha_types.plan_step_status_wire object=PlanStepStatus direction=bidirectional
+const PLAN_STEP_STATUS_WIRE_TABLE: &[(&str, PlanStepStatus)] = &[
+    ("pending", PlanStepStatus::Pending),
+    ("in_progress", PlanStepStatus::InProgress),
+    ("done", PlanStepStatus::Done),
+    ("edited", PlanStepStatus::Edited),
+    ("removed", PlanStepStatus::Removed),
+    ("failed", PlanStepStatus::Failed),
+    ("skipped", PlanStepStatus::Skipped),
+];
+
+// @table:protocols id=ha_types.plan_step_status_legacy_alias object=PlanStepStatusLegacyAlias direction=inbound
+const PLAN_STEP_STATUS_LEGACY_ALIAS_TABLE: &[(&str, PlanStepStatus)] = &[
+    ("inprogress", PlanStepStatus::InProgress),
+    ("completed", PlanStepStatus::Done),
+];
+
+impl PlanStepStatus {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        crate::table_match::find_alias_ci(
+            PLAN_STEP_STATUS_WIRE_TABLE,
+            raw,
+            "PLAN_STEP_STATUS_WIRE_TABLE must have unique aliases",
+        )
+        .or_else(|| {
+            crate::table_match::find_alias_ci(
+                PLAN_STEP_STATUS_LEGACY_ALIAS_TABLE,
+                raw,
+                "PLAN_STEP_STATUS_LEGACY_ALIAS_TABLE must have unique aliases",
+            )
+        })
+    }
+
+    pub fn wire_label(self) -> &'static str {
+        crate::table_match::find_label_by_value(
+            PLAN_STEP_STATUS_WIRE_TABLE,
+            self,
+            "PLAN_STEP_STATUS_WIRE_TABLE",
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanStep {
@@ -1712,5 +1754,28 @@ mod task_wire_alias_tests {
         assert_eq!(SubagentRole::parse_loose("planner"), Some(SubagentRole::Worker));
         assert_eq!(SubagentRole::parse_loose("techmaster"), Some(SubagentRole::TechMaster));
         assert_eq!(SubagentRole::parse_loose("ghost"), None);
+    }
+
+    #[test]
+    fn plan_step_status_wire_table_roundtrips_and_rejects_unknown() {
+        for status in [
+            PlanStepStatus::Pending,
+            PlanStepStatus::InProgress,
+            PlanStepStatus::Done,
+            PlanStepStatus::Edited,
+            PlanStepStatus::Removed,
+            PlanStepStatus::Failed,
+            PlanStepStatus::Skipped,
+        ] {
+            let wire = serde_json::to_value(status).expect("serialize plan step status");
+            let raw = wire.as_str().expect("plan step wire string");
+            assert_eq!(PlanStepStatus::parse_loose(raw), Some(status));
+            assert_eq!(PlanStepStatus::parse_loose(status.wire_label()), Some(status));
+        }
+        assert_eq!(PlanStepStatus::parse_loose("inprogress"), Some(PlanStepStatus::InProgress));
+        assert_eq!(PlanStepStatus::parse_loose("completed"), Some(PlanStepStatus::Done));
+        assert_eq!(PlanStepStatus::parse_loose("teleporting"), None);
+        assert_eq!(PlanStepStatus::InProgress.wire_label(), "in_progress");
+        assert_eq!(PlanStepStatus::Done.wire_label(), "done");
     }
 }

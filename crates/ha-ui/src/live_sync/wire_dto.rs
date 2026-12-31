@@ -125,19 +125,6 @@ struct PlanStepsEnvelope {
     plan_steps: Option<Vec<PlanStepWire>>,
 }
 
-fn parse_plan_step_status(raw: &str) -> PlanStepStatus {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "pending" => PlanStepStatus::Pending,
-        "in_progress" | "inprogress" => PlanStepStatus::InProgress,
-        "done" | "completed" => PlanStepStatus::Done,
-        "edited" => PlanStepStatus::Edited,
-        "removed" => PlanStepStatus::Removed,
-        "failed" => PlanStepStatus::Failed,
-        "skipped" => PlanStepStatus::Skipped,
-        _ => PlanStepStatus::Pending,
-    }
-}
-
 pub(crate) fn parse_plan_steps_value(v: &Value) -> Vec<PlanStep> {
     let Ok(envelope) = serde_json::from_value::<PlanStepsEnvelope>(v.clone()) else {
         return Vec::new();
@@ -153,7 +140,10 @@ pub(crate) fn parse_plan_steps_value(v: &Value) -> Vec<PlanStep> {
             Some(PlanStep {
                 id,
                 title,
-                status: parse_plan_step_status(step.status.as_deref().unwrap_or("pending")),
+                status: step
+                    .status
+                    .as_deref()
+                    .and_then(PlanStepStatus::parse_loose)?,
                 previous_title: clean_opt(step.previous_title),
             })
         })
@@ -740,7 +730,10 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
             Some(PlanStep {
                 id: clean_opt(step.id).unwrap_or_else(|| format!("step-{}", idx + 1)),
                 title,
-                status: parse_plan_step_status(step.status.as_deref().unwrap_or("pending")),
+                status: step
+                    .status
+                    .as_deref()
+                    .and_then(PlanStepStatus::parse_loose)?,
                 previous_title: clean_opt(step.previous_title),
             })
         })
@@ -2619,5 +2612,22 @@ mod tests {
         }))
         .expect("valid fallback status");
         assert_eq!(fallback.status, TaskStatus::Running);
+    }
+
+    #[test]
+    fn plan_step_status_uses_wire_table_and_drops_unknown_or_missing_status() {
+        let steps = parse_plan_steps_value(&json!({
+            "plan_steps": [
+                { "title": "a", "status": "inprogress" },
+                { "title": "b", "status": "completed" },
+                { "title": "c", "status": "teleporting" },
+                { "title": "d" },
+                { "title": "e", "status": "in_progress" }
+            ]
+        }));
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].status, PlanStepStatus::InProgress);
+        assert_eq!(steps[1].status, PlanStepStatus::Done);
+        assert_eq!(steps[2].status, PlanStepStatus::InProgress);
     }
 }
