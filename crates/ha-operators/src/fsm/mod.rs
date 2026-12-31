@@ -60,6 +60,7 @@ pub use execution_dag_op::{
     TASK_UPDATE_GOAL_PERMISSION_TABLE, TURN_CONTEXT_INFLIGHT_PROJECTION_TABLE,
 };
 pub mod inbox_fsm_op;
+pub mod learned_permission_fsm_op;
 pub mod managed_exec_fsm_op;
 pub mod memory_approval_fsm_op;
 pub mod memory_coalesce_op;
@@ -217,6 +218,10 @@ pub use inbox_fsm_op::{
     InboxFinalizeSettleRule, InboxOp, InboxReconcileAction,
     InboxReconcileFacts, InboxReconcileRule, INBOX_CONSUMABLE_ROLE_TABLE,
     INBOX_FINALIZE_SETTLE_TABLE, INBOX_RECONCILE_TABLE, INBOX_ZOMBIE_TTL_SECS,
+};
+pub use learned_permission_fsm_op::{
+    evaluate_learned_permission_transition, LearnedPermissionEvent, LearnedPermissionStatus,
+    LEARNED_PERMISSION_TRANSITION_TABLE,
 };
 pub use managed_exec_fsm_op::{
     evaluate_exec_job_access, evaluate_exec_status_poll, evaluate_exec_timeout_source,
