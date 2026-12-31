@@ -803,3 +803,141 @@ pub fn bad(call: &ToolCall, caller_role: ConsoleAgentRole, role: ConsoleAgentRol
     let ops_err = operators_build::check_crate_dir(&ops_neg.path).expect_err("ops G11 must reject");
     assert!(ops_err.join("\n").contains("COMPILE_GATE_VIOLATION [G11]"));
 }
+
+#[test]
+fn types_gate_enforces_g12_g13a_g14_and_g15_ast_contracts() {
+    let neg = TempCrateDir::new("types_ast_neg");
+    neg.write_file(
+        "src/ontology/bad.rs",
+        r#"
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub struct ForgedScopeId(String);
+
+pub struct AdmittedNewProof {
+    pub flag: bool,
+}
+
+impl Deref for LeakId {
+    type Target = str;
+    fn deref(&self) -> &str { &self.0 }
+}
+
+impl From<LeakId> for String {
+    fn from(v: LeakId) -> Self { v.0 }
+}
+
+impl_ontology_str_ref!(LeakMacroId, inner);
+
+pub fn parse_raw(raw: &str) -> u8 {
+    match raw {
+        "alpha" => 1,
+        "beta" => 2,
+        _ => 0,
+    }
+}
+"#,
+    );
+    let err = types_build::check_crate_dir(&neg.path).expect_err("must reject G12/G13a/G14/G15");
+    let joined = err.join("\n");
+    assert!(joined.contains("COMPILE_GATE_VIOLATION [G12]"), "missing G12:\n{joined}");
+    assert!(joined.contains("ForgedScopeId"), "missing G12 struct:\n{joined}");
+    assert!(joined.contains("COMPILE_GATE_VIOLATION [G13]"), "missing G13a:\n{joined}");
+    assert!(joined.contains("AdmittedNewProof"), "missing G13a struct:\n{joined}");
+    assert!(joined.contains("COMPILE_GATE_VIOLATION [G14]"), "missing G14:\n{joined}");
+    assert!(joined.contains("LeakId"), "missing G14 Deref/From:\n{joined}");
+    assert!(joined.contains("LeakMacroId"), "missing G14 macro:\n{joined}");
+    assert!(joined.contains("COMPILE_GATE_VIOLATION [G15]"), "missing G15:\n{joined}");
+    assert!(joined.contains("ontology/bad.rs::parse_raw"), "missing G15 fn key:\n{joined}");
+    assert_eq!(err.len(), 6, "expected 1 G12 + 1 G13a + 3 G14 + 1 G15, got:\n{joined}");
+
+    let pos = TempCrateDir::new("types_ast_pos");
+    pos.write_file(
+        "src/ontology/good.rs",
+        r#"
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub struct ValidScopeId(String);
+
+pub struct AdmittedSealedProof {
+    flag: bool,
+}
+
+pub struct AdmittedNewProofInput {
+    pub flag: bool,
+}
+
+impl ValidScopeId {
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+pub fn single_arm(raw: &str) -> bool {
+    match raw {
+        "only" => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    pub struct TestOnlyId(String);
+
+    pub fn test_match(raw: &str) -> bool {
+        match raw {
+            "a" => true,
+            "b" => false,
+            _ => false,
+        }
+    }
+}
+"#,
+    );
+    types_build::check_crate_dir(&pos.path).expect("compliant G12/G13a/G14/G15 code must pass");
+}
+
+#[test]
+fn consumer_gates_enforce_g13b_external_reject_and_local_allow() {
+    let external_forge = "pub fn forge() -> AdmittedTaskCreate { AdmittedTaskCreate { flag: true } }\n";
+    let local_and_test = r#"
+pub struct ValidatedLocalReq {
+    pub ok: bool,
+}
+pub fn build_local() -> ValidatedLocalReq {
+    ValidatedLocalReq { ok: true }
+}
+#[cfg(test)]
+pub fn test_fixture() -> AdmittedTaskCreate {
+    AdmittedTaskCreate { flag: false }
+}
+"#;
+
+    let store_neg = TempCrateDir::new("store_g13b_neg");
+    store_neg.write_file("src/bad.rs", external_forge);
+    assert!(store_build::check_crate_dir(&store_neg.path).expect_err("store G13b").join("\n").contains("COMPILE_GATE_VIOLATION [G13]"));
+
+    let rt_neg = TempCrateDir::new("rt_g13b_neg");
+    rt_neg.write_file("src/bad.rs", external_forge);
+    assert!(runtime_build::check_crate_dir(&rt_neg.path).expect_err("runtime G13b").join("\n").contains("COMPILE_GATE_VIOLATION [G13]"));
+
+    let srv_neg = TempCrateDir::new("srv_g13b_neg");
+    srv_neg.write_file("src/bad.rs", external_forge);
+    assert!(server_build::check_crate_dir(&srv_neg.path).expect_err("server G13b").join("\n").contains("COMPILE_GATE_VIOLATION [G13]"));
+
+    let pl_neg = TempCrateDir::new("pl_g13b_neg");
+    pl_neg.write_file("src/bad.rs", external_forge);
+    assert!(plugins_build::check_crate_dir(&pl_neg.path).expect_err("plugins G13b").join("\n").contains("COMPILE_GATE_VIOLATION [G13]"));
+
+    let ui_neg = TempCrateDir::new("ui_g13b_neg");
+    ui_neg.write_file("src/bad.rs", external_forge);
+    assert!(ui_build::check_crate_dir(&ui_neg.path).expect_err("ui G13b").join("\n").contains("COMPILE_GATE_VIOLATION [G13]"));
+
+    let ui_pos = TempCrateDir::new("ui_g13b_pos");
+    ui_pos.write_file("src/local.rs", local_and_test);
+    ui_build::check_crate_dir(&ui_pos.path).expect("ha-ui file-local Validated* struct must pass G13b");
+
+    let rt_pos = TempCrateDir::new("rt_g13b_pos");
+    rt_pos.write_file("src/local.rs", local_and_test);
+    runtime_build::check_crate_dir(&rt_pos.path).expect("ha-runtime file-local Validated* struct must pass G13b");
+}

@@ -247,6 +247,15 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 }
             }
         }
+
+        // G13b: forbid direct struct-literal forging of ontology proofs in production code.
+        if !rel.ends_with("/tests.rs")
+            && rel != "tests.rs"
+            && !rel.ends_with("_test.rs")
+            && !rel.contains("/tests/")
+        {
+            violations.extend(check_forbidden_proof_struct_literals(&rel, &content));
+        }
     }
 
     if violations.is_empty() {
