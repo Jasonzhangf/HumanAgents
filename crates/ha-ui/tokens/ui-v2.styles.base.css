@@ -315,15 +315,18 @@ button.group-item:hover{background:var(--surface-raised)}
 .v2-live-plan-item.is-active .v2-live-plan-step-status{background:color-mix(in srgb, var(--text) 9%, transparent);color:var(--text)}
 .v2-live-plan-item.is-fail .v2-live-plan-step-status{background:color-mix(in srgb, var(--status-danger) 10%, transparent);color:var(--status-danger)}
 @media (prefers-reduced-motion: reduce){.v2-live-plan-bar-fill,.v2-live-plan-head,.v2-live-plan-toggle{transition:none}}
-.v2-live-thinking{border-left:1.5px solid color-mix(in srgb, var(--text) 14%, transparent);padding:1px 0 1px 11px;margin:2px 0 0 2px}
+.v2-live-thinking{border-left:1.5px solid color-mix(in srgb, var(--text) 14%, transparent);padding:2px 6px 3px 11px;margin:2px 0 0 2px;border-radius:0 6px 6px 0}
+.v2-live-thinking.is-clickable{cursor:pointer;transition:background-color 0.12s ease}
+.v2-live-thinking.is-clickable:hover{background:color-mix(in srgb, var(--text) 6%, transparent)}
+.v2-live-thinking.is-clickable:focus-visible{outline:1.5px solid var(--focus);outline-offset:1px}
 .v2-live-thinking-head{display:flex;align-items:center;gap:6px;padding:2px 0;font-size:12.5px;font-weight:500;line-height:1.4;color:color-mix(in srgb, var(--text) 68%, transparent)}
 .v2-live-thinking-head .v2-live-step-svg{width:14px;height:14px}
+.v2-live-thinking-more{margin-left:auto;font-size:11.5px;font-weight:500;color:var(--text-muted);white-space:nowrap;flex-shrink:0}
+.v2-live-thinking.is-clickable:hover .v2-live-thinking-more{color:var(--text)}
 .v2-live-thinking-title.is-active{color:var(--text);animation:v2-white-sheen 2.4s ease-in-out infinite}
-.v2-live-thinking-body{margin-top:4px;font-size:12.5px;line-height:1.56;color:color-mix(in srgb, var(--text) 62%, transparent);max-height:calc(1.56em * 3 + 8px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-right:4px}.v2-live-thinking-body.is-live-thinking{max-height:calc(1.56em * 6 + 8px)}
-.v2-live-thinking-body.is-expanded{max-height:calc(1.56em * 10 + 8px)}
+.v2-live-thinking-body,.v2-live-thinking-body.is-live-thinking,.v2-live-thinking-body.is-expanded{margin-top:3px;font-size:12.5px;line-height:1.5;color:color-mix(in srgb, var(--text) 62%, transparent);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;max-height:calc(1.5em * 3);padding-right:0}
 .v2-live-stream-body.is-compact .v2-live-stream-steps{max-height:calc(28px * 3 + 8px)}
-.v2-live-thinking-body p,.v2-live-thinking-body ul,.v2-live-thinking-body ol{margin:0 0 6px}
-.v2-live-thinking-body p:last-child,.v2-live-thinking-body ul:last-child,.v2-live-thinking-body ol:last-child{margin-bottom:0}
+.v2-live-thinking-body p,.v2-live-thinking-body ul,.v2-live-thinking-body ol{margin:0}
 @media (prefers-reduced-motion: reduce){.v2-live-thinking-title.is-active{animation:none}}
 .v2-live-ask-wrap{margin:4px 0 2px 2px}
 .v2-live-ask-wrap .ask-user-box{margin-top:0}
@@ -1285,6 +1288,17 @@ html[data-debug="on"] .debug-only.block{display:block !important}
 .ha-danger-body{font-size:12.5px;line-height:1.6;color:var(--text);white-space:pre-wrap}
 .ha-danger-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .ha-danger-actions .subtle-btn{border:1px solid var(--edge);background:var(--surface-raised);border-radius:8px;padding:6px 12px;font-size:12px;color:var(--text)}
+
+/* Fullscreen flat thinking modal */
+.ha-thinking-modal{position:fixed;inset:0;z-index:95;display:flex;align-items:center;justify-content:center;padding:16px}
+.ha-thinking-modal-backdrop{position:absolute;inset:0;background:var(--overlay)}
+.ha-thinking-modal-card{position:relative;z-index:1;width:min(1120px,calc(100vw - 32px));height:calc(100dvh - 32px);background:var(--surface);border:1px solid var(--edge);border-radius:10px;display:flex;flex-direction:column;overflow:hidden}
+.ha-thinking-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--edge);background:var(--surface);flex-shrink:0}
+.ha-thinking-modal-title-wrap{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.ha-thinking-modal-title{font-size:15px;font-weight:650;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ha-thinking-modal-badge{font-size:11.5px;font-weight:500;color:var(--text-muted);padding:2px 7px;border-radius:999px;border:1px solid var(--edge);background:var(--surface-raised);white-space:nowrap;flex-shrink:0}
+.ha-thinking-modal-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:16px 20px;font-size:14.5px;line-height:1.65;color:var(--text);overflow-wrap:anywhere}
+@media (max-width:599px){.ha-thinking-modal{padding:0}.ha-thinking-modal-card{width:100vw;height:100dvh;border-radius:0;border:none}.ha-thinking-modal-body{padding:12px 14px}}
 
 /* Main canvas & flat hierarchy: one surface per region, no card-in-card, no nested drawers */
 .main-col{background:var(--bg)}
@@ -3472,9 +3486,9 @@ mark{
 .ha-ui-v2-shell .v2-live-stream .v2-live-step-chevron{width:16px;height:16px;border:none;background:transparent;border-radius:4px;font-size:11px}
 .ha-ui-v2-shell .v2-live-stream details[open]>.v2-live-step-row .v2-live-step-chevron{background:transparent}
 .ha-ui-v2-shell .v2-live-stream .v2-live-step-detail{margin:1px 0 4px 22px;padding:6px 8px;font-size:12px;border-radius:4px;border-left:1px solid color-mix(in srgb,var(--text) 14%,transparent)}
-.ha-ui-v2-shell .v2-live-thinking{border-left-width:1px;padding:0 0 0 8px;margin:1px 0 0 1px}
+.ha-ui-v2-shell .v2-live-thinking{border-left-width:1px;padding:2px 6px 3px 8px;margin:1px 0 0 1px}
 .ha-ui-v2-shell .v2-live-thinking-head{font-size:13px;padding:1px 0;gap:5px}
-.ha-ui-v2-shell .v2-live-thinking-body{font-size:13px;line-height:1.5}
+.ha-ui-v2-shell .v2-live-thinking-body{font-size:13px;line-height:1.5;max-height:calc(1.5em * 3)}
 .ha-ui-v2-shell .v2-live-ask-step{border:none;border-radius:7px;background:color-mix(in srgb,var(--text) 4%,transparent);padding:8px 9px;margin:4px 0 5px}
 .ha-ui-v2-shell .v2-live-ask-head{font-size:12.5px;gap:5px}
 .ha-ui-v2-shell .v2-live-ask-question{font-size:14px;line-height:1.55}

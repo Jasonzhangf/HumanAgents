@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="941ad4bade56ab26" />
+  <meta name="ha-ui-build-id" content="1965a2b16422d1b7" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1919,12 +1919,14 @@
       if (!existingShell) return;
       const tpl = document.createElement('template');
       tpl.innerHTML = String(htmlStr || '').trim();
-      const overlayIds = ['ha-l3-danger-modal', 'ha-global-search-modal'];
+      const overlayIds = ['ha-l3-danger-modal', 'ha-global-search-modal', 'ha-thinking-modal'];
       const anchor = existingShell.querySelector('#ha-left-space-slot');
       const activeEl = document.activeElement;
       const wasSearchFocused = Boolean(activeEl && activeEl.id === 'ha-global-search-input');
       const selStart = wasSearchFocused && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
       const selEnd = wasSearchFocused && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+      const prevThinkBody = existingShell.querySelector('#ha-thinking-modal .ha-thinking-modal-body');
+      const prevThinkScrollTop = prevThinkBody ? prevThinkBody.scrollTop : null;
       for (const id of overlayIds) {
         const cur = existingShell.querySelector(`#${id}`);
         const nxt = tpl.content.querySelector(`#${id}`);
@@ -1937,6 +1939,10 @@
         } else {
           existingShell.appendChild(nxt);
         }
+      }
+      if (prevThinkScrollTop !== null) {
+        const nextThinkBody = existingShell.querySelector('#ha-thinking-modal .ha-thinking-modal-body');
+        if (nextThinkBody) nextThinkBody.scrollTop = prevThinkScrollTop;
       }
       if (wasSearchFocused) {
         const restored = document.getElementById('ha-global-search-input');
@@ -2207,7 +2213,7 @@
       syncShellTierAttr(existingShell, nextShell.getAttribute('data-shell-tier'));
       syncRootOverlayNodes(
         existingShell,
-        `${nextShell.querySelector('#ha-l3-danger-modal')?.outerHTML || ''}${nextShell.querySelector('#ha-global-search-modal')?.outerHTML || ''}`,
+        `${nextShell.querySelector('#ha-l3-danger-modal')?.outerHTML || ''}${nextShell.querySelector('#ha-global-search-modal')?.outerHTML || ''}${nextShell.querySelector('#ha-thinking-modal')?.outerHTML || ''}`,
       );
 
       const curBackdrop = existingShell.querySelector('.ha-overlay-backdrop');
@@ -3642,6 +3648,11 @@
         lb.hidden = true;
         return 'handled';
       }
+      const thinkingModal = document.getElementById('ha-thinking-modal');
+      if (thinkingModal && thinkingModal.classList.contains('is-open')) {
+        dispatchAction({ act: 'close_thinking_modal' }, true);
+        return 'handled';
+      }
       const searchModal = document.getElementById('ha-global-search-modal');
       if (searchModal && searchModal.classList.contains('is-open')) {
         dispatchAction({ act: 'close_global_search' }, true);
@@ -4001,6 +4012,18 @@
       }
       if (ds.uiAct === 'dismiss-danger') {
         dispatchAction({ act: 'dismiss_danger' }, true);
+        return;
+      }
+      if (ds.uiAct === 'open-thinking-modal') {
+        if (ev.target && ev.target.closest && ev.target.closest('a')) return;
+        const sel = window.getSelection ? String(window.getSelection() || '').trim() : '';
+        if (sel) return;
+        const tid = ds.tid || btn.getAttribute('data-live-thinking-task') || '';
+        if (tid) dispatchAction({ act: 'open_thinking_modal', task_id: tid }, true);
+        return;
+      }
+      if (ds.uiAct === 'close-thinking-modal') {
+        dispatchAction({ act: 'close_thinking_modal' }, true);
         return;
       }
       if (ds.uiAct === 'confirm-ingress-transfer') {
@@ -5161,6 +5184,18 @@
     });
 
     rootEl.addEventListener('keydown', (ev) => {
+      if (
+        (ev.key === 'Enter' || ev.key === ' ')
+        && ev.target
+        && ev.target.matches
+        && ev.target.matches('[data-ui-act="open-thinking-modal"]')
+        && !ev.isComposing
+      ) {
+        ev.preventDefault();
+        const tid = ev.target.getAttribute('data-tid') || ev.target.getAttribute('data-live-thinking-task') || '';
+        if (tid) dispatchAction({ act: 'open_thinking_modal', task_id: tid }, true);
+        return;
+      }
       if (ev.target && ev.target.classList && ev.target.classList.contains('v2-msg-edit-input')) {
         const tid = ev.target.getAttribute('data-edit-input-turn');
         if (ev.key === 'Escape') {
@@ -5250,6 +5285,12 @@
       if (lb && !lb.hasAttribute('hidden')) {
         ev.preventDefault();
         lb.hidden = true;
+        return;
+      }
+      const thinkingModal = document.getElementById('ha-thinking-modal');
+      if (thinkingModal && thinkingModal.classList.contains('is-open')) {
+        ev.preventDefault();
+        dispatchAction({ act: 'close_thinking_modal' }, true);
         return;
       }
       const searchModal = document.getElementById('ha-global-search-modal');
