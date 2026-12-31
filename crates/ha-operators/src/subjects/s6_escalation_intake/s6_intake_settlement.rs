@@ -771,12 +771,12 @@ struct DeterministicIntakeFastPathRule {
     decision: DeterministicIntakeFastPathDecision,
 }
 
-// @table:decisions module=s6_intake_settlement object=DeterministicIntakeFastPath
 /// Table-driven deterministic intake fast path (Q2, ADR §3.1):
 /// - Explicit bound steerable root task routes directly (`amend` / `steer`) with 0 LLM calls.
 /// - Idle session with 0 competing active root tasks dispatches directly with 0 LLM calls.
-/// - Session-bound single active root task on a project coordinator routes directly with 0 LLM calls.
-/// - Genuine multi-task ambiguity (or unbound/global-CEO active routing) falls back to the LLM router.
+/// - Explicit `steer` mode on a session-bound single active root task steers directly with 0 LLM calls.
+/// - Unbound default/classify turns with >=1 active root task (or global-CEO active routing) fall back to the LLM router so separate requirements can dispatch parallel tagged tasks.
+// @table:decisions module=s6_intake_settlement object=DeterministicIntakeFastPath
 const DETERMINISTIC_INTAKE_FASTPATH_TABLE: &[DeterministicIntakeFastPathRule] = &[
     DeterministicIntakeFastPathRule {
         has_bound_steerable_task: Some(true),
@@ -816,7 +816,7 @@ const DETERMINISTIC_INTAKE_FASTPATH_TABLE: &[DeterministicIntakeFastPathRule] = 
         has_session_binding: Some(true),
         is_global_ceo_routing: Some(false),
         explicit_mode_is_steer: Some(false),
-        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend,
+        decision: DeterministicIntakeFastPathDecision::FallbackLlmClassify,
     },
     DeterministicIntakeFastPathRule {
         has_bound_steerable_task: Some(false),
@@ -1652,7 +1652,8 @@ mod deterministic_intake_tests {
             .unwrap(),
             DeterministicIntakeFastPathDecision::DispatchIdleSession
         );
-        // Bound non-CEO session with single active root task routes directly.
+        // Unbound non-CEO session with single active root task in default mode falls back to LLM,
+        // while explicit steer mode steers directly.
         assert_eq!(
             evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
                 has_bound_steerable_task: false,
@@ -1662,7 +1663,18 @@ mod deterministic_intake_tests {
                 explicit_mode_is_steer: false,
             })
             .unwrap(),
-            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
+            DeterministicIntakeFastPathDecision::FallbackLlmClassify
+        );
+        assert_eq!(
+            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+                has_bound_steerable_task: false,
+                competing_active_root_tasks: 1,
+                has_session_binding: true,
+                is_global_ceo_routing: false,
+                explicit_mode_is_steer: true,
+            })
+            .unwrap(),
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer
         );
         // Genuine cross-task ambiguity across multiple active tasks falls back to LLM.
         assert_eq!(

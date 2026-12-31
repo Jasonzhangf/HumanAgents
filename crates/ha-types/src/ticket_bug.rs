@@ -181,19 +181,19 @@ pub struct TicketRecord {
 }
 
 // @table:protocols id=ha_types.bug_severity_alias object=BugSeverity direction=inbound protocol=bug-severity-alias
-const BUG_SEVERITY_ALIAS_TABLE: &[(&str, &str)] = &[
-    ("P0", "P0"),
-    ("CRITICAL", "P0"),
-    ("S0", "P0"),
-    ("P1", "P1"),
-    ("HIGH", "P1"),
-    ("S1", "P1"),
-    ("P2", "P2"),
-    ("MEDIUM", "P2"),
-    ("S2", "P2"),
-    ("P3", "P3"),
-    ("LOW", "P3"),
-    ("S3", "P3"),
+const BUG_SEVERITY_ALIAS_TABLE: &[(&str, (&str, bool))] = &[
+    ("P0", ("P0", true)),
+    ("CRITICAL", ("P0", true)),
+    ("S0", ("P0", true)),
+    ("P1", ("P1", true)),
+    ("HIGH", ("P1", true)),
+    ("S1", ("P1", true)),
+    ("P2", ("P2", false)),
+    ("MEDIUM", ("P2", false)),
+    ("S2", ("P2", false)),
+    ("P3", ("P3", false)),
+    ("LOW", ("P3", false)),
+    ("S3", ("P3", false)),
 ];
 
 pub fn normalize_bug_severity(raw: Option<&str>) -> String {
@@ -204,10 +204,19 @@ pub fn normalize_bug_severity(raw: Option<&str>) -> String {
             "BUG_SEVERITY_ALIAS_TABLE must have unique aliases",
         )
     })
+    .map(|(canonical, _)| canonical)
     .unwrap_or("P2")
     .to_string()
 }
 
 pub fn is_blocking_bug_severity(severity: Option<&str>) -> bool {
-    matches!(normalize_bug_severity(severity).as_str(), "P0" | "P1")
+    severity
+        .and_then(|value| {
+            crate::table_match::find_alias_ci(
+                BUG_SEVERITY_ALIAS_TABLE,
+                value,
+                "BUG_SEVERITY_ALIAS_TABLE must have unique aliases",
+            )
+        })
+        .is_some_and(|(_, blocking)| blocking)
 }

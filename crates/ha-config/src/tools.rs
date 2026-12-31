@@ -101,11 +101,24 @@ pub fn compile_param_schema_l1_for_mask(params: &[ParamSpec], mask: RoleSurfaceM
 /// Shared JSON operation argument extractor across HTTP UI, ACP, and runtime channels.
 pub use ha_types::{JsonFieldMap, JsonOpArgs};
 
+// @table:protocols id=ha_config.polymorphic_param_bypass object=ParamSpec direction=inbound protocol=polymorphic-param
+const POLYMORPHIC_PARAM_BYPASS_TABLE: &[(&str, bool)] = &[
+    ("closeoutChecklist", true),
+    ("learned", true),
+    ("note", true),
+];
+
+fn is_polymorphic_param_bypass(name: &str) -> bool {
+    appsdk_table_engine::find_rule(POLYMORPHIC_PARAM_BYPASS_TABLE, |row| row.0 == name)
+        .expect("POLYMORPHIC_PARAM_BYPASS_TABLE must have unique keys")
+        .is_some_and(|row| row.1)
+}
+
 fn validate_single_param_value(op_name: &str, spec: &ParamSpec, val: &Value) -> Result<(), String> {
     if val.is_null() {
         return Ok(());
     }
-    if matches!(spec.name, "closeoutChecklist" | "learned" | "note") {
+    if is_polymorphic_param_bypass(spec.name) {
         return Ok(());
     }
     if spec.name == "needsUserCorrection" {

@@ -132,21 +132,36 @@ pub fn folded_ids_with_recent(
         .rev()
         .filter_map(|e| {
             let id = e.data.get("checkpointId")?.as_str()?;
-            match e.kind.as_str() {
-                "checkpoint.removed" => {
+            match classify_fold_checkpoint_event(&e.kind)? {
+                FoldCheckpointEventKind::Removed => {
                     removed.insert(id);
                     None
                 }
-                "checkpoint"
-                    if !removed.contains(id) && e.data.get("outcome")?.as_str()? != "rollback" =>
-                {
-                    Some(id)
-                }
-                _ => None,
+                FoldCheckpointEventKind::Saved => (!removed.contains(id)
+                    && e.data.get("outcome")?.as_str()? != "rollback")
+                .then_some(id),
             }
         })
         .skip(recent)
         .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoldCheckpointEventKind {
+    Removed,
+    Saved,
+}
+
+// @table:protocols id=ha_operators.fold_checkpoint_event_kind_wire object=FoldCheckpointEventKind direction=inbound protocol=fold-checkpoint-event-kind-wire module=context_op
+const FOLD_CHECKPOINT_EVENT_KIND_TABLE: &[(&str, FoldCheckpointEventKind)] = &[
+    ("checkpoint.removed", FoldCheckpointEventKind::Removed),
+    ("checkpoint", FoldCheckpointEventKind::Saved),
+];
+
+fn classify_fold_checkpoint_event(kind: &str) -> Option<FoldCheckpointEventKind> {
+    appsdk_table_engine::find_rule(FOLD_CHECKPOINT_EVENT_KIND_TABLE, |row| row.0 == kind)
+        .expect("FOLD_CHECKPOINT_EVENT_KIND_TABLE must have unique event kinds")
+        .map(|row| row.1)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -325,17 +340,28 @@ pub const SESSION_COMPLETION_OUTCOME_TABLE: &[SessionCompletionOutcomeRow] = &[
     },
 ];
 
+// @table:protocols id=ha_operators.session_outcome_bearing_event_wire object=SessionOutcomeBearingEvent direction=inbound protocol=session-outcome-bearing-event-wire module=context_op
+const SESSION_OUTCOME_BEARING_EVENT_TABLE: &[(&str, bool)] = &[
+    ("checkpoint", true),
+    ("task.closed", true),
+];
+
+fn is_session_outcome_bearing_event(kind: &str) -> bool {
+    appsdk_table_engine::find_rule(SESSION_OUTCOME_BEARING_EVENT_TABLE, |row| row.0 == kind)
+        .expect("SESSION_OUTCOME_BEARING_EVENT_TABLE must have unique event kinds")
+        .is_some_and(|row| row.1)
+}
+
 pub(crate) fn boundary_from_session(
     entry: &ha_types::JournalEntry,
     outcomes: &[(&'static str, bool)],
     shared_main: bool,
 ) -> Result<Option<bool>, ha_types::KernelError> {
-    let outcome = if matches!(entry.kind.as_str(), "checkpoint" | "task.closed") {
-        entry.data.get("outcome").and_then(|value| value.as_str())
-    } else {
-        None
-    };
-    let outcome_row = if matches!(entry.kind.as_str(), "checkpoint" | "task.closed") {
+    let carries_outcome = is_session_outcome_bearing_event(&entry.kind);
+    let outcome = carries_outcome
+        .then(|| entry.data.get("outcome").and_then(|value| value.as_str()))
+        .flatten();
+    let outcome_row = if carries_outcome {
         appsdk_table_engine::find_rule(outcomes, |row| Some(row.0) == outcome)
             .map_err(|code| ha_types::KernelError::Invalid(code.into()))?
     } else {

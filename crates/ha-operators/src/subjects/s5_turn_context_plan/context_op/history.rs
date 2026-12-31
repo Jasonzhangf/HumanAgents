@@ -159,9 +159,7 @@ pub fn resolve_checkpoint_trace_seq_bounds(
         Some(hi) => {
             let prev_boundary = entries
                 .iter()
-                .filter(|e| {
-                    e.seq < hi && matches!(e.kind.as_str(), "checkpoint" | "checkpoint.branched")
-                })
+                .filter(|e| e.seq < hi && is_checkpoint_boundary_event_kind(&e.kind))
                 .map(|e| e.seq)
                 .max()
                 .unwrap_or(0);
@@ -170,6 +168,18 @@ pub fn resolve_checkpoint_trace_seq_bounds(
         None => 1,
     };
     (checkpoint.journal_from_seq.unwrap_or(derived_from), to_seq)
+}
+
+// @table:protocols id=ha_operators.checkpoint_boundary_event_kind_wire object=CheckpointBoundaryEventKind direction=inbound protocol=checkpoint-boundary-event-kind-wire module=context_op
+const CHECKPOINT_BOUNDARY_EVENT_KIND_TABLE: &[(&str, bool)] = &[
+    ("checkpoint", true),
+    ("checkpoint.branched", true),
+];
+
+fn is_checkpoint_boundary_event_kind(kind: &str) -> bool {
+    appsdk_table_engine::find_rule(CHECKPOINT_BOUNDARY_EVENT_KIND_TABLE, |row| row.0 == kind)
+        .expect("CHECKPOINT_BOUNDARY_EVENT_KIND_TABLE must have unique event kinds")
+        .is_some_and(|row| row.1)
 }
 
 /// Renders a compact tail `<checkpoint-pointer>` referencing the active checkpoint ID

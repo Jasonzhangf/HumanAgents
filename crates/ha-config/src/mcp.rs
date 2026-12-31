@@ -30,14 +30,21 @@ pub fn workspace_mcp_config_path(workspace_cwd: &Path) -> PathBuf {
     workspace_cwd.join(".mcp.json")
 }
 
+// @table:protocols id=ha_config.external_mcp_source_rel_path object=McpExternalSource direction=inbound protocol=external-mcp-source-path
+const EXTERNAL_MCP_SOURCE_REL_PATH_TABLE: &[(&str, &[&str])] = &[
+    ("antigravity", &[".gemini", "antigravity", "mcp_config.json"]),
+    ("claude", &[".claude.json"]),
+    ("codex", &[".codex", "config.toml"]),
+];
+
 fn external_source_path(source_kind: &str) -> Option<PathBuf> {
     let home = home_dir()?;
-    match source_kind {
-        "antigravity" => Some(home.join(".gemini").join("antigravity").join("mcp_config.json")),
-        "claude" => Some(home.join(".claude.json")),
-        "codex" => Some(home.join(".codex").join("config.toml")),
-        _ => None,
-    }
+    let segments = appsdk_table_engine::find_rule(EXTERNAL_MCP_SOURCE_REL_PATH_TABLE, |row| {
+        row.0 == source_kind
+    })
+    .expect("EXTERNAL_MCP_SOURCE_REL_PATH_TABLE must have unique source keys")?
+    .1;
+    Some(segments.iter().fold(home, |acc, seg| acc.join(seg)))
 }
 
 fn normalize_source_list(sources: &[String]) -> BTreeSet<String> {
@@ -134,6 +141,57 @@ fn parse_toml_string_array(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn parse_positive_ceil_secs(val: &str) -> Option<u64> {
+    val.parse::<f64>()
+        .ok()
+        .filter(|f| f.is_finite() && *f >= 1.0)
+        .map(|f| f.ceil() as u64)
+}
+
+// @table:protocols id=ha_config.codex_mcp_toml_key object=McpServerConfig direction=inbound protocol=codex-mcp-toml-field
+const CODEX_MCP_TOML_KEY_TABLE: &[(&str, fn(&mut McpServerConfig, &str))] = &[
+    ("command", |cfg, val| cfg.command = Some(strip_toml_quotes(val))),
+    ("args", |cfg, val| cfg.args = parse_toml_string_array(val)),
+    ("cwd", |cfg, val| cfg.cwd = Some(strip_toml_quotes(val))),
+    ("url", |cfg, val| cfg.url = Some(strip_toml_quotes(val))),
+    ("env_vars", |cfg, val| cfg.env_vars = parse_toml_string_array(val)),
+    ("enabled", |cfg, val| {
+        if let Ok(b) = val.parse::<bool>() {
+            cfg.enabled = b;
+        }
+    }),
+    ("description", |cfg, val| cfg.description = Some(strip_toml_quotes(val))),
+    ("startup_timeout_sec", |cfg, val| {
+        if let Some(secs) = parse_positive_ceil_secs(val) {
+            cfg.startup_timeout_secs = Some(secs);
+        }
+    }),
+    ("startup_timeout_secs", |cfg, val| {
+        if let Some(secs) = parse_positive_ceil_secs(val) {
+            cfg.startup_timeout_secs = Some(secs);
+        }
+    }),
+    ("tool_timeout_sec", |cfg, val| {
+        if let Some(secs) = parse_positive_ceil_secs(val) {
+            cfg.tool_timeout_secs = Some(secs);
+        }
+    }),
+    ("tool_timeout_secs", |cfg, val| {
+        if let Some(secs) = parse_positive_ceil_secs(val) {
+            cfg.tool_timeout_secs = Some(secs);
+        }
+    }),
+];
+
+fn apply_codex_mcp_toml_key(cfg: &mut McpServerConfig, key: &str, val: &str) {
+    if let Some((_, apply_fn)) =
+        appsdk_table_engine::find_rule(CODEX_MCP_TOML_KEY_TABLE, |row| row.0 == key)
+            .expect("CODEX_MCP_TOML_KEY_TABLE must have unique field keys")
+    {
+        apply_fn(cfg, val);
+    }
+}
+
 fn parse_codex_mcp_toml_text(content: &str) -> BTreeMap<String, McpServerConfig> {
     let mut out: BTreeMap<String, McpServerConfig> = BTreeMap::new();
     enum Section {
@@ -186,34 +244,7 @@ fn parse_codex_mcp_toml_text(content: &str) -> BTreeMap<String, McpServerConfig>
             Section::Ignore => {}
             Section::Server(sname) => {
                 let cfg = out.entry(sname.clone()).or_default();
-                match key {
-                    "command" => cfg.command = Some(strip_toml_quotes(val)),
-                    "args" => cfg.args = parse_toml_string_array(val),
-                    "cwd" => cfg.cwd = Some(strip_toml_quotes(val)),
-                    "url" => cfg.url = Some(strip_toml_quotes(val)),
-                    "env_vars" => cfg.env_vars = parse_toml_string_array(val),
-                    "enabled" => {
-                        if let Ok(b) = val.parse::<bool>() {
-                            cfg.enabled = b;
-                        }
-                    }
-                    "description" => cfg.description = Some(strip_toml_quotes(val)),
-                    "startup_timeout_sec" | "startup_timeout_secs" => {
-                        if let Ok(f) = val.parse::<f64>() {
-                            if f.is_finite() && f >= 1.0 {
-                                cfg.startup_timeout_secs = Some(f.ceil() as u64);
-                            }
-                        }
-                    }
-                    "tool_timeout_sec" | "tool_timeout_secs" => {
-                        if let Ok(f) = val.parse::<f64>() {
-                            if f.is_finite() && f >= 1.0 {
-                                cfg.tool_timeout_secs = Some(f.ceil() as u64);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                apply_codex_mcp_toml_key(cfg, key, val);
             }
             Section::ServerEnv(sname) => {
                 let cfg = out.entry(sname.clone()).or_default();

@@ -2,6 +2,71 @@ use std::fs;
 use std::path::Path;
 use ha_compile_gate::*;
 
+/// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-operators`.
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
+    "android_storage_policy_op.rs::is_valid_mount_alias",
+    "bug_op.rs::apply_bug_journal_entry",
+    "cache_slot_op.rs::is_non_public_host",
+    "charter_op.rs::CharterStatus::parse_str",
+    "charter_op.rs::CrossProjectSyncMode::parse_str",
+    "charter_op.rs::DeliveryStopPolicy::parse_str",
+    "charter_op.rs::parse_project_charter_md",
+    "checkpoint_op.rs::build_path_keyed_file_working_set",
+    "checkpoint_op.rs::normalize_checkpoint_tag",
+    "checkpoint_op.rs::outcome_status_auto_tag",
+    "chrome_cdp_op.rs::chrome_cdp_exec_op",
+    "closeout_checklist_op.rs::derive_task_resource_ledger",
+    "closeout_checklist_op.rs::detects_standalone_browser_exec",
+    "closeout_checklist_op.rs::extract_worktree_added",
+    "closeout_checklist_op.rs::first_positional_after_flags",
+    "closeout_checklist_op.rs::handle_worktree_closed",
+    "closeout_checklist_op.rs::is_confirmed_non_scratch_file_write_call",
+    "closeout_checklist_op.rs::is_ego_browser_help_or_skill",
+    "closeout_checklist_op.rs::is_verification_tool_call",
+    "closeout_checklist_op.rs::strip_shell_prefixes",
+    "code_intel/engine/calls_flow.rs::extract_calls_in_function",
+    "code_intel/engine/calls_flow.rs::trace_calls",
+    "code_intel/engine/calls_flow.rs::trace_value_flow",
+    "code_intel/engine/index.rs::execute_raw",
+    "code_intel/engine/index.rs::parse_args",
+    "code_intel/engine/index.rs::should_skip_dir",
+    "code_intel/engine/symbols.rs::is_keyword",
+    "code_intel/nncode.rs::AdmittedTrace::preflight",
+    "codec_responses.rs::raw_responses_event_is_first_response",
+    "codec_responses.rs::raw_responses_event_is_heartbeat",
+    "codec_responses.rs::responses_item_is_nonempty_first_response",
+    "fsm/approval_policy_op.rs::authorize_approval_resolution_with_role",
+    "fsm/approval_policy_op.rs::upsert_or_append_habits_markdown",
+    "fsm/dispatch_policy_op/swarm_send.rs::resolve_swarm_redelivery",
+    "fsm/hot_override_fsm_op.rs::validate_relative_override_path",
+    "fsm/object_coupling_table.rs::CloseOutcomeKind::from_outcome_str",
+    "fsm/plugin_lifecycle_fsm_op.rs::PLUGIN_MANIFEST_VALIDATORS",
+    "fsm/task_fsm_op.rs::STAGE_UPDATES",
+    "fsm/ticket_fsm_op.rs::apply_ticket_journal_entry",
+    "fsm/ticket_fsm_op.rs::lookup_ticket_kind_spec",
+    "goal_patch_op.rs::is_terminal_portfolio_goal_status",
+    "image_gen_op.rs::normalize_image_size",
+    "model_sample_op.rs::collect_json_files",
+    "patrol_op.rs::resolve_timezone_offset",
+    "system_metrics_op.rs::PowerTier::parse_wire",
+    "task_ops.rs::can_actor_close_task",
+    "tool_ops/fs_sandbox/path_utils.rs::matches_destructive_detector",
+    "tool_ops/readonly_plan.rs::plan_readonly_exec",
+    "tool_ops/readonly_plan.rs::readonly_diff_revisions",
+    "tool_ops/readonly_plan.rs::readonly_segment_argv",
+    "tool_ops/safety_guard.rs::classify_heredoc_opener_line",
+    "tool_ops/safety_guard.rs::expand_home_prefix",
+    "tool_ops/safety_guard.rs::segment_targets_protected_or_wildcard",
+    "tool_ops/shell_semantic.rs::tokenize_shell_segment",
+    "tool_ops/shell_semantic.rs::unwrap_shell_tokens",
+    "tool_ops/vdag_op.rs::lower_high_density_tool_call",
+    "tool_ops/vdag_op.rs::resolve_vdag_ref_token",
+    "zterm_bridge_op.rs::classify_zterm_device_kind",
+    "zterm_bridge_op.rs::detect_zterm_shell_kind",
+    "zterm_bridge_op.rs::extract_delivery_targets_from_directory",
+    "zterm_bridge_op.rs::resolve_zterm_runtime_path_with_env",
+];
+
 fn main() {
     println!("cargo:rerun-if-changed=src");
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
@@ -132,13 +197,23 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
         }
 
         // G13c: forbid mint-seal usage anywhere outside `src/subjects/`.
-        if !in_subjects
-            && !rel.ends_with("/tests.rs")
+        if !rel.ends_with("/tests.rs")
             && rel != "tests.rs"
             && !rel.ends_with("_test.rs")
             && !rel.contains("/tests/")
         {
-            violations.extend(check_forbidden_mint_seal_usage(&rel, &content));
+            if in_subjects {
+                // Zero allowlist for G15 across all S1-S11 authoritative Subject chips.
+                violations.extend(check_handwritten_string_match(&rel, &content, &[]));
+            } else {
+                violations.extend(check_forbidden_proof_struct_literals(&rel, &content));
+                violations.extend(check_forbidden_mint_seal_usage(&rel, &content));
+                violations.extend(check_handwritten_string_match(
+                    &rel,
+                    &content,
+                    ALLOWED_G15_LEGACY_STRING_MATCH_FNS,
+                ));
+            }
         }
     }
 

@@ -3,6 +3,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-cua`.
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
+    "engine.rs::CuaEngine::execute_op",
+    "engine.rs::parse_button",
+    "engine.rs::parse_state_down",
+    "main.rs::run",
+    "mcp.rs::handle_tool_call",
+    "mcp.rs::run_stdio_server",
+    "platform/macos.rs::MacosBackend::capture_window_png",
+    "types.rs::ConsentMode::from_env_str",
+];
+
 fn main() {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=src/platform/macos_objc_shim.m");
@@ -14,13 +26,36 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let src_dir = manifest_dir.join("src");
+    if let Err(violations) = check_crate_dir(&manifest_dir) {
+        eprintln!("COMPILE_GATE_VIOLATION ha-cua: {} violation(s) detected:", violations.len());
+        for v in violations {
+            eprintln!("  - {v}");
+        }
+        std::process::exit(1);
+    }
+
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "macos" {
+        build_macos_shim(&manifest_dir);
+    }
+}
+
+pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
+    let src_dir = crate_dir.join("src");
+    if !src_dir.exists() {
+        return Ok(());
+    }
     let mut rs_files = Vec::new();
     ha_compile_gate::collect_rs_files(&src_dir, &mut rs_files);
     rs_files.sort();
 
     let mut violations = Vec::new();
     for path in &rs_files {
+        let rel = path
+            .strip_prefix(&src_dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
         let raw = match fs::read_to_string(path) {
             Ok(content) => content,
             Err(err) => {
@@ -40,25 +75,29 @@ fn main() {
             }
             if ha_compile_gate::contains_manual_table_scan(&lines, idx) {
                 violations.push(format!(
-                    "{}:{}: forbidden manual `_TABLE` scan; use appsdk_table_engine",
-                    path.display(),
+                    "COMPILE_GATE_VIOLATION [G1]: src/{rel}:{}: forbidden manual `_TABLE` scan; use appsdk_table_engine",
                     idx + 1
                 ));
             }
         }
-    }
-
-    if !violations.is_empty() {
-        eprintln!("ha-cua compile gate violations:");
-        for v in violations {
-            eprintln!("  - {v}");
+        if !rel.ends_with("/tests.rs")
+            && rel != "tests.rs"
+            && !rel.ends_with("_test.rs")
+            && !rel.contains("/tests/")
+        {
+            violations.extend(ha_compile_gate::check_forbidden_proof_struct_literals(&rel, &raw));
+            violations.extend(ha_compile_gate::check_forbidden_mint_seal_usage(&rel, &raw));
+            violations.extend(ha_compile_gate::check_handwritten_string_match(
+                &rel,
+                &raw,
+                ALLOWED_G15_LEGACY_STRING_MATCH_FNS,
+            ));
         }
-        std::process::exit(1);
     }
-
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os == "macos" {
-        build_macos_shim(&manifest_dir);
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
     }
 }
 

@@ -511,19 +511,118 @@ pub fn check_ontology_egress_unwrap_leakage(
     violations
 }
 
-fn pat_contains_str_lit(pat: &Pat) -> bool {
+fn count_pat_str_lits(pat: &Pat) -> usize {
     match pat {
-        Pat::Lit(lit_pat) => matches!(&lit_pat.lit, Lit::Str(_)),
-        Pat::Or(or_pat) => or_pat.cases.iter().any(pat_contains_str_lit),
-        Pat::TupleStruct(ts) => ts.elems.iter().any(pat_contains_str_lit),
-        Pat::Tuple(t) => t.elems.iter().any(pat_contains_str_lit),
-        Pat::Reference(r) => pat_contains_str_lit(&r.pat),
-        Pat::Slice(s) => s.elems.iter().any(pat_contains_str_lit),
-        Pat::Paren(p) => pat_contains_str_lit(&p.pat),
-        Pat::Struct(st) => st.fields.iter().any(|fp| pat_contains_str_lit(&fp.pat)),
-        Pat::Type(pt) => pat_contains_str_lit(&pt.pat),
+        Pat::Lit(lit_pat) => usize::from(matches!(&lit_pat.lit, Lit::Str(_))),
+        Pat::Or(or_pat) => or_pat.cases.iter().map(count_pat_str_lits).sum(),
+        Pat::TupleStruct(ts) => ts.elems.iter().map(count_pat_str_lits).sum(),
+        Pat::Tuple(t) => t.elems.iter().map(count_pat_str_lits).sum(),
+        Pat::Reference(r) => count_pat_str_lits(&r.pat),
+        Pat::Slice(s) => s.elems.iter().map(count_pat_str_lits).sum(),
+        Pat::Paren(p) => count_pat_str_lits(&p.pat),
+        Pat::Struct(st) => st.fields.iter().map(|fp| count_pat_str_lits(&fp.pat)).sum(),
+        Pat::Type(pt) => count_pat_str_lits(&pt.pat),
+        _ => 0,
+    }
+}
+
+fn pat_contains_str_lit(pat: &Pat) -> bool {
+    count_pat_str_lits(pat) > 0
+}
+
+fn expr_is_str_lit(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Lit(el) => matches!(&el.lit, Lit::Str(_)),
+        syn::Expr::Paren(p) => expr_is_str_lit(&p.expr),
+        syn::Expr::Group(g) => expr_is_str_lit(&g.expr),
+        syn::Expr::Reference(r) => expr_is_str_lit(&r.expr),
         _ => false,
     }
+}
+
+fn expr_discriminant_key(expr: &syn::Expr) -> Option<String> {
+    match expr {
+        syn::Expr::Path(ep) => {
+            let parts: Vec<String> = ep.path.segments.iter().map(|s| s.ident.to_string()).collect();
+            (!parts.is_empty()).then(|| parts.join("::"))
+        }
+        syn::Expr::Field(ef) => {
+            let base = expr_discriminant_key(&ef.base)?;
+            let member = match &ef.member {
+                syn::Member::Named(id) => id.to_string(),
+                syn::Member::Unnamed(idx) => idx.index.to_string(),
+            };
+            Some(format!("{base}.{member}"))
+        }
+        syn::Expr::MethodCall(mc) if mc.args.is_empty() => {
+            let recv = expr_discriminant_key(&mc.receiver)?;
+            Some(format!("{recv}.{}()", mc.method))
+        }
+        syn::Expr::Reference(er) => expr_discriminant_key(&er.expr),
+        syn::Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Deref(_)) => {
+            expr_discriminant_key(&eu.expr).map(|inner| format!("*{inner}"))
+        }
+        syn::Expr::Paren(ep) => expr_discriminant_key(&ep.expr),
+        syn::Expr::Group(eg) => expr_discriminant_key(&eg.expr),
+        syn::Expr::Index(ei) => {
+            let base = expr_discriminant_key(&ei.expr)?;
+            let idx = match &*ei.index {
+                syn::Expr::Lit(el) => match &el.lit {
+                    Lit::Int(i) => i.base10_digits().to_string(),
+                    _ => return None,
+                },
+                other => expr_discriminant_key(other)?,
+            };
+            Some(format!("{base}[{idx}]"))
+        }
+        _ => None,
+    }
+}
+
+fn collect_str_eq_targets(cond: &syn::Expr, out: &mut Vec<String>) {
+    match cond {
+        syn::Expr::Binary(b) => match b.op {
+            syn::BinOp::Or(_) | syn::BinOp::And(_) => {
+                collect_str_eq_targets(&b.left, out);
+                collect_str_eq_targets(&b.right, out);
+            }
+            syn::BinOp::Eq(_) => {
+                if expr_is_str_lit(&b.right) {
+                    if let Some(k) = expr_discriminant_key(&b.left) {
+                        out.push(k);
+                    }
+                } else if expr_is_str_lit(&b.left) {
+                    if let Some(k) = expr_discriminant_key(&b.right) {
+                        out.push(k);
+                    }
+                }
+            }
+            _ => {}
+        },
+        syn::Expr::Paren(p) => collect_str_eq_targets(&p.expr, out),
+        syn::Expr::Group(g) => collect_str_eq_targets(&g.expr, out),
+        _ => {}
+    }
+}
+
+fn parse_matches_macro_tokens(
+    tokens: proc_macro2::TokenStream,
+) -> Option<(syn::Expr, Pat, Option<syn::Expr>)> {
+    use syn::parse::Parser;
+    let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<(syn::Expr, Pat, Option<syn::Expr>)> {
+        let scrutinee: syn::Expr = input.parse()?;
+        let _comma: syn::Token![,] = input.parse()?;
+        let pat = Pat::parse_multi_with_leading_vert(input)?;
+        let guard = if input.peek(syn::Token![if]) {
+            let _if_tok: syn::Token![if] = input.parse()?;
+            Some(input.parse::<syn::Expr>()?)
+        } else {
+            None
+        };
+        let _trailing_comma: Option<syn::Token![,]> = input.parse()?;
+        Ok((scrutinee, pat, guard))
+    };
+    parser.parse2(tokens).ok()
 }
 
 struct StringMatchVisitor<'a> {
@@ -531,6 +630,7 @@ struct StringMatchVisitor<'a> {
     allowed_fn_keys: &'a [&'a str],
     current_type: Option<String>,
     current_fn: Option<String>,
+    seen_else_if_spans: HashSet<(usize, usize)>,
     violations: Vec<String>,
 }
 
@@ -555,6 +655,24 @@ impl StringMatchVisitor<'_> {
         visit_fn(self);
         self.current_fn = prev;
     }
+
+    fn current_fn_key(&self) -> String {
+        let fn_name = self.current_fn.as_deref().unwrap_or("<toplevel>");
+        match self.current_type.as_deref() {
+            Some(t) => format!("{}::{t}::{fn_name}", self.rel_path),
+            None => format!("{}::{fn_name}", self.rel_path),
+        }
+    }
+
+    fn record_g15(&mut self, line: usize, kind_desc: &str, count: usize) {
+        let key = self.current_fn_key();
+        if !self.allowed_fn_keys.contains(&key.as_str()) {
+            self.violations.push(format!(
+                "COMPILE_GATE_VIOLATION [G15]: src/{}:{line}: handwritten string-literal {kind_desc} in `{key}` ({count} string arms) is forbidden; declare a `@table:protocols` / `@table:decisions` table evaluated via `lut::lookup_value` or `appsdk_table_engine`.",
+                self.rel_path,
+            ));
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for StringMatchVisitor<'_> {
@@ -565,16 +683,14 @@ impl<'ast> Visit<'ast> for StringMatchVisitor<'_> {
         visit::visit_item_mod(self, i);
     }
     fn visit_item_const(&mut self, i: &'ast ItemConst) {
-        if is_cfg_test(&i.attrs) {
-            return;
-        }
-        visit::visit_item_const(self, i);
+        self.scoped_fn(&i.attrs, &i.ident, |this| {
+            visit::visit_item_const(this, i);
+        });
     }
     fn visit_item_static(&mut self, i: &'ast ItemStatic) {
-        if is_cfg_test(&i.attrs) {
-            return;
-        }
-        visit::visit_item_static(self, i);
+        self.scoped_fn(&i.attrs, &i.ident, |this| {
+            visit::visit_item_static(this, i);
+        });
     }
     fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
         if is_cfg_test(&i.attrs) {
@@ -584,6 +700,11 @@ impl<'ast> Visit<'ast> for StringMatchVisitor<'_> {
         self.current_type = last_type_ident(&i.self_ty);
         visit::visit_item_impl(self, i);
         self.current_type = prev;
+    }
+    fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
+        self.scoped_fn(&i.attrs, &i.ident, |this| {
+            visit::visit_impl_item_const(this, i);
+        });
     }
     fn visit_item_fn(&mut self, i: &'ast ItemFn) {
         self.scoped_fn(&i.attrs, &i.sig.ident, |this| {
@@ -602,25 +723,68 @@ impl<'ast> Visit<'ast> for StringMatchVisitor<'_> {
             .filter(|arm| pat_contains_str_lit(&arm.pat))
             .count();
         if str_lit_arms >= 2 {
-            let fn_name = self.current_fn.as_deref().unwrap_or("<toplevel>");
-            let key = match self.current_type.as_deref() {
-                Some(t) => format!("{}::{t}::{fn_name}", self.rel_path),
-                None => format!("{}::{fn_name}", self.rel_path),
-            };
-            if !self.allowed_fn_keys.contains(&key.as_str()) {
-                self.violations.push(format!(
-                    "COMPILE_GATE_VIOLATION [G15]: src/{}:{}: handwritten string-literal `match` in `{key}` ({str_lit_arms} string arms) is forbidden; declare a `@table:protocols` / `@table:decisions` table evaluated via `lut::lookup_value` or `appsdk_table_engine`.",
-                    self.rel_path,
-                    line_of(&expr.match_token)
-                ));
-            }
+            self.record_g15(line_of(&expr.match_token), "`match`", str_lit_arms);
         }
         visit::visit_expr_match(self, expr);
     }
+    fn visit_expr_macro(&mut self, expr: &'ast syn::ExprMacro) {
+        let is_matches = expr
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "matches");
+        if is_matches {
+            if let Some((scrutinee, pat, guard)) =
+                parse_matches_macro_tokens(expr.mac.tokens.clone())
+            {
+                let str_lits = count_pat_str_lits(&pat);
+                if str_lits >= 2 {
+                    self.record_g15(line_of(&expr.mac.path), "`matches!`", str_lits);
+                }
+                self.visit_expr(&scrutinee);
+                if let Some(g) = &guard {
+                    self.visit_expr(g);
+                }
+                return;
+            }
+        }
+        visit::visit_expr_macro(self, expr);
+    }
+    fn visit_expr_if(&mut self, expr: &'ast syn::ExprIf) {
+        let start = expr.if_token.span.start();
+        let loc = (start.line, start.column);
+        if !self.seen_else_if_spans.contains(&loc) {
+            let mut targets = Vec::new();
+            let mut cur = Some(expr);
+            while let Some(cif) = cur {
+                collect_str_eq_targets(&cif.cond, &mut targets);
+                cur = match cif.else_branch.as_ref().map(|(_, e)| &**e) {
+                    Some(syn::Expr::If(next_if)) => {
+                        let ns = next_if.if_token.span.start();
+                        self.seen_else_if_spans.insert((ns.line, ns.column));
+                        Some(next_if)
+                    }
+                    _ => None,
+                };
+            }
+            let mut max_arms = 0usize;
+            for (idx, key) in targets.iter().enumerate() {
+                let count = targets[idx..].iter().filter(|other| *other == key).count();
+                if count > max_arms {
+                    max_arms = count;
+                }
+            }
+            if max_arms >= 2 {
+                self.record_g15(line_of(&expr.if_token), "`if` equality chain", max_arms);
+            }
+        }
+        visit::visit_expr_if(self, expr);
+    }
 }
 
-/// G15: forbids handwritten string-literal `match` expressions (`>= 2` string-literal arms)
-/// outside pinned legacy function keys (`rel::Type::fn` or `rel::fn`).
+/// G15: forbids handwritten string-literal `match`, `matches!`, and `if` string-equality chains
+/// (`>= 2` string-literal arms) outside pinned legacy function keys (`rel::Type::fn` or `rel::fn`).
 pub fn check_handwritten_string_match(
     rel_path: &str,
     src: &str,
@@ -631,6 +795,7 @@ pub fn check_handwritten_string_match(
         allowed_fn_keys,
         current_type: None,
         current_fn: None,
+        seen_else_if_spans: HashSet::new(),
         violations: Vec::new(),
     })
 }
@@ -831,5 +996,43 @@ mod tests {
     fn ast_parse_error_fails_closed() {
         let broken = "pub struct Broken { unclosed";
         assert!(check_forbidden_proof_struct_literals("broken.rs", broken)[0].contains("[AST_PARSE]"));
+    }
+
+    #[test]
+    fn g15_catches_matches_macro_if_chains_and_const_closures_without_false_positives() {
+        let src = r#"
+            const TABLE_CLOSURES: &[fn(&str) -> u8] = &[
+                |s| match s {
+                    "a" => 1,
+                    "b" => 2,
+                    _ => 0,
+                }
+            ];
+            fn via_matches(x: &str) -> bool {
+                matches!(helper("ignored1", "ignored2", x), "p0" | "p1" if x != "skip")
+            }
+            fn via_if_chain(x: &str) -> u8 {
+                if x.trim() == "alpha" {
+                    1
+                } else if x.trim() == "beta" {
+                    2
+                } else if x.trim() == "gamma" {
+                    3
+                } else {
+                    0
+                }
+            }
+            fn single_or_impure_allowed(x: &str, y: &str) -> bool {
+                let one_match = matches!(("lit_in_scrutinee", x), (_, "only_one"));
+                let diff_vars = if x == "a" || y == "b" { true } else { false };
+                let impure_call = if next_tok() == "a" || next_tok() == "b" { true } else { false };
+                one_match && diff_vars && impure_call
+            }
+        "#;
+        let v = check_handwritten_string_match("g15_ext.rs", src, &[]);
+        assert_eq!(v.len(), 3, "expected 3 G15 violations, got: {v:#?}");
+        assert!(v[0].contains("g15_ext.rs::TABLE_CLOSURES"));
+        assert!(v[1].contains("g15_ext.rs::via_matches"));
+        assert!(v[2].contains("g15_ext.rs::via_if_chain"));
     }
 }

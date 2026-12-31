@@ -11,7 +11,7 @@ fn eval_flag_policy<O: Copy, const N: usize>(
 ) -> O {
     FlagRowPolicy { rules: table }
         .decide(facts)
-        .unwrap_or_else(|e| panic!("{table_name} must be disjoint and exhaustive: {e}"))
+        .unwrap_or_else(|e| std::panic::panic_any(format!("{table_name} must be disjoint and exhaustive: {e}")))
 }
 
 // @table:protocols object=ProtectedCharterPath module=safety_guard

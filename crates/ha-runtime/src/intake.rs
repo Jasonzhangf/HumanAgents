@@ -2825,18 +2825,6 @@ impl KernelRuntime {
             explicit_mode_is_steer,
         })
         .map_err(KernelError::Invalid)?;
-        // A single active root task without an explicit binding must still be classified by the
-        // intake LLM: a genuinely separate user requirement should dispatch a new tagged
-        // parallel task, while a supplement/follow-up routes back to the existing task.
-        if matches!(
-            decision,
-            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
-        ) && explicit_bound_tid.is_none()
-            && active_slot_root_ids.len() == 1
-            && !explicit_mode_is_steer
-        {
-            return Ok(None);
-        }
         let resolved_tid = explicit_bound_tid.or_else(|| {
             (active_slot_root_ids.len() == 1).then(|| active_slot_root_ids.remove(0))
         });
