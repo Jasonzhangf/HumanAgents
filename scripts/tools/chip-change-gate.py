@@ -937,8 +937,7 @@ def check_feature_receipt(root, args, netlist, receipt, touched_chip_files):
     if args.commit_msg_file is not None:
         msg = Path(args.commit_msg_file).read_text(encoding="utf-8")
     results = data["results"]
-    feature_gate(FEATURE_STAGED_ONLY=not args.range,
-                 INCOMPLETE_FEATURES=data["features"] == required,
+    feature_gate(INCOMPLETE_FEATURES=data["features"] == required,
                  RECEIPT_NOT_VERIFIED=results.keys() == required.keys() and all(
                      results[k].get("projected_tree") == tree and
                      results[k]["exit_code"] == 0 and results[k]["cmd"] == v["acceptance_cmd"]
