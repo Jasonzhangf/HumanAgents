@@ -572,21 +572,13 @@ impl DefaultPatrolPlugin {
 
         let mut local_overload = false;
         let mut alerts: Vec<String> = Vec::new();
-        let cpu_pressure = ha_runtime::system_metrics::cpu_pressure_pct(
-            metrics.cpu_usage_pct,
-            metrics.load_avg_1m,
-            metrics.cpu_cores,
-        );
-        if cpu_pressure >= 92.0 {
+        if metrics.cpu_usage_pct > ha_runtime::system_metrics::TOTAL_CAPACITY_CPU_THROTTLE_LIMIT_PCT
+        {
             local_overload = true;
-            let load_note = metrics
-                .load_avg_1m
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .map(|load| format!("，load1m {load:.2} / {} 核", metrics.cpu_cores.max(1)))
-                .unwrap_or_default();
             alerts.push(format!(
-                "本机 CPU 压力过高（压力 {:.1}%，占用 {:.1}%{}）",
-                cpu_pressure, metrics.cpu_usage_pct, load_note
+                "本机总算力使用率过高（{:.1}% / {} 核）",
+                metrics.cpu_usage_pct,
+                metrics.cpu_cores.max(1)
             ));
         }
         if metrics.memory_used_pct >= 92.0 {
@@ -617,10 +609,8 @@ impl DefaultPatrolPlugin {
             format!("主机与多节点资源巡检异常：{}", alerts.join("；"))
         } else {
             format!(
-                "主机与多节点资源正常（CPU 压力 {:.1}% / 占用 {:.1}% / {:.2}load@{}核，内存 {:.1}%，磁盘 {:.1}%，对等节点 {}/{} 在线）",
-                cpu_pressure,
+                "主机与多节点资源正常（总算力使用率 {:.1}% / {} 核，内存 {:.1}%，磁盘 {:.1}%，对等节点 {}/{} 在线）",
                 metrics.cpu_usage_pct,
-                metrics.load_avg_1m.unwrap_or(0.0),
                 metrics.cpu_cores.max(1),
                 metrics.memory_used_pct,
                 metrics.disk.used_pct,
@@ -637,7 +627,6 @@ impl DefaultPatrolPlugin {
             "cpuUsagePct": metrics.cpu_usage_pct,
             "cpuCores": metrics.cpu_cores,
             "cpuLoadAvg1m": metrics.load_avg_1m,
-            "cpuPressurePct": cpu_pressure,
             "memoryUsedPct": metrics.memory_used_pct,
             "diskUsedPct": metrics.disk.used_pct,
             "peerCount": total_peers,

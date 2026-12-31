@@ -31,29 +31,15 @@ pub(crate) fn power_mode_path(data_root: &Path) -> PathBuf {
     data_root.join("power-mode.json")
 }
 
-/// Multi-core-normalized CPU pressure percentage (100% = one runnable thread per logical core).
+/// Low-power CPU throttling only engages after total compute capacity usage exceeds 90%.
 ///
-/// A fixed whole-machine utilization percentage is not comparable across hosts with
-/// different core counts: 46% average usage with load-1m 48 on 32 cores is 150% per-core
-/// pressure, while 80% on 2 cores is only 1.6 runnable threads. Combine normalized
-/// utilization with the 1-minute load average per logical core so power throttling and
-/// cluster overload alerts adapt to multi-core hosts.
-pub fn cpu_pressure_pct(cpu_usage_pct: f64, load_avg_1m: Option<f64>, cpu_cores: usize) -> f64 {
-    let load_pct = load_avg_1m
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map(|load| (load / cpu_cores.max(1) as f64) * 100.0)
-        .unwrap_or(0.0);
-    cpu_usage_pct.max(load_pct)
-}
+/// `SystemMetricsSnapshot::cpu_usage_pct` is already normalized by logical core count
+/// (total busy time / total capacity), so a 32-core host at 45.9% still has >17 free cores
+/// and must not be throttled; load-1m queued threads are not a valid reason to cap concurrency.
+pub const TOTAL_CAPACITY_CPU_THROTTLE_LIMIT_PCT: f64 = 90.0;
 
-/// Clones metrics with `cpu_usage_pct` replaced by the multi-core pressure so the
-/// chip-owned throttle policy compares core-normalized pressure against the soft limit.
-fn throttle_metrics_view(metrics: Option<&SystemMetricsSnapshot>) -> Option<SystemMetricsSnapshot> {
-    metrics.map(|m| {
-        let mut view = m.clone();
-        view.cpu_usage_pct = cpu_pressure_pct(m.cpu_usage_pct, m.load_avg_1m, m.cpu_cores);
-        view
-    })
+pub fn normalize_low_power_cpu_limit_pct(configured: f64) -> f64 {
+    configured.max(TOTAL_CAPACITY_CPU_THROTTLE_LIMIT_PCT)
 }
 
 pub(crate) struct InitialPowerModeOverrides {
@@ -139,7 +125,9 @@ pub(crate) fn load_initial_power_mode(
             cfg.memory_soft_limit_mb = mem;
         }
     }
-    cfg.sanitized()
+    let mut cfg = cfg.sanitized();
+    cfg.cpu_soft_limit_pct = normalize_low_power_cpu_limit_pct(cfg.cpu_soft_limit_pct);
+    cfg
 }
 
 #[cfg(not(target_os = "android"))]
@@ -551,7 +539,7 @@ impl KernelRuntime {
         evaluate_power_throttle(
             &st.power_mode,
             self.config.max_concurrent_tasks,
-            throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
+            st.latest_system_metrics.as_ref(),
         )
     }
 
@@ -582,7 +570,7 @@ impl KernelRuntime {
                 let prev_throttled = evaluate_power_throttle(
                     &st.power_mode,
                     self.config.max_concurrent_tasks,
-                    throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
+                    st.latest_system_metrics.as_ref(),
                 )
                 .pause_new_tasks;
                 st.latest_system_metrics = Some(snap.clone());
@@ -593,7 +581,7 @@ impl KernelRuntime {
                 let now_throttled = evaluate_power_throttle(
                     &st.power_mode,
                     self.config.max_concurrent_tasks,
-                    throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
+                    st.latest_system_metrics.as_ref(),
                 )
                 .pause_new_tasks;
                 prev_throttled && !now_throttled
@@ -628,7 +616,7 @@ impl KernelRuntime {
             let th = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
+                st.latest_system_metrics.as_ref(),
             );
             (st.cluster.local_node_id.clone(), st.power_mode.clone(), th)
         };
@@ -728,7 +716,7 @@ impl KernelRuntime {
             let throttle = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                throttle_metrics_view(Some(&metrics)).as_ref(),
+                Some(&metrics),
             );
             (
                 st.cluster.local_node_id.clone(),
@@ -754,7 +742,8 @@ impl KernelRuntime {
         self: &Arc<Self>,
         next: PowerModeConfig,
     ) -> Result<(PowerModeConfig, ThrottleDecision), String> {
-        let clean = next.sanitized();
+        let mut clean = next.sanitized();
+        clean.cpu_soft_limit_pct = normalize_low_power_cpu_limit_pct(clean.cpu_soft_limit_pct);
         let body = serde_json::to_string_pretty(&clean)
             .map_err(|e| format!("failed to serialize power-mode.json: {e}"))?;
         write_file_atomic(&power_mode_path(&self.config.data_root), &body)
@@ -765,7 +754,7 @@ impl KernelRuntime {
             evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
+                st.latest_system_metrics.as_ref(),
             )
         };
         self.broadcast_update(
@@ -954,18 +943,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cpu_pressure_normalizes_load_by_logical_cores() {
-        // 32-core host: 45.9% average CPU usage with load 48 = 150% per-core pressure.
-        assert!((cpu_pressure_pct(45.9, Some(48.0), 32) - 150.0).abs() < 1e-6);
-        // Same utilization with low load is judged by usage, not load.
-        assert!((cpu_pressure_pct(45.9, Some(8.0), 32) - 45.9).abs() < 1e-6);
-        // Same load means less pressure on hosts with more cores.
-        assert!((cpu_pressure_pct(10.0, Some(6.4), 8) - 80.0).abs() < 1e-6);
-        assert!((cpu_pressure_pct(10.0, Some(6.4), 16) - 40.0).abs() < 1e-6);
-        // Missing / invalid load falls back to normalized usage.
-        assert_eq!(cpu_pressure_pct(73.0, None, 32), 73.0);
-        assert_eq!(cpu_pressure_pct(73.0, Some(f64::NAN), 32), 73.0);
-        // Zero core count is guarded against division by zero.
-        assert_eq!(cpu_pressure_pct(0.0, Some(0.0), 0), 0.0);
+    fn low_power_cpu_throttle_requires_total_capacity_over_90pct() {
+        // Persisted/legacy 80% soft limit is raised to the 90% total-capacity floor.
+        assert_eq!(normalize_low_power_cpu_limit_pct(80.0), 90.0);
+        assert_eq!(normalize_low_power_cpu_limit_pct(95.0), 95.0);
+
+        let pm = PowerModeConfig {
+            enabled: true,
+            tier: Some(PowerTier::LowPower),
+            max_concurrent_tasks: 4,
+            cpu_soft_limit_pct: normalize_low_power_cpu_limit_pct(80.0),
+            ..Default::default()
+        }
+        .sanitized();
+
+        // 32 cores at 45.9% total capacity usage (even with load-1m 48) must not throttle.
+        let multicore_half_idle = SystemMetricsSnapshot {
+            cpu_usage_pct: 45.9,
+            cpu_cores: 32,
+            load_avg_1m: Some(48.0),
+            ..Default::default()
+        };
+        let th = evaluate_power_throttle(&pm, 32, Some(&multicore_half_idle));
+        assert!(
+            th.reasons.iter().all(|r| !r.starts_with("cpu_usage_exceeded")),
+            "unexpected CPU throttle: {:?}",
+            th.reasons
+        );
+
+        // Total compute capacity above 90% does throttle.
+        let saturated = SystemMetricsSnapshot {
+            cpu_usage_pct: 91.0,
+            cpu_cores: 32,
+            load_avg_1m: Some(30.0),
+            ..Default::default()
+        };
+        let th_hot = evaluate_power_throttle(&pm, 32, Some(&saturated));
+        assert!(
+            th_hot
+                .reasons
+                .iter()
+                .any(|r| r.starts_with("cpu_usage_exceeded:91.0%>90.0%")),
+            "unexpected reasons: {:?}",
+            th_hot.reasons
+        );
+        assert_eq!(th_hot.effective_max_concurrency, 2);
+
+        // Exactly 90% is not "> 90%".
+        let boundary = SystemMetricsSnapshot {
+            cpu_usage_pct: 90.0,
+            cpu_cores: 32,
+            ..Default::default()
+        };
+        let th_boundary = evaluate_power_throttle(&pm, 32, Some(&boundary));
+        assert!(
+            th_boundary.reasons.iter().all(|r| !r.starts_with("cpu_usage_exceeded")),
+            "unexpected reasons: {:?}",
+            th_boundary.reasons
+        );
     }
 }
