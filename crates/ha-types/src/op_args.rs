@@ -211,12 +211,11 @@ const BOOL_FLAG_TABLE: &[(&str, bool)] = &[
 
 /// Parses a boolean CLI/env/query flag via the single shared `BOOL_FLAG_TABLE` without heap allocation.
 pub fn parse_bool_flag(raw: &str) -> Option<bool> {
-    let trimmed = raw.trim();
-    appsdk_table_engine::find_rule(BOOL_FLAG_TABLE, |(token, _)| {
-        token.eq_ignore_ascii_case(trimmed)
-    })
-    .expect("BOOL_FLAG_TABLE must be conflict-free")
-    .map(|&(_, value)| value)
+    crate::table_match::find_alias_ci(
+        BOOL_FLAG_TABLE,
+        raw,
+        "BOOL_FLAG_TABLE must be conflict-free",
+    )
 }
 
 /// Returns `true` iff `raw` matches a truthy token in `BOOL_FLAG_TABLE`.

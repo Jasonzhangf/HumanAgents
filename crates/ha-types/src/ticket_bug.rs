@@ -38,7 +38,7 @@ pub enum BugKind {
     Feature,
 }
 
-// @table:protocols id=ha_types.bug_kind_alias object=BugKind direction=inbound
+// @table:protocols id=ha_types.bug_kind_alias object=BugKind direction=inbound protocol=bug-kind-alias
 const BUG_KIND_ALIAS_TABLE: &[(&str, BugKind)] = &[
     ("feature", BugKind::Feature),
     ("feat", BugKind::Feature),
@@ -49,12 +49,11 @@ const BUG_KIND_ALIAS_TABLE: &[(&str, BugKind)] = &[
 
 impl BugKind {
     pub fn parse_loose(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(BUG_KIND_ALIAS_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("BUG_KIND_ALIAS_TABLE must have unique aliases")
-        .map(|&(_, kind)| kind)
+        crate::table_match::find_alias_ci(
+            BUG_KIND_ALIAS_TABLE,
+            raw,
+            "BUG_KIND_ALIAS_TABLE must have unique aliases",
+        )
         .unwrap_or(Self::Bug)
     }
 
@@ -79,7 +78,7 @@ pub enum BugStatus {
     Unknown,
 }
 
-// @table:protocols id=ha_types.bug_status_alias object=BugStatus direction=inbound
+// @table:protocols id=ha_types.bug_status_alias object=BugStatus direction=inbound protocol=bug-status-alias
 const BUG_STATUS_ALIAS_TABLE: &[(&str, BugStatus)] = &[
     ("open", BugStatus::Open),
     ("in_progress", BugStatus::InProgress),
@@ -95,12 +94,11 @@ const BUG_STATUS_ALIAS_TABLE: &[(&str, BugStatus)] = &[
 
 impl BugStatus {
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(BUG_STATUS_ALIAS_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("BUG_STATUS_ALIAS_TABLE must have unique aliases")
-        .map(|&(_, status)| status)
+        crate::table_match::find_alias_ci(
+            BUG_STATUS_ALIAS_TABLE,
+            raw,
+            "BUG_STATUS_ALIAS_TABLE must have unique aliases",
+        )
     }
 
     pub fn is_closed_like(&self) -> bool {
@@ -182,7 +180,7 @@ pub struct TicketRecord {
     pub updated_at: String,
 }
 
-// @table:protocols id=ha_types.bug_severity_alias object=BugSeverity direction=inbound
+// @table:protocols id=ha_types.bug_severity_alias object=BugSeverity direction=inbound protocol=bug-severity-alias
 const BUG_SEVERITY_ALIAS_TABLE: &[(&str, &str)] = &[
     ("P0", "P0"),
     ("CRITICAL", "P0"),
@@ -199,14 +197,13 @@ const BUG_SEVERITY_ALIAS_TABLE: &[(&str, &str)] = &[
 ];
 
 pub fn normalize_bug_severity(raw: Option<&str>) -> String {
-    let Some(trimmed) = raw.map(str::trim) else {
-        return "P2".to_string();
-    };
-    appsdk_table_engine::find_rule(BUG_SEVERITY_ALIAS_TABLE, |(alias, _)| {
-        alias.eq_ignore_ascii_case(trimmed)
+    raw.and_then(|value| {
+        crate::table_match::find_alias_ci(
+            BUG_SEVERITY_ALIAS_TABLE,
+            value,
+            "BUG_SEVERITY_ALIAS_TABLE must have unique aliases",
+        )
     })
-    .expect("BUG_SEVERITY_ALIAS_TABLE must have unique aliases")
-    .map(|&(_, canonical)| canonical)
     .unwrap_or("P2")
     .to_string()
 }

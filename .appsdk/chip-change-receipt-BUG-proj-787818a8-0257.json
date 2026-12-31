@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/g15-reuse-baseline-fix-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0257",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    "crates/ha-types/src/identity.rs",
+    "crates/ha-types/src/mcp.rs",
+    "crates/ha-types/src/ontology/mod.rs",
+    "crates/ha-types/src/plugin.rs",
+    "crates/ha-types/src/task.rs",
+    "crates/ha-types/src/task_journal_status.rs",
+    "crates/ha-types/src/ticket_bug.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/g15-target cargo test -p ha-types --test g15_alias_lookup_reuse_whitebox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest protocol_parsers_use_shared_lookup_and_unique_protocol_namespaces ... FAILED\ntest shared_alias_lookup_is_the_single_protocol_lookup_entry ... FAILED\n\nfailures:\n\n---- protocol_parsers_use_shared_lookup_and_unique_protocol_namespaces stdout ----\n\nthread 'protocol_parsers_use_shared_lookup_and_unique_protocol_namespaces' (284938460) panicked at crates/ha-types/tests/g15_alias_lookup_reuse_whitebox.rs:35:9:\nsrc/identity.rs must route wire lookup through table_match::find_alias_ci\n\n---- shared_alias_lookup_is_the_single_protocol_lookup_entry stdout ----\n\nthread 'shared_alias_lookup_is_the_single_protocol_lookup_entry' (284938461) panicked at crates/ha-types/tests/g15_alias_lookup_reuse_whitebox.rs:15:9:\ntable_match.rs must expose shared protocol lookup helper: pub fn find_alias_ci<T: Copy>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    protocol_parsers_use_shared_lookup_and_unique_protocol_namespaces\n    shared_alias_lookup_is_the_single_protocol_lookup_entry\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/g15-reuse-baseline-fix-20261230/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/g15-reuse-baseline-fix-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.86s\n     Running tests/g15_alias_lookup_reuse_whitebox.rs (/Volumes/extension/tmp/humanagent/g15-target/debug/deps/g15_alias_lookup_reuse_whitebox-13b3cf415bc6c625)\nerror: test failed, to rerun pass `-p ha-types --test g15_alias_lookup_reuse_whitebox`\n",
+    "ran_at": "2026-12-31T03:52:01Z"
+  },
+  "blackbox_repro": {
+    "cmd": "python3 /Users/fanzhang/.agents/skills/table-driven-architecture/scripts/table_tool.py audit --root . --live --check-code --strict",
+    "exit_code": 1,
+    "stdout_tail": "ARN]  UNPROTECTED_ROUTE_OP | modelFilter | route 'modelFilter' (crates/ha-ui/src/provider_editor.rs:342) has no matching entry in Permissions table\n  [WARN]  UNPROTECTED_ROUTE_OP | new_model_input | route 'new_model_input' (crates/ha-ui/src/provider_editor.rs:343) has no matching entry in Permissions table\n  [WARN]  UNPROTECTED_ROUTE_OP | newModelInput | route 'newModelInput' (crates/ha-ui/src/provider_editor.rs:344) has no matching entry in Permissions table\n  [WARN]  WILD_STATE_WRITE | crates/ha-runtime/src/plugin_host/tests.rs:466 | direct state/status mutation to 'Active' outside FSM owner (skill_entry.status = HotOverrideStatus::Active;)\n  [WARN]  WILD_STATE_WRITE | crates/ha-runtime/src/plugin_host/tests.rs:760 | direct state/status mutation to 'Active' outside FSM owner (skill.status = HotOverrideStatus::Active;)\n  [WARN]  WILD_STATE_WRITE | crates/ha-runtime/src/plugin_host/tests.rs:766 | direct state/status mutation to 'Verifying' outside FSM owner (prompt.status = HotOverrideStatus::Verifying;)\n  [WARN]  WILD_STATE_WRITE | crates/ha-runtime/src/plugin_host/tests.rs:771 | direct state/status mutation to 'Active' outside FSM owner (tool.status = HotOverrideStatus::Active;)\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T03:52:04Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/g15-target cargo test -p ha-types --test g15_alias_lookup_reuse_whitebox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest shared_alias_lookup_is_the_single_protocol_lookup_entry ... ok\ntest protocol_parsers_use_shared_lookup_and_unique_protocol_namespaces ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/g15-reuse-baseline-fix-20261230/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/g15-reuse-baseline-fix-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.57s\n     Running tests/g15_alias_lookup_reuse_whitebox.rs (/Volumes/extension/tmp/humanagent/g15-target/debug/deps/g15_alias_lookup_reuse_whitebox-13b3cf415bc6c625)\n",
+    "ran_at": "2026-12-31T03:52:19Z"
+  },
+  "blackbox_green": {
+    "cmd": "python3 /Users/fanzhang/.agents/skills/table-driven-architecture/scripts/table_tool.py audit --root . --live --check-code --strict",
+    "exit_code": 0,
+    "stdout_tail": "ARN]  UNPROTECTED_ROUTE_OP | modelFilter | route 'modelFilter' (crates/ha-ui/src/provider_editor.rs:342) has no matching entry in Permissions table\n  [WARN]  UNPROTECTED_ROUTE_OP | new_model_input | route 'new_model_input' (crates/ha-ui/src/provider_editor.rs:343) has no matching entry in Permissions table\n  [WARN]  UNPROTECTED_ROUTE_OP | newModelInput | route 'newModelInput' (crates/ha-ui/src/provider_editor.rs:344) has no matching entry in Permissions table\n  [WARN]  WILD_STATE_WRITE | crates/ha-runtime/src/plugin_host/tests.rs:466 | direct state/status mutation to 'Active' outside FSM owner (skill_entry.status = HotOverrideStatus::Active;)\n  [WARN]  WILD_STATE_WRITE | crates/ha-runtime/src/plugin_host/tests.rs:760 | direct state/status mutation to 'Active' outside FSM owner (skill.status = HotOverrideStatus::Active;)\n  [WARN]  WILD_STATE_WRITE | crates/ha-runtime/src/plugin_host/tests.rs:766 | direct state/status mutation to 'Verifying' outside FSM owner (prompt.status = HotOverrideStatus::Verifying;)\n  [WARN]  WILD_STATE_WRITE | crates/ha-runtime/src/plugin_host/tests.rs:771 | direct state/status mutation to 'Active' outside FSM owner (tool.status = HotOverrideStatus::Active;)\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T03:52:22Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 627,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 291,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T03:52:26Z",
+  "bug_bound_at": "2026-12-31T03:52:14Z",
+  "verified_at": "2026-12-31T03:52:26Z"
+}

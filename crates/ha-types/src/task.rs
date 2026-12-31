@@ -68,12 +68,11 @@ impl TaskCategory {
     }
 
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(TASK_CATEGORY_ALIAS_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("TASK_CATEGORY_ALIAS_TABLE must have unique aliases")
-        .map(|&(_, category)| category)
+        crate::table_match::find_alias_ci(
+            TASK_CATEGORY_ALIAS_TABLE,
+            raw,
+            "TASK_CATEGORY_ALIAS_TABLE must have unique aliases",
+        )
     }
 }
 
@@ -184,12 +183,11 @@ impl InteractiveMode {
 
     /// Loose parser used by journal snapshot replay; unknown legacy values restore as normal.
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(INTERACTIVE_MODE_WIRE_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("INTERACTIVE_MODE_WIRE_TABLE must have unique aliases")
-        .map(|&(_, mode)| mode)
+        crate::table_match::find_alias_ci(
+            INTERACTIVE_MODE_WIRE_TABLE,
+            raw,
+            "INTERACTIVE_MODE_WIRE_TABLE must have unique aliases",
+        )
     }
 }
 
@@ -741,12 +739,11 @@ const TASK_KIND_ALIAS_TABLE: &[(&str, TaskKind)] = &[
 
 impl TaskKind {
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(TASK_KIND_ALIAS_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("TASK_KIND_ALIAS_TABLE must have unique aliases")
-        .map(|&(_, kind)| kind)
+        crate::table_match::find_alias_ci(
+            TASK_KIND_ALIAS_TABLE,
+            raw,
+            "TASK_KIND_ALIAS_TABLE must have unique aliases",
+        )
     }
 
     pub fn requires_plan_and_review(self) -> bool {
@@ -807,12 +804,11 @@ impl DeliveryOutcome {
     }
 
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(DELIVERY_OUTCOME_ALIAS_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("DELIVERY_OUTCOME_ALIAS_TABLE must have unique aliases")
-        .map(|&(_, outcome)| outcome)
+        crate::table_match::find_alias_ci(
+            DELIVERY_OUTCOME_ALIAS_TABLE,
+            raw,
+            "DELIVERY_OUTCOME_ALIAS_TABLE must have unique aliases",
+        )
     }
 
     /// True ONLY when this delivery outcome represents an actual verified deliverable eligible
@@ -916,12 +912,11 @@ impl GoalPatchMode {
     }
 
     pub fn parse_loose(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(GOAL_PATCH_MODE_ALIAS_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("GOAL_PATCH_MODE_ALIAS_TABLE must have unique aliases")
-        .map(|&(_, mode)| mode)
+        crate::table_match::find_alias_ci(
+            GOAL_PATCH_MODE_ALIAS_TABLE,
+            raw,
+            "GOAL_PATCH_MODE_ALIAS_TABLE must have unique aliases",
+        )
         .unwrap_or(Self::Append)
     }
 }

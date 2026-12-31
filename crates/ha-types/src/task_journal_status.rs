@@ -119,11 +119,11 @@ pub const TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE: &[(&str, TaskJournalStatusTrig
 pub fn closed_task_journal_trigger(outcome: Option<&str>) -> TaskJournalStatusTrigger {
     outcome
         .and_then(|raw| {
-            appsdk_table_engine::find_rule(TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE, |&(wire, _)| {
-                wire == raw
-            })
-            .expect("TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE must be conflict-free")
-            .map(|&(_, trigger)| trigger)
+            crate::table_match::find_alias_exact(
+                TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE,
+                raw,
+                "TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE must be conflict-free",
+            )
         })
         .unwrap_or(TaskJournalStatusTrigger::ClosedSucceeded)
 }

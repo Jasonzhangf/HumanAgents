@@ -621,12 +621,11 @@ impl CloseStopReason {
     }
 
     pub fn parse_str(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(CLOSE_STOP_REASON_WIRE_TABLE, |&(wire, _)| {
-            wire.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("CLOSE_STOP_REASON_WIRE_TABLE must be conflict-free")
-        .map(|&(_, reason)| reason)
+        crate::table_match::find_alias_ci(
+            CLOSE_STOP_REASON_WIRE_TABLE,
+            raw,
+            "CLOSE_STOP_REASON_WIRE_TABLE must be conflict-free",
+        )
     }
 }
 
