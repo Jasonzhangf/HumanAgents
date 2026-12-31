@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="00f8ebda8731d62c" />
+  <meta name="ha-ui-build-id" content="a6b00c7d22607826" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -879,14 +879,37 @@
               if (entry) {
                 this.pendingHttp.delete(msg.requestId);
                 clearTimeout(entry.timer);
-                entry.resolve({
+                const respHeaders = (msg.headers && typeof msg.headers === 'object') ? msg.headers : {};
+                const baseResp = {
                   status: Number(msg.status || 502),
                   contentType: String(msg.contentType || 'application/json'),
-                  headers: (msg.headers && typeof msg.headers === 'object') ? msg.headers : {},
+                  headers: respHeaders,
                   isBase64: Boolean(msg.isBase64 || msg.bodyBase64),
                   bodyBase64: String(msg.bodyBase64 || ''),
                   text: String(msg.body || ''),
-                });
+                };
+                if (msg.contentEncoding === 'gzip' && msg.bodyBase64 && typeof DecompressionStream !== 'undefined') {
+                  void (async () => {
+                    try {
+                      const bin = atob(String(msg.bodyBase64));
+                      const bytes = new Uint8Array(bin.length);
+                      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+                      const ds = new DecompressionStream('gzip');
+                      const stream = new Blob([bytes]).stream().pipeThrough(ds);
+                      const decoded = await new Response(stream).text();
+                      entry.resolve({
+                        ...baseResp,
+                        isBase64: false,
+                        bodyBase64: '',
+                        text: decoded,
+                      });
+                    } catch {
+                      entry.resolve(baseResp);
+                    }
+                  })();
+                } else {
+                  entry.resolve(baseResp);
+                }
               }
               return;
             }
@@ -989,13 +1012,19 @@
             this.pendingHttp.delete(reqId);
             reject(new Error(`ZTerm 中继请求超时 (${timeoutMs}ms)`));
           }, timeoutMs);
+          const reqHeaders = { ...(headers || {}) };
+          const hasRange = Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'range');
+          const hasAcceptEncoding = Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'accept-encoding');
+          if (!hasRange && !hasAcceptEncoding && typeof DecompressionStream !== 'undefined') {
+            reqHeaders['Accept-Encoding'] = 'gzip';
+          }
           const payload = {
             type: 'ha-http-req',
             requestId: reqId,
             method: upperMethod,
             path,
             query,
-            headers: headers || {},
+            headers: reqHeaders,
             ...(body ? { body } : {}),
           };
           const entry = {
@@ -1315,6 +1344,7 @@
     }
 
     async function refreshKnownEndpointCandidates() {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (activeTransportMode === 'zterm-relay') {
         void ZTermRelayClient.refreshDirectory();
         return;

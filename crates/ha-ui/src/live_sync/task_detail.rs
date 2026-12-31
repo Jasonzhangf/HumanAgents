@@ -77,6 +77,33 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             });
         } });
 
+    let journal_incremental = val
+        .get("journalIncremental")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let journal_latest_seq = val
+        .get("journalLatestSeq")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let journal_max_entry_seq = val
+        .get("journal")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().filter_map(|e| e.get("seq").and_then(Value::as_u64)).max())
+        .unwrap_or(0);
+    let next_journal_seq = journal_latest_seq.max(journal_max_entry_seq);
+    when(next_journal_seq > 0, || {
+        let prev_seq = store
+            .task_journal_latest_seq
+            .get(task_id)
+            .copied()
+            .unwrap_or(0);
+        store
+            .task_journal_latest_seq
+            .insert(task_id.to_string(), prev_seq.max(next_journal_seq));
+    });
+    let prev_detail_for_inc = journal_incremental
+        .then(|| store.task_details.get(task_id).cloned())
+        .flatten();
     let mut journal_traces = Vec::new();
     let mut journal_events = Vec::new();
     let mut live_steps: Vec<LiveJournalStep> = Vec::new();
@@ -87,7 +114,29 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
     let mut live_prose_acc = String::new();
     let mut live_thinking_acc = String::new();
     let mut last_turn_speed_label = String::new();
-    on_some(val.get("journal").and_then(Value::as_array), |jarr| { for (idx, entry) in jarr.iter().enumerate() {
+    let mut prev_headline_fallback: Option<String> = None;
+    let mut step_id_offset = 0usize;
+    on_some(prev_detail_for_inc.as_ref(), |prev| {
+        journal_traces = prev.journal_traces.clone();
+        journal_events = prev.journal_events.clone();
+        live_steps = prev.live_steps.clone();
+        live_prose_acc = prev.live_prose.clone();
+        live_thinking_acc = prev.live_thinking.clone();
+        step_id_offset = live_steps.len();
+        prev_headline_fallback = (!prev.latest_headline.trim().is_empty())
+            .then(|| prev.latest_headline.clone());
+        when(output_markdown.trim().is_empty() && !prev.output_markdown.trim().is_empty(), || {
+            output_markdown = prev.output_markdown.clone();
+        });
+        when(error_text.is_none(), || {
+            error_text = prev.error_text.clone();
+        });
+        when(recovery_class.is_none(), || {
+            recovery_class = prev.recovery_class.clone();
+        });
+    });
+    on_some(val.get("journal").and_then(Value::as_array), |jarr| { for (raw_idx, entry) in jarr.iter().enumerate() {
+            let idx = step_id_offset + raw_idx;
             let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("");
             let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
             let data = entry.get("data").unwrap_or(entry);
@@ -694,6 +743,7 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 .find(|s| !s.title.trim().is_empty())
                 .map(|s| s.title.chars().take(90).collect::<String>())
         })
+        .or_else(|| prev_headline_fallback.clone())
         .unwrap_or_else(|| "继续处理任务中".to_string());
     let over = live_steps.len() > 30;
     let keep_from = live_steps.len().saturating_sub(30);
@@ -1072,24 +1122,16 @@ pub(crate) fn hydrate_chat_send_ack(store: &mut UiV2AppStore, val: &Value) {
     when(ack_tid.is_some()
         || val.get("queuedItem").is_some()
         || decision_kind.is_some_and(crate::wire_tables::is_settled_chat_send_decision_kind), || { store.pending_submission = None; });
-    when(store.live_sync_enabled, || { push_get_effect(
-            store,
-            "state_snapshot",
-            "api/state/snapshot?activeLimit=150",
-        );
-        push_get_effect(
-            store,
-            "runtime_status",
-            "api/runtime/status?includeTasks=true&limit=150",
-        );
-        on_some(ack_tid, |tid| { let enc_tid = urlencode_component(&tid);
-            push_get_effect(
-                store,
-                &format!("live_journal:{tid}"),
-                &format!("api/tasks/{enc_tid}"),
-            ); });
+    when(store.live_sync_enabled, || {
+        let snap_url = state_snapshot_url(store, 60);
+        push_get_effect(store, "state_snapshot", &snap_url);
+        on_some(ack_tid, |tid| {
+            let url = live_task_journal_url(store, &tid);
+            push_get_effect(store, &format!("live_journal:{tid}"), &url);
+        });
         let ak = store.active_agent_key.clone();
-        queue_session_hydration(store, &ak); });
+        queue_session_hydration(store, &ak);
+    });
 }
 
 pub(crate) fn is_internal_noise_message(text: &str) -> bool {
@@ -1166,10 +1208,12 @@ pub(crate) fn hydrate_chat_history(
     store.chat_error_slots.remove(&slot_key);
     store.chat_loaded_slots.insert(slot_key.clone());
     let mut min_seq = u64::MAX;
+    let mut max_seq = 0u64;
     let mut turns: Vec<ConversationTurnEntry> = Vec::new();
     for entry in msgs {
         let seq = entry.get("seq").and_then(Value::as_u64).unwrap_or(0);
         when(seq > 0 && seq < min_seq, || { min_seq = seq; });
+        when(seq > max_seq, || { max_seq = seq; });
         let data = entry.get("data").unwrap_or(entry);
         let role = data.get("role").and_then(Value::as_str).unwrap_or("");
         let audience = data.get("audience").and_then(Value::as_str).unwrap_or("");
@@ -1297,6 +1341,23 @@ pub(crate) fn hydrate_chat_history(
         });
     }
 
+    let is_incremental = !prepend_older
+        && val
+            .get("incremental")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let server_latest_seq = val.get("latestSeq").and_then(Value::as_u64).unwrap_or(0);
+    let next_latest_seq = server_latest_seq.max(max_seq);
+    when(next_latest_seq > 0, || {
+        let prev_latest = store
+            .chat_latest_seq
+            .get(&slot_key)
+            .copied()
+            .unwrap_or(0);
+        store
+            .chat_latest_seq
+            .insert(slot_key.clone(), prev_latest.max(next_latest_seq));
+    });
     let server_has_more = val
         .get("hasMoreBefore")
         .and_then(Value::as_bool)
@@ -1330,7 +1391,32 @@ pub(crate) fn hydrate_chat_history(
         });
     });
 
-    when(!prepend_older, || {
+    when(is_incremental, || {
+        let incoming_has_user = incoming_turns
+            .iter()
+            .any(|nt| !nt.user_prompt.trim().is_empty());
+        on_some(existing_slot.as_ref(), |existing| {
+            for et in existing {
+                let skip_optimistic =
+                    incoming_has_user && et.turn_id.starts_with("turn-user-");
+                when(!skip_optimistic, || {
+                    combined.push(et.clone());
+                });
+            }
+        });
+        for nt in &incoming_turns {
+            let existing_idx = combined.iter().position(|c| c.turn_id == nt.turn_id);
+            on_some(existing_idx, |idx| {
+                combined[idx] = nt.clone();
+            });
+            when(existing_idx.is_none(), || {
+                combined.push(nt.clone());
+            });
+        }
+        has_more = prev_has_more.unwrap_or(false);
+    });
+
+    when(!prepend_older && !is_incremental, || {
         let can_preserve_older = min_seq != u64::MAX
             && server_has_more
             && existing_slot.as_ref().is_some_and(|existing| {
@@ -1497,16 +1583,8 @@ pub(crate) fn hydrate_chat_history(
             },
         );
         when(store.live_sync_enabled, || {
-            push_get_effect(
-                store,
-                "state_snapshot",
-                "api/state/snapshot?activeLimit=150",
-            );
-            push_get_effect(
-                store,
-                "runtime_status",
-                "api/runtime/status?includeTasks=true&limit=150",
-            );
+            let snap_url = state_snapshot_url(store, 60);
+            push_get_effect(store, "state_snapshot", &snap_url);
             queue_active_session_live_journal(store);
         });
         when(!store.scroll_anchor.reading_locked, || {

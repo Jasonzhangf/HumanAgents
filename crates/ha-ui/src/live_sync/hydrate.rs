@@ -790,6 +790,10 @@ pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
 }
 
 pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
+    let Some(()) = (val.get("unchanged").and_then(Value::as_bool) != Some(true)).then_some(())
+    else {
+        return;
+    };
     let rt = wire_dto::parse_runtime_tasks_hydration(val);
     on_some(rt.context_window_tokens, |win| {
         store.provider_model.context_limit_tokens = u32::try_from(win).unwrap_or(262_144);
@@ -869,12 +873,8 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
                 })
                 .collect();
             needs_detail_ids.into_iter().for_each(|tid| {
-                let enc_tid = urlencode_component(&tid);
-                push_get_effect(
-                    store,
-                    &format!("live_journal:{tid}"),
-                    &format!("api/tasks/{enc_tid}"),
-                );
+                let url = live_task_journal_url(store, &tid);
+                push_get_effect(store, &format!("live_journal:{tid}"), &url);
             });
         });
     });

@@ -24,6 +24,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.project_turns.clear();
     store.session_turns.clear();
     store.chat_oldest_seq.clear();
+    store.chat_latest_seq.clear();
     store.chat_has_more.clear();
     store.chat_loading_slots.clear();
     store.chat_loaded_slots.clear();
@@ -34,6 +35,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.active_session_by_agent.clear();
     store.active_session_id = ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
     store.task_details.clear();
+    store.task_journal_latest_seq.clear();
+    store.agent_state_hydrated_version.clear();
     store.active_intakes.clear();
     store.task_live_telemetry.clear();
     store.task_runtime_status.clear();
@@ -334,6 +337,46 @@ pub fn queue_skills_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "skills", &format!("api/skills{qs}"));
 }
 
+pub fn queue_providers_if_needed(store: &mut UiV2AppStore) {
+    let Some(()) = (store.live_sync_enabled && store.provider_pool.is_empty()).then_some(()) else {
+        return;
+    };
+    push_get_effect(store, "providers_config", "api/providers");
+}
+
+pub fn queue_archived_sessions_for_project(store: &mut UiV2AppStore, project_id: &str) {
+    let Some(()) = store.live_sync_enabled.then_some(()) else {
+        return;
+    };
+    let explicit_key = store
+        .projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .map(|p| p.explicit_agent_key.clone());
+    let is_self_source = store
+        .projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .is_some_and(|p| p.is_self_source);
+    on_some(explicit_key, |ak| {
+        let enc = urlencode_component(&ak);
+        push_get_effect(
+            store,
+            &format!("agent_sessions:{ak}"),
+            &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+        );
+    });
+    when(is_self_source, || {
+        let tm_key = format!("{project_id}:tech_master");
+        let enc = urlencode_component(&tm_key);
+        push_get_effect(
+            store,
+            &format!("agent_sessions:{tm_key}"),
+            &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+        );
+    });
+}
+
 pub fn on_composer_inject_opened(store: &mut UiV2AppStore) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_mcp_hydration(store);
@@ -582,15 +625,61 @@ pub(crate) fn find_top_live_task_ids_for_session(
         .collect()
 }
 
+pub(crate) fn state_snapshot_url(store: &UiV2AppStore, active_limit: usize) -> String {
+    let ver = store.sse_store.last_tasks_version();
+    mux2_lazy(
+        ver > 0,
+        || format!("api/state/snapshot?activeLimit={active_limit}&sinceVersion={ver}"),
+        || format!("api/state/snapshot?activeLimit={active_limit}"),
+    )
+}
+
+pub(crate) fn live_task_journal_url(store: &UiV2AppStore, task_id: &str) -> String {
+    let enc_tid = urlencode_component(task_id);
+    let since = store
+        .task_journal_latest_seq
+        .get(task_id)
+        .copied()
+        .unwrap_or(0);
+    mux2_lazy(
+        since > 0,
+        || {
+            format!(
+                "api/tasks/{enc_tid}?journalLimit=40&includeTrace=false&taskCompact=true&journalSinceSeq={since}"
+            )
+        },
+        || format!("api/tasks/{enc_tid}?journalLimit=40&includeTrace=false&taskCompact=true"),
+    )
+}
+
+pub(crate) fn agent_state_slim_url(store: &UiV2AppStore, agent_key: &str) -> String {
+    let trimmed = agent_key.trim();
+    let enc = urlencode_component(trimmed);
+    let ver = store
+        .agent_state_hydrated_version
+        .get(trimmed)
+        .copied()
+        .unwrap_or(0);
+    mux2_lazy(
+        ver > 0,
+        || {
+            format!(
+                "api/agents/{enc}/state?completedLimit=0&includeInbox=false&includeTickets=false&includeBoard=false&includeScope=false&sinceVersion={ver}"
+            )
+        },
+        || {
+            format!(
+                "api/agents/{enc}/state?completedLimit=0&includeInbox=false&includeTickets=false&includeBoard=false&includeScope=false"
+            )
+        },
+    )
+}
+
 pub(crate) fn queue_active_session_live_journal(store: &mut UiV2AppStore) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     for tid in find_top_live_task_ids_for_session(store, 4) {
-        let enc_tid = urlencode_component(&tid);
-        push_get_effect(
-            store,
-            &format!("live_journal:{tid}"),
-            &format!("api/tasks/{enc_tid}"),
-        );
+        let url = live_task_journal_url(store, &tid);
+        push_get_effect(store, &format!("live_journal:{tid}"), &url);
     }
 }
 
@@ -604,9 +693,35 @@ pub(crate) fn chat_history_url(
         parse_gate::first_non_empty(&[session_id.as_deref()]),
         |sid| {
             let enc_sid = urlencode_component(sid);
-            format!("api/chat/history?agentKey={enc}&sessionId={enc_sid}&limit={limit}&activeTasksOnly=true&taskLimit=40")
+            format!("api/chat/history?agentKey={enc}&sessionId={enc_sid}&limit={limit}&activeTasksOnly=true&taskLimit=12")
         },
-        || format!("api/chat/history?agentKey={enc}&limit={limit}&activeTasksOnly=true&taskLimit=40"),
+        || format!("api/chat/history?agentKey={enc}&limit={limit}&activeTasksOnly=true&taskLimit=12"),
+    )
+}
+
+pub(crate) fn chat_history_incremental_url(
+    store: &UiV2AppStore,
+    agent_key: &str,
+    session_id: Option<&str>,
+    limit: usize,
+) -> String {
+    let slot_key = ha_types::effective_session_slot_key(agent_key, session_id);
+    let since = store.chat_latest_seq.get(&slot_key).copied().unwrap_or(0);
+    let use_inc = since > 0 && store.chat_loaded_slots.contains(&slot_key);
+    mux2_lazy(
+        use_inc,
+        || {
+            let enc = urlencode_component(agent_key.trim());
+            mux_opt_lazy(
+                parse_gate::first_non_empty(&[session_id.as_deref()]),
+                |sid| {
+                    let enc_sid = urlencode_component(sid);
+                    format!("api/chat/history?agentKey={enc}&sessionId={enc_sid}&sinceSeq={since}&limit={limit}&includeTasks=false")
+                },
+                || format!("api/chat/history?agentKey={enc}&sinceSeq={since}&limit={limit}&includeTasks=false"),
+            )
+        },
+        || chat_history_url(agent_key, session_id, limit),
     )
 }
 
@@ -657,12 +772,12 @@ pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
     push_get_effect(
         store,
         &format!("chat:{agent_key}"),
-        &chat_history_url(agent_key, sid_opt.as_deref(), SESSION_INITIAL_TAIL_LIMIT),
+        &chat_history_incremental_url(store, agent_key, sid_opt.as_deref(), SESSION_INITIAL_TAIL_LIMIT),
     );
     push_get_effect(
         store,
         &format!("agent_state:{agent_key}"),
-        &format!("api/agents/{enc}/state?completedLimit=0&includeInbox=false&includeTickets=false"),
+        &agent_state_slim_url(store, agent_key),
     );
     when(
         store.drawer.drawer_open
@@ -684,46 +799,19 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     push_get_effect(store, "meta", "api/meta");
     push_get_effect(store, "startup_gate", "runtime/startup_gate");
-    push_get_effect(store, "workspaces", "api/workspaces");
+    push_get_effect(store, "workspaces", "api/workspaces?summary=true");
     push_get_effect(store, "ui_state", "api/query/runtime/ui_state");
-    push_get_effect(store, "agent_sessions", "agent/sessions?limit=30&includeArchived=true");
-    push_get_effect(store, "providers_config", "api/providers");
-    push_get_effect(store, "nodes", "api/nodes");
-    push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
-    push_get_effect(
-        store,
-        "state_snapshot",
-        "api/state/snapshot?activeLimit=150",
-    );
+    push_get_effect(store, "agent_sessions", "agent/sessions?limit=15&includeArchived=false");
+    let snap_url = state_snapshot_url(store, 60);
+    push_get_effect(store, "state_snapshot", &snap_url);
     push_get_effect(
         store,
         "runtime_status",
-        "api/runtime/status?includeTasks=true&limit=150",
+        "api/runtime/status?includeTasks=false",
     );
     push_get_effect(store, "approvals", "api/approvals/inbox");
-    push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
-    push_get_effect(store, "memory", "api/memory/pending");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
-    push_get_effect(store, "plugin_list", "api/query/plugin/list");
-    push_get_effect(
-        store,
-        "plugin_receipts",
-        "api/query/plugin/rehearsal_receipts?limit=20",
-    );
-    push_get_effect(store, "upgrade_inbox", "api/query/upgrade/inbox_list");
-    push_get_effect(store, "cordis_graph", "api/query/plugin/cordis_graph");
-    push_get_effect(store, "bedrock_health", "api/query/bedrock/health");
-    push_get_effect(
-        store,
-        "bedrock_tunables",
-        "api/query/runtime/bedrock_tunables",
-    );
     queue_self_source_tech_master_sessions(store);
-    push_get_effect(store, "safety_guard", "api/safety-guard");
-    push_get_effect(store, "daemon_permissions", "daemon/permissions");
-    push_get_effect(store, "qqbot_status", "qqbot/status");
-    queue_mcp_hydration(store);
-    queue_skills_hydration(store);
     let ak = store.active_agent_key.clone();
     queue_session_hydration(store, &ak);
 }
@@ -741,7 +829,7 @@ pub(crate) fn queue_self_source_tech_master_sessions(store: &mut UiV2AppStore) {
         push_get_effect(
             store,
             &format!("agent_sessions:{tm_key}"),
-            &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+            &format!("agent/sessions?agentKey={enc}&limit=15&includeArchived=false"),
         );
     }
 }
@@ -865,8 +953,6 @@ pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_
     .then(|| store.active_session_id.clone());
     trim_session_slot_to_tail(store, explicit_agent_key, sid_opt.as_deref());
     queue_session_hydration(store, explicit_agent_key);
-    queue_mcp_hydration(store);
-    queue_skills_hydration(store);
     when(store.active_center_tab == "design", || {
         let enc_pid = urlencode_component(project_id);
         push_get_effect(
@@ -921,12 +1007,16 @@ pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
     let is_stats = panel_tab == "stats";
     let is_nodes = panel_tab == "nodes";
     let is_workspaces = panel_tab == "workspaces";
+    let is_providers = panel_tab == "providers";
     when(is_runtime, || {
         push_get_effect(
             store,
             "runtime_status",
-            "api/runtime/status?includeTasks=true&limit=150",
+            "api/runtime/status?includeTasks=true&limit=60",
         );
+    });
+    when(is_providers, || {
+        push_get_effect(store, "providers_config", "api/providers");
     });
     when(panel_tab == "board", || {
         queue_project_swarm_board(store);
@@ -1044,7 +1134,7 @@ pub fn on_task_drilled(store: &mut UiV2AppStore, task_id: &str) {
     push_get_effect(
         store,
         &format!("task_detail:{task_id}"),
-        &format!("api/tasks/{enc_tid}"),
+        &format!("api/tasks/{enc_tid}?journalLimit=120"),
     );
 }
 

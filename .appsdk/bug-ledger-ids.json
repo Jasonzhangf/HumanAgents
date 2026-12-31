@@ -2,7 +2,7 @@
   "schema": "humanagent-bug-ledger-ids/v1",
   "generated_at": "2026-12-31T09:55:00Z",
   "source": "bugs.jsonl",
-  "bug_count": 476,
+  "bug_count": 477,
   "bug_ids": [
     "BUG-global-0001",
     "BUG-global-0003",
@@ -310,6 +310,7 @@
     "BUG-proj-787818a8-0294",
     "BUG-proj-787818a8-0295",
     "BUG-proj-787818a8-0297",
+    "BUG-proj-787818a8-0300",
     "BUG-proj-8c8b3584-0002",
     "BUG-proj-8c8b3584-0013",
     "BUG-proj-8c8b3584-0017",
@@ -483,6 +484,7 @@
   ],
   "ids": [
     "BUG-proj-787818a8-0298",
-    "BUG-proj-787818a8-0299"
+    "BUG-proj-787818a8-0299",
+    "BUG-proj-787818a8-0300"
   ]
 }

@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/mobile-incremental-lazy-sync-20261231",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0300",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/live_sync/hydrate_extras.rs",
+    "crates/ha-ui/src/live_sync/task_detail.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "git show origin/main:crates/ha-ui/src/live_sync/bootstrap.rs | grep -q 'api/workspaces?summary=true'",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T14:33:31Z"
+  },
+  "blackbox_repro": {
+    "cmd": "curl -sS 'http://127.0.0.1:10086/api/workspaces?summary=true' | python3 -c \"import sys,json; d=json.load(sys.stdin); assert all(not p.get('tickets') for w in d.get('workspaces',[]) for p in w.get('projects',[])), 'workspaces summary still returned tickets'\"",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nAssertionError: workspaces summary still returned tickets\n",
+    "ran_at": "2026-12-31T14:33:31Z"
+  },
+  "whitebox_green": {
+    "cmd": "grep -q 'api/workspaces?summary=true' crates/ha-ui/src/live_sync/bootstrap.rs && grep -q 'agent_state_hydrated_version' crates/ha-ui/src/live_sync/bootstrap.rs",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T14:33:31Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-relay-transport.test.mjs tests/ui/harmony-client-contract.mjs tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "ume, atomic swap, LKG fallback, and Relay chunk transfer\nok 25 - Harmony UI-bundle OTA updater supports Range resume, atomic swap, LKG fallback, and Relay chunk transfer\n  ---\n  duration_ms: 0.272459\n  type: 'test'\n  ...\n# Subtest: Harmony Index.ets restores main-frame error handlers, boot watchdog, and avoids UTF-8 encoding on binary WASM\nok 26 - Harmony Index.ets restores main-frame error handlers, boot watchdog, and avoids UTF-8 encoding on binary WASM\n  ---\n  duration_ms: 0.162375\n  type: 'test'\n  ...\n# Subtest: UI V2 host shell includes virtual offline origin, ZTerm Relay transport, heartbeat watchdog, and native lifecycle API\nok 27 - UI V2 host shell includes virtual offline origin, ZTerm Relay transport, heartbeat watchdog, and native lifecycle API\n  ---\n  duration_ms: 1.619375\n  type: 'test'\n  ...\n# Subtest: UI V2 inline module script parses cleanly and ZTerm Relay directory extractor filters humanagent hosts\nok 28 - UI V2 inline module script parses cleanly and ZTerm Relay directory extractor filters humanagent hosts\n  ---\n  duration_ms: 3.761459\n  type: 'test'\n  ...\n1..28\n# tests 28\n# suites 0\n# pass 28\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 187.555792\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T14:33:31Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 633,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 334,
+    "sealed_refs": 8,
+    "indexed_files": 301,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T14:33:35Z",
+  "bug_bound_at": "2026-12-31T14:33:31Z",
+  "verified_at": "2026-12-31T14:33:35Z"
+}

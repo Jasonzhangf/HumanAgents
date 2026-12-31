@@ -118,9 +118,10 @@ pub fn compact_snapshot_for_list_preserving_active_plan(snap: &mut ha_types::Tas
         })
         .collect();
     ha_operators::projection_op::compact_snapshot_for_list(snap);
-    if let Some(ckpt) = snap.checkpoint.as_mut() {
-        ckpt.workspace_fingerprint = None;
-    }
+    snap.checkpoint = None;
+    snap.accounted_delivery_sources.clear();
+    snap.consumed_delivery_ids.clear();
+    snap.goal_patches.clear();
     snap.plan_steps = active_plan_steps;
 }
 
@@ -2911,6 +2912,59 @@ mod plan_compaction_tests {
         for h in handles {
             h.join().unwrap();
         }
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn compact_snapshot_for_list_strips_heavy_internal_blobs() {
+        let dir = std::path::Path::new(ha_types::test_tmp_root()).join(format!(
+            "ha-proj-compact-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let mut snap = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Compact check".into(),
+                    directive: "check".into(),
+                    project_id: Some("global".into()),
+                    creator_id: Some("global:ceo".into()),
+                    agent_key: Some("global:ceo".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        snap.checkpoint = Some(ha_types::CheckpointData {
+            checkpoint_id: "ckpt-1".into(),
+            ..Default::default()
+        });
+        snap.accounted_delivery_sources.push("src-1".into());
+        snap.consumed_delivery_ids.push("del-1".into());
+        snap.goal_patches.push(ha_types::GoalPatchEntry {
+            patch_seq: 1,
+            mode: ha_types::GoalPatchMode::default(),
+            text: "patch".into(),
+            ts: "2026-12-31T00:00:00Z".into(),
+            delivery_event_id: None,
+            goal_id: None,
+            goal_status: None,
+            linked_task_ids: Vec::new(),
+        });
+        compact_snapshot_for_list_preserving_active_plan(&mut snap);
+        assert!(snap.checkpoint.is_none());
+        assert!(snap.accounted_delivery_sources.is_empty());
+        assert!(snap.consumed_delivery_ids.is_empty());
+        assert!(snap.goal_patches.is_empty());
         drop(rt);
         let _ = std::fs::remove_dir_all(dir);
     }
