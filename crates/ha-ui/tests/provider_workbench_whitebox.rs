@@ -280,3 +280,77 @@ fn provider_workbench_tracks_per_model_live_probe_results_independently() {
     assert!(html.contains("失败 · 88ms"), "failed model status must appear on failing row");
     assert!(html.contains("model rcc-bad-model not available"));
 }
+
+#[test]
+fn provider_workbench_prepends_new_models_and_supports_remove_filtered() {
+    boot_desktop_with_rcc_provider();
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_server_settings_tab", "tab": "providers" }
+    }));
+
+    let disc = call_abi(json!({
+        "cmd": "dispatch_action",
+        "include_shell_html": true,
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "op:provider.discover_models:editor",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "ok": true,
+                "models": ["rcc-gpt-5.4", "rcc-new-top-1", "rcc-new-top-2"]
+            }).to_string()
+        }
+    }));
+    let html = disc["payload"]["shellHtml"].as_str().unwrap_or("");
+    let pos_new1 = html.find("data-model-row=\"rcc-new-top-1\"").expect("new model row 1");
+    let pos_new2 = html.find("data-model-row=\"rcc-new-top-2\"").expect("new model row 2");
+    let pos_old = html.find("data-model-row=\"rcc-gpt-5.4\"").expect("existing model row");
+    assert!(
+        pos_new1 < pos_old && pos_new2 < pos_old,
+        "newly discovered models must be prepended to the top of the model list"
+    );
+    assert!(html.contains("新拉取"), "newly discovered models must display 新拉取 badge");
+    assert!(
+        html.contains("data-morph-key=\"pw-del-rcc-new-top-1\""),
+        "model row delete button must carry unique data-morph-key"
+    );
+
+    let filt = call_abi(json!({
+        "cmd": "dispatch_action",
+        "include_shell_html": true,
+        "action": {
+            "act": "backend_op",
+            "resource": "provider_ui",
+            "target_id": "model_filter",
+            "op": "set_draft_field",
+            "arg1": "rcc-new-top",
+            "arg2": "",
+            "arg3": ""
+        }
+    }));
+    let filt_html = filt["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        filt_html.contains("provider_ui::remove_filtered_models"),
+        "active model filter must render bulk delete-filtered button"
+    );
+
+    let after_del = call_abi(json!({
+        "cmd": "dispatch_action",
+        "include_shell_html": true,
+        "action": {
+            "act": "backend_op",
+            "resource": "provider_ui",
+            "target_id": "",
+            "op": "remove_filtered_models",
+            "arg1": "",
+            "arg2": "",
+            "arg3": ""
+        }
+    }));
+    let after_html = after_del["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(!after_html.contains("data-model-row=\"rcc-new-top-1\""));
+    assert!(!after_html.contains("data-model-row=\"rcc-new-top-2\""));
+    assert!(after_html.contains("data-model-row=\"rcc-gpt-5.4\""));
+}

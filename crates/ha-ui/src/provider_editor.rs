@@ -170,6 +170,7 @@ pub enum ProviderUiOpKind {
     ResetDraft,
     AddModel,
     RemoveModel,
+    RemoveFilteredModels,
     SetDefaultModel,
     ClearModels,
     SaveDraft,
@@ -363,6 +364,7 @@ pub const PROVIDER_UI_OP_TABLE: &[ProviderUiOpRule] = &[
     ProviderUiOpRule { op_name: "reset_draft", target_filter: "", kind: ProviderUiOpKind::ResetDraft },
     ProviderUiOpRule { op_name: "add_model", target_filter: "", kind: ProviderUiOpKind::AddModel },
     ProviderUiOpRule { op_name: "remove_model", target_filter: "", kind: ProviderUiOpKind::RemoveModel },
+    ProviderUiOpRule { op_name: "remove_filtered_models", target_filter: "", kind: ProviderUiOpKind::RemoveFilteredModels },
     ProviderUiOpRule { op_name: "set_default_model", target_filter: "", kind: ProviderUiOpKind::SetDefaultModel },
     ProviderUiOpRule { op_name: "clear_models", target_filter: "", kind: ProviderUiOpKind::ClearModels },
     ProviderUiOpRule { op_name: "save_draft", target_filter: "", kind: ProviderUiOpKind::SaveDraft },
@@ -619,6 +621,7 @@ pub struct ProviderEditorView<'a> {
     pub enabled: bool,
     pub default_model: &'a str,
     pub models: &'a [String],
+    pub newly_discovered: &'a [String],
     pub model_filter: &'a str,
     pub new_model_input: &'a str,
     pub max_tokens: u64,
@@ -654,6 +657,7 @@ struct ProviderEditorDraft {
     enabled: bool,
     default_model: String,
     models: Vec<String>,
+    newly_discovered: Vec<String>,
     model_filter: String,
     new_model_input: String,
     max_tokens: u64,
@@ -689,6 +693,7 @@ impl Default for ProviderEditorDraft {
             enabled: true,
             default_model: String::new(),
             models: Vec::new(),
+            newly_discovered: Vec::new(),
             model_filter: String::new(),
             new_model_input: String::new(),
             max_tokens: 32_768,
@@ -809,6 +814,9 @@ fn draft_from_pool_option(
         enabled: p.enabled,
         default_model,
         models: p.models.clone(),
+        newly_discovered: preserve_ui_flags
+            .map(|prev| prev.newly_discovered.clone())
+            .unwrap_or_default(),
         model_filter: filter,
         new_model_input: String::new(),
         max_tokens: if p.max_tokens > 0 { p.max_tokens } else { 32_768 },
@@ -1016,6 +1024,7 @@ impl ProviderWorkbenchState {
             enabled: d.enabled,
             default_model: &d.default_model,
             models: &d.models,
+            newly_discovered: &d.newly_discovered,
             model_filter: &d.model_filter,
             new_model_input: &d.new_model_input,
             max_tokens: d.max_tokens,
@@ -1117,6 +1126,14 @@ impl ProviderWorkbenchState {
                     arg1
                 };
                 self.remove_model(model);
+            }
+            ProviderUiOpKind::RemoveFilteredModels => {
+                let removed = self.remove_filtered_models();
+                if removed > 0 {
+                    out.status_notice = Some(format!(
+                        "已删除 {removed} 个匹配筛选条件的模型，点击「保存配置」生效"
+                    ));
+                }
             }
             ProviderUiOpKind::SetDefaultModel => {
                 let model = if arg1.trim().is_empty() {
@@ -1249,6 +1266,7 @@ impl ProviderWorkbenchState {
             d.has_api_key = true;
         }
         d.api_key.clear();
+        d.newly_discovered.clear();
         if let Some(pool) = val.get("pool").and_then(Value::as_array) {
             if pool
                 .iter()
@@ -1569,21 +1587,32 @@ impl ProviderWorkbenchState {
 
     fn merge_discovered_models(&mut self, fetched: &[String]) -> usize {
         let d = &mut self.draft;
-        let mut added = 0usize;
+        let mut fresh = Vec::new();
         for raw in fetched {
             let model = raw.trim();
-            if !model.is_empty() && !d.models.iter().any(|existing| existing == model) {
-                d.models.push(model.to_string());
-                added += 1;
+            if !model.is_empty()
+                && !d.models.iter().any(|existing| existing == model)
+                && !fresh.iter().any(|existing: &String| existing == model)
+            {
+                fresh.push(model.to_string());
             }
+        }
+        let added = fresh.len();
+        if added > 0 {
+            let mut merged = fresh.clone();
+            merged.append(&mut d.models);
+            d.models = merged;
+            for m in fresh {
+                if !d.newly_discovered.iter().any(|n| n == &m) {
+                    d.newly_discovered.push(m);
+                }
+            }
+            d.dirty = true;
         }
         if d.default_model.trim().is_empty() {
             if let Some(first) = d.models.first() {
                 d.default_model = first.clone();
             }
-        }
-        if added > 0 {
-            d.dirty = true;
         }
         added
     }
@@ -1623,12 +1652,35 @@ impl ProviderWorkbenchState {
         let d = &mut self.draft;
         let before = d.models.len();
         d.models.retain(|m| m != target);
+        d.newly_discovered.retain(|m| m != target);
         let removed = d.models.len() != before;
         if d.default_model.trim() == target {
             d.default_model = d.models.first().cloned().unwrap_or_default();
             d.dirty = true;
         }
         if removed {
+            d.dirty = true;
+        }
+        removed
+    }
+
+    fn remove_filtered_models(&mut self) -> usize {
+        let d = &mut self.draft;
+        let filter_lc = d.model_filter.trim().to_ascii_lowercase();
+        if filter_lc.is_empty() {
+            return 0;
+        }
+        let before = d.models.len();
+        d.models
+            .retain(|m| !m.to_ascii_lowercase().contains(&filter_lc));
+        d.newly_discovered
+            .retain(|m| d.models.iter().any(|existing| existing == m));
+        let removed = before.saturating_sub(d.models.len());
+        if removed > 0 {
+            if !d.models.iter().any(|m| m == d.default_model.trim()) {
+                d.default_model = d.models.first().cloned().unwrap_or_default();
+            }
+            d.model_filter.clear();
             d.dirty = true;
         }
         removed
@@ -1651,6 +1703,7 @@ impl ProviderWorkbenchState {
         let d = &mut self.draft;
         if !d.models.is_empty() || !d.default_model.is_empty() {
             d.models.clear();
+            d.newly_discovered.clear();
             d.default_model.clear();
             d.dirty = true;
         }
