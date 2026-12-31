@@ -96,7 +96,7 @@ pub enum ClassifiedToolSurface {
     WriteFile { raw_path: String },
     EditFile { raw_path: String },
     ExecShell { command: String, timeout_ms: u64 },
-    CodeIntel { cli_args: Vec<String> },
+    CodeIntel { cli_args: Vec<String>, stdin_json: Option<String> },
 }
 
 /// Port 2 (`capability_attributed_tool`): ReadOnly literal `argv` plan & human-only capability check.
@@ -120,6 +120,7 @@ pub enum CapabilityAttributedTool {
     },
     CodeIntel {
         cli_args: Vec<String>,
+        stdin_json: Option<String>,
     },
 }
 
@@ -149,6 +150,7 @@ pub enum BoundaryClearedTool {
     },
     ExecCodeIntel {
         cli_args: Vec<String>,
+        stdin_json: Option<String>,
         seatbelt_profile: Option<String>,
     },
 }
@@ -219,6 +221,7 @@ pub enum AdmittedToolAction {
     },
     ExecCodeIntel {
         cli_args: Vec<String>,
+        stdin_json: Option<String>,
         seatbelt_profile: Option<String>,
     },
 }

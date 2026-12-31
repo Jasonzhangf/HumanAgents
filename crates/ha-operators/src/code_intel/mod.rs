@@ -33,14 +33,58 @@ pub fn execute_with_logging_sandboxed(
     agent_key: Option<&str>,
     seatbelt_profile: Option<&str>,
 ) -> Result<String, String> {
+    execute_with_logging_sandboxed_input(
+        raw_args,
+        logs_root,
+        task_id,
+        agent_key,
+        seatbelt_profile,
+        None,
+    )
+}
+
+/// Same as `execute_with_logging_sandboxed`, with an optional native stdin payload
+/// (`batch --stdin` JSON). Every other action passes `None`.
+pub fn execute_with_logging_sandboxed_input(
+    raw_args: &[String],
+    logs_root: Option<&Path>,
+    task_id: Option<&str>,
+    agent_key: Option<&str>,
+    seatbelt_profile: Option<&str>,
+    stdin_json: Option<&str>,
+) -> Result<String, String> {
+    execute_with_logging_s5(raw_args, logs_root, task_id, agent_key, seatbelt_profile, stdin_json, None)
+}
+
+/// S5 is the only caller that can attach a canonical workspace receipt scope.
+pub(crate) fn execute_with_logging_s5(
+    raw_args: &[String],
+    logs_root: Option<&Path>,
+    task_id: Option<&str>,
+    agent_key: Option<&str>,
+    seatbelt_profile: Option<&str>,
+    stdin_json: Option<&str>,
+    admitted_repo: Option<&str>,
+) -> Result<String, String> {
+    let trace = nncode::AdmittedTrace::preflight(raw_args, admitted_repo)?;
+    // Ordinary S5 argv starts with the canonical --repo. No other adapter caller can
+    // mint a receipt, and trace replay itself cannot create one.
+    let receipt_repo = admitted_repo.filter(|repo| {
+        trace.is_none()
+            && raw_args.get(1).is_some_and(|flag| flag == "--repo")
+            && raw_args.get(2).is_some_and(|planned| planned == repo)
+    });
     let started = Instant::now();
     let subcmd = raw_args.first().map(String::as_str).unwrap_or("unknown");
-    let tool_label = if subcmd == "value-flow" {
-        "code.value_flow".to_string()
-    } else {
-        format!("code.{subcmd}")
-    };
-    let outcome = nncode::execute_with_seatbelt(raw_args, task_id, seatbelt_profile);
+    let tool_label = format!("code.{}", subcmd.replace('-', "_"));
+    let outcome = nncode::execute_native(
+        raw_args,
+        task_id,
+        seatbelt_profile,
+        stdin_json,
+        trace,
+        receipt_repo,
+    );
     let duration_ms = started.elapsed().as_millis() as u64;
     let chars = outcome
         .result

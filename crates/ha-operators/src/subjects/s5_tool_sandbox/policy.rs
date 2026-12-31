@@ -8,6 +8,14 @@ pub enum CodeIntelToolKind {
     Calls,
     ValueFlow,
     Query,
+    Files,
+    Slice,
+    Git,
+    Struct,
+    Batch,
+    DiffImpact,
+    LocateRead,
+    Trace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +43,14 @@ pub const TOOL_SURFACE_ROUTE_TABLE: &[(&'static str, ToolSurfaceKind)] = &[
     ("code.calls", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Calls)),
     ("code.value_flow", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::ValueFlow)),
     ("code.query", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Query)),
+    ("code.files", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Files)),
+    ("code.slice", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Slice)),
+    ("code.git", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Git)),
+    ("code.struct", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Struct)),
+    ("code.batch", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Batch)),
+    ("code.diff-impact", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::DiffImpact)),
+    ("code.locate-read", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::LocateRead)),
+    ("code.trace", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Trace)),
     ("fs.op", ToolSurfaceKind::ReadFile),
     ("code.op", ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Query)),
     ("fs.read_batch", ToolSurfaceKind::ReadFile),
@@ -43,18 +59,29 @@ pub const TOOL_SURFACE_ROUTE_TABLE: &[(&'static str, ToolSurfaceKind)] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OutputModePolicy {
-    /// Default to `--compact`; emit `--full` when `full=true` or `compact=false`;
-    /// reject when both `compact=true` and `full=true` are supplied.
-    CompactDefaultMutuallyExclusiveWithFull,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConditionalBoolFlag {
     pub(crate) flag: &'static str,
     pub(crate) key: &'static str,
     pub(crate) default_when_absent: bool,
     pub(crate) suppress_if_any_present: &'static [&'static str],
+}
+
+/// Output-mode protocol each CLI subcommand accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputModePolicy {
+    /// Default to `--compact`; emit `--full` when `full=true` or `compact=false`;
+    /// reject when both `compact=true` and `full=true` are supplied.
+    CompactDefaultMutuallyExclusiveWithFull,
+    /// Accepts `--compact` only; `--full` is not part of this subcommand's CLI contract.
+    CompactOnly,
+    /// Subcommand has no output-mode flag at all.
+    Native,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepeatableStrFlag {
+    Range,
+    ScopeList,
 }
 
 pub(crate) struct CodeIntelCliSpec {
@@ -67,6 +94,7 @@ pub(crate) struct CodeIntelCliSpec {
     pub(crate) num_flags: &'static [(&'static str, &'static str)],
     pub(crate) gated_num_flags: &'static [(&'static str, &'static str, &'static [&'static str])],
     pub(crate) default_bool_flags: &'static [ConditionalBoolFlag],
+    pub(crate) repeatable_str_flags: &'static [(RepeatableStrFlag, &'static str, &'static str)],
     pub(crate) output_mode: OutputModePolicy,
 }
 
@@ -80,6 +108,7 @@ const fn ci_spec(
     num_flags: &'static [(&'static str, &'static str)],
     gated_num_flags: &'static [(&'static str, &'static str, &'static [&'static str])],
     default_bool_flags: &'static [ConditionalBoolFlag],
+    repeatable_str_flags: &'static [(RepeatableStrFlag, &'static str, &'static str)],
     output_mode: OutputModePolicy,
 ) -> CodeIntelCliSpec {
     CodeIntelCliSpec {
@@ -92,10 +121,64 @@ const fn ci_spec(
         num_flags,
         gated_num_flags,
         default_bool_flags,
+        repeatable_str_flags,
         output_mode,
     }
 }
 
+pub(crate) const GIT_READ_COMMANDS: &[&str] = &["status", "diff", "log", "show", "blame"];
+
+/// Batch child commands accepted in `batch.requests[].cmd` (native CLI hyphenated names).
+pub(crate) const BATCH_CHILD_CMDS: &[&str] = &[
+    "search",
+    "symbols",
+    "calls",
+    "value-flow",
+    "query",
+    "files",
+    "slice",
+    "git",
+    "struct",
+    "diff-impact",
+    "locate-read",
+];
+
+/// Nested batch request argument keys that would override repository/database/driver boundaries.
+pub(crate) const BATCH_FORBIDDEN_ARG_KEYS: &[&str] = &[
+    "repo", "database", "db", "dbpath", "db_path", "db-path", "driver",
+    "externaldriver", "external_driver", "external-driver", "ext-diff", "extdiff",
+    "textconv", "stdin",
+];
+
+/// Subcommands that accept the top-level `--with-trace` flag (compact-default family only).
+pub(crate) const WITH_TRACE_OUTPUT_MODES: &[OutputModePolicy] = &[
+    OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
+];
+
+/// Path-bearing argument keys per code-intel subcommand (normalized: no leading dashes, lowercased).
+pub(crate) const CODE_INTEL_PATH_KEY_TABLE: &[(&str, &str)] = &[
+    ("search", "scope"),
+    ("symbols", "scope"),
+    ("calls", "scope"),
+    ("value-flow", "scope"),
+    ("query", "scope"),
+    ("files", "scope"),
+    ("diff-impact", "scope"),
+    ("locate-read", "scope"),
+    ("value-flow", "anchorfile"),
+    ("value-flow", "anchor-file"),
+    ("struct", "file"),
+    ("git", "path"),
+    ("slice", "range"),
+    ("slice", "ranges"),
+];
+
+/// Argument keys whose string values must never begin with `--` (option injection guard).
+pub(crate) const CODE_INTEL_OPTION_GUARD_KEYS: &[&str] = &[
+    "rev", "subcmd", "path", "scope", "file", "anchorfile", "range",
+];
+
+// @table:protocols object=CodeIntelCliSpec module=s5_tool_sandbox
 pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
     ci_spec(
         CodeIntelToolKind::Search,
@@ -103,9 +186,10 @@ pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
         Some(("--pattern", &["pattern", "query"])),
         &[("--scope", "scope"), ("--language", "language")],
         &[],
-        &[("--regex", "regex"), ("--word", "word")],
+        &[("--regex", "regex"), ("--word", "word"), ("--files-only", "filesOnly"), ("--count", "count"), ("--multiline", "multiline")],
         &[("--context-lines", "contextLines")],
-        &[("--max-results", "maxResults", &["regex"])],
+        &[("--max-results", "maxResults", &["regex", "filesOnly", "count", "multiline"])],
+        &[],
         &[],
         OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
     ),
@@ -131,6 +215,7 @@ pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
             default_when_absent: true,
             suppress_if_any_present: &["list", "declarationsOnly"],
         }],
+        &[],
         OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
     ),
     ci_spec(
@@ -149,6 +234,7 @@ pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
             ("--max-steps", "maxSteps"),
             ("--context-lines", "contextLines"),
         ],
+        &[],
         &[],
         &[],
         OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
@@ -179,6 +265,7 @@ pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
             default_when_absent: true,
             suppress_if_any_present: &["anchorFile", "anchorLine"],
         }],
+        &[],
         OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
     ),
     ci_spec(
@@ -195,7 +282,120 @@ pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
         ],
         &[],
         &[],
+        &[],
         OutputModePolicy::CompactDefaultMutuallyExclusiveWithFull,
+    ),
+    ci_spec(
+        CodeIntelToolKind::Files,
+        "files",
+        None,
+        &[("--glob", "glob"), ("--ext", "ext")],
+        &[],
+        &[("--tree", "tree"), ("--stat", "stat"), ("--hidden", "hidden")],
+        &[("--depth", "depth"), ("--max-results", "maxResults")],
+        &[],
+        &[],
+        &[(RepeatableStrFlag::ScopeList, "--scope", "scope")],
+        OutputModePolicy::CompactOnly,
+    ),
+    ci_spec(
+        CodeIntelToolKind::Slice,
+        "slice",
+        None,
+        &[],
+        &[],
+        &[],
+        &[("--max-total-lines", "maxTotalLines")],
+        &[],
+        &[],
+        &[(RepeatableStrFlag::Range, "--range", "ranges")],
+        OutputModePolicy::CompactOnly,
+    ),
+    ci_spec(
+        CodeIntelToolKind::Git,
+        "git",
+        None,
+        &[("--rev", "rev"), ("--path", "path")],
+        &[],
+        &[],
+        &[("--max-entries", "maxEntries")],
+        &[],
+        &[],
+        &[],
+        OutputModePolicy::CompactOnly,
+    ),
+    ci_spec(
+        CodeIntelToolKind::Struct,
+        "struct",
+        None,
+        &[("--file", "file"), ("--path", "path"), ("--format", "format")],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        OutputModePolicy::Native,
+    ),
+    ci_spec(
+        CodeIntelToolKind::Batch,
+        "batch",
+        None,
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        OutputModePolicy::Native,
+    ),
+    ci_spec(
+        CodeIntelToolKind::DiffImpact,
+        "diff-impact",
+        None,
+        &[("--rev", "rev")],
+        &[],
+        &[],
+        &[("--max-depth", "maxDepth")],
+        &[],
+        &[],
+        &[(RepeatableStrFlag::ScopeList, "--scope", "scope")],
+        OutputModePolicy::CompactOnly,
+    ),
+    ci_spec(
+        CodeIntelToolKind::LocateRead,
+        "locate-read",
+        None,
+        &[
+            ("--pattern", "pattern"),
+            ("--symbol", "symbol"),
+            ("--language", "language"),
+        ],
+        &[],
+        &[("--regex", "regex"), ("--word", "word")],
+        &[
+            ("--context-lines", "contextLines"),
+            ("--max-results", "maxResults"),
+            ("--max-total-lines", "maxTotalLines"),
+        ],
+        &[],
+        &[],
+        &[(RepeatableStrFlag::ScopeList, "--scope", "scope")],
+        OutputModePolicy::CompactOnly,
+    ),
+    ci_spec(
+        CodeIntelToolKind::Trace,
+        "trace",
+        None,
+        &[("--run-id", "runId")],
+        &[],
+        &[("--last", "last")],
+        &[],
+        &[],
+        &[],
+        &[],
+        OutputModePolicy::CompactOnly,
     ),
 ];
 

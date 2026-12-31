@@ -630,18 +630,29 @@ pub async fn execute_admitted_tool_operator_with_cancel(
         }
         AdmittedToolAction::ExecCodeIntel {
             cli_args,
+            stdin_json,
             seatbelt_profile,
         } => {
             let logs_root_owned = ctx.logs_root.map(|p| p.to_path_buf());
             let task_id_owned = ctx.task_id.to_string();
             let agent_key_owned = ctx.agent_key.map(|s| s.to_string());
+            let admitted_repo = match std::fs::canonicalize(ctx.workspace_root) {
+                Ok(path) => path.into_os_string().into_string().ok(),
+                Err(err) if cli_args.first().is_some_and(|arg| arg == "trace") => {
+                    return fail_result(call, &format!("code.trace ownership requires canonical workspace: {err}"));
+                }
+                Err(_) => None,
+            };
+            let stdin_owned = stdin_json;
             let mut handle = tokio::task::spawn_blocking(move || {
-                crate::code_intel::execute_with_logging_sandboxed(
+                crate::code_intel::execute_with_logging_s5(
                     &cli_args,
                     logs_root_owned.as_deref(),
                     Some(&task_id_owned),
                     agent_key_owned.as_deref(),
                     seatbelt_profile.as_deref(),
+                    stdin_owned.as_deref(),
+                    admitted_repo.as_deref(),
                 )
             });
             let timeout = tokio::time::sleep(Duration::from_secs(30));

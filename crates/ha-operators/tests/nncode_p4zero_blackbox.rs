@@ -12,7 +12,11 @@ fn installed_seatbelt_proof_unavailable() {
 }
 
 #[cfg(target_os = "macos")]
+mod nncode_pin;
+
+#[cfg(target_os = "macos")]
 mod macos {
+    use super::nncode_pin::SIGNED_NNCODE_VERSION;
     use ha_operators::subjects::s5_tool_sandbox::{
         s5_tool_sandbox_plan, AdmittedToolAction, AdmittedToolExecution, ToolSandboxContext,
         ToolSandboxRequest,
@@ -76,7 +80,7 @@ mod macos {
                 .expect("real install required");
             assert!(version.status.success(), "installed version command failed");
             let version: Value = serde_json::from_slice(&version.stdout).unwrap();
-            assert_eq!(version["binaryVersion"], "2.0.0-single-table+87cac54");
+            assert_eq!(version["binaryVersion"], SIGNED_NNCODE_VERSION);
             assert!(
                 Command::new("/usr/bin/codesign")
                     .args(["--verify", "--strict"])
@@ -403,7 +407,7 @@ mod macos {
         eprintln!(
             "fixture-only forwarding proof: real code.op lowering -> S5 -> run_tool_operator; \
              ~/.nn-node report write allowed; workspace/external writes denied; \
-             exec signed nn-code 2.0.0-single-table+87cac54; report={}; child={}; child_stderr={}",
+             exec signed nn-code {SIGNED_NNCODE_VERSION}; report={}; child={}; child_stderr={}",
             fs::read_to_string(&report).unwrap().trim(),
             String::from_utf8_lossy(&child.stdout),
             String::from_utf8_lossy(&child.stderr)
