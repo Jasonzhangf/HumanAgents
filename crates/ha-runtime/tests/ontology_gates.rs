@@ -4010,6 +4010,33 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         ..Default::default()
     }));
     let rt = ha_runtime::KernelRuntime::new(cfg, true);
+    let mark_verified = |task_id: &str| {
+        let jp = rt.store.journal_path(task_id);
+        let call_id = format!("verify-{task_id}");
+        rt.store
+            .append(
+                &jp,
+                "tool.call",
+                std::collections::BTreeMap::from([
+                    ("callId".into(), serde_json::json!(call_id)),
+                    ("name".into(), serde_json::json!("exec.op")),
+                    ("arguments".into(), serde_json::json!({"action": "run", "command": "cargo test -p ha-store"})),
+                ]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &jp,
+                "tool.result",
+                std::collections::BTreeMap::from([
+                    ("callId".into(), serde_json::json!(call_id)),
+                    ("name".into(), serde_json::json!("exec.op")),
+                    ("ok".into(), serde_json::json!(true)),
+                    ("output".into(), serde_json::json!("ok")),
+                ]),
+            )
+            .unwrap();
+    };
     let ws = rt.create_workspace_with_machine("ConvWS", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     let explicit_key = ha_types::default_explicit_agent_for_project(&proj_id);
@@ -4075,6 +4102,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         )
         .unwrap()
         .snapshot;
+    mark_verified(&worker.task_id);
     let w1_end = rt
         .handle_kernel_tool(
             &worker.task_id,
@@ -4207,6 +4235,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         )
         .unwrap()
         .snapshot;
+    mark_verified(&worker2.task_id);
     let w2_end = rt
         .handle_kernel_tool(
             &worker2.task_id,
