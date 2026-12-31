@@ -25,6 +25,33 @@ fn parse_ast(rel_path: &str, src: &str) -> Result<syn::File, String> {
     })
 }
 
+fn check_parsed_ast(
+    rel_path: &str,
+    src: &str,
+    check: impl FnOnce(&syn::File) -> Vec<String>,
+) -> Vec<String> {
+    match parse_ast(rel_path, src) {
+        Ok(ast) => check(&ast),
+        Err(err) => vec![err],
+    }
+}
+
+trait ViolationVisitor: for<'ast> Visit<'ast> {
+    fn into_violations(self) -> Vec<String>;
+}
+
+fn run_visitor_gate<V: ViolationVisitor>(
+    rel_path: &str,
+    src: &str,
+    make: impl FnOnce() -> V,
+) -> Vec<String> {
+    check_parsed_ast(rel_path, src, |ast| {
+        let mut visitor = make();
+        visitor.visit_file(ast);
+        visitor.into_violations()
+    })
+}
+
 fn tokens_indicate_cfg_test(tokens: proc_macro2::TokenStream) -> bool {
     let mut iter = tokens.into_iter().peekable();
     while let Some(tt) = iter.next() {
@@ -301,6 +328,38 @@ struct MintSealVisitor<'a> {
     violations: Vec<String>,
 }
 
+impl MintSealVisitor<'_> {
+    fn check_path_segments<'a>(&mut self, segments: impl Iterator<Item = &'a syn::PathSegment>) {
+        for seg in segments {
+            let name = seg.ident.to_string();
+            if is_mint_seal_ident(&name) {
+                self.violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden reference to `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
+                    self.rel_path,
+                    line_of(&seg.ident)
+                ));
+            }
+        }
+    }
+
+    fn check_import_ident(&mut self, ident: &syn::Ident, action: &str) {
+        let name = ident.to_string();
+        if is_mint_seal_ident(&name) {
+            self.violations.push(format!(
+                "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden {action} `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
+                self.rel_path,
+                line_of(ident)
+            ));
+        }
+    }
+}
+
+impl ViolationVisitor for MintSealVisitor<'_> {
+    fn into_violations(self) -> Vec<String> {
+        self.violations
+    }
+}
+
 impl<'ast> Visit<'ast> for MintSealVisitor<'_> {
     fn visit_item_mod(&mut self, i: &'ast ItemMod) {
         if is_cfg_test(&i.attrs) {
@@ -357,51 +416,19 @@ impl<'ast> Visit<'ast> for MintSealVisitor<'_> {
         visit::visit_item_use(self, i);
     }
     fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
-        for seg in &expr.path.segments {
-            let name = seg.ident.to_string();
-            if is_mint_seal_ident(&name) {
-                self.violations.push(format!(
-                    "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden reference to `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
-                    self.rel_path,
-                    line_of(&seg.ident)
-                ));
-            }
-        }
+        self.check_path_segments(expr.path.segments.iter());
         visit::visit_expr_path(self, expr);
     }
     fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
-        for seg in &ty.path.segments {
-            let name = seg.ident.to_string();
-            if is_mint_seal_ident(&name) {
-                self.violations.push(format!(
-                    "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden reference to `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
-                    self.rel_path,
-                    line_of(&seg.ident)
-                ));
-            }
-        }
+        self.check_path_segments(ty.path.segments.iter());
         visit::visit_type_path(self, ty);
     }
     fn visit_use_name(&mut self, u: &'ast syn::UseName) {
-        let name = u.ident.to_string();
-        if is_mint_seal_ident(&name) {
-            self.violations.push(format!(
-                "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden import of `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
-                self.rel_path,
-                line_of(&u.ident)
-            ));
-        }
+        self.check_import_ident(&u.ident, "import of");
         visit::visit_use_name(self, u);
     }
     fn visit_use_rename(&mut self, u: &'ast syn::UseRename) {
-        let name = u.ident.to_string();
-        if is_mint_seal_ident(&name) {
-            self.violations.push(format!(
-                "COMPILE_GATE_VIOLATION [G13c]: src/{}:{}: forbidden import/rename of `{name}` outside `ha-operators/src/subjects/`; only authoritative Subject chips may mint ontology proofs.",
-                self.rel_path,
-                line_of(&u.ident)
-            ));
-        }
+        self.check_import_ident(&u.ident, "import/rename of");
         visit::visit_use_rename(self, u);
     }
 }
@@ -409,16 +436,10 @@ impl<'ast> Visit<'ast> for MintSealVisitor<'_> {
 /// G13c: forbids any reference (`ExprPath`, `TypePath`, `UseTree` name/rename) to
 /// `SubjectMintSeal` or `__mint_seal` outside `ha-operators/src/subjects/`. Zero allowlist.
 pub fn check_forbidden_mint_seal_usage(rel_path: &str, src: &str) -> Vec<String> {
-    let ast = match parse_ast(rel_path, src) {
-        Ok(ast) => ast,
-        Err(err) => return vec![err],
-    };
-    let mut visitor = MintSealVisitor {
+    run_visitor_gate(rel_path, src, || MintSealVisitor {
         rel_path,
         violations: Vec::new(),
-    };
-    visitor.visit_file(&ast);
-    visitor.violations
+    })
 }
 
 /// G14: forbids implicit egress unwrap impls (`Deref`, `DerefMut`, `From<T> for String`,
@@ -513,6 +534,12 @@ struct StringMatchVisitor<'a> {
     violations: Vec<String>,
 }
 
+impl ViolationVisitor for StringMatchVisitor<'_> {
+    fn into_violations(self) -> Vec<String> {
+        self.violations
+    }
+}
+
 impl StringMatchVisitor<'_> {
     fn scoped_fn(
         &mut self,
@@ -599,19 +626,13 @@ pub fn check_handwritten_string_match(
     src: &str,
     allowed_fn_keys: &[&str],
 ) -> Vec<String> {
-    let ast = match parse_ast(rel_path, src) {
-        Ok(ast) => ast,
-        Err(err) => return vec![err],
-    };
-    let mut visitor = StringMatchVisitor {
+    run_visitor_gate(rel_path, src, || StringMatchVisitor {
         rel_path,
         allowed_fn_keys,
         current_type: None,
         current_fn: None,
         violations: Vec::new(),
-    };
-    visitor.visit_file(&ast);
-    visitor.violations
+    })
 }
 
 #[cfg(test)]

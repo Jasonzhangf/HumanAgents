@@ -62,20 +62,11 @@ pub struct AdmittedEscalationTriage {
 }
 
 impl AdmittedEscalationTriage {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedEscalationTriageInput) -> Self {
-        Self {
-            target: input.target,
-            approval: input.approval,
-            event_kind: input.event_kind,
-            normalized_options: input.normalized_options,
-            multi_select: input.multi_select,
-            origin_initiator: input.origin_initiator,
-            current_approver: input.current_approver,
-            requires_human: input.requires_human,
-            notify_internal_approver: input.notify_internal_approver,
-            notify_human_permission_owner: input.notify_human_permission_owner,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedEscalationTriageInput {
+        target, approval, event_kind, normalized_options, multi_select,
+        origin_initiator, current_approver, requires_human,
+        notify_internal_approver, notify_human_permission_owner,
+    });
 
     pub fn target(&self) -> &EscalationTargetRef {
         &self.target
@@ -264,21 +255,10 @@ impl AdmittedInboxIntake {
         &self.action
     }
 
-    pub fn into_parts(self) -> InboxIntakeParts {
-        InboxIntakeParts {
-            target_agent_key: self.target_agent_key,
-            project: self.project,
-            category: self.category,
-            priority: self.priority,
-            title: self.title,
-            summary: self.summary,
-            source: self.source,
-            dedupe_key: self.dedupe_key,
-            ref_task_id: self.ref_task_id,
-            ref_ticket_id: self.ref_ticket_id,
-            action: self.action,
-        }
-    }
+    crate::sealed_into_parts_fn!(InboxIntakeParts {
+        target_agent_key, project, category, priority, title, summary, source,
+        dedupe_key, ref_task_id, ref_ticket_id, action,
+    });
 }
 
 /// Session slash command kind recognized by `S6_CHAT_INTAKE_ROUTE`.
@@ -385,18 +365,10 @@ pub struct ValidatedChatIntake {
 }
 
 impl ValidatedChatIntake {
-    pub fn mint(_seal: SubjectMintSeal, input: ValidatedChatIntakeInput) -> Self {
-        Self {
-            agent: input.agent,
-            text: input.text,
-            target_task_id: input.target_task_id,
-            chosen_provider: input.chosen_provider,
-            mode: input.mode,
-            delivery_event_id: input.delivery_event_id,
-            is_replay_cutoff: input.is_replay_cutoff,
-            slash_command: input.slash_command,
-        }
-    }
+    crate::sealed_mint_fn!(ValidatedChatIntakeInput {
+        agent, text, target_task_id, chosen_provider, mode, delivery_event_id,
+        is_replay_cutoff, slash_command,
+    });
 
     pub fn agent(&self) -> &CanonicalAgentKey {
         &self.agent
@@ -430,18 +402,10 @@ impl ValidatedChatIntake {
         self.slash_command.as_ref()
     }
 
-    pub fn into_parts(self) -> ChatIntakeParts {
-        ChatIntakeParts {
-            agent: self.agent,
-            text: self.text,
-            target_task_id: self.target_task_id,
-            chosen_provider: self.chosen_provider,
-            mode: self.mode,
-            delivery_event_id: self.delivery_event_id,
-            is_replay_cutoff: self.is_replay_cutoff,
-            slash_command: self.slash_command,
-        }
-    }
+    crate::sealed_into_parts_fn!(ChatIntakeParts {
+        agent, text, target_task_id, chosen_provider, mode, delivery_event_id,
+        is_replay_cutoff, slash_command,
+    });
 }
 
 /// Admitted chat intake routing plan emitted by `S6_CHAT_INTAKE_ROUTE`.

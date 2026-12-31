@@ -205,23 +205,10 @@ impl AdmittedPatrolEvent {
         self.decision
     }
 
-    pub fn into_parts(self) -> PatrolEventParts {
-        PatrolEventParts {
-            sweep: self.sweep,
-            pool_key: self.pool_key,
-            source_id: self.source_id,
-            dedup_key: self.dedup_key,
-            status: self.status,
-            severity: self.severity,
-            summary: self.summary,
-            fingerprint: self.fingerprint,
-            metrics: self.metrics,
-            now_epoch: self.now_epoch,
-            retry_after_secs: self.retry_after_secs,
-            changed: self.changed,
-            mark_pending_evaluation: self.mark_pending_evaluation,
-            decision: self.decision,
-        }
-    }
+    crate::sealed_into_parts_fn!(PatrolEventParts {
+        sweep, pool_key, source_id, dedup_key, status, severity, summary,
+        fingerprint, metrics, now_epoch, retry_after_secs, changed,
+        mark_pending_evaluation, decision,
+    });
 }
 

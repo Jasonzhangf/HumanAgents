@@ -192,18 +192,10 @@ impl ValidatedProviderSelect {
         non_empty(raw, "roleKey")
     }
 
-    pub fn mint(_seal: SubjectMintSeal, input: ValidatedProviderSelectInput) -> Self {
-        Self {
-            mode: input.mode,
-            role_key: input.role_key,
-            is_subagent: input.is_subagent,
-            snap_provider_id: input.snap_provider_id,
-            snap_model_override: input.snap_model_override,
-            allow_default_fallback: input.allow_default_fallback,
-            require_enabled: input.require_enabled,
-            require_auth_and_circuit: input.require_auth_and_circuit,
-        }
-    }
+    crate::sealed_mint_fn!(ValidatedProviderSelectInput {
+        mode, role_key, is_subagent, snap_provider_id, snap_model_override,
+        allow_default_fallback, require_enabled, require_auth_and_circuit,
+    });
 
     pub fn mode(&self) -> ProviderSelectMode {
         self.mode
@@ -276,24 +268,12 @@ pub struct AdmittedProviderSelect {
 }
 
 impl AdmittedProviderSelect {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedProviderSelectInput) -> Self {
-        Self {
-            mode: input.mode,
-            role_key: input.role_key,
-            source: input.source,
-            selected_provider_id: input.selected_provider_id,
-            transport_mode: input.transport_mode,
-            wire_protocol: input.wire_protocol,
-            selected_model: input.selected_model,
-            effective_effort: input.effective_effort,
-            resolved_base_url: input.resolved_base_url,
-            requires_oauth_token: input.requires_oauth_token,
-            auth_and_probe_routable: input.auth_and_probe_routable,
-            static_config_lookup_id: input.static_config_lookup_id,
-            fallback_kind_for_default: input.fallback_kind_for_default,
-            health_warning: input.health_warning,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedProviderSelectInput {
+        mode, role_key, source, selected_provider_id, transport_mode, wire_protocol,
+        selected_model, effective_effort, resolved_base_url, requires_oauth_token,
+        auth_and_probe_routable, static_config_lookup_id, fallback_kind_for_default,
+        health_warning,
+    });
 
     pub fn mode(&self) -> ProviderSelectMode {
         self.mode
