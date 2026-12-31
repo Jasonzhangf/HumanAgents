@@ -1108,7 +1108,7 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 87,
+      "events": 88,
       "httpUiOps": 145,
       "modelTools": 150,
       "operations": 287,
@@ -1985,6 +1985,19 @@
         "source": "crates/ha-runtime/src/cluster/sync.rs",
         "targetOp": "RefreshCluster",
         "uiDeltaAction": "refresh_workspaces",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "cluster.local_self_protection",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "ClusterSync",
+        "source": "crates/ha-runtime/src/plugins.rs",
+        "targetOp": "RefreshCluster",
+        "uiDeltaAction": null,
         "uiWindowEvent": null
       },
       {
