@@ -762,13 +762,19 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 Ok::<_, String>((authorized, false, false))
             }
             AdmittedTurnEndJournalMutationPlan::CommitCheckpoint {
-                pre_updates, checkpoint_input, turn_end_task_status, retain_from_queue, update_in_memory_task,
+                pre_updates, mut checkpoint_input, turn_end_task_status, retain_from_queue, update_in_memory_task,
             } => {
                 for (label, upd) in pre_updates {
                     journal.append(&journal.journal_path(ctx.task_id), "task.updated", upd).map_err(|e| {
                         err_text(AgentErrorCode::OperationFailed, &format!("{label} 落盘失败：{e}"))
                     })?;
                 }
+                checkpoint_input.outcome = ha_operators::checkpoint_op::resolve_turn_end_checkpoint_outcome(
+                    &checkpoint_input.outcome,
+                    admitted.parsed_delivery_outcome(),
+                    closeout.closeout_checklist.as_ref().map(|c| c.goals_done),
+                );
+                let normalized_turn_outcome = checkpoint_input.outcome.clone();
                 let raw_tags = ctx.args.str_vec("tags");
                 let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
                 let turn_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
@@ -785,7 +791,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     ha_operators::checkpoint_op::needs_turn_stop_semantic_compaction(
                         &authorized,
                         &replay_entries,
-                        admitted.outcome(),
+                        &normalized_turn_outcome,
                         has_pending_atomic_end,
                     );
                 let end_trigger = if has_pending_atomic_end {

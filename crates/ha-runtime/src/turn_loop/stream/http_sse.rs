@@ -316,7 +316,20 @@ impl KernelRuntime {
                         };
                         let prep_result = (|| -> Result<ModelRequest, RetryError> {
                             let reminder = prompt.as_ref().map(TransientPrompt::message);
-                            let force_rotate = std::mem::take(&mut force_rotate_next_step);
+                            let mut force_rotate = std::mem::take(&mut force_rotate_next_step);
+                            let defer_for_steering = force_rotate
+                                && active_atomic_save
+                                    .as_ref()
+                                    .is_some_and(|s| s.defer_on_steering)
+                                && self.has_unseen_human_steering_after(
+                                    task_id,
+                                    layout.input_scan_seq,
+                                    layout.inbox.task_input_seq,
+                                );
+                            if defer_for_steering {
+                                force_rotate = false;
+                                force_rotate_next_step = true;
+                            }
                             let atomic_prompt_owned = if force_rotate {
                                 active_atomic_save.as_ref().map(|save| {
                                     let entries = if KernelRuntime::is_shared_main_session_task(snap) {
@@ -379,7 +392,7 @@ impl KernelRuntime {
                             let pre_budget_messages = (pause_auto_summary && !force_rotate)
                                 .then(|| req.messages.clone());
                             let (budget_plan, saw_human_input) =
-                                self.prepare_step_context_budget_calibrated(
+                                self.prepare_step_context_budget_calibrated_with_steering(
                                     task_id,
                                     snap,
                                     layout,
@@ -394,6 +407,7 @@ impl KernelRuntime {
                                     },
                                     atomic_prompt_owned.as_deref(),
                                     calibrated_extra_tokens,
+                                    defer_for_steering,
                                 )?;
                             if role_can_chat && saw_human_input {
                                 unanswered_human_steps = Some(0);
@@ -404,7 +418,9 @@ impl KernelRuntime {
                                         messages = req.messages.clone();
                                     }
                                     pending_rotation = None;
-                                    active_atomic_save = None;
+                                    if !force_rotate_next_step {
+                                        active_atomic_save = None;
+                                    }
                                     req.messages.extend(layout.resume_message().cloned());
                                     req.messages.extend(layout.boot_recovery_message().cloned());
                                     req.messages.extend(reminder);
@@ -1274,7 +1290,10 @@ impl KernelRuntime {
                     if self.take_pending_context_reset(task_id).is_some() {
                         self.clear_live_turn_context(task_id);
                     }
-                    if let Some(atomic_save) = self.take_pending_atomic_checkpoint_save(task_id) {
+                    if let Some(atomic_save) = self
+                        .take_pending_atomic_checkpoint_save(task_id)
+                        .or_else(|| active_atomic_save.take())
+                    {
                         let _policy = ha_operators::checkpoint_op::evaluate_turn_stop_compaction_policy(
                             ha_operators::checkpoint_op::TurnStopTrigger::PendingAtomicSave,
                             true,
@@ -1301,7 +1320,18 @@ impl KernelRuntime {
                     ControlFlow::Break(())
                 } else {
                     if let Some(atomic_save) = self.take_pending_atomic_checkpoint_save(task_id) {
-                        *active_atomic_save = Some(atomic_save);
+                        let keep_existing_explicit = active_atomic_save
+                            .as_ref()
+                            .is_some_and(|existing| {
+                                atomic_save.from_goal_update && !existing.from_goal_update
+                            });
+                        if keep_existing_explicit {
+                            if let Some(existing) = active_atomic_save.as_mut() {
+                                existing.defer_on_steering = true;
+                            }
+                        } else {
+                            *active_atomic_save = Some(atomic_save);
+                        }
                         *force_rotate_next_step = true;
                     } else if let Some(reset) = self.take_pending_context_reset(task_id) {
                         match self.rebuild_context_after_checkpoint_branch(

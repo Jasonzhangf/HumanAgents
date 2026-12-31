@@ -519,3 +519,46 @@ fn goal_persistence_policy_and_runtime_nudges_contain_zero_surrender_guidance() 
         }
     }
 }
+
+#[test]
+fn resolve_turn_end_checkpoint_outcome_downgrades_handoff_and_incomplete_goals() {
+    use ha_operators::checkpoint_op::{outcome_status_auto_tag, resolve_turn_end_checkpoint_outcome};
+    use ha_types::DeliveryOutcome;
+
+    let handed_off = resolve_turn_end_checkpoint_outcome(
+        "succeeded",
+        Some(DeliveryOutcome::HandedOff),
+        Some(false),
+    );
+    assert_eq!(handed_off, "continued");
+    assert_eq!(outcome_status_auto_tag(&handed_off), None);
+
+    assert_eq!(
+        resolve_turn_end_checkpoint_outcome("succeeded", Some(DeliveryOutcome::HandedOff), None),
+        "continued"
+    );
+    assert_eq!(
+        resolve_turn_end_checkpoint_outcome("succeeded", None, Some(false)),
+        "continued"
+    );
+    assert_eq!(
+        resolve_turn_end_checkpoint_outcome(
+            "succeeded",
+            Some(DeliveryOutcome::VerifiedDelivered),
+            Some(false),
+        ),
+        "succeeded"
+    );
+    assert_eq!(
+        resolve_turn_end_checkpoint_outcome(
+            "succeeded",
+            Some(DeliveryOutcome::VerifiedDelivered),
+            Some(true),
+        ),
+        "succeeded"
+    );
+    assert_eq!(
+        resolve_turn_end_checkpoint_outcome("failed", Some(DeliveryOutcome::HandedOff), Some(false)),
+        "failed"
+    );
+}
