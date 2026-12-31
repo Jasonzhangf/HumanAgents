@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 
 const PREFIX = 'appsdk-feature:';
@@ -73,19 +74,67 @@ function route(root, { base, range, files, message, prepareFeature }) {
   return { base: chosen, features };
 }
 
+function verifyFeatureReceipt(root, candidate, ids, message, receiptPath, range = '', gateBin = join(homedir(), '.local', 'bin', 'chip-change-gate')) {
+  const common = ['--root', root, '--base', candidate.base, '--receipt', receiptPath];
+  const steps = [
+    ...ids.map((id) => ['record-feature', ...common, '--feature-id', id,
+      '--requirement-id', candidate.features[id].requirement_id, '--files', ...candidate.features[id].files]),
+    ...ids.map((id) => ['verify-feature', ...common, '--feature-id', id,
+      '--acceptance-cmd', candidate.features[id].acceptance_cmd]),
+  ];
+  for (const args of steps) {
+    const recorded = result(gateBin, args, root);
+    if (recorded.status !== 0) return recorded;
+  }
+  return verifyCheckedReceipt(root, candidate, ids, message, receiptPath, range, gateBin);
+}
+
+function checkFeatureRange(root, opts, candidate, ids) {
+  const { message, range } = opts;
+  const mentioned = new Set(message.match(FEATURE_ID) || []);
+  if (ids.length === 0) fail('NO_ACTIVE_FEATURE');
+  if (!message.trim() || !ids.every((id) => mentioned.has(id))) fail('COMMIT_MSG_MISSING_FEATURE_ID');
+  // Range verification must validate the committed HEAD tree, never a dirty
+  // worktree or a partially staged index (CI checkouts are clean; local range
+  // checks after commit are clean too).
+  const headTree = git(root, ['rev-parse', 'HEAD^{tree}']).trim();
+  const indexTree = git(root, ['write-tree']).trim();
+  if (headTree !== indexTree) fail('FEATURE_RANGE_INDEX_MISMATCH');
+  if (git(root, ['diff', '--name-only']).trim()) fail('FEATURE_RANGE_DIRTY');
+  if (!range) fail('FEATURE_RANGE_REQUIRED');
+  const gitDir = git(root, ['rev-parse', '--absolute-git-dir']).trim();
+  const tempReceipt = join(gitDir, `feature-receipt-range-${process.pid}.json`);
+  const proofKey = join(gitDir, 'appsdk-feature.key');
+  const priorKey = existsSync(proofKey) ? readFileSync(proofKey) : null;
+  try {
+    // CI has no local proof key, so evaluate the clean committed HEAD tree
+    // through the repository gate's same-candidate record/verify/check lifecycle
+    // with an ephemeral receipt. This runs live acceptance in the projected tree
+    // and leaves the developer's persistent Feature proof untouched.
+    const repoGate = fileURLToPath(new URL('./tools/chip-change-gate.py', import.meta.url));
+    return verifyFeatureReceipt(root, candidate, ids, message, tempReceipt, range, repoGate);
+  } finally {
+    try { if (existsSync(tempReceipt)) unlinkSync(tempReceipt); } catch {}
+    try {
+      if (priorKey) writeFileSync(proofKey, priorKey);
+      else if (existsSync(proofKey)) unlinkSync(proofKey);
+    } catch {}
+  }
+}
+
 function checkFeatureMode(root, opts, candidate) {
   const { range, files, message, staged, prepareFeature, ci } = opts;
   if (message.match(BUG_ID)?.length) fail('FEATURE_MIXED_MODE');
-  if (range) fail('FEATURE_STAGED_ONLY: FEATURE_RANGE_UNSUPPORTED');
-  if (!staged || files.length > 0 || ci) fail('FEATURE_STAGED_ONLY');
   const ids = Object.keys(candidate.features).sort();
+  if (range) return checkFeatureRange(root, opts, candidate, ids);
+  if (!staged || files.length > 0 || ci) fail('FEATURE_STAGED_ONLY');
   const mentioned = new Set(message.match(FEATURE_ID) || []);
   if (ids.length === 0) fail('NO_ACTIVE_FEATURE');
   if (!message.trim() || !ids.every((id) => mentioned.has(id))) fail('COMMIT_MSG_MISSING_FEATURE_ID');
   const receipt = git(root, ['rev-parse', '--git-path', 'feature-receipt.json']).trim();
   const absoluteReceipt = resolve(root, receipt);
-  const gateBin = join(homedir(), '.local', 'bin', 'chip-change-gate');
   if (prepareFeature) {
+    const gateBin = join(homedir(), '.local', 'bin', 'chip-change-gate');
     const common = ['--root', root, '--base', candidate.base, '--receipt', absoluteReceipt];
     const steps = [
       ...ids.map((id) => ['record-feature', ...common, '--feature-id', id,
@@ -100,8 +149,13 @@ function checkFeatureMode(root, opts, candidate) {
   } else if (!existsSync(absoluteReceipt)) {
     fail('FEATURE_RECEIPT_REQUIRED');
   }
+  return verifyCheckedReceipt(root, candidate, ids, message, absoluteReceipt, '');
+}
+
+function verifyCheckedReceipt(root, candidate, ids, message, absoluteReceipt, range = '', gateBin = join(homedir(), '.local', 'bin', 'chip-change-gate')) {
+  const scopeArgs = range ? ['--range', range] : ['--staged'];
   const checked = result(gateBin, [
-    'check', '--root', root, '--base', candidate.base, '--staged', '--receipt', absoluteReceipt,
+    'check', '--root', root, '--base', candidate.base, ...scopeArgs, '--receipt', absoluteReceipt,
     ...STRICT, '--commit-msg', message,
   ], root);
   if (checked.status !== 0) return checked;
@@ -120,7 +174,10 @@ export function runFeatureGate({ root, base, range, files = [], message = '', me
   // Git's actual final message is authoritative. The environment file is
   // only a hint for pre-commit dispatch, which does not receive Git's $1.
   const explicitFile = (messageFile && messageFile !== '/dev/null' ? messageFile : '') || envMessageFile;
-  const supplied = message || (explicitFile ? readMessageFile(explicitFile) : '');
+  let supplied = message || (explicitFile ? readMessageFile(explicitFile) : '');
+  if (!supplied && range) {
+    try { supplied = git(root, ['log', '--format=%B', range]).trim(); } catch {}
+  }
   const candidate = route(root, { base, range, files, message: supplied, prepareFeature });
   if (!candidate) return null;
   if (message && messageFile) fail('FEATURE_MIXED_MODE');

@@ -122,3 +122,39 @@ ha_codesign_macos_app() {
     return 1
   fi
 }
+
+ha_codesign_macos_binary() {
+  local bin_path="$1"
+  local identifier="$2"
+  local explicit_identity="${3:-}"
+  local keychain="${4:-}"
+  local entitlements_path="${5:-}"
+  if [[ -z "$keychain" ]]; then
+    keychain="$(ha_default_macos_keychain)"
+  fi
+
+  local sign_id
+  sign_id="$(ha_resolve_macos_sign_identity "$explicit_identity" "$keychain")"
+
+  local args=(--force --sign "$sign_id" --options runtime --timestamp=none --identifier "$identifier")
+  if [[ -n "$entitlements_path" && -f "$entitlements_path" ]]; then
+    args+=(--entitlements "$entitlements_path")
+  fi
+  if [[ -n "$keychain" && -f "$keychain" ]]; then
+    args+=(--keychain "$keychain")
+  fi
+
+  /usr/bin/codesign "${args[@]}" "$bin_path"
+  /usr/bin/codesign --verify --strict --verbose=2 "$bin_path"
+
+  local dv_out
+  dv_out="$(/usr/bin/codesign -dv --verbose=2 "$bin_path" 2>&1)"
+  if printf '%s\n' "$dv_out" | grep -qi "Signature=adhoc"; then
+    echo "error: verification failed — binary ended up ad-hoc signed: $bin_path" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$dv_out" | grep -qi "Authority="; then
+    echo "error: verification failed — missing Authority= certificate chain for: $bin_path" >&2
+    return 1
+  fi
+}

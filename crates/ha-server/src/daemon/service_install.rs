@@ -192,17 +192,52 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
     let entitlements_path_str = entitlements_path.display().to_string();
 
     let app_dir_str = app_dir.display().to_string();
+    let src_canonical = src_bin.canonicalize().ok();
+    let dest_canonical = dest_bin.canonicalize().ok();
+    if src_bin.is_file() && src_canonical != dest_canonical {
+        sign_and_verify_macos_daemon_target(
+            src_bin,
+            &sign_identity,
+            &keychain_path,
+            keychain_exists,
+            &entitlements_path_str,
+            false,
+        )?;
+    }
+    sign_and_verify_macos_daemon_target(
+        &app_dir,
+        &sign_identity,
+        &keychain_path,
+        keychain_exists,
+        &entitlements_path_str,
+        true,
+    )?;
+    drop(app_dir_str);
+    Ok(dest_bin)
+}
+
+fn sign_and_verify_macos_daemon_target(
+    target: &Path,
+    sign_identity: &str,
+    keychain_path: &Path,
+    keychain_exists: bool,
+    entitlements_path_str: &str,
+    deep: bool,
+) -> Result<(), String> {
+    let target_str = target.display().to_string();
     let keychain_str = keychain_path.display().to_string();
     let mut sign_cmd = Command::new("/usr/bin/codesign");
+    sign_cmd.arg("--force");
+    if deep {
+        sign_cmd.arg("--deep");
+    }
     sign_cmd.args([
-        "--force",
-        "--deep",
         "--sign",
-        &sign_identity,
+        sign_identity,
         "--options",
         "runtime",
         "--entitlements",
-        &entitlements_path_str,
+        entitlements_path_str,
         "--timestamp=none",
         "--identifier",
         LAUNCHD_LABEL,
@@ -210,34 +245,39 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
     if keychain_exists {
         sign_cmd.args(["--keychain", &keychain_str]);
     }
-    sign_cmd.arg(&app_dir_str);
+    sign_cmd.arg(&target_str);
     let sign_out = sign_cmd
         .output()
-        .map_err(|e| format!("failed to run codesign for {}: {e}", app_dir.display()))?;
+        .map_err(|e| format!("failed to run codesign for {}: {e}", target.display()))?;
     if !sign_out.status.success() {
         return Err(format!(
             "codesign {} with identity `{sign_identity}` failed: {}",
-            app_dir.display(),
+            target.display(),
             String::from_utf8_lossy(&sign_out.stderr).trim()
         ));
     }
 
-    let verify_out = Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict", "--deep", &app_dir_str])
+    let mut verify_cmd = Command::new("/usr/bin/codesign");
+    verify_cmd.args(["--verify", "--strict"]);
+    if deep {
+        verify_cmd.arg("--deep");
+    }
+    verify_cmd.arg(&target_str);
+    let verify_out = verify_cmd
         .output()
-        .map_err(|e| format!("failed to verify codesign for {}: {e}", app_dir.display()))?;
+        .map_err(|e| format!("failed to verify codesign for {}: {e}", target.display()))?;
     if !verify_out.status.success() {
         return Err(format!(
             "codesign --verify failed for {}: {}",
-            app_dir.display(),
+            target.display(),
             String::from_utf8_lossy(&verify_out.stderr).trim()
         ));
     }
 
     let dv_out = Command::new("/usr/bin/codesign")
-        .args(["-dv", "--verbose=2", &app_dir_str])
+        .args(["-dv", "--verbose=2", &target_str])
         .output()
-        .map_err(|e| format!("failed to inspect codesign for {}: {e}", app_dir.display()))?;
+        .map_err(|e| format!("failed to inspect codesign for {}: {e}", target.display()))?;
     let dv_combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&dv_out.stdout),
@@ -246,16 +286,16 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
     ha_operators::daemon_permission_op::validate_macos_codesign_verify_output(&dv_combined)?;
 
     let ent_out = Command::new("/usr/bin/codesign")
-        .args(["-d", "--entitlements", ":-", &app_dir_str])
+        .args(["-d", "--entitlements", ":-", &target_str])
         .output()
-        .map_err(|e| format!("failed to inspect entitlements for {}: {e}", app_dir.display()))?;
+        .map_err(|e| format!("failed to inspect entitlements for {}: {e}", target.display()))?;
     let ent_combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&ent_out.stdout),
         String::from_utf8_lossy(&ent_out.stderr)
     );
     ha_operators::daemon_permission_op::validate_macos_daemon_entitlements_output(&ent_combined)?;
-    Ok(dest_bin)
+    Ok(())
 }
 
 pub fn probe_tcc_in_current_process() -> Value {

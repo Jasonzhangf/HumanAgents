@@ -115,11 +115,24 @@ for (const flag of ['CI', 'GITHUB_ACTIONS']) {
   });
 }
 
-test('committed Feature range refuses independently of staged CI checks', (t) => {
+test('committed Feature range verifies clean HEAD and runs live acceptance', (t) => {
   const f = fixture(t);
   f.git('commit', '-qm', `feat: ${id}`);
-  denied(f.run(['--base', f.base], 'range'), /FEATURE_STAGED_ONLY: FEATURE_RANGE_UNSUPPORTED/);
-  assert.equal(existsSync(join(f.dir, 'live.log')), false);
+  const ranged = f.run(['--base', f.base], 'range-green');
+  assert.equal(ranged.status, 0, ranged.stderr);
+  const verdict = JSON.parse(ranged.stdout);
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.gate, 'pass_feature_verified');
+  assert.deepEqual(verdict.feature_ids, [id]);
+  assert.deepEqual(verdict.touched_chip_files, [source]);
+  assert.equal(readFileSync(join(f.dir, 'live.log'), 'utf8'), 'live\n');
+});
+
+test('committed Feature range rejects missing feature id before acceptance', (t) => {
+  const f = fixture(t);
+  f.git('commit', '-qm', 'feat: missing feature id');
+  denied(f.run(['--base', f.base], 'range-missing-id'), /COMMIT_MSG_MISSING_FEATURE_ID/);
+  assert.equal(existsSync(f.live), false);
 });
 
 test('Bugfix requires same-candidate verified_green and reruns both live checks in staged and range modes', (t) => {
