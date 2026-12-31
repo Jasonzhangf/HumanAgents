@@ -56,7 +56,7 @@ test('Feature failure cannot become a successful no-message Bug retry', () => {
 });
 
 test('pre-commit without a message still runs the canonical and legacy safety gates', () => {
-  withHookFixture(({ invoke }) => {
+  withHookFixture(({ invoke, dir }) => {
     const result = invoke('pre-commit');
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.calls.length, 4);
