@@ -1859,10 +1859,7 @@ pub struct UiV2AppStore {
     pub provider_ui_picker_target_worker: bool,
     pub provider_ui_show_advanced: bool,
     pub provider_config_writes_in_flight: u32,
-    pub provider_editor: crate::provider_editor::ProviderEditorDraft,
-    pub provider_model_probes: BTreeMap<(String, String), crate::provider_editor::ProviderModelProbeState>,
-    pub provider_probe_seq: u64,
-    pub provider_probe_inflight_tags: BTreeMap<String, (String, String)>,
+    pub(crate) provider_workbench: crate::provider_editor::ProviderWorkbenchState,
     pub mcp_servers: Vec<McpServerRow>,
     pub mcp_candidates: Vec<McpCandidateRow>,
     pub selected_mcp_servers: Vec<String>,
@@ -2121,10 +2118,7 @@ impl UiV2AppStore {
             provider_ui_picker_target_worker: false,
             provider_ui_show_advanced: false,
             provider_config_writes_in_flight: 0,
-            provider_editor: crate::provider_editor::ProviderEditorDraft::default(),
-            provider_model_probes: BTreeMap::new(),
-            provider_probe_seq: 0,
-            provider_probe_inflight_tags: BTreeMap::new(),
+            provider_workbench: crate::provider_editor::ProviderWorkbenchState::default(),
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
@@ -2635,10 +2629,7 @@ impl UiV2AppStore {
             provider_ui_picker_target_worker: false,
             provider_ui_show_advanced: false,
             provider_config_writes_in_flight: 0,
-            provider_editor: crate::provider_editor::ProviderEditorDraft::default(),
-            provider_model_probes: BTreeMap::new(),
-            provider_probe_seq: 0,
-            provider_probe_inflight_tags: BTreeMap::new(),
+            provider_workbench: crate::provider_editor::ProviderWorkbenchState::default(),
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
@@ -5244,10 +5235,16 @@ impl UiV2AppStore {
             UiV2Action::SetServerSettingsTab { tab } => {
                 self.close_transient_popovers();
                 self.drawer.settings_server_tab = tab.clone();
-                if tab == "providers" {
+                if crate::provider_editor::resolve_settings_tab_surface(&tab)
+                    == crate::provider_editor::SettingsTabSurface::CenterProviderWorkbench
+                {
                     self.drawer.close_overlays();
                     self.active_center_tab = "providers".to_string();
-                    crate::provider_editor::ensure_provider_editor_selected(self);
+                    self.provider_workbench.ensure_selected(
+                        &self.provider_pool,
+                        &self.default_provider_id,
+                        &self.active_center_tab,
+                    );
                 } else {
                     self.drawer
                         .open_settings(SettingsLayer::RemoteServerAndProviders);

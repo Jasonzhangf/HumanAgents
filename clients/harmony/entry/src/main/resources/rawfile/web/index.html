@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="40b26fe9d382930e" />
+  <meta name="ha-ui-build-id" content="8db79f2add02c27f" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -4104,31 +4104,6 @@
           const model = valOf('input-prov-new-model');
           clearEl('input-prov-new-model');
           return void dispatchAction({ act: 'backend_op', resource: 'provider_ui', target_id: '', op: 'add_model', arg1: model, arg2: '', arg3: '' });
-        }
-        if (f === 'provider-upsert') {
-          const id = valOf('input-prov-id');
-          if (!id) return;
-          const label = valOf('input-prov-label') || id;
-          const kind = valOf('input-prov-kind') || 'http';
-          const protocol = valOf('input-prov-proto') || 'responses';
-          const baseUrl = valOf('input-prov-base');
-          const apiKey = valOf('input-prov-key');
-          const model = valOf('input-prov-model');
-          const maxTok = Number(valOf('input-prov-maxtok') || 32768) || 32768;
-          const payload = {
-            id,
-            label,
-            kind,
-            protocol,
-            ...(baseUrl ? { baseUrl } : {}),
-            ...(apiKey ? { apiKey } : {}),
-            ...(model ? { model, models: [model] } : {}),
-            maxTokens: maxTok,
-            enabled: true,
-          };
-          clearEl('input-prov-key');
-          blurDrawerInputOnUserCommit();
-          return void dispatchAction({ act: 'backend_op', resource: 'provider', target_id: id, op: 'upsert', arg1: JSON.stringify(payload), arg2: '', arg3: '' });
         }
         if (f === 'provider-role-route') {
           const slot = valOf('input-role-slot') || 'worker';
