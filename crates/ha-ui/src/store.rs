@@ -372,7 +372,7 @@ pub struct DesignSessionRow {
     pub doc_path: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProviderPoolOption {
     pub id: String,
     pub label: String,
@@ -381,7 +381,18 @@ pub struct ProviderPoolOption {
     pub base_url: String,
     pub enabled: bool,
     pub max_tokens: u64,
+    pub default_model: String,
     pub models: Vec<String>,
+    pub has_api_key: bool,
+    pub first_response_timeout_ms: u64,
+    pub timeout_ms: Option<u64>,
+    pub max_in_flight: Option<usize>,
+    pub headers: BTreeMap<String, String>,
+    pub send_prompt_cache_key: Option<bool>,
+    pub prompt_cache_retention: String,
+    pub anthropic_cache_ttl: String,
+    pub oauth_authorized: bool,
+    pub oauth_email: String,
     pub effort: String,
     pub healthy: bool,
     pub quota_note: String,
@@ -1848,6 +1859,10 @@ pub struct UiV2AppStore {
     pub provider_ui_picker_target_worker: bool,
     pub provider_ui_show_advanced: bool,
     pub provider_config_writes_in_flight: u32,
+    pub provider_editor: crate::provider_editor::ProviderEditorDraft,
+    pub provider_model_probes: BTreeMap<(String, String), crate::provider_editor::ProviderModelProbeState>,
+    pub provider_probe_seq: u64,
+    pub provider_probe_inflight_tags: BTreeMap<String, (String, String)>,
     pub mcp_servers: Vec<McpServerRow>,
     pub mcp_candidates: Vec<McpCandidateRow>,
     pub selected_mcp_servers: Vec<String>,
@@ -2106,6 +2121,10 @@ impl UiV2AppStore {
             provider_ui_picker_target_worker: false,
             provider_ui_show_advanced: false,
             provider_config_writes_in_flight: 0,
+            provider_editor: crate::provider_editor::ProviderEditorDraft::default(),
+            provider_model_probes: BTreeMap::new(),
+            provider_probe_seq: 0,
+            provider_probe_inflight_tags: BTreeMap::new(),
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
@@ -2616,6 +2635,10 @@ impl UiV2AppStore {
             provider_ui_picker_target_worker: false,
             provider_ui_show_advanced: false,
             provider_config_writes_in_flight: 0,
+            provider_editor: crate::provider_editor::ProviderEditorDraft::default(),
+            provider_model_probes: BTreeMap::new(),
+            provider_probe_seq: 0,
+            provider_probe_inflight_tags: BTreeMap::new(),
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
@@ -5220,9 +5243,15 @@ impl UiV2AppStore {
             }
             UiV2Action::SetServerSettingsTab { tab } => {
                 self.close_transient_popovers();
-                self.drawer.settings_server_tab = tab;
-                self.drawer
-                    .open_settings(SettingsLayer::RemoteServerAndProviders);
+                self.drawer.settings_server_tab = tab.clone();
+                if tab == "providers" {
+                    self.drawer.close_overlays();
+                    self.active_center_tab = "providers".to_string();
+                    crate::provider_editor::ensure_provider_editor_selected(self);
+                } else {
+                    self.drawer
+                        .open_settings(SettingsLayer::RemoteServerAndProviders);
+                }
                 live_sync::on_settings_opened(self);
             }
             UiV2Action::PickEndpoint { raw_endpoint } => {

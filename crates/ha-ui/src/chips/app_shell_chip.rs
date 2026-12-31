@@ -270,6 +270,7 @@ fn step_assemble_slots_opts(
         [
             (store.active_center_tab == "board", |_| "Board".to_string()),
             (store.active_center_tab == "stats", |_| "用量统计".to_string()),
+            (store.active_center_tab == "providers", |_| "Provider 管理".to_string()),
             (store.active_center_tab == "workspaces", |_| "工作空间".to_string()),
             (store.active_center_tab == "history", |_| "历史任务".to_string()),
             (store.active_center_tab == "graph", |_| "任务编排图".to_string()),
@@ -520,7 +521,12 @@ fn step_assemble_slots_opts(
         show_center_panel,
         store,
         |store| -> Result<(String, String), String> {
-            let panel_html = render_project_global_panels_chip(store)?;
+            let panel_html = mux::mux2_lazy(
+                store.active_center_tab == "providers",
+                store,
+                |s| Ok(crate::chips::render_provider_workbench_page(s)),
+                render_project_global_panels_chip,
+            )?;
             let tab_esc = escape_html(&store.active_center_tab);
             Ok((
                 format!(

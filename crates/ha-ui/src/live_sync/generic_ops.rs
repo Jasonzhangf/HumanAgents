@@ -1677,38 +1677,191 @@ pub fn on_generic_backend_op(
     );
     when(resource == "provider_ui" && op == "toggle_advanced", || {
         store.provider_ui_show_advanced = !store.provider_ui_show_advanced;
+        store.provider_editor.show_advanced = !store.provider_editor.show_advanced;
+    });
+    when(resource == "provider_ui" && op == "toggle_api_key", || {
+        store.provider_editor.show_api_key = !store.provider_editor.show_api_key;
+    });
+    when(resource == "provider_ui" && op == "toggle_enabled", || {
+        store.provider_editor.enabled = !store.provider_editor.enabled;
+        store.provider_editor.dirty = true;
+    });
+    when(resource == "provider_ui" && op == "select_provider", || {
+        store.drawer.close_overlays();
+        store.drawer.settings_server_tab = "providers".to_string();
+        store.active_center_tab = "providers".to_string();
+        crate::provider_editor::open_provider_editor_existing(store, target_id);
+        when(store.live_sync_enabled, || {
+            on_settings_opened(store);
+        });
+    });
+    when(resource == "provider_ui" && op == "new_provider", || {
+        store.drawer.close_overlays();
+        store.drawer.settings_server_tab = "providers".to_string();
+        store.active_center_tab = "providers".to_string();
+        crate::provider_editor::open_provider_editor_new(store);
+    });
+    when(resource == "provider_ui" && op == "mobile_back_list", || {
+        store.provider_editor.mobile_detail_open = false;
+    });
+    when(resource == "provider_ui" && op == "set_draft_field", || {
+        crate::provider_editor::set_provider_editor_field(store, target_id, arg1);
+    });
+    when(resource == "provider_ui" && op == "reset_draft", || {
+        crate::provider_editor::reset_provider_editor_draft(store);
+    });
+    when(resource == "provider_ui" && op == "add_model", || {
+        let added = crate::provider_editor::add_model_to_draft(store, arg1);
+        when(added, || {
+            store.remote_flags.status_notice =
+                Some("已添加模型到草稿，点击「保存配置」生效".to_string());
+        });
+    });
+    when(resource == "provider_ui" && op == "remove_model", || {
+        let target = mux2_lazy(
+            arg1.trim().is_empty(),
+            || target_id.trim(),
+            || arg1.trim(),
+        );
+        crate::provider_editor::remove_model_from_draft(store, target);
+    });
+    when(resource == "provider_ui" && op == "set_default_model", || {
+        let target = mux2_lazy(
+            arg1.trim().is_empty(),
+            || target_id.trim(),
+            || arg1.trim(),
+        );
+        crate::provider_editor::set_draft_default_model(store, target);
+    });
+    when(resource == "provider_ui" && op == "clear_models", || {
+        crate::provider_editor::clear_draft_models(store);
+    });
+    when(resource == "provider_ui" && op == "save_draft", || {
+        crate::provider_editor::apply_provider_editor_json_patch(store, arg1);
+        let built = crate::provider_editor::build_provider_upsert_json_fields(&store.provider_editor);
+        let has_err = built.is_err();
+        on_ok(built.clone(), |extra| {
+            let resolved_id = mux2_lazy(
+                !store.provider_editor.is_new
+                    && !store.provider_editor.editing_id.trim().is_empty(),
+                || store.provider_editor.editing_id.trim().to_string(),
+                || store.provider_editor.id.trim().to_string(),
+            );
+            store.provider_editor.saving = true;
+            notify_push_op(
+                store,
+                format!("正在保存 Provider `{resolved_id}` 配置..."),
+                "op:provider.upsert",
+                "provider",
+                &resolved_id,
+                "upsert",
+                &extra,
+            );
+        });
+        when(has_err, || {
+            on_some(built.err(), |err| {
+                store.remote_flags.status_error_notice = Some(err);
+            });
+        });
+    });
+    when(resource == "provider_ui" && op == "discover_draft_models", || {
+        crate::provider_editor::apply_provider_editor_json_patch(store, arg1);
+        store.provider_editor.discovering = true;
+        store.provider_editor.discover_notice = None;
+        store.provider_editor.discover_error = None;
+        let extra =
+            crate::provider_editor::build_provider_discover_json_fields(&store.provider_editor);
+        notify_push_op(
+            store,
+            "正在从接口自动拉取可用模型列表...",
+            "op:provider.discover_models:editor",
+            "provider",
+            "pool",
+            "discover_models",
+            &extra,
+        );
+    });
+    when(resource == "provider_ui" && op == "probe_model", || {
+        crate::provider_editor::apply_provider_editor_json_patch(store, arg1);
+        let model = target_id.trim();
+        when(!model.is_empty(), || {
+            store.provider_probe_seq = store.provider_probe_seq.saturating_add(1);
+            let tag = format!("op:provider.probe:{}", store.provider_probe_seq);
+            let pkey = crate::provider_editor::provider_probe_key(&store.provider_editor);
+            store
+                .provider_probe_inflight_tags
+                .insert(tag.clone(), (pkey.clone(), model.to_string()));
+            store.provider_model_probes.insert(
+                (pkey, model.to_string()),
+                crate::provider_editor::ProviderModelProbeState {
+                    status: crate::provider_editor::ProviderModelProbeStatus::Probing,
+                    latency_ms: None,
+                    reply_preview: String::new(),
+                    error: String::new(),
+                },
+            );
+            let extra = crate::provider_editor::build_provider_probe_json_fields(
+                &store.provider_editor,
+                model,
+            );
+            notify_push_op(
+                store,
+                format!("正在探活模型 `{model}`..."),
+                &tag,
+                "provider",
+                "pool",
+                "probe",
+                &extra,
+            );
+        });
     });
     when(resource == "provider_ui" && op == "open_cell", || {
         let kind = target_id.trim().to_string();
         let key = arg1.trim().to_string();
-        let is_pool_cell = matches!(kind.as_str(), "pool_add" | "pool_edit" | "pool_menu");
-        when(is_pool_cell, || {
-            store.provider_ui_tab = "pool".to_string();
+        let is_pool_add = kind == "pool_add";
+        let is_pool_edit = kind == "pool_edit";
+        when(is_pool_add, || {
+            store.drawer.close_overlays();
+            store.drawer.settings_server_tab = "providers".to_string();
+            store.active_center_tab = "providers".to_string();
+            crate::provider_editor::open_provider_editor_new(store);
         });
-        let same = store
-            .provider_ui_open_cell
-            .as_ref()
-            .is_some_and(|(k, v)| *k == kind && *v == key);
-        when(same, || {
-            store.provider_ui_open_cell = None;
+        when(is_pool_edit, || {
+            store.drawer.close_overlays();
+            store.drawer.settings_server_tab = "providers".to_string();
+            store.active_center_tab = "providers".to_string();
+            crate::provider_editor::open_provider_editor_existing(store, &key);
         });
-        when(!same, || {
-            store.provider_ui_open_cell = Some((kind, key));
-            let init_prov = arg2.trim();
-            let has_init = !init_prov.is_empty();
-            when(has_init, || {
-                store.provider_ui_picker_provider = init_prov.to_string();
+        when(!is_pool_add && !is_pool_edit, || {
+            let is_pool_cell = kind == "pool_menu";
+            when(is_pool_cell, || {
+                store.provider_ui_tab = "pool".to_string();
             });
-            let need_default = !has_init && store.provider_ui_picker_provider.is_empty();
-            when(need_default, || {
-                store.provider_ui_picker_provider = store
-                    .provider_pool
-                    .iter()
-                    .find(|p| p.enabled)
-                    .map(|p| p.id.clone())
-                    .unwrap_or_default();
+            let same = store
+                .provider_ui_open_cell
+                .as_ref()
+                .is_some_and(|(k, v)| *k == kind && *v == key);
+            when(same, || {
+                store.provider_ui_open_cell = None;
             });
-            store.provider_ui_show_advanced = false;
+            when(!same, || {
+                store.provider_ui_open_cell = Some((kind, key));
+                let init_prov = arg2.trim();
+                let has_init = !init_prov.is_empty();
+                when(has_init, || {
+                    store.provider_ui_picker_provider = init_prov.to_string();
+                });
+                let need_default = !has_init && store.provider_ui_picker_provider.is_empty();
+                when(need_default, || {
+                    store.provider_ui_picker_provider = store
+                        .provider_pool
+                        .iter()
+                        .find(|p| p.enabled)
+                        .map(|p| p.id.clone())
+                        .unwrap_or_default();
+                });
+                store.provider_ui_show_advanced = false;
+            });
         });
     });
     when(resource == "provider_ui" && op == "close_cell", || {

@@ -883,6 +883,24 @@ pub fn ingest_http_response(
         when(tag == "op:provider.set_defaults", || {
             push_get_effect(store, "providers_config", "api/providers");
         });
+        when(tag == "op:provider.upsert", || {
+            store.provider_editor.saving = false;
+        });
+        when(tag == "op:provider.discover_models:editor", || {
+            store.provider_editor.discovering = false;
+            let err_msg = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| str_or(&v, "error", "message").map(str::to_string))
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            store.provider_editor.discover_error = Some(err_msg);
+        });
+        when(tag.starts_with("op:provider.probe:"), || {
+            let err_msg = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| str_or(&v, "error", "message").map(str::to_string))
+                .unwrap_or_else(|| format!("HTTP {status_code}"));
+            crate::provider_editor::handle_model_probe_http_error(store, tag, err_msg);
+        });
         when(tag == "put:safety_guard", || {
             store.remote_flags.sandbox_fence_on = !store.remote_flags.sandbox_fence_on;
         });
@@ -1447,9 +1465,16 @@ pub fn ingest_http_response(
         push_get_effect(store, "patrol_events", "api/patrol/events");
     });
     when(tag.starts_with("op:provider."), || {
-        when(val.get("pool").is_some() || val.get("providers").is_some(), || {
-            hydrate_providers_config(store, &val);
-        });
+        let is_editor_discover = tag == "op:provider.discover_models:editor";
+        let is_per_model_probe = tag.starts_with("op:provider.probe:");
+        when(
+            !is_editor_discover
+                && !is_per_model_probe
+                && (val.get("pool").is_some() || val.get("providers").is_some()),
+            || {
+                hydrate_providers_config(store, &val);
+            },
+        );
         let auth_url = str_or(&val, "authorizeUrl", "verificationUri");
         let has_auth = auth_url.is_some();
         on_some(auth_url, |auth_url| {
@@ -1458,6 +1483,7 @@ pub fn ingest_http_response(
         });
         when(tag == "op:provider.upsert", || {
             store.provider_ui_open_cell = None;
+            crate::provider_editor::mark_draft_saved(store, &val);
             when(!has_auth, || {
                 store.remote_flags.status_notice =
                     Some("已保存 Provider 配置".to_string());
@@ -1465,6 +1491,13 @@ pub fn ingest_http_response(
         });
         when(tag == "op:provider.delete", || {
             store.provider_ui_open_cell = None;
+            crate::provider_editor::ensure_provider_editor_selected(store);
+        });
+        when(is_editor_discover, || {
+            crate::provider_editor::handle_draft_discover_response(store, &val);
+        });
+        when(is_per_model_probe, || {
+            crate::provider_editor::handle_model_probe_response(store, tag, &val);
         });
         when(!has_auth && tag == "op:provider.discover_models", || {
             on_some(val.get("models").and_then(Value::as_array).map(Vec::len), |cnt| {
@@ -1472,12 +1505,14 @@ pub fn ingest_http_response(
                     Some(format!("已自动发现并保存 {cnt} 个模型列表"));
             });
         });
-        push_get_effect(store, "providers_config", "api/providers");
-        push_get_effect(
-            store,
-            "runtime_status",
-            "api/runtime/status?includeTasks=true&limit=150",
-        );
+        when(!is_editor_discover && !is_per_model_probe, || {
+            push_get_effect(store, "providers_config", "api/providers");
+            push_get_effect(
+                store,
+                "runtime_status",
+                "api/runtime/status?includeTasks=true&limit=150",
+            );
+        });
     });
     when(tag.starts_with("op:chat_queue."), || {
         let ak = store.active_agent_key.clone();
