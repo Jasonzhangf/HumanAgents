@@ -1367,9 +1367,9 @@ impl KernelRuntime {
             == ha_operators::mcp_op::McpRoleAccessPolicy::DefaultOnConfigured
             && !snap.directive.contains("<enabled-mcp-servers>")
         {
-            let ws_path = snap
-                .workspace_cwd
+            let ws_path = instructions_cwd
                 .as_deref()
+                .or(snap.workspace_cwd.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(std::path::Path::new);

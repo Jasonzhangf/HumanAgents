@@ -396,6 +396,7 @@ impl KernelRuntime {
             last_review_wakeup: Option<(String, String)>,
             has_unfinished_turn: bool,
             is_quarantined: bool,
+            pending_atomic_save: Option<crate::PendingAtomicCheckpointSave>,
         }
 
         let task_ids = self.store.list_task_ids();
@@ -479,6 +480,29 @@ impl KernelRuntime {
                     || snap.status == TaskStatus::Queued
                     || (snap.status == TaskStatus::Waiting && snap.pending_approval.is_none()))
                 && self.has_unfinished_inbound_turn(&tid);
+            let pending_save_path = self.pending_atomic_checkpoint_save_path(&tid);
+            let pending_atomic_save = if pending_save_path.exists() {
+                if !snap.archived && !snap.status.is_terminal() && snap.stage != Some(TaskStage::Closed) {
+                    match ha_store::read_json_document::<crate::PendingAtomicCheckpointSave>(
+                        &pending_save_path,
+                    ) {
+                        Ok(Some(pending)) => Some(pending),
+                        Ok(None) => None,
+                        Err(err) => {
+                            eprintln!(
+                                "[ha-runtime][boot_recovery] failed to load {}: {err}",
+                                pending_save_path.display()
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    self.remove_pending_atomic_checkpoint_save_file(&tid);
+                    None
+                }
+            } else {
+                None
+            };
             Some(LoadedBootTask {
                 tid,
                 snap,
@@ -486,6 +510,7 @@ impl KernelRuntime {
                 last_review_wakeup,
                 has_unfinished_turn,
                 is_quarantined,
+                pending_atomic_save,
             })
         };
 
@@ -689,6 +714,7 @@ impl KernelRuntime {
             Option<String>,
             Option<(String, String)>,
             bool,
+            Option<crate::PendingAtomicCheckpointSave>,
         );
         let is_planned_restart = if skip_recovery {
             false
@@ -721,6 +747,7 @@ impl KernelRuntime {
                     item.last_patrol_wakeup,
                     item.last_review_wakeup,
                     false,
+                    None,
                 ));
                 continue;
             }
@@ -904,6 +931,7 @@ impl KernelRuntime {
                                 item.last_patrol_wakeup,
                                 item.last_review_wakeup,
                                 false,
+                                None,
                             ));
                             continue;
                         }
@@ -940,6 +968,7 @@ impl KernelRuntime {
                 item.last_patrol_wakeup,
                 item.last_review_wakeup,
                 is_unsettled_review,
+                item.pending_atomic_save,
             ));
         }
 
@@ -952,7 +981,7 @@ impl KernelRuntime {
 
         let mut latest_main_by_agent: std::collections::HashMap<String, (TaskStatus, Option<TaskStage>, String)> =
             std::collections::HashMap::new();
-        for (_, snap, _, _, _) in &hydrated_batch {
+        for (_, snap, _, _, _, _) in &hydrated_batch {
             if !snap.archived && snap.parent_task_id.is_none() && snap.subagent_role.is_none() {
                 if let Some(ak) = snap.agent_key.as_deref() {
                     if matches!(
@@ -977,8 +1006,14 @@ impl KernelRuntime {
             let mut sched = self.write_scheduler();
             let mut patrol = self.write_patrol();
             sched.tasks.reserve(hydrated_batch.len());
-            for (tid, snap, last_patrol_wakeup, last_review_wakeup, is_unsettled_review) in
-                hydrated_batch
+            for (
+                tid,
+                snap,
+                last_patrol_wakeup,
+                last_review_wakeup,
+                is_unsettled_review,
+                pending_atomic_save,
+            ) in hydrated_batch
             {
                 if let Some(last_sig) = last_patrol_wakeup {
                     patrol.patrol_woken_parents.insert(tid.clone(), last_sig);
@@ -1038,6 +1073,11 @@ impl KernelRuntime {
                     }
                     ha_operators::fsm::BootReviewWakeupHydrationAction::SeedFromPersistedMarker
                     | ha_operators::fsm::BootReviewWakeupHydrationAction::ClearOrNone => {}
+                }
+                if let Some(pending) = pending_atomic_save {
+                    sched
+                        .pending_atomic_checkpoint_saves
+                        .insert(tid.clone(), Arc::new(pending));
                 }
                 sched.tasks.insert(tid, Arc::new(snap));
             }

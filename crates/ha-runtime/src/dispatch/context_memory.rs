@@ -1151,9 +1151,9 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             .or_else(|| ctx.args.trimmed("conclusion"))
             .map(ToString::to_string);
         let title_hint = ctx.args.trimmed("title").map(ToString::to_string);
-        ctx.rt.write_scheduler().pending_atomic_checkpoint_saves.insert(
-            ctx.task_id.to_string(),
-            std::sync::Arc::new(crate::PendingAtomicCheckpointSave {
+        drop(ctx.rt.arm_pending_atomic_checkpoint_save(
+            ctx.task_id,
+            crate::PendingAtomicCheckpointSave {
                 reason,
                 title_hint,
                 goal_id: explicit_goal_id.map(ToString::to_string),
@@ -1163,8 +1163,8 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 hint_artifacts: artifacts,
                 defer_on_steering: true,
                 from_goal_update: false,
-            }),
-        );
+            },
+        ));
         return Ok(serde_json::to_string(&json!({
             "ok": true,
             "saved": false,

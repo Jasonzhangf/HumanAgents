@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use pipeline_runtime::operators::parse_gate;
 
+pub(crate) const PENDING_ATOMIC_CHECKPOINT_SAVE_FILE: &str = "pending-atomic-save.json";
+
 #[derive(Debug, Clone, Default)]
 pub struct CheckpointSearchOptions<'a> {
     pub keyword: Option<&'a str>,
@@ -328,6 +330,99 @@ impl KernelRuntime {
         self.write_scheduler().pending_context_resets.remove(task_id)
     }
 
+    pub(crate) fn pending_atomic_checkpoint_save_path(&self, task_id: &str) -> std::path::PathBuf {
+        self.store
+            .task_dir(task_id)
+            .join(PENDING_ATOMIC_CHECKPOINT_SAVE_FILE)
+    }
+
+    fn persist_pending_atomic_checkpoint_save(
+        &self,
+        task_id: &str,
+        request: &crate::PendingAtomicCheckpointSave,
+    ) {
+        if !self.store.task_dir(task_id).exists() {
+            return;
+        }
+        let path = self.pending_atomic_checkpoint_save_path(task_id);
+        if let Err(err) = ha_store::write_json_document(&path, request) {
+            eprintln!(
+                "[ha-runtime][checkpoint] failed to persist {}: {err}",
+                path.display()
+            );
+        }
+    }
+
+    pub(crate) fn remove_pending_atomic_checkpoint_save_file(&self, task_id: &str) {
+        let path = self.pending_atomic_checkpoint_save_path(task_id);
+        if let Err(err) = ha_store::remove_file_if_exists(&path) {
+            eprintln!(
+                "[ha-runtime][checkpoint] failed to remove {}: {err}",
+                path.display()
+            );
+        }
+    }
+
+    pub(crate) fn arm_pending_atomic_checkpoint_save(
+        &self,
+        task_id: &str,
+        request: crate::PendingAtomicCheckpointSave,
+    ) -> std::sync::Arc<crate::PendingAtomicCheckpointSave> {
+        let arc = std::sync::Arc::new(request);
+        self.write_scheduler()
+            .pending_atomic_checkpoint_saves
+            .insert(task_id.to_string(), std::sync::Arc::clone(&arc));
+        self.persist_pending_atomic_checkpoint_save(task_id, arc.as_ref());
+        arc
+    }
+
+    pub(crate) fn upsert_goal_update_pending_atomic_save(
+        &self,
+        task_id: &str,
+        goal_id: Option<String>,
+        title_hint: Option<String>,
+        next_hint: Option<String>,
+    ) -> std::sync::Arc<crate::PendingAtomicCheckpointSave> {
+        let arc = {
+            let mut st = self.write_scheduler();
+            match st.pending_atomic_checkpoint_saves.entry(task_id.to_string()) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    let created = std::sync::Arc::new(crate::PendingAtomicCheckpointSave {
+                        reason: Some(format!(
+                            "task_table_update:{}",
+                            goal_id.as_deref().unwrap_or("root")
+                        )),
+                        title_hint,
+                        goal_id,
+                        tags: Vec::new(),
+                        next_goal_hint: next_hint,
+                        hint_facts: Vec::new(),
+                        hint_artifacts: Vec::new(),
+                        defer_on_steering: true,
+                        from_goal_update: true,
+                    });
+                    slot.insert(std::sync::Arc::clone(&created));
+                    created
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    let existing = std::sync::Arc::make_mut(slot.get_mut());
+                    existing.defer_on_steering = true;
+                    if existing.from_goal_update {
+                        if let Some(ref gid) = goal_id {
+                            existing.goal_id = Some(gid.clone());
+                        }
+                        if let Some(ref nh) = next_hint {
+                            existing.next_goal_hint = Some(nh.clone());
+                        }
+                    }
+                    std::sync::Arc::clone(slot.get())
+                }
+            }
+        };
+        self.persist_pending_atomic_checkpoint_save(task_id, arc.as_ref());
+        arc
+    }
+
     pub(crate) fn peek_pending_atomic_checkpoint_save(
         &self,
         task_id: &str,
@@ -344,13 +439,21 @@ impl KernelRuntime {
         task_id: &str,
         published: &std::sync::Arc<crate::PendingAtomicCheckpointSave>,
     ) {
-        let mut scheduler = self.write_scheduler();
-        let pending = &mut scheduler.pending_atomic_checkpoint_saves;
-        if pending
-            .get(task_id)
-            .is_some_and(|p| std::sync::Arc::ptr_eq(p, published))
-        {
-            pending.remove(task_id);
+        let removed_and_empty = {
+            let mut scheduler = self.write_scheduler();
+            let pending = &mut scheduler.pending_atomic_checkpoint_saves;
+            if pending
+                .get(task_id)
+                .is_some_and(|p| std::sync::Arc::ptr_eq(p, published))
+            {
+                pending.remove(task_id);
+                true
+            } else {
+                false
+            }
+        };
+        if removed_and_empty {
+            self.remove_pending_atomic_checkpoint_save_file(task_id);
         }
     }
 
@@ -570,4 +673,286 @@ fn capture_git_workspace_fingerprint(
         is_git_repo: true,
         dirty_files,
     })
+}
+
+#[cfg(test)]
+mod pending_atomic_save_restart_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+
+    #[tokio::test]
+    async fn armed_pending_atomic_save_survives_restart_and_ack_deletes_file() {
+        let base = std::path::Path::new("/Volumes/extension/tmp/humanagent");
+        ha_store::ensure_dir_exists(base).expect("create tmp base");
+        let dir = base.join(format!(
+            "pending-save-restart-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        ha_store::ensure_dir_exists(&dir).expect("create tmp dir");
+
+        let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        cfg.mcp_sources = vec!["project".into()];
+
+        let rt1 = KernelRuntime::new(cfg.clone(), false);
+        let ws = rt1.create_workspace_with_machine("WS", dir.to_str().unwrap(), None, None);
+        let proj = rt1.create_project(&ws.id, "PendingRestart").expect("create proj");
+        let owner = ha_types::agent_key_for_project(&proj.id, ha_types::ConsoleAgentRole::Explicit);
+        let tid = rt1
+            .create_task(
+                TaskCreateInput {
+                    title: "Active parent".into(),
+                    directive: "work".into(),
+                    project_id: Some(proj.id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(owner.clone()),
+                    agent_key: Some(owner.clone()),
+                    session_id: Some(ha_types::DEFAULT_MAIN_SESSION_ID.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create task")
+            .snapshot
+            .task_id;
+
+        let armed = rt1.arm_pending_atomic_checkpoint_save(
+            &tid,
+            crate::PendingAtomicCheckpointSave {
+                reason: Some("restart_test_save".into()),
+                title_hint: Some("Restart Save".into()),
+                goal_id: Some("goal:R1".into()),
+                tags: vec!["restart".into()],
+                next_goal_hint: Some("resume after restart".into()),
+                hint_facts: vec!["hint-fact-1".into()],
+                hint_artifacts: vec!["hint-art-1".into()],
+                defer_on_steering: true,
+                from_goal_update: false,
+            },
+        );
+        let path = rt1.pending_atomic_checkpoint_save_path(&tid);
+        assert!(path.exists());
+        drop(armed);
+        drop(rt1);
+
+        let rt2 = KernelRuntime::new(cfg, false);
+        assert!(rt2.has_pending_atomic_checkpoint_save(&tid));
+        let peeked = rt2
+            .peek_pending_atomic_checkpoint_save(&tid)
+            .expect("restored pending save");
+        assert_eq!(peeked.reason.as_deref(), Some("restart_test_save"));
+        assert_eq!(peeked.title_hint.as_deref(), Some("Restart Save"));
+        assert_eq!(peeked.goal_id.as_deref(), Some("goal:R1"));
+        assert_eq!(peeked.tags, vec!["restart".to_string()]);
+        assert_eq!(peeked.hint_facts, vec!["hint-fact-1".to_string()]);
+        assert!(peeked.defer_on_steering);
+        assert!(!peeked.from_goal_update);
+
+        rt2.ack_pending_atomic_checkpoint_save(&tid, &peeked);
+        assert!(!rt2.has_pending_atomic_checkpoint_save(&tid));
+        assert!(!path.exists());
+        drop(rt2);
+        drop(ha_store::remove_dir_all_if_exists(&dir));
+    }
+
+    #[tokio::test]
+    async fn parent_handoff_digest_persists_across_restart_and_mcp_header_aligns_worktrees() {
+        use ha_operators::checkpoint_op::{prepare_checkpoint, CommitCheckpointInput};
+        use ha_types::{CompressedCheckpoint, ConsoleAgentRole, ToolCall};
+
+        let base = std::path::Path::new("/Volumes/extension/tmp/humanagent");
+        ha_store::ensure_dir_exists(base).expect("create tmp base");
+        let dir = base.join(format!(
+            "p1-handoff-unit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws_root = dir.join("repo-root");
+        let wt_a = dir.join("wt-a");
+        let wt_b = dir.join("wt-b");
+        for p in [&ws_root, &wt_a, &wt_b] {
+            ha_store::ensure_dir_exists(p).expect("create ws dir");
+        }
+        std::fs::write(ws_root.join("AGENTS.md"), "# Repo rules\n")
+            .expect("write root AGENTS.md");
+        std::fs::write(
+            ws_root.join(".mcp.json"),
+            json!({ "mcpServers": { "demo": { "command": "echo" } } }).to_string(),
+        )
+        .expect("write root .mcp.json");
+        std::fs::write(
+            wt_a.join(".mcp.json"),
+            json!({ "mcpServers": { "wt-only-a": { "command": "echo" } } }).to_string(),
+        )
+        .expect("write wt_a .mcp.json");
+        std::fs::write(
+            wt_b.join(".mcp.json"),
+            json!({ "mcpServers": { "wt-only-b": { "command": "echo" } } }).to_string(),
+        )
+        .expect("write wt_b .mcp.json");
+
+        let mut cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        cfg.mcp_sources = vec!["project".into()];
+
+        let rt1 = KernelRuntime::new(cfg.clone(), false);
+        let ws = rt1.create_workspace_with_machine("WS", ws_root.to_str().unwrap(), None, None);
+        let proj = rt1.create_project(&ws.id, "HandoffAlign").expect("create proj");
+        let explicit_owner = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+        let parent_tid = rt1
+            .create_task(
+                TaskCreateInput {
+                    title: "Active parent".into(),
+                    directive: "coordinate".into(),
+                    project_id: Some(proj.id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_owner.clone()),
+                    agent_key: Some(explicit_owner.clone()),
+                    session_id: Some(ha_types::DEFAULT_MAIN_SESSION_ID.into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create parent")
+            .snapshot
+            .task_id;
+        let parent_ckpt = prepare_checkpoint(CommitCheckpointInput {
+            outcome: "continued".into(),
+            summary: "已核验入口与边界".into(),
+            turn_count: 2,
+            compressed: Some(CompressedCheckpoint {
+                summary: "已核验入口与边界".into(),
+                purpose: Some("验证交接摘要与 MCP 路径对齐".into()),
+                process: Some("派发 worker".into()),
+                result: Some("主干已定位".into()),
+                key_facts: vec![
+                    "fact-1: crates/ha-runtime/src/task_archive.rs protects tails".into(),
+                    "fact-2: pending-atomic-save.json persists armed save".into(),
+                ],
+                artifacts: vec!["crates/ha-runtime/src/checkpoint_mgmt.rs".into()],
+                file_changes: Vec::new(),
+            }),
+            recovery_state: None,
+        })
+        .commit(&rt1.store, &parent_tid, None)
+        .expect("commit parent ckpt");
+        let mut parent_snap = rt1
+            .store
+            .rebuild_task_snapshot(&parent_tid)
+            .expect("rebuild parent");
+        if let Some(c) = parent_snap
+            .checkpoints
+            .iter_mut()
+            .find(|c| c.checkpoint_id == parent_ckpt.checkpoint_id)
+        {
+            c.lookup_history
+                .push("seq=2 read_file crates/ha-runtime/src/boot_recovery.rs".into());
+        }
+        if let Some(c) = parent_snap.checkpoint.as_mut() {
+            c.lookup_history
+                .push("seq=2 read_file crates/ha-runtime/src/boot_recovery.rs".into());
+        }
+        rt1.cache_task_snapshot(&parent_tid, parent_snap.clone());
+
+        let spawn_res = rt1
+            .handle_kernel_tool_in_live_turn(
+                &parent_tid,
+                &parent_snap,
+                &explicit_owner,
+                &ToolCall {
+                    call_id: "spawn-digest".into(),
+                    name: "swarm.spawn".into(),
+                    arguments: serde_json::from_value(json!({
+                        "title": "Worker with digest",
+                        "directive": "Implement the targeted fix.",
+                        "role": "worker",
+                        "autoDispatch": false
+                    }))
+                    .expect("spawn args"),
+                },
+                &[],
+                None,
+            )
+            .await
+            .expect("spawn child");
+        assert!(spawn_res.ok, "spawn failed: {}", spawn_res.output);
+        let spawn_json: Value = serde_json::from_str(&spawn_res.output).expect("parse spawn json");
+        let child_tid = spawn_json["taskId"].as_str().expect("child taskId").to_string();
+        let child_directive = rt1
+            .get_task(&child_tid)
+            .expect("child task")
+            .snapshot
+            .directive
+            .clone();
+        assert!(child_directive.contains("<parent-handoff-digest"));
+        let digest_start = child_directive.find("<parent-handoff-digest").unwrap();
+        let digest_block = &child_directive[digest_start..];
+        assert!(digest_block.chars().count() <= 1_200);
+        assert!(digest_block.contains("fact-1:"));
+        assert!(digest_block.contains("checkpoint.op(action=\"trace\""));
+
+        let mut snap_a = parent_snap.clone();
+        snap_a.subagent_role = Some(ha_types::SubagentRole::Worker);
+        snap_a.workspace_cwd = Some(wt_a.to_str().unwrap().into());
+        snap_a.directive = "worktree A".into();
+        let mut snap_b = parent_snap.clone();
+        snap_b.subagent_role = Some(ha_types::SubagentRole::Worker);
+        snap_b.workspace_cwd = Some(wt_b.to_str().unwrap().into());
+        snap_b.directive = "worktree B".into();
+        let (msgs_a, _, _) = rt1
+            .assemble_turn_context(&parent_tid, &snap_a, &explicit_owner, ConsoleAgentRole::Implicit)
+            .expect("assemble A");
+        let (msgs_b, _, _) = rt1
+            .assemble_turn_context(&parent_tid, &snap_b, &explicit_owner, ConsoleAgentRole::Implicit)
+            .expect("assemble B");
+        let joined_a = msgs_a.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        let joined_b = msgs_b.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!joined_a.contains("wt-only-a"));
+        assert!(!joined_b.contains("wt-only-b"));
+        assert!(joined_a.contains("demo"));
+        assert!(joined_b.contains("demo"));
+
+        // Verify checkpoint.op(action="save", compact=true) writes pending-atomic-save.json to disk.
+        let arm_res = rt1
+            .handle_kernel_tool_in_live_turn(
+                &parent_tid,
+                &parent_snap,
+                &explicit_owner,
+                &ToolCall {
+                    call_id: "arm-compact-save".into(),
+                    name: "checkpoint.op".into(),
+                    arguments: serde_json::from_value(json!({
+                        "action": "save",
+                        "compact": true,
+                        "title": "Before Restart",
+                        "reason": "verify durability"
+                    }))
+                    .expect("save args"),
+                },
+                &[],
+                None,
+            )
+            .await
+            .expect("arm compact save");
+        assert!(arm_res.ok, "arm save failed: {}", arm_res.output);
+        let pending_path = rt1.pending_atomic_checkpoint_save_path(&parent_tid);
+        assert!(pending_path.exists());
+        drop(rt1);
+
+        let rt2 = KernelRuntime::new(cfg, false);
+        let child_after = rt2.get_task(&child_tid).expect("child after restart");
+        assert!(child_after.snapshot.directive.contains("<parent-handoff-digest"));
+        assert!(child_after.snapshot.directive.contains("fact-1:"));
+        assert!(rt2.has_pending_atomic_checkpoint_save(&parent_tid));
+        drop(rt2);
+        drop(ha_store::remove_dir_all_if_exists(&dir));
+    }
 }
