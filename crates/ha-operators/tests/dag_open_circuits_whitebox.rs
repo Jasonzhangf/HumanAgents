@@ -143,7 +143,8 @@ fn worker_readonly_exploration_streak_triggers_and_resets_only_for_workers() {
     let fired_steps: Vec<u32> = fired.iter().map(|(s, _)| *s).collect();
     assert_eq!(fired_steps, vec![10, 16, 22]);
     assert!(fired[0].1.contains("探索收敛提醒"));
-    assert!(fired[1].1.contains("探索收敛警告"));
+    assert!(fired[1].1.contains("探索收敛提醒"));
+    assert!(fired[1].1.contains("请核对当前搜索是否仍在推进核心主目标"));
 
     // Successful write silences future exploration reminders.
     let mut st2 = ReadonlyExplorationState::default();

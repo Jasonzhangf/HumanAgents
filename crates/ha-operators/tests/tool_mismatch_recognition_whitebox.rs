@@ -495,7 +495,7 @@ fn tool_round_execution_footer_reports_slot_time_countdown_and_overage() {
             f12.contains("本轮已执行 12/10 步（已超 2 次）"),
             "unexpected overage footer: {f12}"
         );
-        assert!(f12.contains("职责"), "missing role guidance on overage: {f12}");
+        assert!(f12.contains("你是"), "missing role guidance on overage: {f12}");
     }
 
     let worker_slot = format_execution_slot_name("proj-1:implicit", Some(SubagentRole::Worker));

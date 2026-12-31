@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/ontology-single-source-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0246",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0246.json",
+    "crates/ha-config/src/ontology_table.rs",
+    "crates/ha-config/tests/ontology_single_source_whitebox.rs",
+    "tests/fixtures/ui-schema.json",
+    "tests/release/ontology-single-source.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-config --test ontology_single_source_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest object_and_relation_tables_are_the_single_ontology_source ... FAILED\n\nfailures:\n\n---- object_and_relation_tables_are_the_single_ontology_source stdout ----\n\nthread 'object_and_relation_tables_are_the_single_ontology_source' (282566048) panicked at crates/ha-config/tests/ontology_single_source_whitebox.rs:8:5:\nassertion `left == right` failed\n  left: 35\n right: 34\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    object_and_relation_tables_are_the_single_ontology_source\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s\n     Running tests/ontology_single_source_whitebox.rs (target/debug/deps/ontology_single_source_whitebox-fd88134ddbaf5371)\nerror: test failed, to rerun pass `-p ha-config --test ontology_single_source_whitebox`\n",
+    "ran_at": "2026-12-31T02:21:15Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/ontology-single-source.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: ui-schema ontology exports Board and ownership/coupling relations from the single tables\nnot ok 1 - ui-schema ontology exports Board and ownership/coupling relations from the single tables\n  ---\n  duration_ms: 4.112292\n  type: 'test'\n  location: '/Volumes/extension/playground/humanagent/ontology-single-source-20261230/tests/release/ontology-single-source.test.mjs:10:1'\n  failureType: 'testCodeFailure'\n  error: 'ontology.objects must include Board'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/ontology-single-source-20261230/tests/release/ontology-single-source.test.mjs:17:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 89.346208\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T02:21:15Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-config --test ontology_single_source_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest object_and_relation_tables_are_the_single_ontology_source ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/ontology_single_source_whitebox.rs (target/debug/deps/ontology_single_source_whitebox-fd88134ddbaf5371)\n",
+    "ran_at": "2026-12-31T02:23:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/ontology-single-source.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: ui-schema ontology exports Board and ownership/coupling relations from the single tables\nok 1 - ui-schema ontology exports Board and ownership/coupling relations from the single tables\n  ---\n  duration_ms: 3.360625\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 92.178834\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T02:23:00Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 624,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 517,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 285,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T02:23:04Z",
+  "bug_bound_at": "2026-12-31T02:21:19Z",
+  "verified_at": "2026-12-31T02:23:04Z"
+}

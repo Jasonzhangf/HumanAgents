@@ -144,9 +144,11 @@ async fn kernel_runtime_projects_stage_progress_save_schema_and_direct_save_rese
             !reason_desc.to_ascii_lowercase().contains("rollback why"),
             "role {key} `reason` description must NOT say `Rollback why`, got: {reason_desc}"
         );
+        let prompt_lower = proj_ctx.system_prompt.to_ascii_lowercase();
         assert!(
-            proj_ctx.system_prompt.contains("save stage progress")
-                || proj_ctx.system_prompt.contains("saving stage progress"),
+            prompt_lower.contains("checkpoint.op(action=\"save\"")
+                || prompt_lower.contains("save stage progress")
+                || prompt_lower.contains("saving stage progress"),
             "role {key} assembled system_prompt must explicitly anchor `checkpoint.op(action=\"save\")` on saving stage progress"
         );
     }

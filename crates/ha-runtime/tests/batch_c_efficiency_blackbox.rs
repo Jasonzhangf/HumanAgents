@@ -36,6 +36,7 @@ impl Drop for TempDirGuard {
 #[derive(Clone, Debug)]
 struct CapturedHttpRequest {
     headers: HashMap<String, String>,
+    body: String,
 }
 
 fn responses_tool_sse(call_id: &str, name: &str, args: Value, resp_id: &str) -> String {
@@ -127,7 +128,8 @@ async fn spawn_mock_model_server_with_headers(
                     }
                 }
                 let idx = seq.fetch_add(1, Ordering::SeqCst);
-                captured.lock().unwrap().push(CapturedHttpRequest { headers });
+                let body = String::from_utf8_lossy(&buf[end..]).to_string();
+                captured.lock().unwrap().push(CapturedHttpRequest { headers, body });
                 let (status, extra_headers, body) = (handler)(idx);
                 let mut resp = format!(
                     "HTTP/1.1 {status} OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -302,10 +304,20 @@ async fn sticky_turn_state_survives_runtime_restart() {
         reqs[0].headers.get("x-codex-turn-state").map(String::as_str),
         None
     );
-    assert_eq!(
-        reqs[1].headers.get("x-codex-turn-state").map(String::as_str),
-        Some("sticky-persist-1")
+    let second_run_requests: Vec<_> = reqs
+        .iter()
+        .filter(|req| req.body.contains("# HumanAgent Durable Multi-Agent Runtime") && req.body.contains("SECOND-RUN"))
+        .collect();
+    assert!(
+        !second_run_requests.is_empty(),
+        "expected a model request for the restarted task"
     );
+    for req in second_run_requests {
+        assert_eq!(
+            req.headers.get("x-codex-turn-state").map(String::as_str),
+            Some("sticky-persist-1")
+        );
+    }
 
     srv.abort();
 }

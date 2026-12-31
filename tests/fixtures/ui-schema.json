@@ -656,6 +656,14 @@
         "owner": "crates/ha-runtime/src/cluster/transport.rs",
         "stateful": true,
         "subjectId": "S9_EDGE_CHANNELS"
+      },
+      {
+        "idField": "boardId",
+        "layer": "L3Peripheral",
+        "object": "Board",
+        "owner": "crates/ha-runtime/src/swarm_board.rs",
+        "stateful": false,
+        "subjectId": "S11_PROJECTION"
       }
     ],
     "relations": [
@@ -805,6 +813,132 @@
         "id": "cluster_node_routes_ticket",
         "relation": "routes",
         "to": "Ticket"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Workspace",
+        "id": "workspace_owns_bug",
+        "relation": "owns",
+        "to": "Bug"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Workspace",
+        "id": "workspace_owns_ticket",
+        "relation": "owns",
+        "to": "Ticket"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Workspace",
+        "id": "workspace_owns_task",
+        "relation": "owns",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Workspace",
+        "id": "workspace_owns_design_session",
+        "relation": "owns",
+        "to": "DesignSession"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Workspace",
+        "id": "workspace_owns_patrol_job",
+        "relation": "owns",
+        "to": "PatrolJob"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Bug",
+        "id": "bug_owns_ticket",
+        "relation": "owns",
+        "to": "Ticket"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Ticket",
+        "id": "ticket_owns_task",
+        "relation": "owns",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Task",
+        "id": "task_owns_turn",
+        "relation": "owns",
+        "to": "Turn"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Task",
+        "id": "task_owns_review_receipt",
+        "relation": "owns",
+        "to": "ReviewReceipt"
+      },
+      {
+        "cardinality": "0..1",
+        "from": "Task",
+        "id": "task_owns_approval",
+        "relation": "owns",
+        "to": "Approval"
+      },
+      {
+        "cardinality": "0..1",
+        "from": "Task",
+        "id": "task_owns_board",
+        "relation": "owns",
+        "to": "Board"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "PatrolJob",
+        "id": "patrol_job_owns_patrol_event",
+        "relation": "owns",
+        "to": "PatrolEvent"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "MemoryEntry",
+        "id": "memory_entry_owns_memory_reconcile_ledger",
+        "relation": "owns",
+        "to": "MemoryReconcileLedger"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Bug",
+        "id": "bug_spawns_ticket",
+        "relation": "spawns",
+        "to": "Ticket"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Task",
+        "id": "task_tracks_archive_bug",
+        "relation": "tracks_archive",
+        "to": "Bug"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Ticket",
+        "id": "ticket_carried_by_task",
+        "relation": "carried_by",
+        "to": "Task"
+      },
+      {
+        "cardinality": "0..*",
+        "from": "Task",
+        "id": "task_mints_evidence_review_receipt",
+        "relation": "mints_evidence",
+        "to": "ReviewReceipt"
+      },
+      {
+        "cardinality": "0..1",
+        "from": "Task",
+        "id": "task_projects_to_board",
+        "relation": "projects_to",
+        "to": "Board"
       }
     ],
     "subjects": [
@@ -974,7 +1108,7 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 87,
+      "events": 88,
       "httpUiOps": 145,
       "modelTools": 150,
       "operations": 287,
@@ -1851,6 +1985,19 @@
         "source": "crates/ha-runtime/src/cluster/sync.rs",
         "targetOp": "RefreshCluster",
         "uiDeltaAction": "refresh_workspaces",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "cluster.local_self_protection",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "ClusterSync",
+        "source": "crates/ha-runtime/src/plugins.rs",
+        "targetOp": "RefreshCluster",
+        "uiDeltaAction": null,
         "uiWindowEvent": null
       },
       {
