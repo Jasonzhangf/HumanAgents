@@ -1363,8 +1363,9 @@ impl KernelRuntime {
     }
 
     /// Returns `(local_node_id, total_peers, offline_peers, overloaded_peer_alerts, disconnected_from_active_ceo)`
-    /// across all cluster machines so `builtin:host-cluster-health` detects remote CPU/RAM/Disk >= 92%
-    /// and disconnected follower overload without extra network round-trips.
+    /// across all cluster machines so `builtin:host-cluster-health` detects remote CPU pressure/RAM/Disk >= 92%
+    /// and disconnected follower overload without extra network round-trips. CPU pressure is normalized
+    /// per logical core (max of normalized usage and load-1m/cores) so many-core hosts are judged fairly.
     pub fn snapshot_cluster_health_for_patrol(
         &self,
     ) -> (String, usize, Vec<String>, Vec<String>, bool) {
@@ -1382,8 +1383,21 @@ impl KernelRuntime {
             }
             if let Some(ref m) = p.system_metrics {
                 let mut reasons = Vec::new();
-                if m.cpu_usage_pct >= 92.0 {
-                    reasons.push(format!("CPU {:.1}%", m.cpu_usage_pct));
+                let cpu_pressure = crate::system_metrics::cpu_pressure_pct(
+                    m.cpu_usage_pct,
+                    m.load_avg_1m,
+                    m.cpu_cores,
+                );
+                if cpu_pressure >= 92.0 {
+                    let load_note = m
+                        .load_avg_1m
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .map(|load| format!(", load1m {load:.2}/{cores}c", cores = m.cpu_cores.max(1)))
+                        .unwrap_or_default();
+                    reasons.push(format!(
+                        "CPU pressure {cpu_pressure:.1}% (usage {:.1}%{load_note})",
+                        m.cpu_usage_pct
+                    ));
                 }
                 if m.memory_used_pct >= 92.0 {
                     reasons.push(format!("RAM {:.1}%", m.memory_used_pct));
