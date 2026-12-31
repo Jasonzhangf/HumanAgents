@@ -1074,10 +1074,18 @@ impl KernelRuntime {
         agent_key: &str,
         latest_task: Option<&crate::ProjectedTask>,
     ) -> AgentDebugContextProjection {
+        self.debug_context_projection_for_snapshot(agent_key, latest_task.map(|t| &t.snapshot))
+    }
+
+    fn debug_context_projection_for_snapshot(
+        &self,
+        agent_key: &str,
+        snapshot: Option<&TaskSnapshot>,
+    ) -> AgentDebugContextProjection {
         let role = ConsoleAgentRole::from_agent_key(agent_key);
-        let subagent_role = latest_task.and_then(|t| t.snapshot.policy_subagent_role());
-        let effective_cwd = latest_task
-            .and_then(|t| t.snapshot.workspace_cwd.clone())
+        let subagent_role = snapshot.and_then(|t| t.policy_subagent_role());
+        let effective_cwd = snapshot
+            .and_then(|t| t.workspace_cwd.clone())
             .or_else(|| Some(self.config.agent_cwd.display().to_string()));
         let force_global_static_scope =
             ha_operators::memory_lifecycle_op::lookup_memory_persona_role_policy(role)
@@ -1086,36 +1094,84 @@ impl KernelRuntime {
             None
         } else {
             self.canonical_instructions_cwd(
-                latest_task.and_then(|t| t.snapshot.project_id.as_deref()),
+                snapshot.and_then(|t| t.project_id.as_deref()),
                 effective_cwd.as_deref(),
             )
         };
         let static_project_scope = if force_global_static_scope {
             Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
         } else {
-            latest_task.and_then(|t| t.snapshot.project_id.as_deref())
+            snapshot.and_then(|t| t.project_id.as_deref())
         };
         let role_prompt = ha_config::prompt_profile(role, subagent_role).prompt.trim().to_owned();
         let mut system_prompt = self.assemble_static_prompt_for_role_task_and_project_cached(
             role,
             subagent_role,
             instructions_cwd.as_deref(),
-            latest_task.map(|t| t.snapshot.task_id.as_str()),
+            snapshot.map(|t| t.task_id.as_str()),
             static_project_scope,
         );
         if force_global_static_scope && role == ConsoleAgentRole::Ceo {
             if let Some(block) = self.force_global_project_agents_block(
                 role,
                 subagent_role,
-                latest_task.and_then(|t| t.snapshot.project_id.as_deref()),
+                snapshot.and_then(|t| t.project_id.as_deref()),
                 effective_cwd.as_deref(),
             ) {
                 system_prompt.push_str("\n\n");
                 system_prompt.push_str(&block);
             }
         }
-        let tools = self.turn_tool_policy(role, latest_task.map(|t| &t.snapshot)).tools;
+        let tools = self.turn_tool_policy(role, snapshot).tools;
         AgentDebugContextProjection { role, system_prompt, role_prompt, tools, effective_cwd }
+    }
+
+    /// Estimate the assembled context size that will be sent on the next request after a
+    /// compaction boundary: static system/role prompt, tool schemas, rendered checkpoint
+    /// context and the task directive. Compaction telemetry must not report only the
+    /// checkpoint summary/detail bytes as the whole context.
+    pub(crate) fn estimate_context_tokens_for_snapshot(
+        &self,
+        snap: &TaskSnapshot,
+        holder_agent: &str,
+    ) -> usize {
+        let entries = self.store.replay(&self.store.journal_path(&snap.task_id));
+        self.estimate_context_tokens_for_snapshot_with_entries(snap, holder_agent, &entries)
+    }
+
+    pub(crate) fn estimate_context_tokens_for_snapshot_with_fold_receipt(
+        &self,
+        snap: &TaskSnapshot,
+        holder_agent: &str,
+        receipt: &FoldCommitReceipt,
+    ) -> usize {
+        let mut entries = self.store.replay(&self.store.journal_path(&snap.task_id));
+        entries.push(ha_types::JournalEntry {
+            seq: entries.last().map(|e| e.seq + 1).unwrap_or(0),
+            ts: String::new(),
+            kind: receipt.event_kind.to_string(),
+            data: receipt.payload.clone(),
+        });
+        self.estimate_context_tokens_for_snapshot_with_entries(snap, holder_agent, &entries)
+    }
+
+    fn estimate_context_tokens_for_snapshot_with_entries(
+        &self,
+        snap: &TaskSnapshot,
+        holder_agent: &str,
+        entries: &[ha_types::JournalEntry],
+    ) -> usize {
+        let projection = self.debug_context_projection_for_snapshot(holder_agent, Some(snap));
+        let system_tokens = ha_operators::context_op::budget::estimate(&projection.system_prompt);
+        let tool_tokens = ha_operators::context_op::budget::tool_tokens(&projection.tools);
+        let checkpoint_context =
+            ha_operators::context_op::build_history_window(&snap.checkpoints, entries);
+        let checkpoint_tokens = ha_operators::context_op::budget::estimate(&checkpoint_context);
+        let directive_tokens = ha_operators::context_op::budget::estimate(&snap.directive);
+        system_tokens
+            .saturating_add(tool_tokens)
+            .saturating_add(checkpoint_tokens)
+            .saturating_add(directive_tokens)
     }
 
     fn build_recent_session_delivery_handoff(
@@ -2295,7 +2351,16 @@ impl KernelRuntime {
     ) -> Result<(), RetryError> {
         self.persist_fold_receipt(task_id, receipt)?;
         self.clear_live_turn_context(task_id);
-        self.update_task_live_context_after_compaction(task_id, compacted_tokens.unwrap_or(0));
+        let resolved_tokens = compacted_tokens.unwrap_or_else(|| {
+            let holder = holder_agent
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+            self.get_task(task_id)
+                .map(|task| self.estimate_context_tokens_for_snapshot(&task.snapshot, holder))
+                .unwrap_or(0)
+        });
+        self.update_task_live_context_after_compaction(task_id, resolved_tokens);
         self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Task(task_id));
         if let Some(holder) = holder_agent.map(str::trim).filter(|s| !s.is_empty()) {
             self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Agent(holder));
@@ -2318,11 +2383,19 @@ impl KernelRuntime {
             .snapshot_task_live_stats(task_id)
             .map(|s| s.last_request_input_tokens as usize)
             .unwrap_or(0);
-        let after_tokens = committed
-            .checkpoint
-            .as_ref()
-            .map(|c| (c.summary.len() + c.detail.len()).div_ceil(4))
-            .unwrap_or(0);
+        let provisional_receipt = build_fold_commit_receipt_pure(
+            committed,
+            committed.checkpoints.len(),
+            false,
+            before_tokens,
+            0,
+            Some(ckpt_id),
+        );
+        let after_tokens = self.estimate_context_tokens_for_snapshot_with_fold_receipt(
+            committed,
+            holder_agent,
+            &provisional_receipt,
+        );
         let receipt = build_fold_commit_receipt_pure(
             committed,
             committed.checkpoints.len(),

@@ -207,9 +207,10 @@ async fn parent_task_close_inherits_child_delivery_outcome_and_reports_accurate_
                     ("outcome".into(), json!("succeeded")),
                     ("deliveryOutcome".into(), json!("executed_pending_review")),
                     ("summary".into(), json!("Edited lib.rs pending review")),
+                    ("note".into(), json!("verification exemption: n/a (fixture)")),
                     (
                         "closeoutChecklist".into(),
-                        json!({"goalsDone": true, "verified": false, "resourcesCleaned": true}),
+                        json!({"goalsDone": true, "verified": true, "resourcesCleaned": true}),
                     ),
                 ]
                 .into_iter()

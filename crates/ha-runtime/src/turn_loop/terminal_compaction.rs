@@ -505,7 +505,6 @@ impl KernelRuntime {
             retryable: false,
         })?;
         self.cache_task_snapshot(task_id, fresh_snap.clone());
-        let after_tokens = (saved.summary.len() + saved.detail.len()).div_ceil(4);
         if lifecycle.fold_boundary
             == CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint
         {
@@ -513,6 +512,23 @@ impl KernelRuntime {
             if let Some(prev_ckpt_id) =
                 resolve_previous_checkpoint_id_before(&fresh_snap.checkpoints, &saved.checkpoint_id)
             {
+                let holder = fresh_snap
+                    .agent_key
+                    .as_deref()
+                    .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+                let provisional_receipt = build_fold_commit_receipt_pure(
+                    &fresh_snap,
+                    fresh_snap.checkpoints.len(),
+                    false,
+                    before_tokens,
+                    0,
+                    Some(prev_ckpt_id),
+                );
+                let after_tokens = self.estimate_context_tokens_for_snapshot_with_fold_receipt(
+                    &fresh_snap,
+                    holder,
+                    &provisional_receipt,
+                );
                 let receipt = build_fold_commit_receipt_pure(
                     &fresh_snap,
                     fresh_snap.checkpoints.len(),

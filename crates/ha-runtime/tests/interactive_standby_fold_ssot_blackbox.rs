@@ -252,12 +252,23 @@ async fn interactive_turn_end_wait_folds_context_resets_live_tokens_and_clears_a
 
     // 2. Projected live single-request token watermark must no longer stay at 158_900.
     let proj_json = serde_json::to_value(&after).unwrap();
-    let live_tokens = proj_json["stats"]["lastRequestInputTokens"]
+    let live_tokens = proj_json["liveStats"]["lastRequestInputTokens"]
         .as_u64()
         .unwrap_or(0);
     assert!(
         live_tokens < 158_900,
         "expected lastRequestInputTokens to drop below stale 158900 after fold, got {live_tokens}"
+    );
+    let projected_after = rt.get_task(&root.task_id).expect("projected task after fold");
+    let debug_projection = rt.debug_context_projection(&explicit_key, Some(&projected_after));
+    let system_prompt_tokens =
+        ha_operators::context_op::budget::estimate(&debug_projection.system_prompt) as u64;
+    let tool_schema_tokens =
+        ha_operators::context_op::budget::tool_tokens(&debug_projection.tools) as u64;
+    assert!(system_prompt_tokens > 100, "test requires a real static system prompt");
+    assert!(
+        live_tokens >= system_prompt_tokens + tool_schema_tokens,
+        "post-fold context {live_tokens} must include system prompt {system_prompt_tokens} + tools {tool_schema_tokens}"
     );
 
     // 3. Stale reusable AGY session binding must be cleared.
