@@ -894,6 +894,10 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
     for required in [
         "I/O Object Contract",
         "Project Architecture",
+        "Ontology Complete Mediation & Declarative Conformance",
+        "Smart Constructor",
+        "Capability-Based API",
+        "Fitness Functions",
         "Charter & Gate Conformance",
         "Completeness",
         "Evidence & Achievability",
@@ -904,6 +908,14 @@ fn two_tier_charter_prompt_and_cold_tool_contract() {
             "reviewer prompt must encode 4D pre-delivery review marker `{required}`"
         );
     }
+    let project_code_review = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("prompts/project_code_review.md"),
+    )
+    .expect("read project_code_review.md");
+    assert!(
+        project_code_review.contains("Ontology Complete Mediation"),
+        "project_code_review.md must include Ontology Complete Mediation"
+    );
 
     // Two-tier protection:
     // 1. All 9 roles enforce objective fact-only engineering neutrality without political bias,
