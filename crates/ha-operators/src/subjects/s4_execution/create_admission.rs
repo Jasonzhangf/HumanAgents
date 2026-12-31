@@ -381,17 +381,20 @@ fn adjudicate_wait_graph_admission(
                 )
                 .map_err(KernelError::Invalid)?;
 
-                Ok(AdmittedTaskCreate {
-                    task: task_ref,
-                    route,
-                    agent_key: inp.agent_key.clone(),
-                    initial_owner: inp.initial_owner.clone(),
-                    task_kind: inp.task_kind,
-                    canonical_dispatch_kind: inp.canonical_dispatch_kind.clone(),
-                    reviewed_delivery_version: inp.reviewed_delivery_version,
-                    worktree_path: normalized.worktree_path,
-                    auto_dispatch: normalized.auto_dispatch,
-                })
+                Ok(AdmittedTaskCreate::mint(
+                    __mint_seal(),
+                    AdmittedTaskCreateInput {
+                        task: task_ref,
+                        route,
+                        agent_key: inp.agent_key.clone(),
+                        initial_owner: inp.initial_owner.clone(),
+                        task_kind: inp.task_kind,
+                        canonical_dispatch_kind: inp.canonical_dispatch_kind.clone(),
+                        reviewed_delivery_version: inp.reviewed_delivery_version,
+                        worktree_path: normalized.worktree_path,
+                        auto_dispatch: normalized.auto_dispatch,
+                    },
+                ))
             })())
         },
     )

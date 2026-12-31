@@ -1,0 +1,83 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/wave2d-seal-s4-s5-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0258",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0258.json",
+    "crates/ha-operators/src/subjects/s4_execution/create_admission.rs",
+    "crates/ha-operators/src/subjects/s4_execution/mod.rs",
+    "crates/ha-operators/src/subjects/s4_execution/mutation.rs",
+    "crates/ha-operators/src/subjects/s4_execution/wakeup.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/mod.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/review_acceptance.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/stream_step_route.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/tool_exec_gate.rs",
+    "crates/ha-operators/tests/ontology_seal_s4_s5_blackbox.rs",
+    "crates/ha-runtime/src/task_lifecycle/create.rs",
+    "crates/ha-runtime/src/task_lifecycle/mod.rs",
+    "crates/ha-runtime/src/task_lifecycle/transitions.rs",
+    "crates/ha-runtime/src/turn_loop/stream/http_sse.rs",
+    "crates/ha-runtime/src/turn_loop/tool_exec.rs",
+    "crates/ha-runtime/tests/execution_backend_plugin_contract.rs",
+    "crates/ha-types/build.rs",
+    "crates/ha-types/src/ontology/s4_execution.rs",
+    "crates/ha-types/src/ontology/s5_turn_verification.rs",
+    "crates/ha-types/tests/ontology_seal_s4_s5_whitebox.rs",
+    "crates/ha-types/tests/ontology_seal_s6_s10_whitebox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave2d-seal-target cargo test -p ha-types --test ontology_seal_s4_s5_whitebox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest g13a_allowlist_burns_all_6_s4_s5_proof_structs ... FAILED\ntest s4_and_s5_proof_structs_use_mint_seal_and_into_parts ... FAILED\n\nfailures:\n\n---- g13a_allowlist_burns_all_6_s4_s5_proof_structs stdout ----\n\nthread 'g13a_allowlist_burns_all_6_s4_s5_proof_structs' (285019916) panicked at crates/ha-types/tests/ontology_seal_s4_s5_whitebox.rs:31:9:\nALLOWED_G13_PUB_PROOF_STRUCTS must remove sealed struct `AdmittedTaskCreate`\n\n---- s4_and_s5_proof_structs_use_mint_seal_and_into_parts stdout ----\n\nthread 's4_and_s5_proof_structs_use_mint_seal_and_into_parts' (285019917) panicked at crates/ha-types/tests/ontology_seal_s4_s5_whitebox.rs:68:9:\ns4_execution.rs must reference SubjectMintSeal\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    g13a_allowlist_burns_all_6_s4_s5_proof_structs\n    s4_and_s5_proof_structs_use_mint_seal_and_into_parts\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "0.27\n   Compiling serde_core v1.0.229\n   Compiling zmij v1.0.23\n   Compiling serde_json v1.0.154\n   Compiling serde v1.0.229\n   Compiling memchr v2.8.3\n   Compiling itoa v1.0.19\n   Compiling thiserror v2.0.21\n   Compiling bytes v1.12.2\n   Compiling syn v3.0.10\n   Compiling syn v2.0.119\n   Compiling serde_derive v1.0.229\n   Compiling thiserror-impl v2.0.21\n   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/wave2d-seal-s4-s5-20261230/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/wave2d-seal-s4-s5-20261230/crates/ha-types)\n   Compiling appsdk-table-engine v0.1.0 (https://github.com/Jasonzhangf/routecodex.git?rev=c1a255e95c34f57a87df61ed36e4897f766c4b09#c1a255e9)\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.95s\n     Running tests/ontology_seal_s4_s5_whitebox.rs (/Volumes/extension/tmp/humanagent/wave2d-seal-target/debug/deps/ontology_seal_s4_s5_whitebox-4a4bf5046888be1a)\nerror: test failed, to rerun pass `-p ha-types --test ontology_seal_s4_s5_whitebox`\n",
+    "ran_at": "2026-12-31T03:54:48Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave2d-seal-target cargo test -p ha-operators --test ontology_seal_s4_s5_blackbox --offline",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "uments\n    |                       |\n    |                       field, not a method\n\nerror[E0599]: no method named `current_delivery_version` found for struct `AdmittedReviewAcceptance` in the current scope\n   --> crates/ha-operators/tests/ontology_seal_s4_s5_blackbox.rs:188:23\n    |\n188 |     assert_eq!(review.current_delivery_version(), 1);\n    |                       ^^^^^^^^^^^^^^^^^^^^^^^^-- help: remove the arguments\n    |                       |\n    |                       field, not a method\n\nerror[E0599]: no method named `into_parts` found for struct `AdmittedReviewAcceptance` in the current scope\n   --> crates/ha-operators/tests/ontology_seal_s4_s5_blackbox.rs:190:31\n    |\n190 |     let review_parts = review.into_parts();\n    |                               ^^^^^^^^^^\n    |\nhelp: there is a method `into_raw` with a similar name\n    |\n190 -     let review_parts = review.into_parts();\n190 +     let review_parts = review.into_raw();\n    |\n\nSome errors have detailed explanations: E0277, E0432, E0599, E0603.\nFor more information about an error, try `rustc --explain E0277`.\nerror: could not compile `ha-operators` (test \"ontology_seal_s4_s5_blackbox\") due to 33 previous errors\n",
+    "ran_at": "2026-12-31T03:55:41Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave2d-seal-target cargo test -p ha-types --test ontology_seal_s4_s5_whitebox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest g13a_allowlist_burns_all_6_s4_s5_proof_structs ... ok\ntest s4_and_s5_proof_structs_use_mint_seal_and_into_parts ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s\n     Running tests/ontology_seal_s4_s5_whitebox.rs (/Volumes/extension/tmp/humanagent/wave2d-seal-target/debug/deps/ontology_seal_s4_s5_whitebox-4a4bf5046888be1a)\n",
+    "ran_at": "2026-12-31T04:00:17Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave2d-seal-target cargo test -p ha-operators --test ontology_seal_s4_s5_blackbox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest s4_producer_chips_emit_sealed_proofs_with_getters_and_into_parts ... ok\ntest s5_producer_chips_emit_sealed_proofs_with_getters_and_into_parts ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "tancePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s\n     Running tests/ontology_seal_s4_s5_blackbox.rs (/Volumes/extension/tmp/humanagent/wave2d-seal-target/debug/deps/ontology_seal_s4_s5_blackbox-2d2dba71eff71197)\n",
+    "ran_at": "2026-12-31T04:00:17Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T04:00:22Z",
+  "bug_bound_at": "2026-12-31T03:55:45Z",
+  "verified_at": "2026-12-31T04:00:22Z"
+}

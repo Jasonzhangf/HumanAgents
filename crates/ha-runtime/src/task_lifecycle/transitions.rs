@@ -366,18 +366,18 @@ impl KernelRuntime {
         admitted: &ha_types::AdmittedTaskWakeup,
         input_text: &str,
     ) -> Result<bool, KernelError> {
-        if admitted.route == ha_types::TaskWakeupRoute::SkipDuplicate {
+        if admitted.route() == ha_types::TaskWakeupRoute::SkipDuplicate {
             return Ok(false);
         }
-        let Some(ref task_ref) = admitted.task else {
+        let Some(task_ref) = admitted.task() else {
             return Ok(false);
         };
         let task_id = task_ref.task_id();
         let jpath = self.store.journal_path(task_id);
         let spec = ha_operators::fsm::classify_task_input_source(
-            Some(admitted.source),
-            admitted.source == "steer",
-            admitted.source == "answer",
+            Some(admitted.source()),
+            admitted.source() == "steer",
+            admitted.source() == "answer",
         )?;
 
         let (is_active, is_queued, coalesce_decision) = if spec.coalesce_notification {
@@ -436,11 +436,11 @@ impl KernelRuntime {
                 ha_operators::fsm::NotificationWakeDecision::CoalesceUntil { .. }
             );
 
-        if admitted.route == ha_types::TaskWakeupRoute::ReopenAndEnqueue && !defer_into_window {
+        if admitted.route() == ha_types::TaskWakeupRoute::ReopenAndEnqueue && !defer_into_window {
             let mut reopen_data = BTreeMap::new();
             reopen_data.insert(
                 "reason".into(),
-                Value::String(admitted.reopen_reason.clone()),
+                Value::String(admitted.reopen_reason().to_string()),
             );
             self.store.append(&jpath, "task.reopened", reopen_data)?;
         }
@@ -448,19 +448,19 @@ impl KernelRuntime {
         let appended = self.record_task_input_with_event_id(RecordTaskInput {
             task_id: task_id,
             text: input_text,
-            source: admitted.source,
+            source: admitted.source(),
             raw_user_text: None,
             images: &[],
             use_directive_field: false,
-            delivery_event_id: admitted.delivery_event_id.as_deref(),
+            delivery_event_id: admitted.delivery_event_id(),
         })?;
         if appended.is_none() {
             return Ok(false);
         }
 
-        if let Some(ref note) = admitted.progress_note {
+        if let Some(note) = admitted.progress_note() {
             let mut upd = BTreeMap::new();
-            upd.insert("progressNote".into(), Value::String(note.clone()));
+            upd.insert("progressNote".into(), Value::String(note.to_string()));
             self.store.append(&jpath, "task.updated", upd)?;
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {

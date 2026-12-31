@@ -125,11 +125,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         phase_is_failed: None,
         has_tool_calls: None,
         rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::Abort,
-            continue_loop: false,
-        },
+        build: |g| AdmittedStreamStepRoute::mint(__mint_seal(), g.turn_step.clone(), StreamStepRoute::Abort, false),
     },
     // Prepared: invoke model streaming codec
     StreamStepRouteRule {
@@ -140,11 +136,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         phase_is_failed: None,
         has_tool_calls: None,
         rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::ModelCall,
-            continue_loop: true,
-        },
+        build: |g| AdmittedStreamStepRoute::mint(__mint_seal(), g.turn_step.clone(), StreamStepRoute::ModelCall, true),
     },
     // PostStep: ended in Aborted state -> Abort
     StreamStepRouteRule {
@@ -155,11 +147,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         phase_is_failed: None,
         has_tool_calls: None,
         rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::Abort,
-            continue_loop: false,
-        },
+        build: |g| AdmittedStreamStepRoute::mint(__mint_seal(), g.turn_step.clone(), StreamStepRoute::Abort, false),
     },
     // PostStep: ended in Failed state -> FailTerminal
     StreamStepRouteRule {
@@ -170,11 +158,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         phase_is_failed: Some(true),
         has_tool_calls: None,
         rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::FailTerminal,
-            continue_loop: false,
-        },
+        build: |g| AdmittedStreamStepRoute::mint(__mint_seal(), g.turn_step.clone(), StreamStepRoute::FailTerminal, false),
     },
     // PostStep: ended cleanly (Finalizing / Done) -> SuccessFinalize
     StreamStepRouteRule {
@@ -185,11 +169,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         phase_is_failed: Some(false),
         has_tool_calls: None,
         rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::SuccessFinalize,
-            continue_loop: false,
-        },
+        build: |g| AdmittedStreamStepRoute::mint(__mint_seal(), g.turn_step.clone(), StreamStepRoute::SuccessFinalize, false),
     },
     // PostStep: not ended, aborted before next step -> Abort
     StreamStepRouteRule {
@@ -200,11 +180,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         phase_is_failed: None,
         has_tool_calls: None,
         rotated_checkpoint: None,
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::Abort,
-            continue_loop: false,
-        },
+        build: |g| AdmittedStreamStepRoute::mint(__mint_seal(), g.turn_step.clone(), StreamStepRoute::Abort, false),
     },
     // PostStep: not ended, not aborted, tool batch continuation (no checkpoint rotation)
     StreamStepRouteRule {
@@ -215,11 +191,7 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         phase_is_failed: None,
         has_tool_calls: Some(true),
         rotated_checkpoint: Some(false),
-        build: |g| AdmittedStreamStepRoute {
-            turn_step: g.turn_step.clone(),
-            route: StreamStepRoute::ToolBatchContinuation,
-            continue_loop: true,
-        },
+        build: |g| AdmittedStreamStepRoute::mint(__mint_seal(), g.turn_step.clone(), StreamStepRoute::ToolBatchContinuation, true),
     },
     // PostStep: not ended, not aborted, retry / backoff / failover / checkpoint rotation
     StreamStepRouteRule {
@@ -232,14 +204,15 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         rotated_checkpoint: None,
         build: |g| {
             let failing_over = g.phase == TurnLoopState::FailingOver;
-            AdmittedStreamStepRoute {
-                turn_step: g.turn_step.clone(),
-                route: StreamStepRoute::RetryBackoffOrRotate {
+            AdmittedStreamStepRoute::mint(
+                __mint_seal(),
+                g.turn_step.clone(),
+                StreamStepRoute::RetryBackoffOrRotate {
                     reset_codec_session: failing_over,
                     reset_backend_request: failing_over,
                 },
-                continue_loop: true,
-            }
+                true,
+            )
         },
     },
     // PostStep: not ended, not aborted, checkpoint rotated (even if tool calls were pending)
@@ -253,14 +226,15 @@ pub const S5_STREAM_STEP_ROUTE_TABLE: &[StreamStepRouteRule] = &[
         rotated_checkpoint: Some(true),
         build: |g| {
             let failing_over = g.phase == TurnLoopState::FailingOver;
-            AdmittedStreamStepRoute {
-                turn_step: g.turn_step.clone(),
-                route: StreamStepRoute::RetryBackoffOrRotate {
+            AdmittedStreamStepRoute::mint(
+                __mint_seal(),
+                g.turn_step.clone(),
+                StreamStepRoute::RetryBackoffOrRotate {
                     reset_codec_session: true,
                     reset_backend_request: failing_over,
                 },
-                continue_loop: true,
-            }
+                true,
+            )
         },
     },
 ];
@@ -406,11 +380,12 @@ fn route_backend_or_model_step(
     .map_err(str::to_string)?
     .ok_or_else(|| "STEP_ENTRY_ROUTE_TABLE matched no rule".to_string())?;
     let (route, continue_loop) = (rule.route)();
-    Ok(AdmittedStreamStepRoute {
-        turn_step: guarded.turn_step,
+    Ok(AdmittedStreamStepRoute::mint(
+        __mint_seal(),
+        guarded.turn_step,
         route,
         continue_loop,
-    })
+    ))
 }
 
 pub const CHIP_CHAIN_S5_STREAM_STEP_ROUTE: ChipChainSpec<2> = ChipChainSpec::new(

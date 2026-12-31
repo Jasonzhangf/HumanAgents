@@ -582,7 +582,8 @@ impl KernelRuntime {
             tool_policy,
             tool_calls.clone(),
         )
-        .expect("S5_TOOL_EXEC_GATE must admit valid tool gate request");
+        .expect("S5_TOOL_EXEC_GATE must admit valid tool gate request")
+        .into_parts();
 
         let effective_sandbox = admitted_batch.effective_sandbox;
         let mut results_by_idx: std::collections::HashMap<usize, (ha_types::ToolResult, u128)> =

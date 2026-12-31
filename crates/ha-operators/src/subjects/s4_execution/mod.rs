@@ -66,9 +66,10 @@ use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     agent_key_for_project, canonical_project_id, default_explicit_agent_for_project,
     is_design_agent_key, is_global_project, parse_canonical_agent_key, project_id_from_agent_key,
-    AdjudicatedCloseTurnConservation, AdmittedCloseTurn, AdmittedDeadUpstreamAuditDispatch,
-    AdmittedDeadUpstreamCleanupHandoff, AdmittedTaskCreate, AdmittedTaskMutation,
-    AdmittedTaskWakeup, AgentKeyParseReason, CloseTurnContext,
+    __mint_seal, AdjudicatedCloseTurnConservation, AdmittedCloseTurn,
+    AdmittedDeadUpstreamAuditDispatch, AdmittedDeadUpstreamCleanupHandoff, AdmittedTaskCreate,
+    AdmittedTaskCreateInput, AdmittedTaskMutation, AdmittedTaskMutationInput, AdmittedTaskWakeup,
+    AdmittedTaskWakeupInput, AgentKeyParseReason, CloseTurnContext,
     CloseTurnEffectKind, CloseTurnHybridHandoffAction, CloseTurnMode,
     CloseTurnRequest, ConsoleAgentRole, DeadUpstreamAuditDispatchContext,
     DeadUpstreamAuditDispatchRequest, DeadUpstreamCleanupHandoffContext,

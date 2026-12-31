@@ -121,7 +121,7 @@ async fn third_mock_backend_resolves_and_routes_without_core_changes() {
         )
         .unwrap();
     assert_eq!(
-        needs_prepare_route.route,
+        needs_prepare_route.route(),
         StreamStepRoute::ExternalBackend {
             needs_prepare: true
         }
@@ -142,7 +142,7 @@ async fn third_mock_backend_resolves_and_routes_without_core_changes() {
         )
         .unwrap();
     assert_eq!(
-        ready_route.route,
+        ready_route.route(),
         StreamStepRoute::ExternalBackend {
             needs_prepare: false
         }
@@ -162,7 +162,7 @@ async fn third_mock_backend_resolves_and_routes_without_core_changes() {
             },
         )
         .unwrap();
-    assert_eq!(http_route.route, StreamStepRoute::PrepareAndCompact);
+    assert_eq!(http_route.route(), StreamStepRoute::PrepareAndCompact);
 
     let failover_post = s5_stream_step_route()
         .run(
@@ -183,7 +183,7 @@ async fn third_mock_backend_resolves_and_routes_without_core_changes() {
         )
         .unwrap();
     assert_eq!(
-        failover_post.route,
+        failover_post.route(),
         StreamStepRoute::RetryBackoffOrRotate {
             reset_codec_session: true,
             reset_backend_request: true,
