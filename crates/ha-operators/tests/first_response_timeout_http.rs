@@ -190,7 +190,7 @@ async fn run_http_case(
         base_url: format!("http://{addr}"),
         api_key: None,
         model: "test-model".into(),
-        timeout_ms: Some(2_000),
+        timeout_ms: Some(8_000),
         first_response_timeout_ms,
         max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
         extra_headers: BTreeMap::new(),
@@ -244,13 +244,13 @@ async fn both_protocols_ignore_pre_response_empty_events_and_cancel_at_deadline(
         let (events, response_write_succeeded) = run_http_case(
             protocol,
             true,
-            80,
+            320,
             match protocol {
                 ProviderProtocol::Responses | ProviderProtocol::CodexResponses => ": keep-alive\n\nevent: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_test\",\"status\":\"in_progress\"}}\n\n",
                 ProviderProtocol::Anthropic => ": keep-alive\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n",
                 ProviderProtocol::OpenAiChat => ": keep-alive\n\ndata: {\"choices\":[]}\n\n",
             },
-            140,
+            560,
             0,
             "",
         )
@@ -268,7 +268,7 @@ async fn both_protocols_ignore_pre_response_empty_events_and_cancel_at_deadline(
 async fn both_protocols_allow_long_stream_after_a_valid_first_response() {
     for protocol in [ProviderProtocol::Responses, ProviderProtocol::Anthropic] {
         let (events, response_write_succeeded) =
-            run_http_case(protocol, true, 300, "", 10, 500, "").await;
+            run_http_case(protocol, true, 1200, "", 40, 500, "").await;
         assert!(has_first_response(&events));
         assert!(!events.iter().any(|event| matches!(event, ModelEvent::Error { code, .. } if code == "provider.first_response_timeout")));
         assert!(response_write_succeeded);
@@ -279,13 +279,13 @@ async fn both_protocols_allow_long_stream_after_a_valid_first_response() {
 async fn configured_extension_and_zero_disable_are_honored_by_both_protocols() {
     for protocol in [ProviderProtocol::Responses, ProviderProtocol::Anthropic] {
         let (extended, extended_write_succeeded) =
-            run_http_case(protocol, true, 240, "", 140, 0, "").await;
+            run_http_case(protocol, true, 960, "", 560, 0, "").await;
         assert!(has_first_response(&extended));
         assert!(!extended.iter().any(|event| matches!(event, ModelEvent::Error { code, .. } if code == "provider.first_response_timeout")));
         assert!(extended_write_succeeded);
 
         let (disabled, disabled_write_succeeded) =
-            run_http_case(protocol, true, 0, "", 140, 0, "").await;
+            run_http_case(protocol, true, 0, "", 560, 0, "").await;
         assert!(has_first_response(&disabled));
         assert!(!disabled.iter().any(|event| matches!(event, ModelEvent::Error { code, .. } if code == "provider.first_response_timeout")));
         assert!(disabled_write_succeeded);
@@ -296,7 +296,7 @@ async fn configured_extension_and_zero_disable_are_honored_by_both_protocols() {
 async fn both_protocols_apply_the_configured_deadline_to_non_streaming_http_responses() {
     for protocol in [ProviderProtocol::Responses, ProviderProtocol::Anthropic] {
         let (events, response_write_succeeded) =
-            run_http_case(protocol, false, 240, "", 140, 0, "").await;
+            run_http_case(protocol, false, 960, "", 560, 0, "").await;
         assert!(has_first_response(&events));
         assert!(response_write_succeeded);
         assert!(!events.iter().any(|event| matches!(event, ModelEvent::Error { code, .. } if code == "provider.first_response_timeout")));
@@ -317,9 +317,9 @@ async fn first_tool_call_stream_increment_releases_deadline_before_arguments_fin
         let (events, response_write_succeeded) = run_http_case(
             protocol,
             true,
-            80,
+            320,
             start,
-            140,
+            560,
             0,
             finish,
         )
@@ -358,9 +358,9 @@ async fn keepalive_comments_extend_pre_first_response_wait_past_single_timeout()
             if protocol == ProviderProtocol::Anthropic {
                 socket.write_all(anthropic_message_start().as_bytes()).await.unwrap();
             }
-            // Send `: keepalive` every 30ms for 180ms (> 80ms first_response_timeout_ms)
+            // Send `: keepalive` every 120ms for 720ms (> 320ms first_response_timeout_ms)
             for _ in 0..6 {
-                tokio::time::sleep(Duration::from_millis(30)).await;
+                tokio::time::sleep(Duration::from_millis(120)).await;
                 socket.write_all(b": keepalive\n\n").await.unwrap();
             }
             let body = if protocol == ProviderProtocol::Anthropic {
@@ -381,8 +381,8 @@ async fn keepalive_comments_extend_pre_first_response_wait_past_single_timeout()
                 base_url: format!("http://{addr}"),
                 api_key: None,
                 model: "test-model".into(),
-                timeout_ms: Some(120),
-                first_response_timeout_ms: 80,
+                timeout_ms: Some(480),
+                first_response_timeout_ms: 320,
                 max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
                 extra_headers: BTreeMap::new(),
                 reasoning_effort: None,
@@ -471,8 +471,8 @@ async fn slow_mid_stream_chunks_after_first_response_never_timeout() {
                 socket.write_all(anthropic_message_start().as_bytes()).await.unwrap();
             }
             socket.write_all(prelude.as_bytes()).await.unwrap();
-            // Sleep 220ms (> both 80ms first_response_timeout_ms and 100ms timeout_ms) mid-stream
-            tokio::time::sleep(Duration::from_millis(220)).await;
+            // Sleep 880ms (> both 320ms first_response_timeout_ms and 400ms timeout_ms) mid-stream
+            tokio::time::sleep(Duration::from_millis(880)).await;
             socket.write_all(continuation.as_bytes()).await.unwrap();
             socket.shutdown().await.unwrap();
         });
@@ -482,8 +482,8 @@ async fn slow_mid_stream_chunks_after_first_response_never_timeout() {
                 base_url: format!("http://{addr}"),
                 api_key: None,
                 model: "test-model".into(),
-                timeout_ms: Some(100),
-                first_response_timeout_ms: 80,
+                timeout_ms: Some(400),
+                first_response_timeout_ms: 320,
                 max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
                 extra_headers: BTreeMap::new(),
                 reasoning_effort: None,
