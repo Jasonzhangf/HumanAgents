@@ -509,7 +509,13 @@ async fn full_fidelity_agents_md_skills_yaml_and_dollar_skill_body_blackbox() {
         .to_string();
     wait_for_req_and_idle(&rt, &captured, &follow_task_id, 2).await;
 
-    let req1 = captured.lock().unwrap()[1].to_string();
+    let req1 = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .map(Value::to_string)
+        .find(|body| body.contains("run $big-skill again"))
+        .expect("follow-up live turn request captured");
     assert!(
         req1.contains("BIG_SKILL_TAIL_24K"),
         "wire req1 truncated follow-up live $big-skill body"
