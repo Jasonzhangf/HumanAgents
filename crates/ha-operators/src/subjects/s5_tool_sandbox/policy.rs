@@ -178,7 +178,7 @@ pub(crate) const CODE_INTEL_OPTION_GUARD_KEYS: &[&str] = &[
     "rev", "subcmd", "path", "scope", "file", "anchorfile", "range",
 ];
 
-// @table:protocols object=CodeIntelCliSpec module=s5_tool_sandbox
+// @table:protocols id=s5_tool_sandbox.code_intel_cli_spec object=CodeIntelCliSpec module=s5_tool_sandbox direction=outbound protocol=code-intel-cli-spec
 pub(crate) const CODE_INTEL_CLI_SPEC_TABLE: &[CodeIntelCliSpec] = &[
     ci_spec(
         CodeIntelToolKind::Search,
