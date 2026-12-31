@@ -33,9 +33,12 @@ pub async fn health(State(st): State<AppState>) -> Json<Value> {
         let cluster = rt.cluster_status();
         let node_id = cached_node_identity_id(rt.data_root()).unwrap_or(cluster.local_node_id);
         let task_count = rt.non_archived_task_count();
+        let boot_ready = rt.is_boot_recovery_ready();
         json!({
             "ok": true,
             "engine": "rust",
+            "bootReady": boot_ready,
+            "booting": !boot_ready,
             "tasks": task_count,
             "nodeId": node_id,
             "role": cluster.role,
@@ -94,16 +97,20 @@ pub async fn get_state_snapshot(
     Query(q): Query<StateSnapshotQuery>,
 ) -> Json<Value> {
     let tasks_version = st.runtime.tasks_version();
+    let boot_ready = st.runtime.is_boot_recovery_ready();
     if q.since_version == Some(tasks_version) {
         return Json(json!({
             "ok": true,
             "unchanged": true,
+            "bootReady": boot_ready,
+            "booting": !boot_ready,
             "tasksVersion": tasks_version,
         }));
     }
     let rt = std::sync::Arc::clone(&st.runtime);
     let active_limit = q.active_limit.unwrap_or(150).clamp(1, 500);
     let body = tokio::task::spawn_blocking(move || {
+        let boot_ready = rt.is_boot_recovery_ready();
         let projection = rt.authoritative_status_projection();
         let (sliced, _, _) = rt.list_tasks_sliced(None, Some("active"), 0, Some(active_limit));
         let active_tasks: Vec<Value> = sliced.into_iter().map(compact_projected_task).collect();
@@ -111,6 +118,8 @@ pub async fn get_state_snapshot(
         json!({
             "ok": true,
             "unchanged": false,
+            "bootReady": boot_ready,
+            "booting": !boot_ready,
             "tasksVersion": projection.tasks_version(),
             "projection": projection,
             "activeTasks": active_tasks,
@@ -959,6 +968,103 @@ pub async fn post_backfill_three_tier_checkpoints(
             })),
         )
             .into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_runtime::KernelRuntime;
+    use std::fs;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn deferred_boot_recovery_serves_health_immediately_and_hydrates_on_completion() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-deferred-boot-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+
+        let seeded_tid = {
+            let seed_rt = KernelRuntime::new(cfg.clone(), true);
+            let created = seed_rt
+                .create_task(
+                    ha_operators::task_ops::TaskCreateInput {
+                        title: "persisted-across-ota".into(),
+                        directive: "verify deferred recovery".into(),
+                        project_id: Some("global".into()),
+                        creator_id: Some("global:ceo".into()),
+                        agent_key: Some("global:ceo".into()),
+                        ..Default::default()
+                    },
+                    false,
+                    ha_runtime::CreateTrustLevel::Internal,
+                )
+                .unwrap();
+            created.snapshot.task_id
+        };
+
+        let rt = KernelRuntime::new_deferred_boot_recovery(cfg);
+        assert!(!rt.is_boot_recovery_ready());
+        let _router = crate::build_router_with_options(
+            Arc::clone(&rt),
+            None,
+            Arc::new(crate::auth::AllowAllPolicy),
+        );
+        let st = AppState {
+            runtime: Arc::clone(&rt),
+            ui_root: None,
+            auth: Arc::new(crate::auth::AllowAllPolicy),
+            ui_cache: Arc::new(crate::routes::ui::UiStaticCache::default()),
+        };
+
+        let Json(h_before) = health(State(st.clone())).await;
+        assert_eq!(h_before["ok"], true);
+        assert_eq!(h_before["bootReady"], false);
+        assert_eq!(h_before["booting"], true);
+
+        let Json(snap_before) =
+            get_state_snapshot(State(st.clone()), Query(Default::default())).await;
+        assert_eq!(snap_before["ok"], true);
+        assert_eq!(snap_before["bootReady"], false);
+        assert_eq!(snap_before["booting"], true);
+        let v_before = snap_before["tasksVersion"].as_u64().unwrap();
+
+        let waiter_rt = Arc::clone(&rt);
+        let waiter = tokio::spawn(async move {
+            waiter_rt
+                .wait_for_boot_recovery(std::time::Duration::from_secs(5))
+                .await
+        });
+        tokio::task::yield_now().await;
+        rt.complete_deferred_boot_recovery().await;
+        assert!(waiter.await.unwrap());
+        assert!(rt.is_boot_recovery_ready());
+
+        let Json(h_after) = health(State(st.clone())).await;
+        assert_eq!(h_after["ok"], true);
+        assert_eq!(h_after["bootReady"], true);
+        assert_eq!(h_after["booting"], false);
+        assert!(h_after["tasks"].as_u64().unwrap_or(0) >= 1);
+
+        let Json(snap_after) = get_state_snapshot(State(st), Query(Default::default())).await;
+        assert_eq!(snap_after["bootReady"], true);
+        assert_eq!(snap_after["booting"], false);
+        assert!(snap_after["tasksVersion"].as_u64().unwrap() > v_before);
+        assert!(rt.get_task(&seeded_tid).is_some());
+
+        if let Err(err) = fs::remove_dir_all(&dir) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-server][system] cleanup failed: {err}");
+            }
+        }
     }
 }
 

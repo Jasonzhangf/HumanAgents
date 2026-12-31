@@ -457,6 +457,8 @@ pub struct KernelRuntime {
     pub(crate) exec_sync_grace_ms: std::sync::atomic::AtomicU64,
     pub(crate) managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) skip_recovery: bool,
+    pub(crate) boot_recovery_ready: std::sync::atomic::AtomicBool,
+    pub(crate) boot_ready_notify: tokio::sync::Notify,
     pub(crate) patrol_jobs_started: std::sync::atomic::AtomicBool,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
     pub(crate) provider_recovery_notify: Arc<tokio::sync::Notify>,
@@ -467,7 +469,11 @@ pub struct KernelRuntime {
 }
 
 impl KernelRuntime {
-    pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
+    fn build_unrecovered(
+        config: KernelRuntimeConfig,
+        skip_recovery: bool,
+        boot_recovery_ready: bool,
+    ) -> (Arc<Self>, ha_operators::system_metrics_op::PowerTierProfile) {
         sync_local_browser_env_into_web_search_skill(&config.data_root);
         if cfg!(target_os = "android")
             || std::env::var("HA_ANDROID_LOCAL_EDITION").as_deref() == Ok("1")
@@ -742,6 +748,8 @@ impl KernelRuntime {
                 ha_operators::fsm::DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
             ),
             skip_recovery,
+            boot_recovery_ready: std::sync::atomic::AtomicBool::new(boot_recovery_ready),
+            boot_ready_notify: tokio::sync::Notify::new(),
             patrol_jobs_started: std::sync::atomic::AtomicBool::new(false),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
             provider_recovery_notify: Arc::new(tokio::sync::Notify::new()),
@@ -753,66 +761,134 @@ impl KernelRuntime {
         if runtime.self_weak.set(Arc::downgrade(&runtime)).is_err() {
             eprintln!("[ha-runtime] self_weak already initialized");
         }
+        (runtime, tier_profile)
+    }
+
+    fn start_post_recovery_background_loops(
+        self: &Arc<Self>,
+        tier_profile: ha_operators::system_metrics_op::PowerTierProfile,
+    ) {
+        self.ensure_storage_layout_dirs();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let rt_bg = Arc::clone(self);
+            handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if rt_bg.is_restarting_freeze() {
+                    return;
+                }
+                if let Err(err) = tokio::task::spawn_blocking(move || {
+                    rt_bg.cleanup_expired_playground_tmp();
+                    if rt_bg.power_tier_profile().daily_backup_retention_days > 0 {
+                        rt_bg.ensure_today_daily_backup();
+                    }
+                })
+                .await
+                {
+                    eprintln!("[ha-runtime][lib] startup cleanup/backup task failed: {err}");
+                }
+            });
+        } else {
+            self.cleanup_expired_playground_tmp();
+            if self.power_tier_profile().daily_backup_retention_days > 0 {
+                self.ensure_today_daily_backup();
+            }
+        }
+        if tier_profile.enable_patrol_comparator {
+            self.restore_patrol_subscriptions();
+            self.spawn_patrol_comparator_loop();
+        }
+        self.restore_pending_timers();
+        self.mcp_events.restore_subscriptions(self);
+        if tier_profile.enable_midnight_memory_consolidator {
+            self.spawn_midnight_memory_consolidator();
+        }
+        let has_enabled_provider = self
+            .read_provider()
+            .provider_pool
+            .values()
+            .any(|entry| entry.enabled);
+        if tier_profile.enable_background_evolution && has_enabled_provider {
+            self.spawn_tech_master_evolution_loop();
+        }
+        self.spawn_zterm_bridge_loop();
+        self.spawn_zterm_relay_host_loop();
+        if !self.config.headless && tier_profile.enable_browser_bridge {
+            self.spawn_browser_bridge_loop();
+        }
+        self.spawn_cluster_infra_loop();
+        self.spawn_connection_route_prober_loop();
+        self.spawn_system_metrics_loop();
+        self.spawn_subagent_stall_watchdog();
+        self.spawn_storage_retention_loop();
+        self.recover_running_design_sessions();
+    }
+
+    pub fn new(config: KernelRuntimeConfig, skip_recovery: bool) -> Arc<Self> {
+        let (runtime, tier_profile) = Self::build_unrecovered(config, skip_recovery, true);
         runtime.load_and_recover(skip_recovery);
         if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {
             eprintln!("[ha-runtime][cluster] terminal Ticket report recovery failed: {error}");
         }
         if !skip_recovery {
-            runtime.ensure_storage_layout_dirs();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let rt_bg = Arc::clone(&runtime);
-                handle.spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    if rt_bg.is_restarting_freeze() {
-                        return;
-                    }
-                    if let Err(err) = tokio::task::spawn_blocking(move || {
-                        rt_bg.cleanup_expired_playground_tmp();
-                        if rt_bg.power_tier_profile().daily_backup_retention_days > 0 {
-                            rt_bg.ensure_today_daily_backup();
-                        }
-                    })
-                    .await
-                    {
-                        eprintln!("[ha-runtime][lib] startup cleanup/backup task failed: {err}");
-                    }
-                });
-            } else {
-                runtime.cleanup_expired_playground_tmp();
-                if runtime.power_tier_profile().daily_backup_retention_days > 0 {
-                    runtime.ensure_today_daily_backup();
-                }
-            }
-            if tier_profile.enable_patrol_comparator {
-                runtime.restore_patrol_subscriptions();
-                runtime.spawn_patrol_comparator_loop();
-            }
-            runtime.restore_pending_timers();
-            runtime.mcp_events.restore_subscriptions(&runtime);
-            if tier_profile.enable_midnight_memory_consolidator {
-                runtime.spawn_midnight_memory_consolidator();
-            }
-            let has_enabled_provider = runtime
-                .read_provider()
-                .provider_pool
-                .values()
-                .any(|entry| entry.enabled);
-            if tier_profile.enable_background_evolution && has_enabled_provider {
-                runtime.spawn_tech_master_evolution_loop();
-            }
-            runtime.spawn_zterm_bridge_loop();
-            runtime.spawn_zterm_relay_host_loop();
-            if !runtime.config.headless && tier_profile.enable_browser_bridge {
-                runtime.spawn_browser_bridge_loop();
-            }
-            runtime.spawn_cluster_infra_loop();
-            runtime.spawn_connection_route_prober_loop();
-            runtime.spawn_system_metrics_loop();
-            runtime.spawn_subagent_stall_watchdog();
-            runtime.spawn_storage_retention_loop();
-            runtime.recover_running_design_sessions();
+            runtime.start_post_recovery_background_loops(tier_profile);
         }
         runtime
+    }
+
+    /// Constructs `KernelRuntime` ready to bind HTTP/SSE immediately (`is_boot_recovery_ready() == false`)
+    /// while deferring heavy task WAL replay to `complete_deferred_boot_recovery()`.
+    pub fn new_deferred_boot_recovery(config: KernelRuntimeConfig) -> Arc<Self> {
+        let (runtime, _tier_profile) = Self::build_unrecovered(config, false, false);
+        runtime
+    }
+
+    pub fn is_boot_recovery_ready(&self) -> bool {
+        self.boot_recovery_ready
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Waits up to `timeout` for deferred boot recovery to finish without any lost-wakeup race.
+    pub async fn wait_for_boot_recovery(&self, timeout: std::time::Duration) -> bool {
+        if self.is_boot_recovery_ready() {
+            return true;
+        }
+        let notified = self.boot_ready_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_boot_recovery_ready() {
+            return true;
+        }
+        tokio::time::timeout(timeout, notified).await.is_ok() && self.is_boot_recovery_ready()
+    }
+
+    /// Runs `load_and_recover(false)` on a blocking worker thread, starts post-recovery background
+    /// loops, marks the runtime boot-ready, and notifies all waiting HTTP callers and SSE subscribers.
+    pub async fn complete_deferred_boot_recovery(self: &Arc<Self>) {
+        if self.is_boot_recovery_ready() {
+            return;
+        }
+        let tier_profile = self.power_tier_profile();
+        let rt_blocking = Arc::clone(self);
+        let join_res = tokio::task::spawn_blocking(move || {
+            rt_blocking.load_and_recover(false);
+            if let Err(error) = rt_blocking.recover_terminal_cross_machine_ticket_reports() {
+                eprintln!("[ha-runtime][cluster] terminal Ticket report recovery failed: {error}");
+            }
+        })
+        .await;
+        if let Err(err) = join_res {
+            eprintln!("[ha-runtime][boot] deferred boot recovery worker panicked: {err}");
+            return;
+        }
+        if !self.is_restarting_freeze() {
+            self.start_post_recovery_background_loops(tier_profile);
+        }
+        self.boot_recovery_ready
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.boot_ready_notify.notify_waiters();
+        self.bump_tasks_version();
+        let updated_gate = self.get_startup_inference_gate();
+        self.broadcast_update("runtime.startup_gate_updated", json!(updated_gate));
     }
 
     pub(crate) fn read_config(&self) -> std::sync::RwLockReadGuard<'_, RuntimeConfigState> {

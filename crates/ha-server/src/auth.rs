@@ -149,10 +149,37 @@ pub async fn cors_and_auth_middleware(
         return resp;
     }
 
+    let is_read_only_method = matches!(
+        req.method(),
+        &Method::GET | &Method::HEAD | &Method::OPTIONS
+    );
+    let is_daemon_control_path = resource.starts_with("/api/daemon/");
+    if !st.runtime.is_boot_recovery_ready() && !is_read_only_method && !is_daemon_control_path {
+        if !st
+            .runtime
+            .wait_for_boot_recovery(std::time::Duration::from_secs(45))
+            .await
+        {
+            let mut resp = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(json!({
+                    "ok": false,
+                    "code": "boot_recovery_in_progress",
+                    "booting": true,
+                    "bootReady": false,
+                    "error": "Daemon is still recovering persisted task journals; please retry in a few seconds.",
+                })),
+            )
+                .into_response();
+            apply_cors_headers(resp.headers_mut());
+            return resp;
+        }
+    }
+
     req.extensions_mut().insert(identity);
     let is_api_path = resource.starts_with("/api/");
     let mut resp = next.run(req).await;
-    if is_api_path && resp.status().is_success() {
+    if is_api_path && resp.status().is_success() && st.runtime.is_boot_recovery_ready() {
         st.runtime.record_successful_request();
     }
     apply_cors_headers(resp.headers_mut());

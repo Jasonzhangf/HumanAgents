@@ -253,6 +253,9 @@ impl KernelRuntime {
     }
 
     pub fn restore_and_spawn_patrol_jobs(self: &Arc<Self>) {
+        if !self.is_boot_recovery_ready() {
+            return;
+        }
         if let Some(plugin) = self.patrol_plugin() {
             plugin.restore_and_spawn_patrol_jobs(self);
         }

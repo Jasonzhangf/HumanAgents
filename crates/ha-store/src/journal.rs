@@ -604,37 +604,168 @@ impl JsonlStore {
     /// a whole-process crash/restart is not evidence that every concurrently running task is a
     /// poison pill, and restart storms are handled separately by the global startup storm gate.
     pub fn count_consecutive_task_crash_strikes(&self, task_id: &str) -> usize {
-        self.replay_fold(&self.journal_path(task_id), 0usize, |strikes, entry| {
-            match entry.kind.as_str() {
-                "task.runtime_fault" => {
-                    *strikes = strikes.saturating_add(1);
-                }
-                "turn.end" | "task.stopped" | "task.closed" | "task.completed"
-                | "task.quarantined" | "task.reopened" | "task.resumed" => *strikes = 0,
-                _ => {}
+        #[derive(Clone, Copy)]
+        enum CrashStrikeAction {
+            Increment,
+            Reset,
+        }
+        // @table:decisions object=CrashStrikeEvent module=journal
+        const CRASH_STRIKE_EVENTS: &[(&str, CrashStrikeAction)] = &[
+            ("task.runtime_fault", CrashStrikeAction::Increment),
+            ("turn.end", CrashStrikeAction::Reset),
+            ("task.stopped", CrashStrikeAction::Reset),
+            ("task.closed", CrashStrikeAction::Reset),
+            ("task.completed", CrashStrikeAction::Reset),
+            ("task.quarantined", CrashStrikeAction::Reset),
+            ("task.reopened", CrashStrikeAction::Reset),
+            ("task.resumed", CrashStrikeAction::Reset),
+        ];
+        #[derive(serde::Deserialize)]
+        struct KindOnly<'a> {
+            #[serde(borrow)]
+            kind: std::borrow::Cow<'a, str>,
+        }
+
+        let mut strikes = 0usize;
+        self.replay_jsonl_lines(&self.journal_path(task_id), |trimmed| {
+            let maybe_relevant = if strikes == 0 {
+                trimmed.contains("\"task.runtime_fault\"")
+            } else {
+                CRASH_STRIKE_EVENTS
+                    .iter()
+                    .any(|(kind, _)| trimmed.contains(kind))
+            };
+            if !maybe_relevant {
+                return Ok(());
             }
-        })
+            let light: KindOnly<'_> = serde_json::from_str(trimmed)?;
+            if let Ok(Some(action)) =
+                pipeline_runtime::operators::lut::lookup_value(CRASH_STRIKE_EVENTS, &light.kind.as_ref())
+            {
+                match action {
+                    CrashStrikeAction::Increment => strikes = strikes.saturating_add(1),
+                    CrashStrikeAction::Reset => strikes = 0,
+                }
+            }
+            Ok(())
+        });
+        strikes
     }
 
     /// Returns the active `"task.quarantined"` dead-letter record if this task is quarantined
     /// and has not been explicitly reopened or resumed since.
+    ///
+    /// Uses a zero-allocation substring pre-filter + borrowed `kind` header check so healthy
+    /// multi-megabyte WALs with large `tool.result`/`model.text` payloads never deserialize
+    /// `BTreeMap<String, Value>` entries during boot or turn-loop checks.
     pub fn has_task_quarantine(&self, task_id: &str) -> Option<ha_types::TaskQuarantineRecord> {
-        self.replay_fold(
-            &self.journal_path(task_id),
-            None::<ha_types::TaskQuarantineRecord>,
-            |active, entry| match entry.kind.as_str() {
-                "task.quarantined" => {
-                    let obj = Value::Object(entry.data.into_iter().collect());
-                    if let Ok(rec) = serde_json::from_value::<ha_types::TaskQuarantineRecord>(obj) {
-                        *active = Some(rec);
+        #[derive(Clone, Copy)]
+        enum QuarantineAction {
+            Set,
+            Clear,
+        }
+        // @table:decisions object=QuarantineEvent module=journal
+        const QUARANTINE_EVENTS: &[(&str, QuarantineAction)] = &[
+            ("task.quarantined", QuarantineAction::Set),
+            ("task.reopened", QuarantineAction::Clear),
+            ("task.resumed", QuarantineAction::Clear),
+        ];
+        #[derive(serde::Deserialize)]
+        struct KindOnly<'a> {
+            #[serde(borrow)]
+            kind: std::borrow::Cow<'a, str>,
+        }
+        #[derive(serde::Deserialize)]
+        struct QuarantineDataOnly {
+            data: ha_types::TaskQuarantineRecord,
+        }
+
+        let mut active: Option<ha_types::TaskQuarantineRecord> = None;
+        self.replay_jsonl_lines(&self.journal_path(task_id), |trimmed| {
+            let maybe_relevant = if active.is_none() {
+                trimmed.contains("\"task.quarantined\"")
+            } else {
+                QUARANTINE_EVENTS
+                    .iter()
+                    .any(|(kind, _)| trimmed.contains(kind))
+            };
+            if !maybe_relevant {
+                return Ok(());
+            }
+            let light: KindOnly<'_> = serde_json::from_str(trimmed)?;
+            if let Ok(Some(action)) =
+                pipeline_runtime::operators::lut::lookup_value(QUARANTINE_EVENTS, &light.kind.as_ref())
+            {
+                match action {
+                    QuarantineAction::Set => {
+                        if let Ok(parsed) = serde_json::from_str::<QuarantineDataOnly>(trimmed) {
+                            active = Some(parsed.data);
+                        }
+                    }
+                    QuarantineAction::Clear => active = None,
+                }
+            }
+            Ok(())
+        });
+        active
+    }
+
+    /// Returns `true` iff `task_id` has a persisted inbound input (`task.input` / `task.created` /
+    /// `task.reopened`) strictly AFTER its latest `turn.end` / `task.closed` / `task.completed` /
+    /// `task.failed` / `task.stopped`, without deserializing payload maps on unrelated lines.
+    pub fn has_unfinished_inbound_turn(&self, task_id: &str) -> bool {
+        #[derive(Clone, Copy)]
+        enum TurnBoundaryAction {
+            Inbound,
+            Finished,
+        }
+        // @table:decisions object=TurnBoundaryEvent module=journal
+        const TURN_BOUNDARY_EVENTS: &[(&str, TurnBoundaryAction)] = &[
+            ("task.input", TurnBoundaryAction::Inbound),
+            ("task.created", TurnBoundaryAction::Inbound),
+            ("task.reopened", TurnBoundaryAction::Inbound),
+            ("turn.end", TurnBoundaryAction::Finished),
+            ("task.closed", TurnBoundaryAction::Finished),
+            ("task.completed", TurnBoundaryAction::Finished),
+            ("task.failed", TurnBoundaryAction::Finished),
+            ("task.stopped", TurnBoundaryAction::Finished),
+        ];
+        #[derive(serde::Deserialize)]
+        struct SeqKindOnly<'a> {
+            seq: u64,
+            #[serde(borrow)]
+            kind: std::borrow::Cow<'a, str>,
+        }
+
+        let mut last_in = 0u64;
+        let mut last_fin = 0u64;
+        self.replay_jsonl_lines(&self.journal_path(task_id), |trimmed| {
+            let maybe_relevant = TURN_BOUNDARY_EVENTS
+                .iter()
+                .any(|(kind, _)| trimmed.contains(kind));
+            if !maybe_relevant {
+                return Ok(());
+            }
+            let light: SeqKindOnly<'_> = serde_json::from_str(trimmed)?;
+            if let Ok(Some(action)) =
+                pipeline_runtime::operators::lut::lookup_value(TURN_BOUNDARY_EVENTS, &light.kind.as_ref())
+            {
+                match action {
+                    TurnBoundaryAction::Inbound => {
+                        if light.seq > last_in {
+                            last_in = light.seq;
+                        }
+                    }
+                    TurnBoundaryAction::Finished => {
+                        if light.seq > last_fin {
+                            last_fin = light.seq;
+                        }
                     }
                 }
-                "task.reopened" | "task.resumed" => {
-                    *active = None;
-                }
-                _ => {}
-            },
-        )
+            }
+            Ok(())
+        });
+        last_in > last_fin
     }
 
     /// Durably transitions `task_id` into the quarantined dead-letter state by appending
@@ -721,6 +852,59 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::TempDir;
+
+    #[test]
+    fn quarantine_strikes_and_unfinished_turn_skip_large_payloads_without_false_positives() {
+        let tmp = TempDir::new().unwrap();
+        let store = JsonlStore::new(tmp.path());
+        let tid = "task-fast-wal-scan";
+        let jpath = store.journal_path(tid);
+
+        store.append(&jpath, "task.created", BTreeMap::new()).unwrap();
+        assert!(store.has_unfinished_inbound_turn(tid));
+
+        // Embed fake WAL event tokens inside a huge tool.result payload (simulating self-hosting source reads).
+        let mut fake_payload = BTreeMap::new();
+        fake_payload.insert(
+            "output".into(),
+            Value::String(format!(
+                "{} \"kind\":\"task.quarantined\" \"task.runtime_fault\" \"turn.end\"",
+                "X".repeat(128 * 1024)
+            )),
+        );
+        store.append(&jpath, "tool.result", fake_payload).unwrap();
+
+        assert!(store.has_task_quarantine(tid).is_none());
+        assert_eq!(store.count_consecutive_task_crash_strikes(tid), 0);
+        // Embedded "turn.end" inside tool.result payload must not settle the inbound turn.
+        assert!(store.has_unfinished_inbound_turn(tid));
+
+        store.append(&jpath, "turn.end", BTreeMap::new()).unwrap();
+        assert!(!store.has_unfinished_inbound_turn(tid));
+
+        store.append(&jpath, "task.input", BTreeMap::new()).unwrap();
+        assert!(store.has_unfinished_inbound_turn(tid));
+
+        let rec = ha_types::TaskQuarantineRecord {
+            task_id: tid.into(),
+            reason: "poison_pill_crash_loop".into(),
+            crash_strikes: 3,
+            retry_count: 1,
+            previous_status: "Running".into(),
+            evidence: "unit-test".into(),
+            quarantined_at: "2026-12-30T21:00:00Z".into(),
+        };
+        store.append_task_quarantine(tid, &rec).unwrap();
+        let loaded_q = store.has_task_quarantine(tid).expect("quarantined record");
+        assert_eq!(loaded_q.reason, "poison_pill_crash_loop");
+        assert_eq!(loaded_q.crash_strikes, 3);
+        // append_task_quarantine also appends terminal task.failed, settling unfinished turn.
+        assert!(!store.has_unfinished_inbound_turn(tid));
+
+        store.append(&jpath, "task.reopened", BTreeMap::new()).unwrap();
+        assert!(store.has_task_quarantine(tid).is_none());
+        assert!(store.has_unfinished_inbound_turn(tid));
+    }
 
     #[test]
     fn test_journal_hot_cache_and_external_mutation_invalidation() {
