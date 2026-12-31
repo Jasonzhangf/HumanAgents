@@ -11,6 +11,23 @@ pub enum AgentRuntimeStatus {
     Offline,
 }
 
+// @table:protocols id=ha_types.agent_runtime_status_wire object=AgentRuntimeStatus direction=inbound
+const AGENT_RUNTIME_STATUS_WIRE_TABLE: &[(&str, AgentRuntimeStatus)] = &[
+    ("idle", AgentRuntimeStatus::Idle),
+    ("busy", AgentRuntimeStatus::Busy),
+    ("offline", AgentRuntimeStatus::Offline),
+];
+
+impl AgentRuntimeStatus {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        crate::table_match::find_alias_ci(
+            AGENT_RUNTIME_STATUS_WIRE_TABLE,
+            raw,
+            "AGENT_RUNTIME_STATUS_WIRE_TABLE must have unique aliases",
+        )
+    }
+}
+
 /// How user input sent to a busy Explicit/CEO agent is handled by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
