@@ -464,13 +464,32 @@ pub fn resolve_agent_save_execution_mode(
     )
 }
 
-/// Structured JSON payload emitted by the atomic `checkpoint.save` LLM summary turn.
+/// One historical checkpoint 3-tier backfill record returned by the model during
+/// auto-compaction or standalone batch backfill.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredCheckpointBackfillItem {
+    #[serde(alias = "id", alias = "checkpoint_id")]
+    pub checkpoint_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, alias = "foldedSummary", alias = "compactSummary")]
+    pub summary: Option<String>,
+    #[serde(default, alias = "fullDetail", alias = "fullText")]
+    pub detail: Option<String>,
+}
+
+/// Structured JSON payload emitted by the atomic `checkpoint.save` / auto-compaction LLM turn.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct StructuredCheckpointSummary {
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default, alias = "summary")]
+    #[serde(default, alias = "foldedSummary", alias = "compactSummary")]
+    pub summary: Option<String>,
+    #[serde(default)]
     pub conclusion: Option<String>,
+    #[serde(default, alias = "fullDetail", alias = "fullText")]
+    pub detail: Option<String>,
     #[serde(default, alias = "verifiedFacts", alias = "keyFacts", alias = "key_facts")]
     pub verified_facts: Vec<String>,
     #[serde(default)]
@@ -481,6 +500,144 @@ pub struct StructuredCheckpointSummary {
     pub errors_and_corrections: Vec<String>,
     #[serde(default, alias = "criticalContext")]
     pub critical_context: Vec<String>,
+    #[serde(
+        default,
+        alias = "checkpointBackfills",
+        alias = "backfillCheckpoints",
+        alias = "backfills"
+    )]
+    pub checkpoint_backfills: Vec<StructuredCheckpointBackfillItem>,
+}
+
+impl StructuredCheckpointSummary {
+    /// Tier 2 folded summary (~150-500 chars), preferring explicit `summary` over `conclusion`.
+    pub fn tier2_summary(&self) -> Option<&str> {
+        self.summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.conclusion
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
+    /// Tier 3 full detail text, preferring explicit `detail` over `conclusion`.
+    pub fn tier3_detail(&self) -> Option<&str> {
+        self.detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.conclusion
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    }
+}
+
+/// Completeness audit for a single checkpoint's 3-tier structure:
+/// Tier 1 (`title`: minimal anchor), Tier 2 (`summary`: folded concise summary),
+/// Tier 3 (`detail`: full lossless original text / structured facts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointThreeTierAudit {
+    pub has_minimal_title: bool,
+    pub has_folded_summary: bool,
+    pub has_full_detail: bool,
+    pub is_complete: bool,
+}
+
+impl CheckpointThreeTierAudit {
+    pub fn missing_tier_labels(self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if !self.has_minimal_title {
+            missing.push("title(1段最小概要)");
+        }
+        if !self.has_folded_summary {
+            missing.push("summary(2段折叠概要)");
+        }
+        if !self.has_full_detail {
+            missing.push("detail(3段完整原文)");
+        }
+        missing
+    }
+}
+
+pub const CHECKPOINT_TIER1_MAX_CHARS: usize = 60;
+pub const CHECKPOINT_TIER2_MIN_CHARS: usize = 40;
+pub const CHECKPOINT_TIER2_MAX_CHARS: usize = 800;
+
+const GENERIC_TIER1_PLACEHOLDERS: &[&str] = &[
+    "checkpoint",
+    "continued",
+    "yield",
+    "yield.",
+    "progress",
+    "stage progress",
+    "stopped",
+    "done",
+];
+
+const CHECKPOINT_THREE_TIER_DUMP_MARKERS: &[&str] = &[
+    "### 已读文件与代码检索索引",
+    "### 已写/已改文件索引",
+    "<task-target-spec",
+];
+
+/// Audits whether a `CheckpointData` already carries all three independent semantic tiers.
+pub fn audit_checkpoint_three_tier(ckpt: &CheckpointData) -> CheckpointThreeTierAudit {
+    let title = ckpt.title.trim();
+    let title_chars = title.chars().count();
+    let title_lower = title.to_ascii_lowercase();
+    let has_minimal_title = !title.is_empty()
+        && title_chars <= CHECKPOINT_TIER1_MAX_CHARS
+        && !GENERIC_TIER1_PLACEHOLDERS.contains(&title_lower.as_str());
+
+    let summary = ckpt.summary.trim();
+    let summary_chars = summary.chars().count();
+    let summary_has_dump = CHECKPOINT_THREE_TIER_DUMP_MARKERS
+        .iter()
+        .any(|marker| summary.contains(marker));
+    let has_folded_summary = !summary.is_empty()
+        && summary != title
+        && (CHECKPOINT_TIER2_MIN_CHARS..=CHECKPOINT_TIER2_MAX_CHARS).contains(&summary_chars)
+        && !summary_has_dump;
+
+    let detail = ckpt.detail.trim();
+    let has_detail_text = !detail.is_empty() && detail.chars().count() > title_chars;
+    let has_compressed_substance = ckpt.compressed.as_ref().is_some_and(|c| {
+        let has_facts = c.key_facts.iter().any(|f| !f.trim().is_empty());
+        let has_artifacts = c.artifacts.iter().any(|a| !a.trim().is_empty());
+        let has_result = c
+            .result
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|r| !r.is_empty() && r != title);
+        has_facts || has_artifacts || has_result
+    });
+    let has_full_detail = has_detail_text || has_compressed_substance;
+
+    CheckpointThreeTierAudit {
+        has_minimal_title,
+        has_folded_summary,
+        has_full_detail,
+        is_complete: has_minimal_title && has_folded_summary && has_full_detail,
+    }
+}
+
+/// Returns all active-spine checkpoints that are missing one or more of the 3 semantic tiers.
+pub fn collect_incomplete_three_tier_checkpoints<'a>(
+    checkpoints: &'a [CheckpointData],
+) -> Vec<&'a CheckpointData> {
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(checkpoints, None);
+    lineage
+        .active_spine
+        .into_iter()
+        .filter(|c| !audit_checkpoint_three_tier(c).is_complete)
+        .collect()
 }
 
 fn clean_non_empty_lines(items: Vec<String>) -> Vec<String> {
@@ -493,6 +650,23 @@ fn clean_non_empty_lines(items: Vec<String>) -> Vec<String> {
 
 fn clean_opt_string(opt: Option<String>) -> Option<String> {
     opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn clean_backfill_items(
+    items: Vec<StructuredCheckpointBackfillItem>,
+) -> Vec<StructuredCheckpointBackfillItem> {
+    items
+        .into_iter()
+        .filter_map(|mut item| {
+            item.checkpoint_id = item.checkpoint_id.trim().to_string();
+            item.title = clean_opt_string(item.title);
+            item.summary = clean_opt_string(item.summary);
+            item.detail = clean_opt_string(item.detail);
+            let has_field =
+                item.title.is_some() || item.summary.is_some() || item.detail.is_some();
+            (!item.checkpoint_id.is_empty() && has_field).then_some(item)
+        })
+        .collect()
 }
 
 /// Parses a structured JSON checkpoint summary (allowing optional markdown code fences or
@@ -516,17 +690,23 @@ pub fn parse_structured_checkpoint_summary(raw: &str) -> Option<StructuredCheckp
     let mut parsed: StructuredCheckpointSummary =
         serde_json::from_str(&stripped[start..=end]).ok()?;
     parsed.title = clean_opt_string(parsed.title);
+    parsed.summary = clean_opt_string(parsed.summary);
     parsed.conclusion = clean_opt_string(parsed.conclusion);
+    parsed.detail = clean_opt_string(parsed.detail);
     parsed.next_goal = clean_opt_string(parsed.next_goal);
     parsed.verified_facts = clean_non_empty_lines(parsed.verified_facts);
     parsed.artifacts = clean_non_empty_lines(parsed.artifacts);
     parsed.errors_and_corrections = clean_non_empty_lines(parsed.errors_and_corrections);
     parsed.critical_context = clean_non_empty_lines(parsed.critical_context);
+    parsed.checkpoint_backfills = clean_backfill_items(parsed.checkpoint_backfills);
     let has_any = parsed.title.is_some()
+        || parsed.summary.is_some()
         || parsed.conclusion.is_some()
+        || parsed.detail.is_some()
         || parsed.next_goal.is_some()
         || !parsed.verified_facts.is_empty()
-        || !parsed.artifacts.is_empty();
+        || !parsed.artifacts.is_empty()
+        || !parsed.checkpoint_backfills.is_empty();
     has_any.then_some(parsed)
 }
 pub const ACTIVE_GOAL_ANCHOR_TAG: &str = "<active-goal-anchor>";
@@ -2317,6 +2497,25 @@ impl PreparedCheckpoint {
 
     pub fn set_title(&mut self, title: String) {
         self.0.title = title;
+    }
+
+    /// Sets an explicit Tier 2 folded summary without disturbing Tier 3 detail or `compressed.result`.
+    pub fn set_summary(&mut self, summary: String) {
+        let trimmed = summary.trim().to_string();
+        if !trimmed.is_empty() {
+            self.0.summary = trimmed.clone();
+            if let Some(ref mut comp) = self.0.compressed {
+                comp.summary = trimmed;
+            }
+        }
+    }
+
+    /// Sets an explicit Tier 3 full original detail text while keeping `summary` intact.
+    pub fn set_detail(&mut self, detail: String) {
+        let trimmed = detail.trim().to_string();
+        if !trimmed.is_empty() {
+            self.0.detail = trimmed;
+        }
     }
 
     pub fn set_lookup_history(&mut self, lookup_history: Vec<String>) {

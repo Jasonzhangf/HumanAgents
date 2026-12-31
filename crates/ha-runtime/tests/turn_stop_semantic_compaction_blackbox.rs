@@ -569,7 +569,10 @@ async fn fail_closed_pre_reopen_barrier_compacts_at_step_0_after_stop_time_failu
         .lock()
         .unwrap()
         .iter()
-        .find(|b| b.to_string().contains("BARRIER-TURN-0241"))
+        .find(|b| {
+            let s = b.to_string();
+            s.contains("BARRIER-TURN-0241") && !s.contains("你是 HumanAgent 语义压缩器")
+        })
         .expect("captured barrier turn request")
         .to_string();
     assert!(!req_str.contains("部分候选提交8174233e"));

@@ -2498,7 +2498,9 @@ impl KernelRuntime {
         );
         let recent_quote_max_chars = ctx_tunables.recent_quote_max_chars;
         let is_atomic_save = atomic_save.is_some();
-        let composed_summary = if is_atomic_save {
+        let parsed_before_quote =
+            ha_operators::checkpoint_op::parse_structured_checkpoint_summary(summary_text);
+        let composed_summary = if is_atomic_save || parsed_before_quote.is_some() {
             summary_text.to_string()
         } else {
             ha_operators::fsm::compose_checkpoint_result_with_recent_quote(
@@ -2537,10 +2539,39 @@ impl KernelRuntime {
                 hints,
             )?;
         let mut draft = ha_operators::checkpoint_op::prepare_checkpoint(ckpt_input);
-        let base = self
+        let base_before_backfill = self
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
+        if let Some(ref parsed) = parsed_before_quote {
+            if !parsed.checkpoint_backfills.is_empty() {
+                self.apply_three_tier_checkpoint_backfills(
+                    task_id,
+                    &base_before_backfill.checkpoints,
+                    &parsed.checkpoint_backfills,
+                )?;
+            }
+            if !is_atomic_save && recent_quote_max_chars > 0 {
+                let with_quote = ha_operators::fsm::compose_checkpoint_result_with_recent_quote(
+                    &draft.data().detail,
+                    &rot.compacted_span,
+                    recent_quote_max_chars,
+                    budget.trigger,
+                    ha_operators::context_op::budget::estimate,
+                );
+                draft.set_detail(with_quote);
+            }
+        }
+        let base = if parsed_before_quote
+            .as_ref()
+            .is_some_and(|p| !p.checkpoint_backfills.is_empty())
+        {
+            self.store
+                .rebuild_task_snapshot(task_id)
+                .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?
+        } else {
+            base_before_backfill
+        };
         let ckpt_kind = if is_atomic_save {
             ha_types::CheckpointKind::AgentSave
         } else {

@@ -191,8 +191,15 @@ pub fn render_compact_checkpoint_pointer_with_policy(
     };
     let cid = current.checkpoint_id.as_str();
     let mut pointer = format!(
-        "<checkpoint-pointer active=\"{cid}\">\n<current-checkpoint-handoff ref=\"{cid}\"{trace_attr}>\n本轮交接指针：完整阶段结论、核验事实与按路径去重的读写文件索引见上方 `<checkpoint-entry id=\"{cid}\">`；以最新 Directive 与用户指令为准。如需回查原始输出，调 `checkpoint.op(action=\"read\", checkpointId=\"{cid}\", full=true)` 或 `checkpoint.op(action=\"trace\", checkpointId=\"{cid}\", keyword=\"...\")`。\n</current-checkpoint-handoff>"
+        "<checkpoint-pointer active=\"{cid}\">\n<current-checkpoint-handoff ref=\"{cid}\"{trace_attr}>\n本轮交接指针：重新搜索或重读文件前，先查下方交接与查询历史；完整阶段结论、核验事实与按路径去重的读写文件索引见上方 `<checkpoint-entry id=\"{cid}\">`；以最新 Directive 与用户指令为准。如需回查原始输出，调 `checkpoint.op(action=\"read\", checkpointId=\"{cid}\", full=true)` 或 `checkpoint.op(action=\"trace\", checkpointId=\"{cid}\", keyword=\"...\")`。\n</current-checkpoint-handoff>"
     );
+    if let Some(start) = current.detail.find("<task-target-spec") {
+        let spec = current.detail[start..].trim();
+        if !spec.is_empty() {
+            pointer.push_str("\n\n");
+            pointer.push_str(spec);
+        }
+    }
     append_abandoned_branches_tail_with_cap(&mut pointer, &lineage, abandoned_cap);
     pointer.push_str("\n</checkpoint-pointer>");
     pointer
@@ -206,18 +213,24 @@ fn render_delta_checkpoint_entry_body(
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
     let comp = current.compressed.as_ref();
-    let conclusion_raw = comp
-        .and_then(|c| c.result.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| current.summary.trim());
+    let summary_raw = {
+        let s = current.summary.trim();
+        if !s.is_empty() && !s.contains("### 已读文件与代码检索索引") {
+            s
+        } else {
+            comp.and_then(|c| c.result.as_deref())
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .unwrap_or(s)
+        }
+    };
     let title = truncate_chars_clean(&current.title, 80);
     if !title.is_empty() {
         sections.push(format!("标题：{title}"));
     }
-    let conclusion = truncate_chars_clean(conclusion_raw, 900);
+    let conclusion = truncate_chars_clean(summary_raw, 800);
     if !conclusion.is_empty() && conclusion != title {
-        sections.push(format!("### 阶段结论\n{conclusion}"));
+        sections.push(format!("### 阶段概要\n{conclusion}"));
     }
 
     if let Some(c) = comp {
@@ -353,12 +366,8 @@ fn render_delta_checkpoint_entry_body(
     if let Some(note) = current.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         sections.push(format!("note: {}", truncate_chars_clean(note, 240)));
     }
-    if let Some(start) = current.detail.find("<task-target-spec") {
-        let spec = current.detail[start..].trim();
-        if !spec.is_empty() {
-            sections.push(spec.to_string());
-        }
-    }
+    // `<task-target-spec>` is emitted ONCE in the trailing `<checkpoint-pointer>` rather than
+    // duplicated across every append-only historical `<checkpoint-entry>`.
     sections.join("\n\n")
 }
 
@@ -422,9 +431,7 @@ pub fn render_append_only_checkpoint_messages(
             (from, Some(to)) => format!(" trace=\"{from}..{to}\""),
             (_, None) => String::new(),
         };
-        let is_full_anchor = idx == boundary
-            || ckpt.compaction_status == ha_types::CheckpointCompactionStatus::Compacted
-            || prev_opt.is_none();
+        let is_full_anchor = idx == boundary || prev_opt.is_none();
         let body = if is_full_anchor {
             crate::checkpoint_op::render_prompt_handoff_summary(&spine[..=idx], ckpt)
         } else {

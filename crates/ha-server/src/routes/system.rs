@@ -904,4 +904,62 @@ pub async fn get_system_metrics(State(st): State<AppState>) -> Json<Value> {
     Json(st.runtime.get_system_metrics_report().await)
 }
 
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BackfillThreeTierRequest {
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Batch-audits and backfills legacy/incomplete checkpoints lacking the 3-tier structure
+/// (`title` / `summary` / `detail`) for a single task or all active runtime tasks.
+pub async fn post_backfill_three_tier_checkpoints(
+    State(st): State<AppState>,
+    body: Option<Json<BackfillThreeTierRequest>>,
+) -> Response {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    if let Some(tid) = req
+        .task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match st
+            .runtime
+            .backfill_task_three_tier_checkpoints(tid, req.dry_run)
+            .await
+        {
+            Ok(report) => (
+                axum::http::StatusCode::OK,
+                Json(json!({ "ok": true, "dryRun": req.dry_run, "reports": [report] })),
+            )
+                .into_response(),
+            Err(err) => super::api_error(axum::http::StatusCode::BAD_REQUEST, err.message),
+        }
+    } else {
+        let reports = st
+            .runtime
+            .backfill_all_tasks_three_tier_checkpoints(req.dry_run)
+            .await;
+        let total_backfilled: usize = reports.iter().map(|r| r.backfilled_count).sum();
+        let total_incomplete_before: usize = reports.iter().map(|r| r.incomplete_before).sum();
+        let total_incomplete_after: usize = reports.iter().map(|r| r.incomplete_after).sum();
+        (
+            axum::http::StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "dryRun": req.dry_run,
+                "tasksWithIncomplete": reports.len(),
+                "totalIncompleteBefore": total_incomplete_before,
+                "totalBackfilled": total_backfilled,
+                "totalIncompleteAfter": total_incomplete_after,
+                "reports": reports,
+            })),
+        )
+            .into_response()
+    }
+}
+
 
