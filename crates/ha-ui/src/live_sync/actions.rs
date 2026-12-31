@@ -46,7 +46,11 @@ pub fn on_prompt_submitted(
         body.push_str(&q(store.active_session_id.trim())); });
     on_some(target_ref, |tref| { body.push_str(",\"taskId\":");
         body.push_str(&q(&tref.task_id)); });
-    let mode_val = mux2_lazy(submit_mode == "queue", || { "queue" }, || { "steer" });
+    let mode_val = mux2_lazy(
+        submit_mode == "queue",
+        || "queue",
+        || mux2_lazy(target_ref.is_some(), || "steer", || "auto"),
+    );
     body.push_str(",\"mode\":");
     body.push_str(&q(mode_val));
     body.push_str(",\"input\":");

@@ -3137,3 +3137,51 @@
         let _ = store.apply_action(UiV2Action::ComposerInput { text: "/".to_string() });
         assert!(store.pending_http_effects.iter().any(|e| e.tag == "skills"));
     }
+
+    #[test]
+    fn on_prompt_submitted_uses_auto_when_unbound_and_steer_only_when_bound() {
+        let mut store = UiV2AppStore::demo(1360);
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_mode"), None);
+
+        store.pending_http_effects.clear();
+        on_prompt_submitted(&mut store, "unbound default", None, &[], "steer", None);
+        let body = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(body.contains("\"mode\":\"auto\""), "{body}");
+
+        store.pending_http_effects.clear();
+        on_prompt_submitted(&mut store, "unbound queue", None, &[], "queue", None);
+        let body = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(body.contains("\"mode\":\"queue\""), "{body}");
+
+        let target = TargetTaskRef {
+            mode: "reply".to_string(),
+            task_id: "task-bound-1".to_string(),
+            title: "Bound".to_string(),
+        };
+        store.pending_http_effects.clear();
+        on_prompt_submitted(&mut store, "bound steer", Some(&target), &[], "steer", None);
+        let body = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(body.contains("\"taskId\":\"task-bound-1\""), "{body}");
+        assert!(body.contains("\"mode\":\"steer\""), "{body}");
+
+        store.pending_http_effects.clear();
+        on_prompt_submitted(&mut store, "bound queue", Some(&target), &[], "queue", None);
+        let body = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(body.contains("\"mode\":\"queue\""), "{body}");
+    }

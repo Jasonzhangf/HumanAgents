@@ -19,6 +19,8 @@ use ha_operators::subjects::s5_turn_context_plan::{
     TurnContextTailContext, TurnContextTailRequest, turn_context_policy_from_tunables,
 };
 #[cfg(test)]
+use ha_operators::fsm::SHARED_MAIN_SESSION_IDLE_DIRECTIVE;
+#[cfg(test)]
 use ha_operators::subjects::s5_turn_context_plan::{
     compute_next_seen_journal_len_pure, has_unconsumed_midturn_input_pure,
 };

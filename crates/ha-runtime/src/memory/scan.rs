@@ -46,14 +46,15 @@ impl KernelRuntime {
     }
 
     /// Resolve the authoritative `(scope, project_id)` for a memory approval proposal
-    /// via `MEMORY_SCOPE_RESOLUTION_TABLE`.
+    /// via `MEMORY_SCOPE_RESOLUTION_TABLE` using explicit project or dispatch lineage only
+    /// (free-text content matching is intentionally disallowed).
     pub fn resolve_memory_scope_and_project(
         &self,
         requested_scope: MemoryTargetScope,
         requested_project_id: Option<&str>,
         task_id: Option<&str>,
-        title: &str,
-        content: &str,
+        _title: &str,
+        _content: &str,
     ) -> (MemoryTargetScope, String) {
         let req_pid = parse_gate::first_non_empty(&[requested_project_id.as_deref()]);
         let explicit_exists = req_pid
@@ -71,18 +72,12 @@ impl KernelRuntime {
             None
         };
 
-        let single_content_proj = if needs_inference && single_lineage_proj.is_none() {
-            self.infer_single_content_matched_project(title, content)
-        } else {
-            None
-        };
-
         decide_memory_scope_and_project(
             requested_scope,
             req_pid,
             explicit_exists,
             single_lineage_proj.as_deref(),
-            single_content_proj.as_deref(),
+            None,
         )
     }
 
@@ -124,42 +119,6 @@ impl KernelRuntime {
             }
         }
         (lineage_projects.len() == 1).then(|| lineage_projects.into_iter().next().unwrap())
-    }
-
-    fn infer_single_content_matched_project(&self, title: &str, content: &str) -> Option<String> {
-        let hay = format!("{title}\n{content}").to_ascii_lowercase();
-        let mut matched_projects: Vec<String> = Vec::new();
-        let st = self.read_workspaces();
-        for ws in &st.workspaces.workspaces {
-            let ws_base = std::path::Path::new(&ws.cwd)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            for proj in &ws.projects {
-                if proj.id == DEFAULT_GLOBAL_PROJECT_ID {
-                    continue;
-                }
-                let mut needles: Vec<String> = vec![proj.id.to_ascii_lowercase()];
-                if ws_base.len() >= 4 {
-                    needles.push(ws_base.clone());
-                }
-                let ws_name = ws.name.trim().to_ascii_lowercase();
-                if ws_name.len() >= 4 {
-                    needles.push(ws_name);
-                }
-                if !ws.cwd.trim().is_empty() {
-                    needles.push(ws.cwd.trim().to_ascii_lowercase());
-                }
-                if needles.iter().any(|n| !n.is_empty() && hay.contains(n.as_str()))
-                    && !matched_projects.contains(&proj.id)
-                {
-                    matched_projects.push(proj.id.clone());
-                }
-            }
-        }
-        (matched_projects.len() == 1).then(|| matched_projects.remove(0))
     }
 
     /// Explicitly enqueue a curated memory or ontology-conflict proposal for user approval.
@@ -207,5 +166,51 @@ impl KernelRuntime {
     pub fn list_active_memories(&self, project_id: Option<&str>) -> Vec<MemoryEntry> {
         let path = self.config.data_root.join("memory").join("pending.jsonl");
         fold_pending_memory_journal(self.store.replay(&path)).into_active_memories(project_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+
+    #[test]
+    fn prose_mentioning_another_project_does_not_hijack_memory_scope() {
+        let tmp = tempfile::Builder::new()
+            .prefix("ha-mem-scope-no-content-guess-")
+            .tempdir_in(ha_types::test_tmp_root())
+            .expect("create memory scope test tempdir");
+        let dir = tmp.path().to_path_buf();
+        let proj_dir = dir.join("AlphaLedger");
+        std::fs::create_dir_all(&proj_dir).expect("create project dir");
+
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine(
+            "AlphaLedger",
+            &proj_dir.display().to_string(),
+            None,
+            None,
+        );
+        let alpha_id = ws.projects[0].id.clone();
+
+        let title = format!("Mentioned {alpha_id} and AlphaLedger in notes");
+        let content = format!(
+            "Completed task referenced workspace AlphaLedger ({}) and project id {alpha_id}.",
+            proj_dir.display()
+        );
+        let (scope, project_id) = rt.resolve_memory_scope_and_project(
+            MemoryTargetScope::GlobalMemory,
+            None,
+            None,
+            &title,
+            &content,
+        );
+        assert_eq!(scope, MemoryTargetScope::GlobalMemory);
+        assert_eq!(project_id, DEFAULT_GLOBAL_PROJECT_ID);
     }
 }

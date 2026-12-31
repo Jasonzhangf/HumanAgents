@@ -94,9 +94,8 @@ mod tests {
 }
 
 #[test]
-fn deterministic_intake_fastpath_table_owns_single_coordinator_routing_directly() {
-    // Single active session-bound root task in default mode routes deterministically to the single
-    // coordinator (no sibling root task splitting in main).
+fn deterministic_intake_fastpath_table_only_bypasses_llm_for_explicit_bound_steer() {
+    // Unbound single active session-bound root task in default mode falls back to LLM.
     let decision = evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
         has_bound_steerable_task: false,
         competing_active_root_tasks: 1,
@@ -107,10 +106,10 @@ fn deterministic_intake_fastpath_table_owns_single_coordinator_routing_directly(
     .expect("DETERMINISTIC_INTAKE_FASTPATH_TABLE evaluation");
     assert_eq!(
         decision,
-        DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
+        DeterministicIntakeFastPathDecision::FallbackLlmClassify
     );
 
-    // Explicit steer mode with a single active root task still steers deterministically.
+    // Unbound explicit steer mode with a single active root task also falls back to LLM.
     let steer_decision = evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
         has_bound_steerable_task: false,
         competing_active_root_tasks: 1,
@@ -121,20 +120,48 @@ fn deterministic_intake_fastpath_table_owns_single_coordinator_routing_directly(
     .expect("DETERMINISTIC_INTAKE_FASTPATH_TABLE steer evaluation");
     assert_eq!(
         steer_decision,
-        DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer
+        DeterministicIntakeFastPathDecision::FallbackLlmClassify
     );
 
-    // Explicitly bound steerable root task still amends deterministically with 0 LLM calls.
-    let bound_decision = evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+    // Bound steerable root task without explicit steer mode falls back to LLM.
+    let bound_default = evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
         has_bound_steerable_task: true,
         competing_active_root_tasks: 1,
         has_session_binding: true,
         is_global_ceo_routing: false,
         explicit_mode_is_steer: false,
     })
-    .expect("DETERMINISTIC_INTAKE_FASTPATH_TABLE bound evaluation");
+    .expect("DETERMINISTIC_INTAKE_FASTPATH_TABLE bound default evaluation");
     assert_eq!(
-        bound_decision,
-        DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
+        bound_default,
+        DeterministicIntakeFastPathDecision::FallbackLlmClassify
+    );
+
+    // Only explicitly bound steerable root task with explicit steer mode skips LLM.
+    let bound_steer = evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+        has_bound_steerable_task: true,
+        competing_active_root_tasks: 1,
+        has_session_binding: true,
+        is_global_ceo_routing: false,
+        explicit_mode_is_steer: true,
+    })
+    .expect("DETERMINISTIC_INTAKE_FASTPATH_TABLE bound steer evaluation");
+    assert_eq!(
+        bound_steer,
+        DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer
+    );
+
+    // Idle session (0 competing active roots) also classifies via LLM under Scheme B.
+    let idle_decision = evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
+        has_bound_steerable_task: false,
+        competing_active_root_tasks: 0,
+        has_session_binding: false,
+        is_global_ceo_routing: false,
+        explicit_mode_is_steer: false,
+    })
+    .expect("DETERMINISTIC_INTAKE_FASTPATH_TABLE idle evaluation");
+    assert_eq!(
+        idle_decision,
+        DeterministicIntakeFastPathDecision::FallbackLlmClassify
     );
 }

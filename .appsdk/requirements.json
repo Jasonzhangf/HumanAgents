@@ -1106,9 +1106,36 @@
         "version": 1
       },
       "version": 41
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "方案 B（彻底贯彻“框架零智力、不做刚性绑定”）：并且整个框架做这个审计，做完审计后按报告swarm解决",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-zero-intelligence-intake-multi-action-20261231",
+        "requirement_id": "humanagent-zero-intelligence-intake-multi-action",
+        "text": "Remove all rigid bindings and LLM intake bypasses across the framework (SteerLiveOwnSlot, DirectLocalDispatch, TAG_MENTION_FASTPATH_TABLE, mentioned_tag_task_ids, resolve_intake_upstream_degraded_fallback, infer_single_content_matched_project, unbound UI mode=steer, default ForceSteer), enable multi-action and multi-key Intake JSON output with per-action directive propagation and fail-closed upstream handling.\nappsdk-feature: {\"feature_id\":\"FEAT-zero-intelligence-intake-multi-action\",\"files\":[\"crates/ha-operators/src/subjects/s6_escalation_intake/chat_intake_route.rs\",\"crates/ha-operators/src/subjects/s6_escalation_intake/intake_op.rs\",\"crates/ha-operators/src/subjects/s6_escalation_intake/s6_intake_settlement.rs\",\"crates/ha-ui/src/live_sync/actions.rs\"],\"acceptance_cmd\":\"cargo test -p ha-operators --lib s6_escalation_intake -- --quiet && cargo test -p ha-runtime --test deterministic_intake_fastpath -- --quiet\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "方案 B（彻底贯彻“框架零智力、不做刚性绑定”）：并且整个框架做这个审计，做完审计后按报告swarm解决",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-zero-intelligence-intake-multi-action",
+        "status": "active",
+        "text": "Remove all rigid bindings and LLM intake bypasses across the framework (SteerLiveOwnSlot, DirectLocalDispatch, TAG_MENTION_FASTPATH_TABLE, mentioned_tag_task_ids, resolve_intake_upstream_degraded_fallback, infer_single_content_matched_project, unbound UI mode=steer, default ForceSteer), enable multi-action and multi-key Intake JSON output with per-action directive propagation and fail-closed upstream handling.\nappsdk-feature: {\"feature_id\":\"FEAT-zero-intelligence-intake-multi-action\",\"files\":[\"crates/ha-operators/src/subjects/s6_escalation_intake/chat_intake_route.rs\",\"crates/ha-operators/src/subjects/s6_escalation_intake/intake_op.rs\",\"crates/ha-operators/src/subjects/s6_escalation_intake/s6_intake_settlement.rs\",\"crates/ha-ui/src/live_sync/actions.rs\"],\"acceptance_cmd\":\"cargo test -p ha-operators --lib s6_escalation_intake -- --quiet && cargo test -p ha-runtime --test deterministic_intake_fastpath -- --quiet\"}",
+        "version": 1
+      },
+      "version": 42
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 41
+  "version": 42
 }

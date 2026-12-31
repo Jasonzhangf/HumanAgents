@@ -368,7 +368,6 @@ fn adjudicate_non_slash_dispatch(
     enum ChatIntakeBusyDispatchAction {
         RouteUnsteered,
         SteerExplicitTarget,
-        SteerLiveOwnSlot,
     }
 
     struct ChatIntakeBusyDispatchRule {
@@ -406,14 +405,7 @@ fn adjudicate_non_slash_dispatch(
             is_replay_cutoff: Some(false),
             route_is_steer: Some(true),
             has_target_task_id: Some(false),
-            has_live_own_slot_task: Some(true),
-            action: ChatIntakeBusyDispatchAction::SteerLiveOwnSlot,
-        },
-        ChatIntakeBusyDispatchRule {
-            is_replay_cutoff: Some(false),
-            route_is_steer: Some(true),
-            has_target_task_id: Some(false),
-            has_live_own_slot_task: Some(false),
+            has_live_own_slot_task: None,
             action: ChatIntakeBusyDispatchAction::RouteUnsteered,
         },
     ];
@@ -452,18 +444,11 @@ fn adjudicate_non_slash_dispatch(
             .map_err(|e| KernelError::from(e).to_string())?;
             Ok::<Option<String>, String>(Some(tid))
         },
-        |_| {
-            Ok(mux::mux2_owned(
-                cmp::eq(busy_action, ChatIntakeBusyDispatchAction::SteerLiveOwnSlot),
-                live_own_slot_tid.clone(),
-                None,
-            ))
-        },
+        |_| Ok(None),
     )?;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum UnsteeredIntakeMode {
-        DirectLocalDispatch,
         ClassifyViaAuxiliaryModel,
     }
 
@@ -475,25 +460,18 @@ fn adjudicate_non_slash_dispatch(
         mode: UnsteeredIntakeMode,
     }
 
-    // Deterministic Queue/Steer routing: all real-provider (`is_fake_provider = false`)
-    // unsteered requests go straight to `DirectLocalDispatch` instead of calling an
-    // auxiliary intake LLM that can fail with InvalidDecision. Fake-provider tests
-    // retain `ClassifyViaAuxiliaryModel` to exercise intake settlement deterministically.
+    // Scheme B (zero-intelligence routing): all unsteered requests route through
+    // `ClassifyViaAuxiliaryModel` so the intake LLM handles intent classification,
+    // multi-action splitting, and task targeting instead of bypassing classification
+    // with rigid local dispatch.
     // @table:decisions object=ChatIntake kind=unsteered_fastpath_routing module=s6_escalation_intake
     const CHAT_INTAKE_UNSTEERED_ROUTE_TABLE: &[UnsteeredIntakeRouteRule] = &[
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: None,
-            is_fake_provider: Some(true),
+            is_fake_provider: None,
             can_route_cross_project: None,
             has_active_own_slot_task: None,
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
-        },
-        UnsteeredIntakeRouteRule {
-            is_replay_cutoff: None,
-            is_fake_provider: Some(false),
-            can_route_cross_project: None,
-            has_active_own_slot_task: None,
-            mode: UnsteeredIntakeMode::DirectLocalDispatch,
         },
     ];
 
@@ -536,11 +514,11 @@ fn adjudicate_non_slash_dispatch(
             .ok_or_else(|| "CHAT_INTAKE_UNSTEERED_ROUTE_TABLE_NO_MATCH".to_string())?;
 
             Ok(mux::mux2_owned(
-                cmp::eq(matched.mode, UnsteeredIntakeMode::DirectLocalDispatch),
+                cmp::eq(matched.mode, UnsteeredIntakeMode::ClassifyViaAuxiliaryModel),
+                ChatIntakeDispatchKind::ClassifyNewOrSteer,
                 ChatIntakeDispatchKind::DirectLocalDispatch {
                     title: ha_types::PENDING_REQUIREMENT_TITLE.to_string(),
                 },
-                ChatIntakeDispatchKind::ClassifyNewOrSteer,
             ))
         },
     )?;
@@ -621,4 +599,73 @@ pub fn s6_chat_intake_route<'a>(
         validate_chat_intake_input,
         adjudicate_chat_intake_dispatch,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_live_task() -> TaskSnapshot {
+        serde_json::from_value(json!({
+            "taskId": "task-live-1",
+            "title": "现有任务",
+            "directive": "处理现有需求",
+            "projectId": "demo",
+            "agentKey": "demo:explicit",
+            "currentOwner": "demo:explicit",
+            "ownerEpoch": 1,
+            "status": "running",
+            "createdAt": "2026-12-31T00:00:00Z",
+            "updatedAt": "2026-12-31T00:00:00Z"
+        }))
+        .expect("deserialize live task")
+    }
+
+    #[test]
+    fn unbound_steer_and_real_provider_unsteered_route_to_classify() {
+        let live = sample_live_task();
+        let ctx_unbound_steer = ChatIntakeContext {
+            active_tasks: vec![live.clone()],
+            agent_live_tasks: vec![live.clone()],
+            target_task_id: None,
+            target_task: None,
+            target_task_belongs_to_agent_project: false,
+            target_isolated_direct_session_owner: None,
+            session_id: None,
+            mode: Some("steer".to_string()),
+            interactive_mode: None,
+            is_replay_cutoff: false,
+            is_fake_provider: false,
+            disable_slash_commands: false,
+        };
+        let req = ChatIntakeRouteRequest {
+            raw_agent_key: Some("demo:explicit"),
+            text: "补充需求",
+            provider_id: None,
+            delivery_event_id: None,
+        };
+        let admitted = s6_chat_intake_route()
+            .run(&ctx_unbound_steer, req)
+            .expect("unbound steer route");
+        assert!(
+            matches!(admitted.dispatch(), ChatIntakeDispatchKind::ClassifyNewOrSteer),
+            "unbound mode=steer with live own-slot task must classify instead of blind steer, got: {:?}",
+            admitted.dispatch()
+        );
+
+        let ctx_explicit_steer = ChatIntakeContext {
+            target_task_id: Some("task-live-1".to_string()),
+            target_task: Some(live),
+            target_task_belongs_to_agent_project: true,
+            ..ctx_unbound_steer
+        };
+        let admitted_explicit = s6_chat_intake_route()
+            .run(&ctx_explicit_steer, req)
+            .expect("explicit steer route");
+        assert!(matches!(
+            admitted_explicit.dispatch(),
+            ChatIntakeDispatchKind::SteerTask { task_id } if task_id == "task-live-1"
+        ));
+    }
 }

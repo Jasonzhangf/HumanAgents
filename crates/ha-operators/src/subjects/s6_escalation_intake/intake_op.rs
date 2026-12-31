@@ -93,7 +93,7 @@ pub const EFFECTIVE_CHAT_MODE_TABLE: &[EffectiveChatModeRule] = &[
         is_fake_provider: Some(false),
         input_kind: Some(ChatInputModeKind::DefaultBusy),
         default_busy_mode: Some(ha_types::BusyInputMode::Steer),
-        action: EffectiveChatModeAction::ForceSteer,
+        action: EffectiveChatModeAction::PassThroughRaw,
     },
     EffectiveChatModeRule {
         is_replay_cutoff: Some(false),
@@ -212,6 +212,30 @@ pub struct IntakeParseResult {
     pub decision: ExplicitIntakeDecision,
     #[serde(default, rename = "sessionTitle", alias = "projectTitle")]
     pub session_title: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<ExplicitIntakeDecision>,
+    #[serde(default)]
+    pub extra_keys: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl IntakeParseResult {
+    pub fn single(decision: ExplicitIntakeDecision, session_title: Option<String>) -> Self {
+        Self {
+            decision,
+            session_title,
+            actions: Vec::new(),
+            extra_keys: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub fn resolved_decisions(&self) -> Vec<ExplicitIntakeDecision> {
+        pipeline_runtime::operators::mux::mux2_lazy(
+            self.actions.is_empty(),
+            (),
+            |_| vec![self.decision.clone()],
+            |_| self.actions.clone(),
+        )
+    }
 }
 
 fn valid_field(text: &str) -> bool {
@@ -342,19 +366,23 @@ fn extract_single_fenced_block(raw: &str) -> Option<&str> {
     (blocks.len() == 1).then(|| blocks[0])
 }
 
-/// Consume exactly one decision. A single Markdown fence is allowed by the replay contract.
-pub fn parse_intake_result(raw: &str, _original: &str) -> IntakeParseResult {
-    let raw = raw.trim();
-    let candidate = extract_single_fenced_block(raw).unwrap_or(raw).trim();
-    let rejected = IntakeParseResult {
-        decision: ExplicitIntakeDecision::Rejected(IntakeFailure::InvalidDecision),
-        session_title: None,
-    };
-    let Ok(parsed) = serde_json::from_str::<IntakeParseResult>(candidate) else {
-        return rejected;
-    };
+// @table:decisions object=IntakeDecisionKnownKey module=intake_op
+const KNOWN_SINGLE_DECISION_KEYS_TABLE: &[(&'static str, ())] = &[
+    ("kind", ()),
+    ("answer", ()),
+    ("projectId", ()),
+    ("directive", ()),
+    ("reason", ()),
+    ("taskId", ()),
+    ("action", ()),
+    ("title", ()),
+    ("targetAgentKey", ()),
+    ("ask.user", ()),
+];
+
+fn validate_decision(decision: &ExplicitIntakeDecision) -> bool {
     use ExplicitIntakeDecision::*;
-    let valid = match &parsed.decision {
+    match decision {
         Answer { answer } => valid_field(answer),
         Dispatch {
             title,
@@ -369,7 +397,11 @@ pub fn parse_intake_result(raw: &str, _original: &str) -> IntakeParseResult {
             project_id,
             directive,
             reason,
-        } => valid_field(project_id) && valid_field(directive) && reason.as_deref().is_none_or(valid_field),
+        } => {
+            valid_field(project_id)
+                && valid_field(directive)
+                && reason.as_deref().is_none_or(valid_field)
+        }
         RouteTask {
             task_id,
             action,
@@ -381,11 +413,92 @@ pub fn parse_intake_result(raw: &str, _original: &str) -> IntakeParseResult {
         }
         Relay { args } => relay_valid(args),
         Rejected(_) => false,
+    }
+}
+
+/// Consume either a single decision JSON object or a multi-action JSON object (`"actions": [...]`)
+/// with optional `sessionTitle` (alias `projectTitle`) and extra structured top-level keys.
+/// A single Markdown fence is allowed by the replay contract.
+pub fn parse_intake_result(raw: &str, _original: &str) -> IntakeParseResult {
+    let raw = raw.trim();
+    let candidate = extract_single_fenced_block(raw).unwrap_or(raw).trim();
+    let rejected = IntakeParseResult::single(
+        ExplicitIntakeDecision::Rejected(IntakeFailure::InvalidDecision),
+        None,
+    );
+    let Ok(serde_json::Value::Object(mut obj)) =
+        serde_json::from_str::<serde_json::Value>(candidate)
+    else {
+        return rejected;
     };
-    if valid && parsed.session_title.as_deref().is_none_or(valid_field) {
-        parsed
-    } else {
-        rejected
+    let raw_session_title = obj
+        .remove("sessionTitle")
+        .filter(|v| !v.is_null())
+        .or_else(|| obj.remove("projectTitle"));
+    obj.remove("projectTitle");
+    let session_title = match raw_session_title {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => {
+            if !valid_field(&s) {
+                return rejected;
+            }
+            Some(s)
+        }
+        Some(_) => return rejected,
+    };
+
+    if let Some(actions_val) = obj.remove("actions") {
+        let serde_json::Value::Array(items) = actions_val else {
+            return rejected;
+        };
+        if items.is_empty() {
+            return rejected;
+        }
+        let mut actions = Vec::with_capacity(items.len());
+        for item in items {
+            let Ok(decision) = serde_json::from_value::<ExplicitIntakeDecision>(item) else {
+                return rejected;
+            };
+            if !validate_decision(&decision) {
+                return rejected;
+            }
+            actions.push(decision);
+        }
+        let first = actions[0].clone();
+        let extra_keys: std::collections::BTreeMap<String, serde_json::Value> =
+            obj.into_iter().collect();
+        return IntakeParseResult {
+            decision: first,
+            session_title,
+            actions,
+            extra_keys,
+        };
+    }
+
+    let mut decision_map = serde_json::Map::new();
+    let mut extra_keys = std::collections::BTreeMap::new();
+    for (key, value) in obj {
+        if lut::contains_key(KNOWN_SINGLE_DECISION_KEYS_TABLE, &key.as_str())
+            .expect("KNOWN_SINGLE_DECISION_KEYS_TABLE keys must be unique")
+        {
+            decision_map.insert(key, value);
+        } else {
+            extra_keys.insert(key, value);
+        }
+    }
+    let Ok(decision) = serde_json::from_value::<ExplicitIntakeDecision>(
+        serde_json::Value::Object(decision_map),
+    ) else {
+        return rejected;
+    };
+    if !validate_decision(&decision) {
+        return rejected;
+    }
+    IntakeParseResult {
+        decision,
+        session_title,
+        actions: Vec::new(),
+        extra_keys,
     }
 }
 
@@ -826,4 +939,95 @@ pub fn parse_session_slash_command(input: &str) -> Option<ParsedSessionSlashComm
         command: rule.command,
         args,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn effective_chat_mode_passes_through_default_busy_steer() {
+        for raw in [None, Some(""), Some("auto"), Some("classify"), Some("flush")] {
+            assert_eq!(
+                resolve_effective_chat_mode(raw, false, false, ha_types::BusyInputMode::Steer),
+                raw.map(ToString::to_string),
+                "default mode {raw:?} with BusyInputMode::Steer must pass through instead of forcing steer"
+            );
+        }
+        assert_eq!(
+            resolve_effective_chat_mode(Some("steer"), false, false, ha_types::BusyInputMode::Steer),
+            Some("steer".to_string())
+        );
+        assert_eq!(
+            resolve_effective_chat_mode(Some("queue"), false, false, ha_types::BusyInputMode::Steer),
+            Some("queue".to_string())
+        );
+        assert_eq!(
+            resolve_effective_chat_mode(Some("auto"), false, false, ha_types::BusyInputMode::Queue),
+            Some("queue".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_intake_result_supports_single_decision_with_extra_keys() {
+        let raw = r#"{"kind":"dispatch","title":"修复列表分页","directive":"修复前端分页偏移","sessionTitle":"分页修复","priority":"high","tags":["ui","p1"]}"#;
+        let parsed = parse_intake_result(raw, raw);
+        assert_eq!(
+            parsed.decision,
+            ExplicitIntakeDecision::Dispatch {
+                title: "修复列表分页".to_string(),
+                directive: "修复前端分页偏移".to_string(),
+                target_agent_key: None,
+            }
+        );
+        assert_eq!(parsed.session_title.as_deref(), Some("分页修复"));
+        assert!(parsed.actions.is_empty());
+        assert_eq!(parsed.extra_keys.get("priority"), Some(&json!("high")));
+        assert_eq!(parsed.extra_keys.get("tags"), Some(&json!(["ui", "p1"])));
+        assert_eq!(parsed.resolved_decisions().len(), 1);
+    }
+
+    #[test]
+    fn parse_intake_result_supports_multi_action_with_extra_keys() {
+        let raw = r#"```json
+{
+  "sessionTitle": "并行需求处理",
+  "priority": "urgent",
+  "actions": [
+    {"kind": "route_task", "taskId": "task-1", "action": "amend", "directive": "补充边界条件"},
+    {"kind": "dispatch", "title": "新建文档任务", "directive": "更新接口文档"}
+  ]
+}
+```"#;
+        let parsed = parse_intake_result(raw, raw);
+        assert_eq!(parsed.session_title.as_deref(), Some("并行需求处理"));
+        assert_eq!(parsed.actions.len(), 2);
+        assert_eq!(parsed.decision, parsed.actions[0]);
+        assert_eq!(parsed.resolved_decisions(), parsed.actions);
+        assert_eq!(parsed.extra_keys.get("priority"), Some(&json!("urgent")));
+        assert!(!parsed.extra_keys.contains_key("actions"));
+        assert!(!parsed.extra_keys.contains_key("sessionTitle"));
+    }
+
+    #[test]
+    fn parse_intake_result_rejects_empty_or_invalid_actions() {
+        let cases = [
+            r#"{"sessionTitle":"空动作","actions":[]}"#,
+            r#"{"sessionTitle":"非数组","actions":{"kind":"answer","answer":"hi"}}"#,
+            r#"{"sessionTitle":"含非法动作","actions":[{"kind":"answer","answer":"ok"},{"kind":"route_task","taskId":"t1","action":"bogus","directive":"x"}]}"#,
+            r#"{"sessionTitle":"动作含未知字段","actions":[{"kind":"answer","answer":"ok","extra":1}]}"#,
+            r#"{"sessionTitle":"动作含工具标记","actions":[{"kind":"answer","answer":"<tool_call>bad"}]}"#,
+            r#"{"sessionTitle":"<tool_call>bad","actions":[{"kind":"answer","answer":"ok"}]}"#,
+        ];
+        for raw in cases {
+            let parsed = parse_intake_result(raw, raw);
+            assert_eq!(
+                parsed.decision,
+                ExplicitIntakeDecision::Rejected(IntakeFailure::InvalidDecision),
+                "expected rejection for {raw}"
+            );
+            assert!(parsed.actions.is_empty());
+        }
+    }
 }

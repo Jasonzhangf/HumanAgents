@@ -441,6 +441,10 @@ _Empty._
 - tags: `chip-config`, `g15-burn`, `swarm`, `tunables`, `zero-handwritten`
 - details: [L3/plan-zero-handwritten-reasoning-dispatch-20261231.md](L3/plan-zero-handwritten-reasoning-dispatch-20261231.md)
 
+### 全框架零智力/无刚性绑定审计与多键多动作Intake方案B
+- tags: `intake`, `multi-action`, `zero-intelligence`
+- details: [L3/plan-zero-intelligence-intake-20261231.md](L3/plan-zero-intelligence-intake-20261231.md)
+
 ### Web search 不是 MVP 主路径
 - tags: `mvp`, `web-search`
 - details: [L3/web-search-not-mvp.md](L3/web-search-not-mvp.md)

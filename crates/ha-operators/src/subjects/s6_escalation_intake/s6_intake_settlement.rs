@@ -771,11 +771,11 @@ struct DeterministicIntakeFastPathRule {
     decision: DeterministicIntakeFastPathDecision,
 }
 
-/// Table-driven deterministic intake fast path (Q2, ADR §3.1):
-/// - Explicit bound steerable root task routes directly (`amend` / `steer`) with 0 LLM calls.
-/// - Idle session with 0 competing active root tasks dispatches directly with 0 LLM calls.
-/// - Explicit `steer` mode on a session-bound single active root task steers directly with 0 LLM calls.
-/// - Unbound default/classify turns with >=1 active root task (or global-CEO active routing) fall back to the LLM router so separate requirements can dispatch parallel tagged tasks.
+/// Table-driven deterministic intake fast path (Scheme B — zero-intelligence routing):
+/// - ONLY an explicit bound steerable task (`has_bound_steerable_task = true`) paired with
+///   explicit `steer` mode (`explicit_mode_is_steer = true`) skips the LLM classifier.
+/// - Every other combination (idle session, unbound single/multiple active tasks, global CEO,
+///   and bound tasks without explicit `steer`) falls back to the LLM router.
 // @table:decisions module=s6_intake_settlement object=DeterministicIntakeFastPath
 const DETERMINISTIC_INTAKE_FASTPATH_TABLE: &[DeterministicIntakeFastPathRule] = &[
     DeterministicIntakeFastPathRule {
@@ -792,122 +792,17 @@ const DETERMINISTIC_INTAKE_FASTPATH_TABLE: &[DeterministicIntakeFastPathRule] = 
         has_session_binding: None,
         is_global_ceo_routing: None,
         explicit_mode_is_steer: Some(false),
-        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend,
-    },
-    DeterministicIntakeFastPathRule {
-        has_bound_steerable_task: Some(false),
-        competing_cardinality: Some(ActiveTaskCardinality::Zero),
-        has_session_binding: None,
-        is_global_ceo_routing: None,
-        explicit_mode_is_steer: None,
-        decision: DeterministicIntakeFastPathDecision::DispatchIdleSession,
-    },
-    DeterministicIntakeFastPathRule {
-        has_bound_steerable_task: Some(false),
-        competing_cardinality: Some(ActiveTaskCardinality::Single),
-        has_session_binding: Some(true),
-        is_global_ceo_routing: Some(false),
-        explicit_mode_is_steer: Some(true),
-        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer,
-    },
-    DeterministicIntakeFastPathRule {
-        has_bound_steerable_task: Some(false),
-        competing_cardinality: Some(ActiveTaskCardinality::Single),
-        has_session_binding: Some(true),
-        is_global_ceo_routing: Some(false),
-        explicit_mode_is_steer: Some(false),
-        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend,
-    },
-    DeterministicIntakeFastPathRule {
-        has_bound_steerable_task: Some(false),
-        competing_cardinality: Some(ActiveTaskCardinality::Single),
-        has_session_binding: Some(true),
-        is_global_ceo_routing: Some(true),
-        explicit_mode_is_steer: Some(true),
-        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer,
-    },
-    DeterministicIntakeFastPathRule {
-        has_bound_steerable_task: Some(false),
-        competing_cardinality: Some(ActiveTaskCardinality::Single),
-        has_session_binding: Some(true),
-        is_global_ceo_routing: Some(true),
-        explicit_mode_is_steer: Some(false),
-        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend,
-    },
-    DeterministicIntakeFastPathRule {
-        has_bound_steerable_task: Some(false),
-        competing_cardinality: Some(ActiveTaskCardinality::Single),
-        has_session_binding: Some(false),
-        is_global_ceo_routing: None,
-        explicit_mode_is_steer: None,
         decision: DeterministicIntakeFastPathDecision::FallbackLlmClassify,
     },
     DeterministicIntakeFastPathRule {
         has_bound_steerable_task: Some(false),
-        competing_cardinality: Some(ActiveTaskCardinality::Multiple),
+        competing_cardinality: None,
         has_session_binding: None,
         is_global_ceo_routing: None,
         explicit_mode_is_steer: None,
         decision: DeterministicIntakeFastPathDecision::FallbackLlmClassify,
     },
 ];
-
-/// Pure verdict emitted by `TAG_MENTION_FASTPATH_TABLE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TagMentionFastPathDecision {
-    NoMention,
-    AmbiguousFallbackLlm,
-    RouteTagSteer,
-    RouteTagAmend,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TagMentionFastPathRule {
-    mention_cardinality: ActiveTaskCardinality,
-    explicit_mode_is_steer: Option<bool>,
-    decision: TagMentionFastPathDecision,
-}
-
-// @table:decisions module=s6_intake_settlement object=TagMentionFastPath
-const TAG_MENTION_FASTPATH_TABLE: &[TagMentionFastPathRule] = &[
-    TagMentionFastPathRule {
-        mention_cardinality: ActiveTaskCardinality::Zero,
-        explicit_mode_is_steer: None,
-        decision: TagMentionFastPathDecision::NoMention,
-    },
-    TagMentionFastPathRule {
-        mention_cardinality: ActiveTaskCardinality::Multiple,
-        explicit_mode_is_steer: None,
-        decision: TagMentionFastPathDecision::AmbiguousFallbackLlm,
-    },
-    TagMentionFastPathRule {
-        mention_cardinality: ActiveTaskCardinality::Single,
-        explicit_mode_is_steer: Some(true),
-        decision: TagMentionFastPathDecision::RouteTagSteer,
-    },
-    TagMentionFastPathRule {
-        mention_cardinality: ActiveTaskCardinality::Single,
-        explicit_mode_is_steer: Some(false),
-        decision: TagMentionFastPathDecision::RouteTagAmend,
-    },
-];
-
-/// Evaluates whether `#tag` mentions route directly (`steer`/`amend`), defer to the LLM,
-/// or fall through to standard fast-path evaluation.
-pub fn evaluate_tag_mention_fastpath(
-    mentioned_tag_count: usize,
-    explicit_mode_is_steer: bool,
-) -> TagMentionFastPathDecision {
-    let cardinality = ActiveTaskCardinality::from_count(mentioned_tag_count);
-    appsdk_table_engine::find_rule(TAG_MENTION_FASTPATH_TABLE, |r| {
-        cmp::eq(r.mention_cardinality, cardinality)
-            && r.explicit_mode_is_steer
-                .is_none_or(|expected| cmp::eq(expected, explicit_mode_is_steer))
-    })
-    .expect("TAG_MENTION_FASTPATH_TABLE conflict")
-    .expect("TAG_MENTION_FASTPATH_TABLE missing rule")
-    .decision
-}
 
 /// Evaluates whether an inbound chat turn skips pre-turn LLM classification via the
 /// deterministic fast path or falls back to the lightweight LLM intake router.
@@ -940,8 +835,8 @@ pub fn evaluate_fake_intake_parse_result(text: &str) -> IntakeParseResult {
     .flatten()
     .is_some_and(|r| r.answer_directly);
 
-    IntakeParseResult {
-        decision: mux::mux2_owned(
+    IntakeParseResult::single(
+        mux::mux2_owned(
             answer_directly,
             ExplicitIntakeDecision::Answer {
                 answer: format!("已直接回答：{text}"),
@@ -952,8 +847,8 @@ pub fn evaluate_fake_intake_parse_result(text: &str) -> IntakeParseResult {
                 target_agent_key: None,
             },
         ),
-        session_title: None,
-    }
+        None,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -988,13 +883,18 @@ pub fn evaluate_intake_repair_need(
     parsed: &IntakeParseResult,
     tasks: &HashMap<String, Arc<TaskSnapshot>>,
 ) -> Option<&'static str> {
-    let is_invalid = cmp::eq(
-        decision_rejected(&parsed.decision),
-        Some(&IntakeFailure::InvalidDecision),
-    );
-    let is_unsteerable = decision_route_task(&parsed.decision)
-        .and_then(|(task_id, _)| agent.map(|a| (task_id, a)))
-        .is_some_and(|(task_id, a)| tasks.get(task_id).is_none_or(|t| !can_steer(a, t)));
+    let decisions = parsed.resolved_decisions();
+    let is_invalid = decisions.iter().any(|dec| {
+        cmp::eq(
+            decision_rejected(dec),
+            Some(&IntakeFailure::InvalidDecision),
+        )
+    });
+    let is_unsteerable = decisions.iter().any(|dec| {
+        decision_route_task(dec)
+            .and_then(|(task_id, _)| agent.map(|a| (task_id, a)))
+            .is_some_and(|(task_id, a)| tasks.get(task_id).is_none_or(|t| !can_steer(a, t)))
+    });
     appsdk_table_engine::find_rule(INTAKE_REPAIR_TRIGGER_TABLE, |r| {
         r.is_invalid_decision == is_invalid
             && r.is_unsteerable_route_task.is_none_or(|v| v == is_unsteerable)
@@ -1498,6 +1398,9 @@ pub fn build_intake_system_prompt(agent_key: &str) -> String {
 
     format!(
         "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Output ONLY a single valid raw JSON object (no surrounding prose, no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
+         OUTPUT FORMATS (choose single-decision or multi-action; optional extra structured top-level keys are preserved):\n\
+         - Single decision: {{\"kind\":...,\"sessionTitle\":\"...\", ...optional structured keys...}}\n\
+         - Multi-action (when the user's message contains multiple independent intents or parallel updates): {{\"sessionTitle\":\"...\",\"actions\":[{{...}},{{...}}], ...optional structured keys...}} where each element in \"actions\" is a valid decision object below (do NOT put \"sessionTitle\" inside individual action objects).\n\
          FIRST STEP — SUPPLEMENT/AMENDMENT VS NEW REQUIREMENT (NOT ALWAYS NEW): Before creating a new task, inspect every active `steerable=yes` task owned by THIS agent. Do NOT treat every user message as a brand-new requirement.\n\
          - SAME TASK SUPPLEMENT / CHANGE (`action=\"amend\"`): If an active `steerable=yes` task on THIS agent exists and the user adds details, constraints, edge cases, follow-up modifications, or scope adjustments to that SAME goal (keeping it ONE task without aborting running work), emit {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"amend\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}.\n\
          - URGENT REDIRECT / ABORT-AND-STEER (`action=\"steer\"`): Only when the user explicitly asks to urgently cancel, halt, or replace the running execution path of a specific `steerable=yes` task, emit {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}.\n\
@@ -1681,90 +1584,74 @@ mod deterministic_intake_tests {
     }
 
     #[test]
-    fn bound_active_root_task_and_idle_session_route_without_llm_while_multi_task_falls_back() {
-        // Explicit bound task routes directly even with competing tasks.
-        assert_eq!(
-            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
-                has_bound_steerable_task: true,
-                competing_active_root_tasks: 3,
-                has_session_binding: true,
-                is_global_ceo_routing: true,
-                explicit_mode_is_steer: false,
-            })
-            .unwrap(),
-            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
+    fn only_explicit_bound_steer_skips_llm_all_other_combinations_fallback_to_llm() {
+        for has_bound_steerable_task in [false, true] {
+            for competing_active_root_tasks in [0usize, 1, 2, 5] {
+                for has_session_binding in [false, true] {
+                    for is_global_ceo_routing in [false, true] {
+                        for explicit_mode_is_steer in [false, true] {
+                            let expected = if has_bound_steerable_task && explicit_mode_is_steer {
+                                DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer
+                            } else {
+                                DeterministicIntakeFastPathDecision::FallbackLlmClassify
+                            };
+                            assert_eq!(
+                                evaluate_deterministic_intake_fastpath(
+                                    DeterministicIntakeFastPathFacts {
+                                        has_bound_steerable_task,
+                                        competing_active_root_tasks,
+                                        has_session_binding,
+                                        is_global_ceo_routing,
+                                        explicit_mode_is_steer,
+                                    }
+                                )
+                                .unwrap(),
+                                expected,
+                                "unexpected Scheme B verdict for bound={has_bound_steerable_task} count={competing_active_root_tasks} sess={has_session_binding} ceo={is_global_ceo_routing} steer={explicit_mode_is_steer}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn intake_repair_need_checks_every_action_in_multi_action_result() {
+        let agent = chat_agent("demo:explicit").expect("valid explicit agent");
+        let parsed = IntakeParseResult {
+            decision: ExplicitIntakeDecision::Dispatch {
+                title: "新建任务".to_string(),
+                directive: "独立新需求".to_string(),
+                target_agent_key: None,
+            },
+            session_title: Some("并行".to_string()),
+            actions: vec![
+                ExplicitIntakeDecision::Dispatch {
+                    title: "新建任务".to_string(),
+                    directive: "独立新需求".to_string(),
+                    target_agent_key: None,
+                },
+                ExplicitIntakeDecision::RouteTask {
+                    task_id: "missing-task".to_string(),
+                    action: "amend".to_string(),
+                    directive: "补充约束".to_string(),
+                },
+            ],
+            extra_keys: BTreeMap::new(),
+        };
+        let tasks = HashMap::new();
+        assert!(
+            evaluate_intake_repair_need(Some(&agent), &parsed, &tasks).is_some(),
+            "unsteerable second action in multi-action parse result must trigger repair"
         );
-        assert_eq!(
-            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
-                has_bound_steerable_task: true,
-                competing_active_root_tasks: 2,
-                has_session_binding: false,
-                is_global_ceo_routing: false,
-                explicit_mode_is_steer: true,
-            })
-            .unwrap(),
-            DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer
-        );
-        // Idle fresh session dispatches directly with 0 competing active tasks.
-        assert_eq!(
-            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
-                has_bound_steerable_task: false,
-                competing_active_root_tasks: 0,
-                has_session_binding: true,
-                is_global_ceo_routing: false,
-                explicit_mode_is_steer: false,
-            })
-            .unwrap(),
-            DeterministicIntakeFastPathDecision::DispatchIdleSession
-        );
-        // Single active session-bound root task always routes deterministically to the single
-        // coordinator (no sibling root splitting in main).
-        assert_eq!(
-            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
-                has_bound_steerable_task: false,
-                competing_active_root_tasks: 1,
-                has_session_binding: true,
-                is_global_ceo_routing: false,
-                explicit_mode_is_steer: false,
-            })
-            .unwrap(),
-            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
-        );
-        assert_eq!(
-            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
-                has_bound_steerable_task: false,
-                competing_active_root_tasks: 1,
-                has_session_binding: true,
-                is_global_ceo_routing: false,
-                explicit_mode_is_steer: true,
-            })
-            .unwrap(),
-            DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer
-        );
-        // Genuine cross-task ambiguity across multiple legacy active tasks falls back to LLM.
-        assert_eq!(
-            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
-                has_bound_steerable_task: false,
-                competing_active_root_tasks: 2,
-                has_session_binding: true,
-                is_global_ceo_routing: false,
-                explicit_mode_is_steer: false,
-            })
-            .unwrap(),
-            DeterministicIntakeFastPathDecision::FallbackLlmClassify
-        );
-        // Global CEO single active session-bound root also routes deterministically.
-        assert_eq!(
-            evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
-                has_bound_steerable_task: false,
-                competing_active_root_tasks: 1,
-                has_session_binding: true,
-                is_global_ceo_routing: true,
-                explicit_mode_is_steer: false,
-            })
-            .unwrap(),
-            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
-        );
+    }
+
+    #[test]
+    fn intake_system_prompt_documents_multi_action_and_extra_keys() {
+        let prompt = build_intake_system_prompt("demo:explicit");
+        assert!(prompt.contains("\"actions\""));
+        assert!(prompt.contains("optional structured keys"));
     }
 
     #[test]
@@ -1799,34 +1686,6 @@ mod deterministic_intake_tests {
             },
         );
         assert!(tail.content.contains("<turn-telemetry>"));
-    }
-
-    #[test]
-    fn tag_mention_fastpath_covers_all_four_outcomes_and_cardinality_buckets() {
-        assert_eq!(
-            evaluate_tag_mention_fastpath(0, false),
-            TagMentionFastPathDecision::NoMention
-        );
-        assert_eq!(
-            evaluate_tag_mention_fastpath(0, true),
-            TagMentionFastPathDecision::NoMention
-        );
-        assert_eq!(
-            evaluate_tag_mention_fastpath(1, false),
-            TagMentionFastPathDecision::RouteTagAmend
-        );
-        assert_eq!(
-            evaluate_tag_mention_fastpath(1, true),
-            TagMentionFastPathDecision::RouteTagSteer
-        );
-        assert_eq!(
-            evaluate_tag_mention_fastpath(2, false),
-            TagMentionFastPathDecision::AmbiguousFallbackLlm
-        );
-        assert_eq!(
-            evaluate_tag_mention_fastpath(5, true),
-            TagMentionFastPathDecision::AmbiguousFallbackLlm
-        );
     }
 }
 

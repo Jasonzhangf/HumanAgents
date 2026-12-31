@@ -6,12 +6,12 @@ use ha_operators::retry_op::RetryError;
 use ha_operators::subjects::s6_intake_settlement::{
     build_intake_context_reference_pure, build_intake_system_prompt,
     effective_intake_first_response_timeout_ms, evaluate_deterministic_intake_fastpath,
-    evaluate_fake_intake_parse_result, evaluate_intake_repair_need, evaluate_tag_mention_fastpath,
-    plan_session_slash, s6_intake_settlement, AdmittedIntakeSettlement,
+    evaluate_fake_intake_parse_result, evaluate_intake_repair_need, plan_session_slash,
+    s6_intake_settlement, AdmittedIntakeSettlement, AdmittedIntakeSettlementBody,
     DeterministicIntakeFastPathDecision, DeterministicIntakeFastPathFacts, IntakeSettlementAction,
     IntakeSettlementContext, IntakeSettlementRequest, IntakeSettlementRequestBody,
     IntakeWorkspaceProjectFact, SessionSlashContext, SessionSlashMutationKind,
-    SessionSlashPlanRequest, TagMentionFastPathDecision,
+    SessionSlashPlanRequest,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
@@ -232,6 +232,7 @@ pub enum PreparedIntakeAction {
         task_id: Option<String>,
     },
     Settlement(AdmittedIntakeSettlement),
+    MultiSettlement(Vec<AdmittedIntakeSettlement>),
 }
 
 #[doc(hidden)]
@@ -245,6 +246,7 @@ pub struct PreparedChatIntake {
     pub delivery_event_id: Option<String>,
     pub selected_mcp_servers: Vec<String>,
     pub interactive_mode: Option<ha_types::InteractiveMode>,
+    pub extra_keys: BTreeMap<String, Value>,
     pub action: PreparedIntakeAction,
     pub guard: Option<ActiveIntakeGuard>,
 }
@@ -1336,6 +1338,7 @@ impl KernelRuntime {
                         delivery_event_id: normalized_delivery_id,
                         selected_mcp_servers: Vec::new(),
                         interactive_mode,
+                        extra_keys: BTreeMap::new(),
                         action: PreparedIntakeAction::RequireIngressTransfer(payload),
                         guard: None,
                     });
@@ -1365,6 +1368,7 @@ impl KernelRuntime {
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
                     interactive_mode,
+                    extra_keys: BTreeMap::new(),
                     action: PreparedIntakeAction::Deduped(cached.clone()),
                     guard: None,
                 });
@@ -1401,6 +1405,7 @@ impl KernelRuntime {
                 delivery_event_id: admitted_delivery_event_id,
                 selected_mcp_servers: Vec::new(),
                 interactive_mode,
+                extra_keys: BTreeMap::new(),
                 action: PreparedIntakeAction::SlashCommand { kind, args },
                 guard: None,
             });
@@ -1434,6 +1439,7 @@ impl KernelRuntime {
                 delivery_event_id: normalized_delivery_id,
                 selected_mcp_servers: Vec::new(),
                 interactive_mode,
+                extra_keys: BTreeMap::new(),
                 action: PreparedIntakeAction::Enqueue {
                     task_id: task_id.map(ToString::to_string),
                 },
@@ -1453,6 +1459,7 @@ impl KernelRuntime {
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
                     interactive_mode,
+                    extra_keys: BTreeMap::new(),
                     action: PreparedIntakeAction::SlashCommand { kind, args },
                     guard: None,
                 });
@@ -1469,6 +1476,7 @@ impl KernelRuntime {
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
                     interactive_mode,
+                    extra_keys: BTreeMap::new(),
                     action: PreparedIntakeAction::ResumeWaiting {
                         waiting_tid: waiting_task_id,
                     },
@@ -1487,6 +1495,7 @@ impl KernelRuntime {
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
                     interactive_mode,
+                    extra_keys: BTreeMap::new(),
                     action: PreparedIntakeAction::Enqueue { task_id },
                     guard: Some(guard),
                 });
@@ -1494,14 +1503,14 @@ impl KernelRuntime {
             ha_types::ChatIntakeDispatchKind::SteerTask { task_id } => {
                 guard.update_stage("routing", 0, Some(&task_id), None);
                 (
-                    IntakeParseResult {
-                        decision: ExplicitIntakeDecision::RouteTask {
+                    IntakeParseResult::single(
+                        ExplicitIntakeDecision::RouteTask {
                             task_id,
                             action: "steer".into(),
                             directive: text.into(),
                         },
-                        session_title: None,
-                    },
+                        None,
+                    ),
                     guard,
                 )
             }
@@ -1547,12 +1556,18 @@ impl KernelRuntime {
             }
         };
 
+        let decisions = parsed.resolved_decisions();
+        let extra_keys = parsed.extra_keys;
         let mut tasks_map = std::collections::HashMap::new();
-        if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = parsed.decision {
-            if let Some(t) = self.read_scheduler().tasks.get(task_id).cloned() {
-                tasks_map.insert(task_id.clone(), t);
-            } else if let Some(t) = self.get_task(task_id) {
-                tasks_map.insert(task_id.clone(), Arc::new(t.snapshot));
+        for dec in &decisions {
+            if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = dec {
+                if !tasks_map.contains_key(task_id) {
+                    if let Some(t) = self.read_scheduler().tasks.get(task_id).cloned() {
+                        tasks_map.insert(task_id.clone(), t);
+                    } else if let Some(t) = self.get_task(task_id) {
+                        tasks_map.insert(task_id.clone(), Arc::new(t.snapshot));
+                    }
+                }
             }
         }
         let project_cwds = self.collect_project_cwds_map();
@@ -1562,25 +1577,65 @@ impl KernelRuntime {
             is_active_ceo_node: self.is_active_ceo_node(),
             is_fake_provider: self.config.provider_mode == "fake",
         };
-        let settlement = match s6_intake_settlement().run(
-            &settle_ctx,
-            IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
-                agent: agent.clone(),
-                session_id: Some(eff_session_id.clone()),
-                user_text: text.to_string(),
-                images: images.clone(),
-                chosen_provider: chosen_provider.clone(),
-                chosen_model: chosen_model.clone(),
-                delivery_event_id: normalized_delivery_id.clone(),
-                interactive_mode,
-                parsed,
-            })),
-        ) {
-            Ok(plan) => plan,
-            Err(err_msg) => {
-                guard.fail(&err_msg);
-                return Err(KernelError::Invalid(err_msg));
-            }
+        let is_multi_action = decisions.len() > 1;
+        let mut settlements = Vec::with_capacity(decisions.len());
+        for (idx, dec) in decisions.into_iter().enumerate() {
+            let action_delivery_id = if idx == 0 {
+                normalized_delivery_id.clone()
+            } else {
+                normalized_delivery_id
+                    .as_deref()
+                    .map(|id| format!("{id}:action:{idx}"))
+            };
+            let action_user_text = if is_multi_action {
+                match &dec {
+                    ExplicitIntakeDecision::RouteTask { directive, .. }
+                    | ExplicitIntakeDecision::Dispatch { directive, .. }
+                    | ExplicitIntakeDecision::RouteProject { directive, .. }
+                        if !directive.trim().is_empty() =>
+                    {
+                        directive.clone()
+                    }
+                    _ => text.to_string(),
+                }
+            } else {
+                text.to_string()
+            };
+            let settlement = match s6_intake_settlement().run(
+                &settle_ctx,
+                IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
+                    agent: agent.clone(),
+                    session_id: Some(eff_session_id.clone()),
+                    user_text: action_user_text,
+                    images: images.clone(),
+                    chosen_provider: chosen_provider.clone(),
+                    chosen_model: chosen_model.clone(),
+                    delivery_event_id: action_delivery_id,
+                    interactive_mode,
+                    parsed: IntakeParseResult::single(dec, parsed.session_title.clone()),
+                })),
+            ) {
+                Ok(plan) => plan,
+                Err(err_msg) => {
+                    guard.fail(&err_msg);
+                    return Err(KernelError::Invalid(err_msg));
+                }
+            };
+            settlements.push(settlement);
+        }
+        let action = if settlements.is_empty() {
+            let err_msg = KernelError::from(IntakeFailure::InvalidDecision).to_string();
+            guard.fail(&err_msg);
+            return Err(KernelError::Invalid(err_msg));
+        } else if settlements.len() == 1 {
+            PreparedIntakeAction::Settlement(
+                settlements
+                    .into_iter()
+                    .next()
+                    .expect("checked settlements.len() == 1"),
+            )
+        } else {
+            PreparedIntakeAction::MultiSettlement(settlements)
         };
 
         Ok(PreparedChatIntake {
@@ -1593,9 +1648,280 @@ impl KernelRuntime {
             delivery_event_id: normalized_delivery_id,
             selected_mcp_servers: Vec::new(),
             interactive_mode,
-            action: PreparedIntakeAction::Settlement(settlement),
+            extra_keys,
+            action,
             guard: Some(guard),
         })
+    }
+
+    async fn execute_single_intake_settlement(
+        self: &Arc<Self>,
+        plan: AdmittedIntakeSettlementBody,
+        eff_session_id: &str,
+        images: Vec<ImageAttachment>,
+        chosen_provider: Option<&str>,
+        chosen_model: Option<&str>,
+        delivery_event_id: Option<&str>,
+        selected_mcp_servers: &[String],
+    ) -> Result<SingleSettlementOutcome, KernelError> {
+        match plan.action {
+            IntakeSettlementAction::Answer {
+                answer,
+                auto_project_name,
+            } => {
+                self.append_chat_with_delivery_id_and_provider_in_session(
+                    crate::projection::ChatAppendInSession {
+                        role: "assistant",
+                        content: &answer,
+                        agent_key: Some(&plan.eff_agent_key),
+                        task_id: None,
+                        images: &[],
+                        delivery_event_id: None,
+                        provider_id: None,
+                        session_id: Some(eff_session_id),
+                    },
+                )?;
+                Ok(SingleSettlementOutcome {
+                    decision: json!({ "kind": "answer", "answer": answer }),
+                    task: None,
+                    task_id: None,
+                    auto_project_name,
+                })
+            }
+            IntakeSettlementAction::RouteProject {
+                target_project_id,
+                target_explicit_agent,
+                forwarded_user_chat,
+                system_ack_chat,
+                mut task_input,
+            } => {
+                if !selected_mcp_servers.is_empty() {
+                    task_input.enabled_mcp_servers = selected_mcp_servers.to_vec();
+                    let target_ak = task_input
+                        .agent_key
+                        .as_deref()
+                        .unwrap_or(&target_explicit_agent);
+                    if let Some(hdr) = self.resolve_selected_mcp_header(
+                        task_input.workspace_cwd.as_deref(),
+                        selected_mcp_servers,
+                        ha_types::ConsoleAgentRole::from_agent_key(target_ak),
+                        ha_types::policy_subagent_role_for(
+                            task_input.interactive_mode,
+                            task_input.subagent_role,
+                        ),
+                        false,
+                        !task_input.write_scope.is_empty(),
+                    ) {
+                        task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
+                    }
+                }
+                if task_input.provider_id.is_none() {
+                    task_input.provider_id = chosen_provider.map(ToString::to_string);
+                }
+                if task_input.model_override.is_none() {
+                    task_input.model_override = chosen_model.map(ToString::to_string);
+                }
+                let res = self.execute_cross_project_dispatch_plan(
+                    &plan.eff_agent_key,
+                    &target_project_id,
+                    &target_explicit_agent,
+                    &forwarded_user_chat,
+                    system_ack_chat,
+                    task_input,
+                )?;
+                let decision = res.get("decision").cloned().unwrap_or(Value::Null);
+                let task = res.get("task").cloned();
+                let task_id = task
+                    .as_ref()
+                    .and_then(|t| t.get("snapshot"))
+                    .and_then(|s| s.get("taskId"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                Ok(SingleSettlementOutcome {
+                    decision,
+                    task,
+                    task_id,
+                    auto_project_name: None,
+                })
+            }
+            IntakeSettlementAction::RelayAskUser {
+                mut task_input,
+                ask_user_args,
+            } => {
+                if !selected_mcp_servers.is_empty() {
+                    task_input.enabled_mcp_servers = selected_mcp_servers.to_vec();
+                    let target_ak = task_input
+                        .agent_key
+                        .as_deref()
+                        .unwrap_or(&plan.eff_agent_key);
+                    if let Some(hdr) = self.resolve_selected_mcp_header(
+                        task_input.workspace_cwd.as_deref(),
+                        selected_mcp_servers,
+                        ha_types::ConsoleAgentRole::from_agent_key(target_ak),
+                        ha_types::policy_subagent_role_for(
+                            task_input.interactive_mode,
+                            task_input.subagent_role,
+                        ),
+                        false,
+                        !task_input.write_scope.is_empty(),
+                    ) {
+                        task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
+                    }
+                }
+                if task_input.provider_id.is_none() {
+                    task_input.provider_id = chosen_provider.map(ToString::to_string);
+                }
+                if task_input.model_override.is_none() {
+                    task_input.model_override = chosen_model.map(ToString::to_string);
+                }
+                let created =
+                    self.create_task(task_input, false, CreateTrustLevel::Internal)?;
+                let tid = created.snapshot.task_id.clone();
+                let result = self
+                    .invoke_kernel_tool_http(&tid, "ask.user", ask_user_args)
+                    .await?;
+                if !result.ok {
+                    return Err(IntakeFailure::Forbidden.into());
+                }
+                let Some(waiting) = self.get_task(&tid) else {
+                    return Err(IntakeFailure::Forbidden.into());
+                };
+                let Some(approval) = waiting.snapshot.pending_approval.as_ref() else {
+                    return Err(IntakeFailure::Forbidden.into());
+                };
+                let question = approval.reason.clone();
+                if approval.requires_human {
+                    self.append_chat_with_delivery_id_and_provider_in_session(
+                        crate::projection::ChatAppendInSession {
+                            role: "assistant",
+                            content: &question,
+                            agent_key: Some(&plan.eff_agent_key),
+                            task_id: Some(&tid),
+                            images: &[],
+                            delivery_event_id: None,
+                            provider_id: None,
+                            session_id: Some(eff_session_id),
+                        },
+                    )?;
+                }
+                Ok(SingleSettlementOutcome {
+                    decision: json!({ "kind": "relay", "question": question }),
+                    task: Some(serde_json::to_value(waiting).unwrap_or(Value::Null)),
+                    task_id: Some(tid),
+                    auto_project_name: None,
+                })
+            }
+            IntakeSettlementAction::DispatchLocal { mut task_input } => {
+                if !selected_mcp_servers.is_empty() {
+                    task_input.enabled_mcp_servers = selected_mcp_servers.to_vec();
+                    let target_ak = task_input
+                        .agent_key
+                        .as_deref()
+                        .unwrap_or(&plan.eff_agent_key);
+                    if let Some(hdr) = self.resolve_selected_mcp_header(
+                        task_input.workspace_cwd.as_deref(),
+                        selected_mcp_servers,
+                        ha_types::ConsoleAgentRole::from_agent_key(target_ak),
+                        ha_types::policy_subagent_role_for(
+                            task_input.interactive_mode,
+                            task_input.subagent_role,
+                        ),
+                        false,
+                        !task_input.write_scope.is_empty(),
+                    ) {
+                        task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
+                    }
+                }
+                if task_input.provider_id.is_none() {
+                    task_input.provider_id = chosen_provider.map(ToString::to_string);
+                }
+                if task_input.model_override.is_none() {
+                    task_input.model_override = chosen_model.map(ToString::to_string);
+                }
+                let created =
+                    self.create_task(task_input, true, CreateTrustLevel::Internal)?;
+                let tid = created.snapshot.task_id.clone();
+                // Reused main-session tasks do not persist `input.enabled_mcp_servers`
+                // on the ReuseExisting route; merge the explicit per-command MCP
+                // selection onto the reused task so its tool admission sees it.
+                self.merge_task_enabled_mcp_servers(&tid, selected_mcp_servers)?;
+                Ok(SingleSettlementOutcome {
+                    decision: json!({ "kind": "dispatch" }),
+                    task: Some(serde_json::to_value(created).unwrap_or(Value::Null)),
+                    task_id: Some(tid),
+                    auto_project_name: None,
+                })
+            }
+            IntakeSettlementAction::AmendExistingTask { task_id, directive } => {
+                self.merge_task_enabled_mcp_servers(&task_id, selected_mcp_servers)?;
+                let amend_snap = self.get_task(&task_id).map(|t| t.snapshot);
+                let effective_directive = match amend_snap.as_ref().and_then(|s| {
+                    let holder = s.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
+                    self.resolve_selected_mcp_header(
+                        s.workspace_cwd.as_deref(),
+                        selected_mcp_servers,
+                        ha_types::ConsoleAgentRole::from_agent_key(holder),
+                        s.policy_subagent_role(),
+                        s.is_design_member(),
+                        !s.write_scope.is_empty(),
+                    )
+                }) {
+                    Some(hdr) => format!("{hdr}\n\n{directive}"),
+                    None => directive,
+                };
+                let delivered = self
+                    .deliver_followup_input_with_delivery_id(
+                        &task_id,
+                        &effective_directive,
+                        images,
+                        delivery_event_id,
+                    )
+                    .await?;
+                let patch_seq = delivered.snapshot.active_goal_patch_seq;
+                Ok(SingleSettlementOutcome {
+                    decision: json!({
+                        "kind": "followup",
+                        "taskId": task_id,
+                        "patchSeq": patch_seq
+                    }),
+                    task: Some(serde_json::to_value(delivered).unwrap_or(Value::Null)),
+                    task_id: Some(task_id),
+                    auto_project_name: None,
+                })
+            }
+            IntakeSettlementAction::SteerExistingTask { task_id, directive } => {
+                self.merge_task_enabled_mcp_servers(&task_id, selected_mcp_servers)?;
+                let steer_snap = self.get_task(&task_id).map(|t| t.snapshot);
+                let effective_directive = match steer_snap.as_ref().and_then(|s| {
+                    let holder = s.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
+                    self.resolve_selected_mcp_header(
+                        s.workspace_cwd.as_deref(),
+                        selected_mcp_servers,
+                        ha_types::ConsoleAgentRole::from_agent_key(holder),
+                        s.policy_subagent_role(),
+                        s.is_design_member(),
+                        !s.write_scope.is_empty(),
+                    )
+                }) {
+                    Some(hdr) => format!("{hdr}\n\n{directive}"),
+                    None => directive,
+                };
+                let steered = self
+                    .steer_task_with_delivery_id(
+                        &task_id,
+                        &effective_directive,
+                        images,
+                        delivery_event_id,
+                    )
+                    .await?;
+                Ok(SingleSettlementOutcome {
+                    decision: json!({ "kind": "steered", "taskId": task_id }),
+                    task: Some(serde_json::to_value(steered).unwrap_or(Value::Null)),
+                    task_id: Some(task_id),
+                    auto_project_name: None,
+                })
+            }
+        }
     }
 
     pub(crate) async fn execute_chat_intake(
@@ -1612,6 +1938,7 @@ impl KernelRuntime {
             delivery_event_id,
             selected_mcp_servers,
             interactive_mode,
+            extra_keys,
             action,
             mut guard,
         } = prepared;
@@ -1782,361 +2109,134 @@ impl KernelRuntime {
                     self.auto_rename_project_if_unlocked(&plan.own_project_id, new_name);
                 }
 
-                match plan.action {
-                    IntakeSettlementAction::Answer {
-                        answer,
-                        auto_project_name,
-                    } => {
-                        if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
-                            crate::projection::ChatAppendInSession {
-                                role: "assistant",
-                                content: &answer,
-                                agent_key: Some(&plan.eff_agent_key),
-                                task_id: None,
-                                images: &[],
-                                delivery_event_id: None,
-                                provider_id: None,
-                                session_id: Some(&eff_session_id),
-                            },
-                        ) {
-                            if let Some(g) = guard.take() {
-                                g.fail(&err.to_string());
-                            }
-                            return Err(err);
-                        }
-                        let mut res = json!({
-                            "sessionId": eff_session_id,
-                            "decision": { "kind": "answer", "answer": answer },
-                            "autoProjectName": auto_project_name
-                        });
+                let outcome = match self
+                    .execute_single_intake_settlement(
+                        plan,
+                        &eff_session_id,
+                        images,
+                        chosen_provider.as_deref(),
+                        chosen_model.as_deref(),
+                        delivery_event_id.as_deref(),
+                        &selected_mcp_servers,
+                    )
+                    .await
+                {
+                    Ok(out) => out,
+                    Err(err) => {
                         if let Some(g) = guard.take() {
-                            g.complete(&mut res, None);
+                            g.fail(&err.to_string());
                         }
-                        Ok(res)
+                        return Err(err);
                     }
-                    IntakeSettlementAction::RouteProject {
-                        target_project_id,
-                        target_explicit_agent,
-                        forwarded_user_chat,
-                        system_ack_chat,
-                        mut task_input,
-                    } => {
-                        if !selected_mcp_servers.is_empty() {
-                            task_input.enabled_mcp_servers = selected_mcp_servers.clone();
-                            let target_ak = task_input.agent_key.as_deref().unwrap_or(&target_explicit_agent);
-                            if let Some(hdr) = self.resolve_selected_mcp_header(
-                                task_input.workspace_cwd.as_deref(),
-                                &selected_mcp_servers,
-                                ha_types::ConsoleAgentRole::from_agent_key(target_ak),
-                                ha_types::policy_subagent_role_for(
-                                    task_input.interactive_mode,
-                                    task_input.subagent_role,
-                                ),
-                                false,
-                                !task_input.write_scope.is_empty(),
-                            ) {
-                                task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
-                            }
+                };
+                let mut res = json!({
+                    "sessionId": eff_session_id,
+                    "decision": outcome.decision,
+                });
+                if let Some(obj) = res.as_object_mut() {
+                    if let Some(task) = outcome.task {
+                        obj.insert("task".into(), task);
+                    }
+                    if let Some(auto_name) = outcome.auto_project_name {
+                        obj.insert("autoProjectName".into(), Value::String(auto_name));
+                    } else if outcome.decision.get("kind").and_then(Value::as_str) == Some("answer") {
+                        obj.insert("autoProjectName".into(), Value::Null);
+                    }
+                    if !extra_keys.is_empty() {
+                        obj.insert(
+                            "extraKeys".into(),
+                            Value::Object(extra_keys.into_iter().collect()),
+                        );
+                    }
+                }
+                if let Some(g) = guard.take() {
+                    g.complete(&mut res, outcome.task_id.as_deref());
+                }
+                Ok(res)
+            }
+            PreparedIntakeAction::MultiSettlement(admitted_list) => {
+                let plans: Vec<AdmittedIntakeSettlementBody> =
+                    admitted_list.into_iter().map(|a| *a.0).collect();
+                if let Some(first) = plans.first() {
+                    if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
+                        crate::projection::ChatAppendInSession {
+                            role: "user",
+                            content: &text,
+                            agent_key: Some(&first.eff_agent_key),
+                            task_id: first.user_chat_task_id.as_deref(),
+                            images: &images,
+                            delivery_event_id: delivery_event_id.as_deref(),
+                            provider_id: chosen_provider.as_deref(),
+                            session_id: Some(&eff_session_id),
+                        },
+                    ) {
+                        if let Some(g) = guard.take() {
+                            g.fail(&err.to_string());
                         }
-                        if task_input.provider_id.is_none() {
-                            task_input.provider_id = chosen_provider.clone();
-                        }
-                        if task_input.model_override.is_none() {
-                            task_input.model_override = chosen_model.clone();
-                        }
-                        match self.execute_cross_project_dispatch_plan(
-                            &plan.eff_agent_key,
-                            &target_project_id,
-                            &target_explicit_agent,
-                            &forwarded_user_chat,
-                            system_ack_chat,
-                            task_input,
-                        ) {
-                        Ok(mut res) => {
-                            if let Some(obj) = res.as_object_mut() {
-                                obj.insert("sessionId".into(), Value::String(eff_session_id));
-                            }
-                            let tid = res
-                                .get("task")
-                                .and_then(|t| t.get("snapshot"))
-                                .and_then(|s| s.get("taskId"))
-                                .and_then(Value::as_str)
-                                .map(ToString::to_string);
-                            if let Some(g) = guard.take() {
-                                g.complete(&mut res, tid.as_deref());
-                            }
-                            Ok(res)
-                        }
+                        return Err(err);
+                    }
+                    if let Some(ref new_name) = first.rename_own_project_to {
+                        self.auto_rename_project_if_unlocked(&first.own_project_id, new_name);
+                    }
+                }
+                let mut all_decisions = Vec::with_capacity(plans.len());
+                let mut all_tasks = Vec::new();
+                let mut first_task_id: Option<String> = None;
+                for (idx, plan) in plans.into_iter().enumerate() {
+                    let action_delivery_id = if idx == 0 {
+                        delivery_event_id.clone()
+                    } else {
+                        delivery_event_id
+                            .as_deref()
+                            .map(|id| format!("{id}:action:{idx}"))
+                    };
+                    let outcome = match self
+                        .execute_single_intake_settlement(
+                            plan,
+                            &eff_session_id,
+                            images.clone(),
+                            chosen_provider.as_deref(),
+                            chosen_model.as_deref(),
+                            action_delivery_id.as_deref(),
+                            &selected_mcp_servers,
+                        )
+                        .await
+                    {
+                        Ok(out) => out,
                         Err(err) => {
                             if let Some(g) = guard.take() {
                                 g.fail(&err.to_string());
                             }
-                            Err(err)
-                        }
-                    }
-                    }
-                    IntakeSettlementAction::RelayAskUser {
-                        mut task_input,
-                        ask_user_args,
-                    } => {
-                        if !selected_mcp_servers.is_empty() {
-                            task_input.enabled_mcp_servers = selected_mcp_servers.clone();
-                            let target_ak = task_input.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
-                            if let Some(hdr) = self.resolve_selected_mcp_header(
-                                task_input.workspace_cwd.as_deref(),
-                                &selected_mcp_servers,
-                                ha_types::ConsoleAgentRole::from_agent_key(target_ak),
-                                ha_types::policy_subagent_role_for(
-                                    task_input.interactive_mode,
-                                    task_input.subagent_role,
-                                ),
-                                false,
-                                !task_input.write_scope.is_empty(),
-                            ) {
-                                task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
-                            }
-                        }
-                        if task_input.provider_id.is_none() {
-                            task_input.provider_id = chosen_provider.clone();
-                        }
-                        if task_input.model_override.is_none() {
-                            task_input.model_override = chosen_model.clone();
-                        }
-                        let created = match self.create_task(
-                            task_input,
-                            false,
-                            CreateTrustLevel::Internal,
-                        ) {
-                            Ok(c) => c,
-                            Err(err) => {
-                                if let Some(g) = guard.take() {
-                                    g.fail(&err.to_string());
-                                }
-                                return Err(err);
-                            }
-                        };
-                        let tid = created.snapshot.task_id.clone();
-                        let result = match self
-                            .invoke_kernel_tool_http(&tid, "ask.user", ask_user_args)
-                            .await
-                        {
-                            Ok(r) => r,
-                            Err(err) => {
-                                if let Some(g) = guard.take() {
-                                    g.fail(&err.to_string());
-                                }
-                                return Err(err);
-                            }
-                        };
-                        if !result.ok {
-                            let ke: KernelError = IntakeFailure::Forbidden.into();
-                            if let Some(g) = guard.take() {
-                                g.fail(&ke.to_string());
-                            }
-                            return Err(ke);
-                        }
-                        let Some(waiting) = self.get_task(&tid) else {
-                            let ke: KernelError = IntakeFailure::Forbidden.into();
-                            if let Some(g) = guard.take() {
-                                g.fail(&ke.to_string());
-                            }
-                            return Err(ke);
-                        };
-                        let Some(approval) = waiting.snapshot.pending_approval.as_ref() else {
-                            let ke: KernelError = IntakeFailure::Forbidden.into();
-                            if let Some(g) = guard.take() {
-                                g.fail(&ke.to_string());
-                            }
-                            return Err(ke);
-                        };
-                        let question = approval.reason.clone();
-                        if approval.requires_human {
-                            if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
-                                crate::projection::ChatAppendInSession {
-                                    role: "assistant",
-                                    content: &question,
-                                    agent_key: Some(&plan.eff_agent_key),
-                                    task_id: Some(&tid),
-                                    images: &[],
-                                    delivery_event_id: None,
-                                    provider_id: None,
-                                    session_id: Some(&eff_session_id),
-                                },
-                            ) {
-                                if let Some(g) = guard.take() {
-                                    g.fail(&err.to_string());
-                                }
-                                return Err(err);
-                            }
-                        }
-                        let mut res = json!({
-                            "sessionId": eff_session_id,
-                            "decision": { "kind": "relay", "question": question },
-                            "task": waiting
-                        });
-                        if let Some(g) = guard.take() {
-                            g.complete(&mut res, Some(&tid));
-                        }
-                        Ok(res)
-                    }
-                    IntakeSettlementAction::DispatchLocal { mut task_input } => {
-                        if !selected_mcp_servers.is_empty() {
-                            task_input.enabled_mcp_servers = selected_mcp_servers.clone();
-                            let target_ak = task_input.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
-                            if let Some(hdr) = self.resolve_selected_mcp_header(
-                                task_input.workspace_cwd.as_deref(),
-                                &selected_mcp_servers,
-                                ha_types::ConsoleAgentRole::from_agent_key(target_ak),
-                                ha_types::policy_subagent_role_for(
-                                    task_input.interactive_mode,
-                                    task_input.subagent_role,
-                                ),
-                                false,
-                                !task_input.write_scope.is_empty(),
-                            ) {
-                                task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
-                            }
-                        }
-                        if task_input.provider_id.is_none() {
-                            task_input.provider_id = chosen_provider.clone();
-                        }
-                        if task_input.model_override.is_none() {
-                            task_input.model_override = chosen_model.clone();
-                        }
-                        match self.create_task(task_input, true, CreateTrustLevel::Internal) {
-                            Ok(created) => {
-                                let tid = created.snapshot.task_id.clone();
-                                // Reused main-session tasks do not persist `input.enabled_mcp_servers`
-                                // on the ReuseExisting route; merge the explicit per-command MCP
-                                // selection onto the reused task so its tool admission sees it.
-                                if let Err(err) = self.merge_task_enabled_mcp_servers(&tid, &selected_mcp_servers)
-                                {
-                                    if let Some(g) = guard.take() {
-                                        g.fail(&err.to_string());
-                                    }
-                                    return Err(err);
-                                }
-                                let mut res =
-                                    json!({ "sessionId": eff_session_id, "decision": { "kind": "dispatch" }, "task": created });
-                                if let Some(g) = guard.take() {
-                                    g.complete(&mut res, Some(&tid));
-                                }
-                                Ok(res)
-                            }
-                            Err(err) => {
-                                if let Some(g) = guard.take() {
-                                    g.fail(&err.to_string());
-                                }
-                                Err(err)
-                            }
-                        }
-                    }
-                    IntakeSettlementAction::AmendExistingTask { task_id, directive } => {
-                        if let Err(err) = self.merge_task_enabled_mcp_servers(&task_id, &selected_mcp_servers) {
-                            if let Some(g) = guard.take() {
-                                g.fail(&err.to_string());
-                            }
                             return Err(err);
                         }
-                        let amend_snap = self.get_task(&task_id).map(|t| t.snapshot);
-                        let effective_directive = match amend_snap.as_ref().and_then(|s| {
-                            let holder = s.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
-                            self.resolve_selected_mcp_header(
-                                s.workspace_cwd.as_deref(),
-                                &selected_mcp_servers,
-                                ha_types::ConsoleAgentRole::from_agent_key(holder),
-                                s.policy_subagent_role(),
-                                s.is_design_member(),
-                                !s.write_scope.is_empty(),
-                            )
-                        }) {
-                            Some(hdr) => format!("{hdr}\n\n{directive}"),
-                            None => directive,
-                        };
-                        match self
-                            .deliver_followup_input_with_delivery_id(
-                                &task_id,
-                                &effective_directive,
-                                images,
-                                delivery_event_id.as_deref(),
-                            )
-                            .await
-                        {
-                            Ok(delivered) => {
-                                let patch_seq = delivered.snapshot.active_goal_patch_seq;
-                                let mut res = json!({
-                                    "sessionId": eff_session_id,
-                                    "decision": {
-                                        "kind": "followup",
-                                        "taskId": task_id,
-                                        "patchSeq": patch_seq
-                                    },
-                                    "task": delivered
-                                });
-                                if let Some(g) = guard.take() {
-                                    g.complete(&mut res, Some(&task_id));
-                                }
-                                Ok(res)
-                            }
-                            Err(err) => {
-                                if let Some(g) = guard.take() {
-                                    g.fail(&err.to_string());
-                                }
-                                Err(err)
-                            }
-                        }
+                    };
+                    if first_task_id.is_none() {
+                        first_task_id = outcome.task_id;
                     }
-                    IntakeSettlementAction::SteerExistingTask { task_id, directive } => {
-                        if let Err(err) = self.merge_task_enabled_mcp_servers(&task_id, &selected_mcp_servers) {
-                            if let Some(g) = guard.take() {
-                                g.fail(&err.to_string());
-                            }
-                            return Err(err);
-                        }
-                        let steer_snap = self.get_task(&task_id).map(|t| t.snapshot);
-                        let effective_directive = match steer_snap.as_ref().and_then(|s| {
-                            let holder = s.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
-                            self.resolve_selected_mcp_header(
-                                s.workspace_cwd.as_deref(),
-                                &selected_mcp_servers,
-                                ha_types::ConsoleAgentRole::from_agent_key(holder),
-                                s.policy_subagent_role(),
-                                s.is_design_member(),
-                                !s.write_scope.is_empty(),
-                            )
-                        }) {
-                            Some(hdr) => format!("{hdr}\n\n{directive}"),
-                            None => directive,
-                        };
-                        match self
-                            .steer_task_with_delivery_id(
-                                &task_id,
-                                &effective_directive,
-                                images,
-                                delivery_event_id.as_deref(),
-                            )
-                            .await
-                        {
-                            Ok(steered) => {
-                                let mut res = json!({
-                                    "sessionId": eff_session_id,
-                                    "decision": { "kind": "steered", "taskId": task_id },
-                                    "task": steered
-                                });
-                                if let Some(g) = guard.take() {
-                                    g.complete(&mut res, Some(&task_id));
-                                }
-                                Ok(res)
-                            }
-                            Err(err) => {
-                                if let Some(g) = guard.take() {
-                                    g.fail(&err.to_string());
-                                }
-                                Err(err)
-                            }
-                        }
+                    all_decisions.push(outcome.decision);
+                    if let Some(task) = outcome.task {
+                        all_tasks.push(task);
                     }
                 }
+                let first_decision = all_decisions.first().cloned().unwrap_or(Value::Null);
+                let mut res = json!({
+                    "sessionId": eff_session_id,
+                    "decision": first_decision,
+                    "decisions": all_decisions,
+                    "tasks": all_tasks,
+                });
+                if !extra_keys.is_empty() {
+                    if let Some(obj) = res.as_object_mut() {
+                        obj.insert(
+                            "extraKeys".into(),
+                            Value::Object(extra_keys.into_iter().collect()),
+                        );
+                    }
+                }
+                if let Some(g) = guard.take() {
+                    g.complete(&mut res, first_task_id.as_deref());
+                }
+                Ok(res)
             }
         }
     }
@@ -2567,11 +2667,15 @@ impl KernelRuntime {
         let chat_agent_ok = intake_op::chat_agent(agent_key).ok();
         let repair_reason = {
             let mut tasks_for_repair = std::collections::HashMap::new();
-            if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = parsed.decision {
-                if let Some(t) = self.read_scheduler().tasks.get(task_id).cloned() {
-                    tasks_for_repair.insert(task_id.clone(), t);
-                } else if let Some(t) = self.get_task(task_id) {
-                    tasks_for_repair.insert(task_id.clone(), Arc::new(t.snapshot));
+            for dec in parsed.resolved_decisions() {
+                if let ExplicitIntakeDecision::RouteTask { ref task_id, .. } = dec {
+                    if !tasks_for_repair.contains_key(task_id) {
+                        if let Some(t) = self.read_scheduler().tasks.get(task_id).cloned() {
+                            tasks_for_repair.insert(task_id.clone(), t);
+                        } else if let Some(t) = self.get_task(task_id) {
+                            tasks_for_repair.insert(task_id.clone(), Arc::new(t.snapshot));
+                        }
+                    }
                 }
             }
             evaluate_intake_repair_need(chat_agent_ok.as_ref(), &parsed, &tasks_for_repair)
@@ -2653,6 +2757,13 @@ impl KernelRuntime {
     }
 }
 
+struct SingleSettlementOutcome {
+    decision: Value,
+    task: Option<Value>,
+    task_id: Option<String>,
+    auto_project_name: Option<String>,
+}
+
 struct DeterministicIntakeFastpathInput<'a> {
     agent: &'a ha_types::CanonicalAgentKey,
     has_session_binding: bool,
@@ -2681,56 +2792,6 @@ struct IntakeFastpathFallbackInput<'a> {
 }
 
 impl KernelRuntime {
-    fn tag_route_result_if_mentioned(
-        &self,
-        agent: &ha_types::CanonicalAgentKey,
-        eff_session_id: &str,
-        text: &str,
-        explicit_mode_is_steer: bool,
-    ) -> Option<IntakeParseResult> {
-        let target_slot = ha_types::effective_session_slot_key(
-            agent.canonical.as_str(),
-            Some(eff_session_id),
-        );
-        let st = self.read_scheduler();
-        let candidates: Vec<(String, Vec<String>)> = st
-            .tasks
-            .values()
-            .filter(|t| {
-                !t.archived
-                    && t.subagent_role.is_none()
-                    && t.parent_task_id.is_none()
-                    && t.stage != Some(ha_types::TaskStage::Closed)
-                    && t.status.is_live()
-                    && ha_types::task_projection_core::effective_runtime_session_slot(t.as_ref())
-                        == target_slot
-                    && intake_op::can_steer(agent, t.as_ref())
-            })
-            .map(|t| {
-                (
-                    t.task_id.clone(),
-                    crate::session_task_tags::task_active_goal_tags(t.as_ref()),
-                )
-            })
-            .collect();
-        let matched = crate::session_task_tags::mentioned_tag_task_ids(text, &candidates);
-        if matched.len() != 1 {
-            return None;
-        }
-        Some(IntakeParseResult {
-            decision: ExplicitIntakeDecision::RouteTask {
-                task_id: matched.into_iter().next().unwrap_or_default(),
-                action: if explicit_mode_is_steer {
-                    "steer".to_string()
-                } else {
-                    "amend".to_string()
-                },
-                directive: text.to_string(),
-            },
-            session_title: None,
-        })
-    }
-
     fn collect_live_steerable_session_roots(
         &self,
         agent: &ha_types::CanonicalAgentKey,
@@ -2805,45 +2866,6 @@ impl KernelRuntime {
         );
         let mut active_slot_root_ids: Vec<String> =
             slot_roots.iter().map(|t| t.task_id.clone()).collect();
-        let tag_candidates: Vec<(String, Vec<String>)> = slot_roots
-            .iter()
-            .map(|task| {
-                (
-                    task.task_id.clone(),
-                    crate::session_task_tags::task_active_goal_tags(task.as_ref()),
-                )
-            })
-            .collect();
-        let mentioned_tag_tids =
-            crate::session_task_tags::mentioned_tag_task_ids(text, &tag_candidates);
-        match evaluate_tag_mention_fastpath(mentioned_tag_tids.len(), explicit_mode_is_steer) {
-            TagMentionFastPathDecision::AmbiguousFallbackLlm => return Ok(None),
-            TagMentionFastPathDecision::RouteTagSteer => {
-                if let Some(tag_tid) = mentioned_tag_tids.into_iter().next() {
-                    return Ok(Some(IntakeParseResult {
-                        decision: ExplicitIntakeDecision::RouteTask {
-                            task_id: tag_tid,
-                            action: "steer".to_string(),
-                            directive: text.to_string(),
-                        },
-                        session_title: None,
-                    }));
-                }
-            }
-            TagMentionFastPathDecision::RouteTagAmend => {
-                if let Some(tag_tid) = mentioned_tag_tids.into_iter().next() {
-                    return Ok(Some(IntakeParseResult {
-                        decision: ExplicitIntakeDecision::RouteTask {
-                            task_id: tag_tid,
-                            action: "amend".to_string(),
-                            directive: text.to_string(),
-                        },
-                        session_title: None,
-                    }));
-                }
-            }
-            TagMentionFastPathDecision::NoMention => {}
-        }
         let is_global_ceo_routing = ha_operators::fsm::lookup_scope_visibility(
             ha_types::ConsoleAgentRole::from_agent_key(agent.canonical.as_str()),
         )
@@ -2861,35 +2883,39 @@ impl KernelRuntime {
         });
         match decision {
             DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer => Ok(resolved_tid.map(
-                |task_id| IntakeParseResult {
-                    decision: ExplicitIntakeDecision::RouteTask {
-                        task_id,
-                        action: "steer".to_string(),
-                        directive: text.to_string(),
-                    },
-                    session_title: None,
+                |task_id| {
+                    IntakeParseResult::single(
+                        ExplicitIntakeDecision::RouteTask {
+                            task_id,
+                            action: "steer".to_string(),
+                            directive: text.to_string(),
+                        },
+                        None,
+                    )
                 },
             )),
             DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend => Ok(resolved_tid.map(
-                |task_id| IntakeParseResult {
-                    decision: ExplicitIntakeDecision::RouteTask {
-                        task_id,
-                        action: "amend".to_string(),
-                        directive: text.to_string(),
-                    },
-                    session_title: None,
+                |task_id| {
+                    IntakeParseResult::single(
+                        ExplicitIntakeDecision::RouteTask {
+                            task_id,
+                            action: "amend".to_string(),
+                            directive: text.to_string(),
+                        },
+                        None,
+                    )
                 },
             )),
             DeterministicIntakeFastPathDecision::DispatchIdleSession => {
-                Ok(Some(IntakeParseResult {
-                    decision: ExplicitIntakeDecision::Dispatch {
+                Ok(Some(IntakeParseResult::single(
+                    ExplicitIntakeDecision::Dispatch {
                         title: dispatch_title_override
                             .unwrap_or_else(|| ha_types::PENDING_REQUIREMENT_TITLE.to_string()),
                         directive: text.to_string(),
                         target_agent_key: None,
                     },
-                    session_title: None,
-                }))
+                    None,
+                )))
             }
             DeterministicIntakeFastPathDecision::FallbackLlmClassify => Ok(None),
         }
@@ -2906,23 +2932,15 @@ impl KernelRuntime {
     ) -> Result<(IntakeParseResult, ActiveIntakeGuard), KernelError> {
         guard.update_stage("routing", 0, None, None);
         if self.config.provider_mode == "fake" {
-            if let Some(tag_routed) = self.tag_route_result_if_mentioned(
-                fastpath_args.agent,
-                fastpath_args.eff_session_id,
-                fastpath_args.text,
-                fastpath_args.explicit_mode_is_steer,
-            ) {
-                return Ok((tag_routed, guard));
-            }
             let parsed = match fastpath_args.dispatch_title_override {
-                Some(title) => IntakeParseResult {
-                    decision: ExplicitIntakeDecision::Dispatch {
+                Some(title) => IntakeParseResult::single(
+                    ExplicitIntakeDecision::Dispatch {
                         title,
                         directive: fastpath_args.text.into(),
                         target_agent_key: None,
                     },
-                    session_title: None,
-                },
+                    None,
+                ),
                 None => evaluate_fake_intake_parse_result(fastpath_args.text),
             };
             return Ok((parsed, guard));
@@ -2953,59 +2971,6 @@ impl KernelRuntime {
         }
     }
 
-    fn resolve_intake_upstream_degraded_fallback(
-        &self,
-        agent: &ha_types::CanonicalAgentKey,
-        eff_session_id: &str,
-        explicit_task_id: Option<&str>,
-        text: &str,
-        explicit_mode_is_steer: bool,
-        cutoff: Option<(u64, &str)>,
-        dispatch_title_override: Option<String>,
-    ) -> IntakeParseResult {
-        let target_slot = ha_types::effective_session_slot_key(
-            agent.canonical.as_str(),
-            Some(eff_session_id),
-        );
-        let (explicit_bound_tid, slot_roots) = self.collect_live_steerable_session_roots(
-            agent,
-            &target_slot,
-            explicit_task_id,
-            cutoff,
-        );
-        let best_tid = explicit_bound_tid.or_else(|| {
-            slot_roots
-                .iter()
-                .max_by(|a, b| {
-                    a.updated_at
-                        .cmp(&b.updated_at)
-                        .then_with(|| a.task_id.cmp(&b.task_id))
-                })
-                .map(|t| t.task_id.clone())
-        });
-        let decision = match best_tid {
-            Some(task_id) => ExplicitIntakeDecision::RouteTask {
-                task_id,
-                action: if explicit_mode_is_steer {
-                    "steer".to_string()
-                } else {
-                    "amend".to_string()
-                },
-                directive: text.to_string(),
-            },
-            None => ExplicitIntakeDecision::Dispatch {
-                title: dispatch_title_override
-                    .unwrap_or_else(|| ha_types::PENDING_REQUIREMENT_TITLE.to_string()),
-                directive: text.to_string(),
-                target_agent_key: None,
-            },
-        };
-        IntakeParseResult {
-            decision,
-            session_title: None,
-        }
-    }
-
     async fn resolve_intake_fastpath_or_fallback(
         &self,
         input: IntakeFastpathFallbackInput<'_>,
@@ -3025,7 +2990,6 @@ impl KernelRuntime {
             chosen_provider,
             chosen_model,
         } = input;
-        let fallback_title = dispatch_title_override.clone();
         let fastpath = self.resolve_deterministic_intake_fastpath(
             DeterministicIntakeFastpathInput {
                 agent,
@@ -3041,40 +3005,18 @@ impl KernelRuntime {
         match fastpath {
             Some(direct) => Ok(direct),
             None => {
-                let upstream_err_msg = KernelError::from(IntakeFailure::Upstream).to_string();
-                match self
-                    .run_real_intake_with_cutoff_in_session(RealIntakeRun {
-                        agent_key: agent.canonical.as_str(),
-                        session_id: eff_session_id,
-                        text,
-                        images,
-                        cutoff,
-                        guard: Some(guard),
-                        interactive_mode,
-                        explicit_provider_id: chosen_provider,
-                        explicit_model_override: chosen_model,
-                    })
-                    .await
-                {
-                    Ok(parsed) => Ok(parsed),
-                    Err(err) if err.to_string() == upstream_err_msg => {
-                        eprintln!(
-                            "[ha-runtime][intake] LLM intake router degraded for {} (session={}): falling back deterministically",
-                            agent.canonical,
-                            eff_session_id
-                        );
-                        Ok(self.resolve_intake_upstream_degraded_fallback(
-                            agent,
-                            eff_session_id,
-                            explicit_task_id,
-                            text,
-                            explicit_mode_is_steer,
-                            cutoff,
-                            fallback_title,
-                        ))
-                    }
-                    Err(err) => Err(err),
-                }
+                self.run_real_intake_with_cutoff_in_session(RealIntakeRun {
+                    agent_key: agent.canonical.as_str(),
+                    session_id: eff_session_id,
+                    text,
+                    images,
+                    cutoff,
+                    guard: Some(guard),
+                    interactive_mode,
+                    explicit_provider_id: chosen_provider,
+                    explicit_model_override: chosen_model,
+                })
+                .await
             }
         }
     }
