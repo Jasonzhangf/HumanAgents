@@ -383,10 +383,10 @@ pub fn synthesize_scope_status_json(
     ),
     policy: &CallChainProjectionPolicyTable,
 ) -> Value {
-    let scoped_project_id = admitted.scoped_project.as_ref().map(|p| p.as_str());
-    let caller_proj_id = project_id_from_agent_key(admitted.scope.caller_agent_key());
+    let scoped_project_id = admitted.scoped_project().map(|p| p.as_str());
+    let caller_proj_id = project_id_from_agent_key(admitted.scope().caller_agent_key());
     let s11_by_id: HashMap<&str, &ProjectedTaskBoardFacts> = admitted
-        .projected_tasks
+        .projected_tasks()
         .iter()
         .map(|f| (f.task_id.as_str(), f))
         .collect();
@@ -479,7 +479,7 @@ pub fn synthesize_scope_status_json(
                 .iter()
                 .filter(|p| {
                     logic::or(
-                        admitted.can_see_foreign_projects,
+                        admitted.can_see_foreign_projects(),
                         logic::and(
                             !caller_proj_id.is_empty(),
                             cmp::eq(caller_proj_id, p.id.as_str()),
@@ -509,7 +509,7 @@ pub fn synthesize_scope_status_json(
                         })
                 })
                 .collect();
-            logic::or(admitted.can_see_foreign_projects, !projs.is_empty()).then(|| {
+            logic::or(admitted.can_see_foreign_projects(), !projs.is_empty()).then(|| {
                 json!({
                     "workspaceId": w.id,
                     "name": w.name,
@@ -601,7 +601,7 @@ pub fn synthesize_unified_board_lanes_json(
     policy: &CallChainProjectionPolicyTable,
 ) -> Map<String, Value> {
     let s11_by_id: HashMap<&str, &ProjectedTaskBoardFacts> = admitted
-        .projected_tasks
+        .projected_tasks()
         .iter()
         .map(|f| (f.task_id.as_str(), f))
         .collect();

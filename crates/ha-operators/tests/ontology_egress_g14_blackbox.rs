@@ -92,9 +92,9 @@ fn s4_close_turn_and_s11_dead_upstream_preserve_explicit_egress_behavior() {
         .run(&close_ctx, close_req)
         .expect("s4_task_close_turn chip run")
         .expect("s4_task_close_turn admission");
-    assert_eq!(close_res.task.as_str(), "task-g14-close");
+    assert_eq!(close_res.task().as_str(), "task-g14-close");
     assert_eq!(
-        close_res.task.project().map(|p| p.as_str()),
+        close_res.task().project().map(|p| p.as_str()),
         Some("proj-g14")
     );
 

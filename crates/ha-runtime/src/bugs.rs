@@ -266,18 +266,20 @@ impl KernelRuntime {
         let rec = self
             .store
             .with_path_lock(&alloc_lock, || -> Result<BugRecord, KernelError> {
-                let bug_id = self.next_bug_id(&admitted.project, &admitted.kind);
-                let bug_ref = BugArchiveRef::new(&bug_id, admitted.project.clone())
+                let (project, kind, title, description, severity, created_by) =
+                    admitted.into_parts();
+                let bug_id = self.next_bug_id(&project, &kind);
+                let bug_ref = BugArchiveRef::new(&bug_id, project.clone())
                     .map_err(KernelError::Invalid)?;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let rec = BugRecord {
                     bug_id: bug_ref.as_str().to_string(),
-                    project_id: admitted.project.as_str().to_string(),
-                    kind: admitted.kind,
-                    title: admitted.title,
-                    description: admitted.description,
+                    project_id: project.as_str().to_string(),
+                    kind,
+                    title,
+                    description,
                     status: BugStatus::Open,
-                    severity: Some(admitted.severity),
+                    severity: Some(severity),
                     source: source
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
@@ -298,7 +300,7 @@ impl KernelRuntime {
                         .collect(),
                     linked_ticket_ids: Vec::new(),
                     resolution: None,
-                    created_by: admitted.created_by,
+                    created_by,
                     created_at: now.clone(),
                     updated_at: now,
                 };
@@ -1492,22 +1494,23 @@ fn update_bug_with_existing_and_ref(
         )
         .map_err(KernelError::Invalid)?;
 
+    let (bug_ref, _from, to, resolution) = admitted.into_parts();
     let mut data = BTreeMap::new();
     if plan.emit_status {
-        data.insert("status".into(), json!(admitted.to));
+        data.insert("status".into(), json!(to));
     }
     KernelRuntime::insert_non_empty(&mut data, "title", title);
     KernelRuntime::insert_non_empty(&mut data, "description", description);
     KernelRuntime::insert_non_empty(&mut data, "note", note);
     KernelRuntime::insert_non_empty(&mut data, "evidence", evidence);
-    if let Some(res) = &admitted.resolution {
+    if let Some(res) = &resolution {
         data.insert("resolution".into(), json!(res));
     }
     KernelRuntime::insert_non_empty(&mut data, "linkedTicketId", linked_ticket_id);
     if plan.closes_record {
         data.insert("discarded".into(), json!(plan.discard));
     }
-    rt.append_bug_event_and_broadcast(&admitted.bug, "bug.updated", data, updated_by)
+    rt.append_bug_event_and_broadcast(&bug_ref, "bug.updated", data, updated_by)
 }
 
 fn append_bug_center_dispatch_chat(
@@ -1612,10 +1615,9 @@ pub fn dispatch_bug_via_chip_with_mode(
             )
             .map_err(KernelError::Invalid)?;
 
-        let bug_ref = admitted.bug;
+        let (bug_ref, target) = admitted.into_parts();
         let project_ref = bug_ref.project();
         let explicit = default_explicit_agent_for_project(project_ref.as_str());
-        let target = admitted.target_agent_key;
         let ticket_ref = ticket
             .as_ref()
             .map(|t| TicketCommitmentRef::new(&t.ticket_id, project_ref.clone()))
@@ -1880,9 +1882,10 @@ pub fn dispatch_bugs_batch_to_explicit(
                 );
                 match admitted_plan {
                     Ok((admitted, plan)) => {
+                        let (bug_ref, _target) = admitted.into_parts();
                         valid.push((
                             bug,
-                            admitted.bug,
+                            bug_ref,
                             plan.task_kind,
                             plan.canonical_kind.to_string(),
                         ));

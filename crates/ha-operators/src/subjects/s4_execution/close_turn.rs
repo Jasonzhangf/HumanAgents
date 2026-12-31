@@ -1,4 +1,8 @@
 // @chip:circuit-pure
+use ha_types::{
+    __mint_seal, AdjudicatedCloseTurnConservationInput, AdmittedCloseTurnInput,
+    ValidatedCloseTurnOwnershipInput,
+};
 use ha_types::chip_chain::{Chain3, ChipChainSpec, ChipStepSpec};
 use pipeline_runtime::ontology::Effect;
 use super::*;
@@ -329,37 +333,40 @@ fn validate_task_close_mode(
     );
     let trimmed_reply = parse_gate::first_non_empty(&[req.user_reply]);
 
-    Ok(ValidatedCloseTurnOwnership {
-        mode: req.mode,
-        task,
-        closing_self,
-        holder: req.holder.to_string(),
-        outcome,
-        summary: summary.clone(),
-        user_summary: summary,
-        explicit_user_summary_provided: cmp::is_some(&trimmed_reply),
-        user_reply: trimmed_reply.map(ToString::to_string),
-        parsed_stop_reason,
-        next_step,
-        parsed_delivery_outcome,
-        effective_delivery_outcome,
-        checkpoint_title: req.checkpoint_title.map(ToString::to_string),
-        should_rollback: false,
-        explicit_verdict: None,
-        verified_review_report_path: None,
-        reviewed_delivery_version: None,
-        wait_since_board_seq: None,
-        wake_on_board: None,
-        is_shared_main_session: ctx.is_shared_main_session,
-        close_roles,
-        unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
-        has_inflight_delegations: ctx.has_inflight_delegations,
-        requires_engineering_review: ctx.requires_engineering_review,
-        has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
-        delivery_facts: ctx.delivery_facts.clone(),
-        delivery_facts_error: ctx.delivery_facts_error.clone(),
-        parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
-    })
+    Ok(ValidatedCloseTurnOwnership::mint(
+        __mint_seal(),
+        ValidatedCloseTurnOwnershipInput {
+            mode: req.mode,
+            task,
+            closing_self,
+            holder: req.holder.to_string(),
+            outcome,
+            summary: summary.clone(),
+            user_summary: summary,
+            explicit_user_summary_provided: cmp::is_some(&trimmed_reply),
+            user_reply: trimmed_reply.map(ToString::to_string),
+            parsed_stop_reason,
+            next_step,
+            parsed_delivery_outcome,
+            effective_delivery_outcome,
+            checkpoint_title: req.checkpoint_title.map(ToString::to_string),
+            should_rollback: false,
+            explicit_verdict: None,
+            verified_review_report_path: None,
+            reviewed_delivery_version: None,
+            wait_since_board_seq: None,
+            wake_on_board: None,
+            is_shared_main_session: ctx.is_shared_main_session,
+            close_roles,
+            unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
+            has_inflight_delegations: ctx.has_inflight_delegations,
+            requires_engineering_review: ctx.requires_engineering_review,
+            has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
+            delivery_facts: ctx.delivery_facts.clone(),
+            delivery_facts_error: ctx.delivery_facts_error.clone(),
+            parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
+        },
+    ))
 }
 
 fn validate_admit_close_mode(
@@ -374,37 +381,40 @@ fn validate_admit_close_mode(
     let summary = req.raw_summary.map(str::trim).unwrap_or_default().to_string();
     let parsed_delivery_outcome = parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
     let effective_delivery_outcome = parsed_delivery_outcome.or(target.delivery_outcome);
-    Ok(ValidatedCloseTurnOwnership {
-        mode: req.mode,
-        task,
-        closing_self,
-        holder: req.holder.to_string(),
-        outcome,
-        summary: summary.clone(),
-        user_summary: summary,
-        explicit_user_summary_provided: false,
-        user_reply: req.user_reply.map(ToString::to_string),
-        parsed_stop_reason: None,
-        next_step: None,
-        parsed_delivery_outcome,
-        effective_delivery_outcome,
-        checkpoint_title: req.checkpoint_title.map(ToString::to_string),
-        should_rollback: false,
-        explicit_verdict: None,
-        verified_review_report_path: None,
-        reviewed_delivery_version: None,
-        wait_since_board_seq: None,
-        wake_on_board: None,
-        is_shared_main_session: ctx.is_shared_main_session,
-        close_roles: Vec::new(),
-        unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
-        has_inflight_delegations: ctx.has_inflight_delegations,
-        requires_engineering_review: ctx.requires_engineering_review,
-        has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
-        delivery_facts: ctx.delivery_facts.clone(),
-        delivery_facts_error: ctx.delivery_facts_error.clone(),
-        parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
-    })
+    Ok(ValidatedCloseTurnOwnership::mint(
+        __mint_seal(),
+        ValidatedCloseTurnOwnershipInput {
+            mode: req.mode,
+            task,
+            closing_self,
+            holder: req.holder.to_string(),
+            outcome,
+            summary: summary.clone(),
+            user_summary: summary,
+            explicit_user_summary_provided: false,
+            user_reply: req.user_reply.map(ToString::to_string),
+            parsed_stop_reason: None,
+            next_step: None,
+            parsed_delivery_outcome,
+            effective_delivery_outcome,
+            checkpoint_title: req.checkpoint_title.map(ToString::to_string),
+            should_rollback: false,
+            explicit_verdict: None,
+            verified_review_report_path: None,
+            reviewed_delivery_version: None,
+            wait_since_board_seq: None,
+            wake_on_board: None,
+            is_shared_main_session: ctx.is_shared_main_session,
+            close_roles: Vec::new(),
+            unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
+            has_inflight_delegations: ctx.has_inflight_delegations,
+            requires_engineering_review: ctx.requires_engineering_review,
+            has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
+            delivery_facts: ctx.delivery_facts.clone(),
+            delivery_facts_error: ctx.delivery_facts_error.clone(),
+            parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
+        },
+    ))
 }
 
 fn verify_reviewer_turn_end_contract(
@@ -495,37 +505,40 @@ fn validate_turn_end_mode(
     let parsed_delivery_outcome = parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
     let effective_delivery_outcome = parsed_delivery_outcome.or(target.delivery_outcome);
 
-    Ok(ValidatedCloseTurnOwnership {
-        mode: req.mode,
-        task,
-        closing_self,
-        holder: req.holder.to_string(),
-        outcome,
-        summary,
-        user_summary,
-        explicit_user_summary_provided,
-        user_reply: req.user_reply.map(ToString::to_string),
-        parsed_stop_reason: None,
-        next_step: None,
-        parsed_delivery_outcome,
-        effective_delivery_outcome,
-        checkpoint_title: req.checkpoint_title.map(ToString::to_string),
-        should_rollback: req.should_rollback,
-        explicit_verdict,
-        verified_review_report_path,
-        reviewed_delivery_version,
-        wait_since_board_seq: req.wait_since_board_seq,
-        wake_on_board,
-        is_shared_main_session: ctx.is_shared_main_session,
-        close_roles: Vec::new(),
-        unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
-        has_inflight_delegations: ctx.has_inflight_delegations,
-        requires_engineering_review: ctx.requires_engineering_review,
-        has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
-        delivery_facts: ctx.delivery_facts.clone(),
-        delivery_facts_error: ctx.delivery_facts_error.clone(),
-        parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
-    })
+    Ok(ValidatedCloseTurnOwnership::mint(
+        __mint_seal(),
+        ValidatedCloseTurnOwnershipInput {
+            mode: req.mode,
+            task,
+            closing_self,
+            holder: req.holder.to_string(),
+            outcome,
+            summary,
+            user_summary,
+            explicit_user_summary_provided,
+            user_reply: req.user_reply.map(ToString::to_string),
+            parsed_stop_reason: None,
+            next_step: None,
+            parsed_delivery_outcome,
+            effective_delivery_outcome,
+            checkpoint_title: req.checkpoint_title.map(ToString::to_string),
+            should_rollback: req.should_rollback,
+            explicit_verdict,
+            verified_review_report_path,
+            reviewed_delivery_version,
+            wait_since_board_seq: req.wait_since_board_seq,
+            wake_on_board,
+            is_shared_main_session: ctx.is_shared_main_session,
+            close_roles: Vec::new(),
+            unsettled_inbound_ticket_id: ctx.unsettled_inbound_ticket_id.clone(),
+            has_inflight_delegations: ctx.has_inflight_delegations,
+            requires_engineering_review: ctx.requires_engineering_review,
+            has_valid_review_escalation_recipient: ctx.has_valid_review_escalation_recipient,
+            delivery_facts: ctx.delivery_facts.clone(),
+            delivery_facts_error: ctx.delivery_facts_error.clone(),
+            parent_prior_valid_rejection_count: ctx.parent_prior_valid_rejection_count,
+        },
+    ))
 }
 
 /// Step 1 of `s4_task_close_turn`: validates target identity, turn ownership epoch,
@@ -772,6 +785,7 @@ fn adjudicate_task_close_mode(
     target: &TaskSnapshot,
     v: ValidatedCloseTurnOwnership,
 ) -> Result<AdjudicatedCloseTurnConservation, KernelError> {
+    let mut v = v.into_parts();
     let is_user_facing_top_level =
         is_user_facing_top_level_task(target, &v.holder, v.closing_self);
     let delivery_verdict =
@@ -794,14 +808,11 @@ fn adjudicate_task_close_mode(
         ))
     })?;
 
-    let v = ValidatedCloseTurnOwnership {
-        user_reply: mux::mux2_owned(is_user_facing_top_level, v.user_reply, None),
-        explicit_user_summary_provided: logic::and(
-            is_user_facing_top_level,
-            v.explicit_user_summary_provided,
-        ),
-        ..v
-    };
+    v.user_reply = mux::mux2_owned(is_user_facing_top_level, v.user_reply, None);
+    v.explicit_user_summary_provided = logic::and(
+        is_user_facing_top_level,
+        v.explicit_user_summary_provided,
+    );
 
     let contract_verdict = evaluate_user_facing_close_contract(UserFacingCloseContractFacts {
         is_user_facing_top_level,
@@ -856,34 +867,37 @@ fn adjudicate_task_close_mode(
         &verified_review_receipt_id,
         v.effective_delivery_outcome,
     );
-    Ok(AdjudicatedCloseTurnConservation {
-        mode: v.mode,
-        task: v.task,
-        closing_self: v.closing_self,
-        holder: v.holder,
-        effect: CloseTurnEffectKind::Close,
-        outcome: v.outcome,
-        ui_conclusion_outcome,
-        summary: v.summary,
-        user_summary: v.user_summary,
-        explicit_user_summary_provided: v.explicit_user_summary_provided,
-        user_reply: v.user_reply,
-        stop_reason: v.parsed_stop_reason,
-        next_step: v.next_step,
-        parsed_delivery_outcome: v.parsed_delivery_outcome,
-        effective_delivery_outcome: derived_delivery_outcome,
-        checkpoint_title: v.checkpoint_title,
-        close_roles: v.close_roles,
-        turn_end_task_status: Some(TaskStatus::Succeeded),
-        review_breaker_escalated: false,
-        explicit_verdict: v.explicit_verdict,
-        verified_review_report_path: v.verified_review_report_path,
-        reviewed_delivery_version: v.reviewed_delivery_version,
-        verified_review_receipt_id,
-        wait_since_board_seq: v.wait_since_board_seq,
-        wake_on_board: v.wake_on_board,
-        parent_prior_valid_rejection_count: v.parent_prior_valid_rejection_count,
-    })
+    Ok(AdjudicatedCloseTurnConservation::mint(
+        __mint_seal(),
+        AdjudicatedCloseTurnConservationInput {
+            mode: v.mode,
+            task: v.task,
+            closing_self: v.closing_self,
+            holder: v.holder,
+            effect: CloseTurnEffectKind::Close,
+            outcome: v.outcome,
+            ui_conclusion_outcome,
+            summary: v.summary,
+            user_summary: v.user_summary,
+            explicit_user_summary_provided: v.explicit_user_summary_provided,
+            user_reply: v.user_reply,
+            stop_reason: v.parsed_stop_reason,
+            next_step: v.next_step,
+            parsed_delivery_outcome: v.parsed_delivery_outcome,
+            effective_delivery_outcome: derived_delivery_outcome,
+            checkpoint_title: v.checkpoint_title,
+            close_roles: v.close_roles,
+            turn_end_task_status: Some(TaskStatus::Succeeded),
+            review_breaker_escalated: false,
+            explicit_verdict: v.explicit_verdict,
+            verified_review_report_path: v.verified_review_report_path,
+            reviewed_delivery_version: v.reviewed_delivery_version,
+            verified_review_receipt_id,
+            wait_since_board_seq: v.wait_since_board_seq,
+            wake_on_board: v.wake_on_board,
+            parent_prior_valid_rejection_count: v.parent_prior_valid_rejection_count,
+        },
+    ))
 }
 
 fn adjudicate_admit_close_mode(
@@ -891,6 +905,7 @@ fn adjudicate_admit_close_mode(
     target: &TaskSnapshot,
     v: ValidatedCloseTurnOwnership,
 ) -> Result<AdjudicatedCloseTurnConservation, KernelError> {
+    let v = v.into_parts();
     let verified_review_receipt_id = evaluate_close_conservation(
         target,
         logic::and(v.closing_self, v.is_shared_main_session),
@@ -907,34 +922,37 @@ fn adjudicate_admit_close_mode(
         &verified_review_receipt_id,
         v.effective_delivery_outcome,
     );
-    Ok(AdjudicatedCloseTurnConservation {
-        mode: v.mode,
-        task: v.task,
-        closing_self: v.closing_self,
-        holder: v.holder,
-        effect: CloseTurnEffectKind::Close,
-        ui_conclusion_outcome: v.outcome.clone(),
-        outcome: v.outcome,
-        summary: v.summary,
-        user_summary: v.user_summary,
-        explicit_user_summary_provided: v.explicit_user_summary_provided,
-        user_reply: v.user_reply,
-        stop_reason: None,
-        next_step: None,
-        parsed_delivery_outcome: v.parsed_delivery_outcome,
-        effective_delivery_outcome: derived_delivery_outcome,
-        checkpoint_title: v.checkpoint_title,
-        close_roles: v.close_roles,
-        turn_end_task_status: Some(TaskStatus::Succeeded),
-        review_breaker_escalated: false,
-        explicit_verdict: v.explicit_verdict,
-        verified_review_report_path: v.verified_review_report_path,
-        reviewed_delivery_version: v.reviewed_delivery_version,
-        verified_review_receipt_id,
-        wait_since_board_seq: v.wait_since_board_seq,
-        wake_on_board: v.wake_on_board,
-        parent_prior_valid_rejection_count: v.parent_prior_valid_rejection_count,
-    })
+    Ok(AdjudicatedCloseTurnConservation::mint(
+        __mint_seal(),
+        AdjudicatedCloseTurnConservationInput {
+            mode: v.mode,
+            task: v.task,
+            closing_self: v.closing_self,
+            holder: v.holder,
+            effect: CloseTurnEffectKind::Close,
+            ui_conclusion_outcome: v.outcome.clone(),
+            outcome: v.outcome,
+            summary: v.summary,
+            user_summary: v.user_summary,
+            explicit_user_summary_provided: v.explicit_user_summary_provided,
+            user_reply: v.user_reply,
+            stop_reason: None,
+            next_step: None,
+            parsed_delivery_outcome: v.parsed_delivery_outcome,
+            effective_delivery_outcome: derived_delivery_outcome,
+            checkpoint_title: v.checkpoint_title,
+            close_roles: v.close_roles,
+            turn_end_task_status: Some(TaskStatus::Succeeded),
+            review_breaker_escalated: false,
+            explicit_verdict: v.explicit_verdict,
+            verified_review_report_path: v.verified_review_report_path,
+            reviewed_delivery_version: v.reviewed_delivery_version,
+            verified_review_receipt_id,
+            wait_since_board_seq: v.wait_since_board_seq,
+            wake_on_board: v.wake_on_board,
+            parent_prior_valid_rejection_count: v.parent_prior_valid_rejection_count,
+        },
+    ))
 }
 
 fn prefix_breaker_tag(text: String, tag: &str) -> String {
@@ -952,6 +970,7 @@ fn adjudicate_turn_end_mode(
     target: &TaskSnapshot,
     v: ValidatedCloseTurnOwnership,
 ) -> Result<AdjudicatedCloseTurnConservation, KernelError> {
+    let v = v.into_parts();
     let non_succeeded_with_live_children = logic::and(
         logic::not(cmp::eq(v.outcome.as_str(), "succeeded")),
         logic::not(ctx.live_child_ids.is_empty()),
@@ -1130,34 +1149,37 @@ fn adjudicate_turn_end_mode(
         |_| Ok(None),
     )?;
 
-    Ok(AdjudicatedCloseTurnConservation {
-        mode: v.mode,
-        task: v.task,
-        closing_self: v.closing_self,
-        holder: v.holder,
-        effect,
-        ui_conclusion_outcome: outcome.clone(),
-        outcome,
-        summary,
-        user_summary,
-        explicit_user_summary_provided: v.explicit_user_summary_provided,
-        user_reply: v.user_reply,
-        stop_reason: None,
-        next_step: None,
-        parsed_delivery_outcome: v.parsed_delivery_outcome,
-        effective_delivery_outcome: v.effective_delivery_outcome,
-        checkpoint_title: v.checkpoint_title,
-        close_roles: v.close_roles,
-        turn_end_task_status,
-        review_breaker_escalated,
-        explicit_verdict: v.explicit_verdict,
-        verified_review_report_path: v.verified_review_report_path,
-        reviewed_delivery_version: v.reviewed_delivery_version,
-        verified_review_receipt_id,
-        wait_since_board_seq: v.wait_since_board_seq,
-        wake_on_board: v.wake_on_board,
-        parent_prior_valid_rejection_count: v.parent_prior_valid_rejection_count,
-    })
+    Ok(AdjudicatedCloseTurnConservation::mint(
+        __mint_seal(),
+        AdjudicatedCloseTurnConservationInput {
+            mode: v.mode,
+            task: v.task,
+            closing_self: v.closing_self,
+            holder: v.holder,
+            effect,
+            ui_conclusion_outcome: outcome.clone(),
+            outcome,
+            summary,
+            user_summary,
+            explicit_user_summary_provided: v.explicit_user_summary_provided,
+            user_reply: v.user_reply,
+            stop_reason: None,
+            next_step: None,
+            parsed_delivery_outcome: v.parsed_delivery_outcome,
+            effective_delivery_outcome: v.effective_delivery_outcome,
+            checkpoint_title: v.checkpoint_title,
+            close_roles: v.close_roles,
+            turn_end_task_status,
+            review_breaker_escalated,
+            explicit_verdict: v.explicit_verdict,
+            verified_review_report_path: v.verified_review_report_path,
+            reviewed_delivery_version: v.reviewed_delivery_version,
+            verified_review_receipt_id,
+            wait_since_board_seq: v.wait_since_board_seq,
+            wake_on_board: v.wake_on_board,
+            parent_prior_valid_rejection_count: v.parent_prior_valid_rejection_count,
+        },
+    ))
 }
 
 /// Step 2 of `s4_task_close_turn`: adjudicates `CROSS_OBJECT_EXIT_TABLE` (user-facing close
@@ -1171,9 +1193,10 @@ fn adjudicate_close_turn_conservation(
         let target = ctx
             .target_task
             .as_ref()
-            .ok_or_else(|| KernelError::UnknownTask(v.task.task_id().to_string()))?;
-        let (_, run) = lut::lookup_unique(CLOSE_TURN_CONSERVATION_MODE_TABLE, |(mode, _)| {
-            cmp::eq(*mode, v.mode)
+            .ok_or_else(|| KernelError::UnknownTask(v.task().task_id().to_string()))?;
+        let mode = v.mode();
+        let (_, run) = lut::lookup_unique(CLOSE_TURN_CONSERVATION_MODE_TABLE, |(m, _)| {
+            cmp::eq(*m, mode)
         })
         .expect("CLOSE_TURN_CONSERVATION_MODE_TABLE covers every CloseTurnMode");
         run(ctx, target, v)
@@ -1184,41 +1207,45 @@ fn plan_close_or_admit_side_effects(
     _target: &TaskSnapshot,
     a: AdjudicatedCloseTurnConservation,
 ) -> Result<AdmittedCloseTurn, KernelError> {
+    let a = a.into_parts();
     let effective_user_delivery =
         parse_gate::first_non_empty_or(&[a.user_reply.as_deref()], a.summary.as_str())
             .to_string();
-    Ok(AdmittedCloseTurn {
-        mode: a.mode,
-        task: a.task,
-        closing_self: a.closing_self,
-        effect: a.effect,
-        ui_conclusion_outcome: a.ui_conclusion_outcome,
-        outcome: a.outcome,
-        summary: a.summary,
-        user_summary: a.user_summary,
-        explicit_user_summary_provided: a.explicit_user_summary_provided,
-        effective_user_delivery,
-        stop_reason: a.stop_reason,
-        next_step: a.next_step,
-        parsed_delivery_outcome: a.parsed_delivery_outcome,
-        effective_delivery_outcome: a.effective_delivery_outcome,
-        close_roles: a.close_roles,
-        turn_end_task_status: a.turn_end_task_status,
-        review_breaker_escalated: false,
-        explicit_verdict: a.explicit_verdict,
-        verified_review_report_path: a.verified_review_report_path,
-        reviewed_delivery_version: a.reviewed_delivery_version,
-        verified_review_receipt_id: a.verified_review_receipt_id,
-        wait_since_board_seq: None,
-        wake_on_board: None,
-        hybrid_handoff: CloseTurnHybridHandoffAction::NotApplicable,
-        auto_project_name: None,
-        emit_user_chat: false,
-        update_in_memory_task: true,
-        retain_from_queue: false,
-        check_board_lost_wakeup: false,
-        post_review_ok_board_message: false,
-    })
+    Ok(AdmittedCloseTurn::mint(
+        __mint_seal(),
+        AdmittedCloseTurnInput {
+            mode: a.mode,
+            task: a.task,
+            closing_self: a.closing_self,
+            effect: a.effect,
+            ui_conclusion_outcome: a.ui_conclusion_outcome,
+            outcome: a.outcome,
+            summary: a.summary,
+            user_summary: a.user_summary,
+            explicit_user_summary_provided: a.explicit_user_summary_provided,
+            effective_user_delivery,
+            stop_reason: a.stop_reason,
+            next_step: a.next_step,
+            parsed_delivery_outcome: a.parsed_delivery_outcome,
+            effective_delivery_outcome: a.effective_delivery_outcome,
+            close_roles: a.close_roles,
+            turn_end_task_status: a.turn_end_task_status,
+            review_breaker_escalated: false,
+            explicit_verdict: a.explicit_verdict,
+            verified_review_report_path: a.verified_review_report_path,
+            reviewed_delivery_version: a.reviewed_delivery_version,
+            verified_review_receipt_id: a.verified_review_receipt_id,
+            wait_since_board_seq: None,
+            wake_on_board: None,
+            hybrid_handoff: CloseTurnHybridHandoffAction::NotApplicable,
+            auto_project_name: None,
+            emit_user_chat: false,
+            update_in_memory_task: true,
+            retain_from_queue: false,
+            check_board_lost_wakeup: false,
+            post_review_ok_board_message: false,
+        },
+    ))
 }
 
 fn evaluate_turn_end_hybrid_handoff(
@@ -1227,7 +1254,7 @@ fn evaluate_turn_end_hybrid_handoff(
 ) -> Result<CloseTurnHybridHandoffAction, KernelError> {
     let actor_role = HybridHandoffActorRole::from_subagent_role(target.subagent_role);
     let eligible_actor = logic::and(
-        cmp::eq(a.effect, CloseTurnEffectKind::Return),
+        cmp::eq(a.effect(), CloseTurnEffectKind::Return),
         cmp::ne(actor_role, HybridHandoffActorRole::Other),
     );
     mux::mux2_lazy(
@@ -1240,22 +1267,22 @@ fn evaluate_turn_end_hybrid_handoff(
             let adds_valid_rejection = logic::all(&[
                 cmp::eq(role, HybridHandoffActorRole::Reviewer),
                 cmp::is_some(&parent_tid),
-                cmp::eq(adj.outcome.as_str(), "succeeded"),
-                cmp::eq(adj.explicit_verdict.as_deref(), Some("rejected")),
-                cmp::is_some(&adj.verified_review_report_path),
+                cmp::eq(adj.outcome(), "succeeded"),
+                cmp::eq(adj.explicit_verdict(), Some("rejected")),
+                cmp::is_some(&adj.verified_review_report_path()),
             ]);
             let rejection_breaker_tripped = cmp::ge(
-                adj.parent_prior_valid_rejection_count + usize::from(adds_valid_rejection),
+                adj.parent_prior_valid_rejection_count() + usize::from(adds_valid_rejection),
                 ha_types::MAX_REVIEW_REJECT_ROUNDS,
             );
             let action = evaluate_hybrid_board_handoff(HybridBoardHandoffFacts {
                 actor_role: role,
-                outcome_succeeded: cmp::eq(adj.outcome.as_str(), "succeeded"),
+                outcome_succeeded: cmp::eq(adj.outcome(), "succeeded"),
                 delivery_outcome_pending_review: cmp::eq(
-                    adj.effective_delivery_outcome,
+                    adj.effective_delivery_outcome(),
                     Some(DeliveryOutcome::ExecutedPendingReview),
                 ),
-                review_verdict: HybridReviewVerdict::from_opt(adj.explicit_verdict.as_deref()),
+                review_verdict: HybridReviewVerdict::from_opt(adj.explicit_verdict()),
                 rejection_breaker_tripped,
             })
             .map_err(KernelError::Invalid)?;
@@ -1277,12 +1304,13 @@ fn plan_turn_end_side_effects(
     target: &TaskSnapshot,
     a: AdjudicatedCloseTurnConservation,
 ) -> Result<AdmittedCloseTurn, KernelError> {
+    let hybrid_handoff = evaluate_turn_end_hybrid_handoff(target, &a)?;
+    let a = a.into_parts();
     let holder_turn_policy = lookup_role_policy_for_key(
         &a.holder,
         target.policy_subagent_role(),
         target.is_design_member(),
     );
-    let hybrid_handoff = evaluate_turn_end_hybrid_handoff(target, &a)?;
 
     let ckpt_title = a.checkpoint_title.as_deref().or(Some(a.summary.as_str()));
     let auto_project_name = target
@@ -1310,38 +1338,41 @@ fn plan_turn_end_side_effects(
         cmp::eq(a.explicit_verdict.as_deref(), Some("ok")),
     );
 
-    Ok(AdmittedCloseTurn {
-        mode: a.mode,
-        task: a.task,
-        closing_self: a.closing_self,
-        effect: a.effect,
-        ui_conclusion_outcome: a.ui_conclusion_outcome,
-        outcome: a.outcome,
-        summary: a.summary,
-        user_summary: user_summary.clone(),
-        explicit_user_summary_provided: a.explicit_user_summary_provided,
-        effective_user_delivery: user_summary,
-        stop_reason: a.stop_reason,
-        next_step: a.next_step,
-        parsed_delivery_outcome: a.parsed_delivery_outcome,
-        effective_delivery_outcome: a.effective_delivery_outcome,
-        close_roles: a.close_roles,
-        turn_end_task_status: a.turn_end_task_status,
-        review_breaker_escalated: a.review_breaker_escalated,
-        explicit_verdict: a.explicit_verdict,
-        verified_review_report_path: a.verified_review_report_path,
-        reviewed_delivery_version: a.reviewed_delivery_version,
-        verified_review_receipt_id: a.verified_review_receipt_id,
-        wait_since_board_seq: a.wait_since_board_seq,
-        wake_on_board: a.wake_on_board,
-        hybrid_handoff,
-        auto_project_name,
-        emit_user_chat,
-        update_in_memory_task: side_flags.update_in_memory_task,
-        retain_from_queue: side_flags.retain_from_queue,
-        check_board_lost_wakeup: side_flags.check_board_lost_wakeup,
-        post_review_ok_board_message,
-    })
+    Ok(AdmittedCloseTurn::mint(
+        __mint_seal(),
+        AdmittedCloseTurnInput {
+            mode: a.mode,
+            task: a.task,
+            closing_self: a.closing_self,
+            effect: a.effect,
+            ui_conclusion_outcome: a.ui_conclusion_outcome,
+            outcome: a.outcome,
+            summary: a.summary,
+            user_summary: user_summary.clone(),
+            explicit_user_summary_provided: a.explicit_user_summary_provided,
+            effective_user_delivery: user_summary,
+            stop_reason: a.stop_reason,
+            next_step: a.next_step,
+            parsed_delivery_outcome: a.parsed_delivery_outcome,
+            effective_delivery_outcome: a.effective_delivery_outcome,
+            close_roles: a.close_roles,
+            turn_end_task_status: a.turn_end_task_status,
+            review_breaker_escalated: a.review_breaker_escalated,
+            explicit_verdict: a.explicit_verdict,
+            verified_review_report_path: a.verified_review_report_path,
+            reviewed_delivery_version: a.reviewed_delivery_version,
+            verified_review_receipt_id: a.verified_review_receipt_id,
+            wait_since_board_seq: a.wait_since_board_seq,
+            wake_on_board: a.wake_on_board,
+            hybrid_handoff,
+            auto_project_name,
+            emit_user_chat,
+            update_in_memory_task: side_flags.update_in_memory_task,
+            retain_from_queue: side_flags.retain_from_queue,
+            check_board_lost_wakeup: side_flags.check_board_lost_wakeup,
+            post_review_ok_board_message,
+        },
+    ))
 }
 
 /// Step 3 of `s4_task_close_turn`: plans delegation returns, hybrid Swarm-Board peer handoffs,
@@ -1354,9 +1385,10 @@ fn plan_close_turn_side_effects(
         let target = ctx
             .target_task
             .as_ref()
-            .ok_or_else(|| KernelError::UnknownTask(a.task.task_id().to_string()))?;
-        let (_, run) = lut::lookup_unique(CLOSE_TURN_SIDE_EFFECT_MODE_TABLE, |(mode, _)| {
-            cmp::eq(*mode, a.mode)
+            .ok_or_else(|| KernelError::UnknownTask(a.task().task_id().to_string()))?;
+        let mode = a.mode();
+        let (_, run) = lut::lookup_unique(CLOSE_TURN_SIDE_EFFECT_MODE_TABLE, |(m, _)| {
+            cmp::eq(*m, mode)
         })
         .expect("CLOSE_TURN_SIDE_EFFECT_MODE_TABLE covers every CloseTurnMode");
         run(target, a)

@@ -13,9 +13,9 @@ use crate::fsm::{
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
-    AdmittedWorkspaceCreate, AuthorizedPolicyPlan, AuthorizedPolicyScope, PolicyActionKind,
-    PolicyMutationRequest, PolicyScope, ValidatedPolicyScope, ValidatedWorkspaceRole,
-    WorkspaceCreateRequest,
+    __mint_seal, AdmittedWorkspaceCreate, AdmittedWorkspaceCreateInput, AuthorizedPolicyPlan,
+    AuthorizedPolicyScope, PolicyActionKind, PolicyMutationRequest, PolicyScope,
+    ValidatedPolicyScope, ValidatedWorkspaceRole, WorkspaceCreateRequest,
 };
 use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, lut};
@@ -68,10 +68,11 @@ fn validate_scope(
             )
         })?;
     let PolicyScopeKind::Project = kind else {
-        return Ok(ValidatedPolicyScope {
+        return Ok(ValidatedPolicyScope::mint(
+            __mint_seal(),
             request,
-            scope: PolicyScope::Global,
-        });
+            PolicyScope::Global,
+        ));
     };
     let scope = PolicyScope::Project(request.target_project.clone().ok_or_else(|| {
         format_agent_error(
@@ -79,7 +80,7 @@ fn validate_scope(
             "policy.manage(scope=project) 必须指定有效的 projectId",
         )
     })?);
-    Ok(ValidatedPolicyScope { request, scope })
+    Ok(ValidatedPolicyScope::mint(__mint_seal(), request, scope))
 }
 
 fn policy_mutation_scope(scope: &PolicyScope) -> PolicyMutationScope<'_> {
@@ -94,14 +95,14 @@ fn adjudicate_policy_authority(
     _policy: &S1PolicyGovernanceTable,
     validated: ValidatedPolicyScope,
 ) -> Result<AuthorizedPolicyScope, String> {
-    let ValidatedPolicyScope { request, scope } = validated;
+    let (request, scope) = validated.into_parts();
     let target = policy_mutation_scope(&scope);
     authorize_policy_table_mutation(
         request.actor_role,
         request.actor_project.as_ref().map(|p| p.as_str()),
         target,
     )?;
-    Ok(AuthorizedPolicyScope { request, scope })
+    Ok(AuthorizedPolicyScope::mint(__mint_seal(), request, scope))
 }
 
 /// Selects the mutating action for an authorized scope.
@@ -109,7 +110,7 @@ fn build_policy_action(
     policy: &S1PolicyGovernanceTable,
     authorized: AuthorizedPolicyScope,
 ) -> Result<AuthorizedPolicyPlan, String> {
-    let AuthorizedPolicyScope { request, scope } = authorized;
+    let (request, scope) = authorized.into_parts();
     let wire = request.action.as_str();
     let action = lut::lookup_value(policy.action_rules, &wire)
         .map_err(str::to_string)?
@@ -118,12 +119,13 @@ fn build_policy_action(
                 "policy.manage: 未知 action `{wire}`（仅支持 inspect / update_policy / add_allowed_path / remove_allowed_path）"
             )
         })?;
-    Ok(AuthorizedPolicyPlan {
-        actor_role: request.actor_role,
+    Ok(AuthorizedPolicyPlan::mint(
+        __mint_seal(),
+        request.actor_role,
         action,
         scope,
-        target_project: request.target_project,
-    })
+        request.target_project,
+    ))
 }
 
 pub const CHIP_CHAIN_S1_POLICY_GOVERNANCE: ChipChainSpec<3> = ChipChainSpec::new(
@@ -220,7 +222,7 @@ fn authorize_workspace_role(
             ),
         ));
     };
-    Ok(ValidatedWorkspaceRole { request })
+    Ok(ValidatedWorkspaceRole::mint(__mint_seal(), request))
 }
 
 /// Step 2 of `s1_workspace_create`: enforces non-empty cwd, data_root isolation, and local dir bounds.
@@ -228,7 +230,7 @@ fn validate_workspace_path_spec(
     policy: &S1WorkspaceCreatePolicyTable,
     validated: ValidatedWorkspaceRole,
 ) -> Result<AdmittedWorkspaceCreate, String> {
-    let req = validated.request;
+    let req = validated.into_request();
     let raw_cwd = req.raw_cwd.trim().to_string();
     let Some(()) = logic::not(raw_cwd.is_empty()).then_some(()) else {
         return Err(format_agent_error(
@@ -286,18 +288,21 @@ fn validate_workspace_path_spec(
         })
         .transpose()?
         .unwrap_or(false);
-    Ok(AdmittedWorkspaceCreate {
-        raw_cwd,
-        name: req.name.trim().to_string(),
-        project_name: req
-            .project_name
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
-        create_if_missing: req.create_if_missing,
-        need_mkdir_local,
-        machine_id: req.machine_id.map(|s| *s),
-        machine_name: req.machine_name.map(|s| *s),
-    })
+    Ok(AdmittedWorkspaceCreate::mint(
+        __mint_seal(),
+        AdmittedWorkspaceCreateInput {
+            raw_cwd,
+            name: req.name.trim().to_string(),
+            project_name: req
+                .project_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            create_if_missing: req.create_if_missing,
+            need_mkdir_local,
+            machine_id: req.machine_id.map(|s| *s),
+            machine_name: req.machine_name.map(|s| *s),
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S1_WORKSPACE_CREATE: ChipChainSpec<2> = ChipChainSpec::new(

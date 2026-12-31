@@ -55,12 +55,15 @@ pub async fn get_bugs(
             .ok();
         let (bugs, total, has_more) = match view {
             Some(admitted) => {
+                let total_matched = admitted.total_matched();
+                let has_more = admitted.has_more();
                 let bugs: Vec<Value> = admitted
+                    .into_parts()
                     .items
                     .into_iter()
                     .map(|item| super::attach_available_ops(json!(item.bug), item.operations))
                     .collect();
-                (bugs, admitted.total_matched, admitted.has_more)
+                (bugs, total_matched, has_more)
             }
             None => (Vec::new(), 0, false),
         };

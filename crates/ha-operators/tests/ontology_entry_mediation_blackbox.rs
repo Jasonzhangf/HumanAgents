@@ -81,7 +81,7 @@ fn s4_task_close_turn_resolves_close_stop_reason_wire_variants() {
             .expect("chip evaluation must succeed");
         match res {
             Ok(admitted) => assert_eq!(
-                admitted.stop_reason, expected,
+                admitted.stop_reason(), expected,
                 "unexpected stop_reason for raw={raw_stop:?}"
             ),
             Err(err) => panic!("expected Ok for raw_stop_reason={raw_stop:?}, got {err}"),

@@ -517,8 +517,9 @@ pub(super) fn op_bug_search(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             ..Default::default()
         })
         .map_err(|e| e.to_string())?;
-    let total = view.items.len();
+    let total = view.items().len();
     let projected_bugs: Vec<Value> = view
+        .into_parts()
         .items
         .into_iter()
         .take(limit.unwrap_or(usize::MAX))

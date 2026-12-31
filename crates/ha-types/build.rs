@@ -14,29 +14,12 @@ const ALLOWED_G12_TRANSPARENT_ONTOLOGY_STRUCTS: &[&str] = &[];
 
 /// G13a ratchet: legacy proof/stage structs currently exposing `pub` fields pending Wave 2 sealing.
 const ALLOWED_G13_PUB_PROOF_STRUCTS: &[&str] = &[
-    "AdmittedBoardProjection",
-    "AdmittedBugCreate",
-    "AdmittedBugDispatch",
-    "AdmittedBugTransition",
-    "AdmittedBugViewProjection",
-    "AdmittedCloseTurn",
     "AdmittedReviewAcceptance",
     "AdmittedStreamStepRoute",
     "AdmittedTaskCreate",
     "AdmittedTaskMutation",
     "AdmittedTaskWakeup",
-    "AdmittedTicketDispatch",
-    "AdmittedTicketSettlement",
     "AdmittedToolBatch",
-    "AdmittedWorkspaceCreate",
-    "AuthoritativeStatusProjection",
-    "AuthorizedPolicyPlan",
-    "AuthorizedPolicyScope",
-    "ValidatedBoardProjectionScope",
-    "ValidatedBugViewInputs",
-    "ValidatedCloseTurnOwnership",
-    "ValidatedPolicyScope",
-    "ValidatedWorkspaceRole",
 ];
 
 /// G14 ratchet: legacy ontology types exposing `Deref` / `DerefMut` / `From<T> for String`.

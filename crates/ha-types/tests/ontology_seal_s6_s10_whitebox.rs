@@ -58,7 +58,10 @@ fn g13a_allowlist_burns_all_13_s6_s10_proof_structs() {
         .lines()
         .filter(|l| l.trim_start().starts_with('"'))
         .count();
-    assert_eq!(remaining, 23, "expected G13a ratchet burned from 36 -> 23");
+    assert!(
+        remaining <= 23,
+        "expected G13a ratchet burned from 36 -> <= 23 (one-way monotonic burn), got {remaining}"
+    );
 }
 
 #[test]

@@ -265,16 +265,17 @@ pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val:
         .flatten();
     let mut updated = false;
     on_some(parsed_full.as_ref(), |proj| {
+        let proj_ver = proj.tasks_version();
         let accepts_version = store.authoritative_projection.is_none()
-            || proj.tasks_version == 0
-            || proj.tasks_version >= store.authoritative_projection_version;
-        let projection_is_behind_sse = proj.tasks_version > 0
-            && proj.tasks_version < store.sse_store.last_tasks_version();
+            || proj_ver == 0
+            || proj_ver >= store.authoritative_projection_version;
+        let projection_is_behind_sse = proj_ver > 0
+            && proj_ver < store.sse_store.last_tasks_version();
         when(accepts_version, || {
             store.authoritative_projection_version =
-                store.authoritative_projection_version.max(proj.tasks_version);
+                store.authoritative_projection_version.max(proj_ver);
             let mut next_agents = BTreeMap::new();
-            for (ak, info) in &proj.agents {
+            for (ak, info) in proj.agents() {
                 on_some(parse_agent_runtime_status(&info.runtime_status), |rt| {
                     next_agents.insert(ak.clone(), rt);
                 });
@@ -283,7 +284,7 @@ pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val:
                 store.agent_runtime_status = next_agents;
             });
             let mut active_ids = std::collections::BTreeSet::new();
-            for p_proj in proj.projects.values() {
+            for p_proj in proj.projects().values() {
                 for rt in &p_proj.reasoning_tasks {
                     on_some(
                         rt.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
