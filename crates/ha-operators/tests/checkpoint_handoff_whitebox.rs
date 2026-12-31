@@ -189,7 +189,25 @@ fn reused_closed_main_session_renders_recent_delivery_handoff_without_truncating
     let plan = s5_turn_context_prefix_and_resume_plan()
         .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })
         .expect("prefix plan succeeds");
-    let joined = plan
+    let failed_children = std::collections::HashSet::new();
+    let tail_ctx = ha_operators::subjects::s5_turn_context_plan::TurnContextTailContext {
+        policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+        snap: &snap,
+        holder: "proj-nm:explicit",
+        journal_entries: &journal_entries,
+        mail_history: &[],
+        active_failed_provider_children: &failed_children,
+        manager_diagnosis: None,
+        project_swarm_policy: None,
+        swarm_roster: None,
+        sandbox_mode: ha_types::SandboxMode::Turbo,
+        prefix_plan: plan,
+        saved_tail: None,
+    };
+    let assembled = ha_operators::subjects::s5_turn_context_plan::s5_turn_context_tail_projection_plan()
+        .run(&tail_ctx, ha_operators::subjects::s5_turn_context_plan::TurnContextTailRequest { include_manager_diagnosis: false })
+        .expect("tail plan succeeds");
+    let joined = assembled
         .messages
         .iter()
         .map(|m| m.content.as_str())
@@ -234,7 +252,25 @@ fn fresh_same_session_task_includes_cross_task_recent_session_handoff() {
     let plan = s5_turn_context_prefix_and_resume_plan()
         .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })
         .expect("prefix plan succeeds");
-    let joined = plan
+    let failed_children = std::collections::HashSet::new();
+    let tail_ctx = ha_operators::subjects::s5_turn_context_plan::TurnContextTailContext {
+        policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+        snap: &snap,
+        holder: "proj-nm:explicit",
+        journal_entries: &[],
+        mail_history: &[],
+        active_failed_provider_children: &failed_children,
+        manager_diagnosis: None,
+        project_swarm_policy: None,
+        swarm_roster: None,
+        sandbox_mode: ha_types::SandboxMode::Turbo,
+        prefix_plan: plan,
+        saved_tail: None,
+    };
+    let assembled = ha_operators::subjects::s5_turn_context_plan::s5_turn_context_tail_projection_plan()
+        .run(&tail_ctx, ha_operators::subjects::s5_turn_context_plan::TurnContextTailRequest { include_manager_diagnosis: false })
+        .expect("tail plan succeeds");
+    let joined = assembled
         .messages
         .iter()
         .map(|m| m.content.as_str())

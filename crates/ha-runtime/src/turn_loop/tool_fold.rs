@@ -558,6 +558,8 @@ mod tests {
             seen_goal_patch_seq: 0,
             folded_goal_patch_seq: 0,
             frozen_len: 0,
+            checkpoint_chain_start: 0,
+            checkpoint_chain_len: 0,
             history_boundary: 0,
             has_handoff: false,
             token_cursor: TokenCursor {

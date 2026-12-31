@@ -491,6 +491,8 @@ fn server_calibrated_token_budget_triggers_75pct_rotation_when_local_underestima
         seen_goal_patch_seq: 0,
         folded_goal_patch_seq: 0,
         frozen_len: 2,
+        checkpoint_chain_start: 1,
+        checkpoint_chain_len: 0,
         history_boundary: 0,
         has_handoff: false,
         token_cursor: TokenCursor::default(),

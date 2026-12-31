@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use pipeline_runtime::operators::{logic, lut};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 
 // ---------------------------------------------------------------------------
 // 1. Frozen Cold Policy Tables (replaceable in unit/blackbox tests)
@@ -230,7 +230,14 @@ pub const WARM_PREFIX_LOCK_POLICY_TABLE: &[WarmPrefixLockPolicyRow] = &[
         exact_prefix_match: false,
         shared_main: Some(false),
         has_inbox: Some(false),
-        same_system: None,
+        same_system: Some(true),
+        strategy: WarmPrefixLockStrategy::DetectLockedBase,
+    },
+    WarmPrefixLockPolicyRow {
+        exact_prefix_match: false,
+        shared_main: Some(false),
+        has_inbox: Some(false),
+        same_system: Some(false),
         strategy: WarmPrefixLockStrategy::NoMatch,
     },
 ];
@@ -249,6 +256,8 @@ pub struct TurnLayout {
     pub seen_goal_patch_seq: u64,
     pub folded_goal_patch_seq: u64,
     pub frozen_len: usize,
+    pub checkpoint_chain_start: usize,
+    pub checkpoint_chain_len: usize,
     pub history_boundary: usize,
     pub has_handoff: bool,
     pub token_cursor: TokenCursor,
@@ -288,37 +297,67 @@ impl TurnLayout {
     }
 
     pub fn fold_history<'a>(
-        &self,
+        &mut self,
         snap: &'a TaskSnapshot,
-        messages: &mut [ModelMessage],
+        messages: &mut Vec<ModelMessage>,
     ) -> Option<&'a str> {
         self.fold_history_with_policy(snap, messages, &DEFAULT_TURN_CONTEXT_POLICY_TABLE)
     }
 
     pub fn fold_history_with_policy<'a>(
-        &self,
+        &mut self,
         snap: &'a TaskSnapshot,
-        messages: &mut [ModelMessage],
+        messages: &mut Vec<ModelMessage>,
         policy: &TurnContextPolicyTable,
     ) -> Option<&'a str> {
-        // A rotated prefix already contains just an index and the current handoff.
-        // The stream loop's original snapshot predates that handoff.
-        let skip_fold = logic::or(self.has_handoff, self.frozen_len == 0);
-        let Some(()) = logic::not(skip_fold).then_some(()) else {
-            return None;
-        };
-        let target = messages.get_mut(self.frozen_len - 1)?;
-        let Some(()) = target.content.contains("## 历史对话引用").then_some(()) else {
-            return None;
-        };
         let hp = policy.history_policy();
-        let (id, history) = crate::context_op::folded_history_with_policy(
+        let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
             &snap.checkpoints,
-            self.history_boundary,
-            &hp,
-        )?;
-        target.content = history;
-        Some(id)
+            snap.active_checkpoint_id.as_deref(),
+        );
+        let spine_len = lineage.active_spine.len();
+        let next_boundary = self
+            .history_boundary
+            .max(spine_len.saturating_sub(hp.recent));
+        let can_fold = logic::and3(
+            cmp::gt(spine_len, 0),
+            cmp::gt(next_boundary, self.history_boundary),
+            cmp::le(self.checkpoint_chain_start.saturating_add(self.checkpoint_chain_len), messages.len()),
+        );
+        can_fold.then(|| {
+            let through_id = lineage
+                .active_spine
+                .get(next_boundary.saturating_sub(1))
+                .map(|c| c.checkpoint_id.as_str())?;
+            let new_chain = crate::context_op::render_append_only_checkpoint_messages(
+                &snap.checkpoints,
+                snap.active_checkpoint_id.as_deref(),
+                next_boundary,
+                &[],
+                &hp,
+            );
+            let start = self.checkpoint_chain_start;
+            let old_len = self.checkpoint_chain_len;
+            let end = start.saturating_add(old_len);
+            let new_len = new_chain.len();
+            messages.splice(start..end, new_chain);
+            let delta_pos = |pos: &mut usize| {
+                let shifted = cmp::ge(*pos, end);
+                mux::mux2_lazy(
+                    shifted,
+                    pos,
+                    |p| *p = p.saturating_add(new_len).saturating_sub(old_len),
+                    |_| {},
+                );
+            };
+            self.inbox.leading.iter_mut().for_each(delta_pos);
+            self.inbox.directed_positions.iter_mut().for_each(delta_pos);
+            self.inbox.rebuilt_positions.iter_mut().for_each(delta_pos);
+            self.checkpoint_chain_len = new_len;
+            self.frozen_len = self.frozen_len.saturating_add(new_len).saturating_sub(old_len);
+            self.history_boundary = next_boundary;
+            Some(through_id)
+        }).flatten()
     }
 }
 

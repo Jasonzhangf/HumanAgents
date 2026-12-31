@@ -189,6 +189,7 @@ pub struct ComposedPrefixAndHandoffPort {
     pub messages: Vec<ModelMessage>,
     pub layout: TurnLayout,
     pub handoff: Option<CheckpointData>,
+    pub recent_session_handoff: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +200,7 @@ pub struct AdmittedTurnContextPrefixPlan {
     pub journal_scan_start: usize,
     pub resumed_live: bool,
     pub handoff_tail_load: Option<(CheckpointData, bool)>,
+    pub recent_session_handoff: Option<String>,
 }
 
 fn resolve_turn_directive_from_journal(
@@ -271,16 +273,6 @@ pub(super) fn format_folded_directive_with_goal_patches(
     crate::goal_patch_op::format_folded_directive(base_directive, patches, through_seq)
 }
 
-fn match_optional_pair_append(first: Option<String>, second: Option<String>) -> Option<String> {
-    let both = logic::and(first.is_some(), second.is_some());
-    mux::mux2_lazy(
-        both,
-        (first, second),
-        |(a, b)| Some(format!("{}\n\n{}", a.unwrap_or_default(), b.unwrap_or_default())),
-        |(a, b)| a.or(b),
-    )
-}
-
 fn compose_frozen_prefix_and_handoff(
     ctx: &TurnContextPrefixContext<'_>,
     resolved: ResolvedTurnDirectivePort,
@@ -321,19 +313,17 @@ fn compose_frozen_prefix_and_handoff(
     let spine_owned: Vec<CheckpointData> =
         lineage.active_spine.iter().copied().cloned().collect();
     let history_policy = ctx.policy.history_policy();
-    let abandoned_cap = ctx.policy.abandoned_branches_cap;
-    // The default expanded window is `policy.history_recent` rows: older checkpoint detail is indexed only,
-    // which keeps the frozen prefix stable. A pressure fold can still commit a smaller boundary.
+    // Only committed budget fold receipts advance `history_boundary`; ordinary appends
+    // must NEVER move the sliding window and rewrite earlier checkpoint messages.
     let history_boundary = crate::context_op::committed_boundary_with_recent(
         &spine_owned,
         ctx.journal_entries,
         ctx.policy.history_recent,
-    )
-    .max(spine_owned.len().saturating_sub(ctx.policy.history_recent));
-    let (history, handoff) = mux::mux2_lazy(
+    );
+    let handoff = mux::mux2_lazy(
         resolved.has_candidate_tail,
         ctx,
-        |c| -> Result<(Option<String>, Option<CheckpointData>), String> {
+        |c| -> Result<Option<CheckpointData>, String> {
             let current = c
                 .snap
                 .active_checkpoint_id
@@ -346,28 +336,38 @@ fn compose_frozen_prefix_and_handoff(
                 })
                 .or(c.snap.checkpoint.as_ref())
                 .ok_or_else(|| "prepared handoff missing checkpoint".to_string())?;
-            let (hist, _) = crate::context_op::render_handoff_parts_with_policy(
-                &c.snap.checkpoints,
-                current,
-                c.journal_entries,
-                &history_policy,
-                abandoned_cap,
-            );
-            Ok((hist, Some(current.clone())))
+            Ok(Some(current.clone()))
         },
         |c| {
-            let (h, ck) = crate::context_op::render_history_index_only_with_policy(
-                &c.snap.checkpoints,
-                c.snap.active_checkpoint_id.as_deref(),
-                history_boundary,
-                c.journal_entries,
-                &history_policy,
-                abandoned_cap,
-            );
-            Ok((h, ck.cloned()))
+            let ck = crate::context_op::layers::active_handoff(c.journal_entries)
+                .and_then(|id| {
+                    c.snap
+                        .checkpoints
+                        .iter()
+                        .rev()
+                        .find(|ck| cmp::eq(ck.checkpoint_id.as_str(), id))
+                })
+                .cloned();
+            Ok(ck)
         },
     )?;
     let has_handoff = cmp::is_some(&handoff);
+    let active_id_for_chain = handoff
+        .as_ref()
+        .map(|c| c.checkpoint_id.as_str())
+        .or(ctx.snap.active_checkpoint_id.as_deref());
+    let ckpt_msgs = crate::context_op::render_append_only_checkpoint_messages(
+        &ctx.snap.checkpoints,
+        active_id_for_chain,
+        history_boundary,
+        ctx.journal_entries,
+        &history_policy,
+    );
+    let checkpoint_chain_start =
+        layers.count(Layer::System) + layers.count(Layer::Persona) + layers.count(Layer::Memory);
+    let checkpoint_chain_len = ckpt_msgs.len();
+    layers.extend_messages(Layer::Checkpoints, ckpt_msgs);
+
     let own_terminal_handoff = logic::not(has_handoff)
         .then(|| {
             lineage
@@ -385,19 +385,15 @@ fn compose_frozen_prefix_and_handoff(
         })
         .flatten();
     let effective_recent_handoff = own_terminal_handoff.or_else(|| {
-        logic::not(has_handoff)
+        logic::and(logic::not(has_handoff), cmp::eq(checkpoint_chain_len, 0))
             .then(|| ctx.recent_session_handoff.clone())
             .flatten()
     });
-    let checkpoints_message = match_optional_pair_append(history, effective_recent_handoff);
-    checkpoints_message
-        .into_iter()
-        .for_each(|message| layers.put(Layer::Checkpoints, message, vec![]));
-    let directive_msg_idx = prefix_rules
+    let directive_msg_idx: usize = prefix_rules
         .iter()
         .take_while(|r| cmp::ne(r.layer, Layer::Directive))
-        .filter(|r| layers.contains(r.layer))
-        .count();
+        .map(|r| layers.count(r.layer))
+        .sum();
     let messages = layers.compose(prefix_rules, vec![]);
     let inbox =
         InboxNotices::from_journal(ctx.journal_entries, ctx.holder).map_err(|e| e.to_string())?;
@@ -409,6 +405,8 @@ fn compose_frozen_prefix_and_handoff(
         seen_goal_patch_seq: candidate_folded_seq,
         folded_goal_patch_seq: candidate_folded_seq,
         frozen_len: messages.len(),
+        checkpoint_chain_start,
+        checkpoint_chain_len,
         history_boundary,
         has_handoff,
         token_cursor: Default::default(),
@@ -423,6 +421,7 @@ fn compose_frozen_prefix_and_handoff(
         messages,
         layout,
         handoff,
+        recent_session_handoff: effective_recent_handoff,
     })
 }
 
@@ -437,6 +436,10 @@ const DYNAMIC_TAIL_WRAPPERS: &[&str] = &[
     "<swarm-updates>",
     "<project-swarm-concurrency",
     "<step-clock-anchor>",
+    "<checkpoint-pointer",
+    "<current-checkpoint-handoff",
+    "<recent-session-delivery-handoff",
+    "<abandoned-branches>",
 ];
 
 // Compile-time invariant: warm KV-cache prefix lock must always stop before
@@ -467,9 +470,7 @@ pub(super) fn detect_locked_base_prefix_len(
     inbox: Option<&InboxNotices>,
 ) -> Option<usize> {
     cmp::eq(messages.first().map(|m| m.role), Some(MessageRole::System)).then(|| {
-        let (prefix_rules, _) = turn_sections();
-        let max_prefix_len = messages.len().min(prefix_rules.len());
-        let extra = (1..max_prefix_len)
+        let extra = (1..messages.len())
             .take_while(|&idx| {
                 let msg = &messages[idx];
                 let in_inbox = inbox.is_some_and(|ib| {
@@ -542,7 +543,11 @@ fn reconcile_cached_live_resume_prefix(
                 .unwrap_or(false);
             let exact_prefix_match = cached.messages.starts_with(&prefix.messages);
             let has_inbox = cmp::is_some(&cached.inbox);
-            let same_system = cmp::eq(cached.messages.first(), prefix.messages.first());
+            let static_len = prefix.layout.checkpoint_chain_start;
+            let same_system = cmp::eq(
+                cached.messages.get(..static_len),
+                prefix.messages.get(..static_len),
+            );
             let lock_strategy = lut::lookup_unique(WARM_PREFIX_LOCK_POLICY_TABLE, |r| {
                 logic::and4(
                     cmp::eq(r.exact_prefix_match, exact_prefix_match),
@@ -638,6 +643,7 @@ fn reconcile_cached_live_resume_prefix(
         journal_scan_start,
         resumed_live,
         handoff_tail_load,
+        recent_session_handoff: prefix.recent_session_handoff,
     })
 }
 
