@@ -24,10 +24,25 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::{watch, Notify};
 
-const SEMANTIC_COMPACTION_TIMEOUT_SECS: u64 = 45;
-const PRE_REOPEN_AWAIT_TIMEOUT_SECS: u64 = 50;
+const SEMANTIC_COMPACTION_TIMEOUT_SECS: u64 = 180;
+const PRE_REOPEN_AWAIT_TIMEOUT_SECS: u64 = 190;
+const SEMANTIC_COMPACTION_MAX_ATTEMPTS: usize = 2;
+const SEMANTIC_COMPACTION_RETRY_BACKOFF_SECS: u64 = 2;
 const MAX_TRANSCRIPT_CHARS: usize = 24_000;
 const MAX_JOURNAL_ENTRIES_SCAN: usize = 160;
+
+/// Reusable KV-Cache prefix mirroring the task's normal inference request:
+/// identical `System` prompt, `tools`, conversation history, `cache_key`, `session_id`,
+/// and `conversation_id`, so compaction/backfill calls append only a `User` tail instruction
+/// and preserve upstream KV-Cache hit rates.
+pub(crate) struct PreservedKvPrefix {
+    pub messages: Vec<ModelMessage>,
+    pub tools: Vec<ha_types::ToolDefinition>,
+    pub cache_key: Option<String>,
+    pub session_id: Option<String>,
+    pub conversation_id: Option<String>,
+    pub reused_live_messages: bool,
+}
 
 fn active_checkpoint_of(snap: &TaskSnapshot) -> Option<&CheckpointData> {
     snap.active_checkpoint_id
@@ -150,6 +165,186 @@ impl Drop for CompactionJobGuard {
 }
 
 impl KernelRuntime {
+    pub(crate) fn build_preserved_kv_prefix_for_task(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        live_messages: Option<&[ModelMessage]>,
+    ) -> PreservedKvPrefix {
+        let holder = snap
+            .agent_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+            .to_string();
+        let role = ha_types::ConsoleAgentRole::from_agent_key(&holder);
+        let tools = self.turn_tool_policy(role, Some(snap)).tools;
+
+        let policy_subagent_role = snap.policy_subagent_role();
+        let profile = ha_config::prompt_profile(role, policy_subagent_role);
+        let force_global_static_scope =
+            ha_operators::memory_lifecycle_op::lookup_memory_persona_role_policy(role)
+                .force_global_static_prefix_and_cache_slot;
+        let project_scope = if force_global_static_scope {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        } else {
+            snap.project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+        };
+        let root_task_id = self.resolve_swarm_root_task_id(task_id);
+        let conversation_id = Some(ha_operators::cache_slot_op::build_conversation_id(
+            &root_task_id,
+        ));
+        let session_id = Some(ha_operators::cache_slot_op::build_task_session_id(task_id));
+        let slot_now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let slot_receipt = self
+            .cache_slot_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .acquire_or_renew(task_id, project_scope, profile.id, slot_now_ms);
+        let cache_key = Some(slot_receipt.cache_key);
+
+        let stored_live = if live_messages.is_some() {
+            None
+        } else {
+            self.inspect_live_turn_messages(task_id)
+        };
+        let candidate_live = live_messages.or(stored_live.as_deref());
+
+        let (mut messages, reused_live_messages) = match candidate_live {
+            Some(msgs) if !msgs.is_empty() && msgs[0].role == MessageRole::System => {
+                (msgs.to_vec(), true)
+            }
+            _ => match self.assemble_turn_context(task_id, snap, &holder, role) {
+                Ok((msgs, _layout, _prompt)) if !msgs.is_empty() => (msgs, false),
+                _ => (
+                    vec![ModelMessage {
+                        role: MessageRole::System,
+                        content: ha_config::prompt_profile(role, policy_subagent_role)
+                            .prompt
+                            .trim()
+                            .to_string(),
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    }],
+                    false,
+                ),
+            },
+        };
+
+        // Never leave a dangling assistant tool_call before appending a User tail instruction.
+        while messages
+            .last()
+            .is_some_and(|m| m.role == MessageRole::Assistant && !m.tool_calls.is_empty())
+        {
+            messages.pop();
+        }
+
+        PreservedKvPrefix {
+            messages,
+            tools,
+            cache_key,
+            session_id,
+            conversation_id,
+            reused_live_messages,
+        }
+    }
+
+    async fn invoke_semantic_compaction_once(
+        &self,
+        req: &ModelRequest,
+        abort_rx: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<String, RetryError> {
+        let mut codec = ha_operators::ModelCodecSession::with_turn_state(None);
+        let mut out_text = String::new();
+        let mut saw_tool_call = false;
+        let mut stream_err: Option<String> = None;
+        let call_fut = codec.invoke(&self.client, req, |evt| match evt {
+            ModelEvent::TextDelta { delta } => out_text.push_str(&delta),
+            ModelEvent::ToolCall { .. } => saw_tool_call = true,
+            ModelEvent::Error { message, .. } => {
+                if stream_err.is_none() {
+                    stream_err = Some(message);
+                }
+            }
+            _ => {}
+        });
+        let timeout = std::time::Duration::from_secs(SEMANTIC_COMPACTION_TIMEOUT_SECS);
+        if let Some(rx) = abort_rx {
+            tokio::select! {
+                biased;
+                _ = rx.changed() => {
+                    if *rx.borrow() {
+                        return Err(RetryError {
+                            code: "compaction.aborted".into(),
+                            message: "语义压缩被中止".into(),
+                            retryable: true,
+                        });
+                    }
+                }
+                res = tokio::time::timeout(timeout, call_fut) => {
+                    if res.is_err() {
+                        return Err(RetryError {
+                            code: "compaction.timeout".into(),
+                            message: "语义压缩请求超时".into(),
+                            retryable: true,
+                        });
+                    }
+                }
+            }
+        } else if tokio::time::timeout(timeout, call_fut).await.is_err() {
+            return Err(RetryError {
+                code: "compaction.timeout".into(),
+                message: "语义压缩请求超时".into(),
+                retryable: true,
+            });
+        }
+        if let Some(err) = stream_err {
+            return Err(RetryError {
+                code: "compaction.model_error".into(),
+                message: err,
+                retryable: true,
+            });
+        }
+        if saw_tool_call && out_text.trim().is_empty() {
+            return Err(RetryError {
+                code: "compaction.unexpected_tool_call".into(),
+                message: "语义压缩返回了工具调用而非 JSON 摘要".into(),
+                retryable: true,
+            });
+        }
+        if out_text.trim().is_empty() {
+            return Err(RetryError {
+                code: "compaction.empty_output".into(),
+                message: "语义压缩返回空内容".into(),
+                retryable: true,
+            });
+        }
+        Ok(out_text)
+    }
+
+    async fn resolve_fallback_intake_endpoint(
+        &self,
+        agent_key: Option<&str>,
+    ) -> Option<(ha_types::ModelEndpointConfig, String, String)> {
+        let admitted = crate::provider_router::admit_provider_select(
+            self,
+            ha_types::ProviderSelectMode::Intake,
+            (None, agent_key),
+            (None, None),
+            (true, true, false),
+        )
+        .ok()?;
+        crate::provider_router::materialize_admitted_endpoint(self, &admitted)
+            .await
+            .ok()
+    }
+
     pub(crate) async fn run_semantic_compaction_for_task(
         self: &Arc<Self>,
         task_id: &str,
@@ -241,14 +436,6 @@ impl KernelRuntime {
             })
             .to_string()
         } else {
-            let (endpoint, _pid, _key_id) =
-                crate::provider_router::resolve_live_task_endpoint_via_chip(self, &base)
-                    .await
-                    .map_err(|e| RetryError {
-                        code: "compaction.provider".into(),
-                        message: e,
-                        retryable: true,
-                    })?;
             let instruction = build_atomic_checkpoint_save_instruction(
                 &folded_directive,
                 &base.directive,
@@ -257,97 +444,153 @@ impl KernelRuntime {
                 atomic_save.and_then(|s| s.title_hint.as_deref()),
                 atomic_save.and_then(|s| s.next_goal_hint.as_deref()),
             );
-            let material = format_turn_stop_compaction_material(&base, &entries, live_messages);
-            let req = ModelRequest {
-                endpoint: endpoint.clone(),
-                messages: vec![
-                    ModelMessage {
-                        role: MessageRole::System,
-                        content: "你是 HumanAgent 语义压缩器。请只输出合法 JSON 对象，严禁调用工具。".into(),
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: None,
-                    },
-                    ModelMessage {
-                        role: MessageRole::User,
-                        content: format!("{material}\n\n{instruction}"),
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: None,
-                    },
-                ],
-                tools: Vec::new(),
-                stream: true,
-                cache_key: None,
-                session_id: None,
-                conversation_id: None,
-            };
-            let mut codec = ha_operators::ModelCodecSession::with_turn_state(None);
-            let mut out_text = String::new();
-            let mut saw_tool_call = false;
-            let mut stream_err: Option<String> = None;
-            let call_fut = codec.invoke(&self.client, &req, |evt| match evt {
-                ModelEvent::TextDelta { delta } => out_text.push_str(&delta),
-                ModelEvent::ToolCall { .. } => saw_tool_call = true,
-                ModelEvent::Error { message, .. } => {
-                    if stream_err.is_none() {
-                        stream_err = Some(message);
-                    }
-                }
-                _ => {}
+            let mut kv = self.build_preserved_kv_prefix_for_task(task_id, &base, live_messages);
+            let mut tail_content = String::from(
+                "[语义压缩指令] 你是 HumanAgent 语义压缩器（复用当前会话上下文前缀以保持 KV-Cache 命中率）。请严格只输出合法 JSON 对象，严禁调用工具。\n\n",
+            );
+            if !kv.reused_live_messages {
+                let material = format_turn_stop_compaction_material(&base, &entries, live_messages);
+                tail_content.push_str(&material);
+                tail_content.push_str("\n\n");
+            }
+            tail_content.push_str(&instruction);
+            kv.messages.push(ModelMessage {
+                role: MessageRole::User,
+                content: tail_content,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
             });
-            let timeout = std::time::Duration::from_secs(SEMANTIC_COMPACTION_TIMEOUT_SECS);
-            if let Some(rx) = abort_rx {
-                tokio::select! {
-                    biased;
-                    _ = rx.changed() => {
-                        if *rx.borrow() {
-                            return Err(RetryError {
-                                code: "compaction.aborted".into(),
-                                message: "语义压缩被中止".into(),
-                                retryable: true,
-                            });
+
+            let mut last_err: Option<RetryError> = None;
+            let mut out_text: Option<String> = None;
+            let mut abort_rx = abort_rx;
+            for attempt in 0..SEMANTIC_COMPACTION_MAX_ATTEMPTS {
+                let primary =
+                    crate::provider_router::resolve_live_task_endpoint_via_chip(self, &base).await;
+                let attempt_res = match primary {
+                    Ok((endpoint, pid, _key_id)) => {
+                        let primary_key = (pid, endpoint.base_url.clone(), endpoint.model.clone());
+                        let req = ModelRequest {
+                            endpoint,
+                            messages: kv.messages.clone(),
+                            tools: kv.tools.clone(),
+                            stream: true,
+                            cache_key: kv.cache_key.clone(),
+                            session_id: kv.session_id.clone(),
+                            conversation_id: kv.conversation_id.clone(),
+                        };
+                        match self
+                            .invoke_semantic_compaction_once(&req, abort_rx.as_deref_mut())
+                            .await
+                        {
+                            Ok(text) => Ok(text),
+                            Err(err) if err.code == "compaction.model_error" => {
+                                if let Some((fb_ep, fb_pid, _)) = self
+                                    .resolve_fallback_intake_endpoint(base.agent_key.as_deref())
+                                    .await
+                                {
+                                    let fb_key =
+                                        (fb_pid, fb_ep.base_url.clone(), fb_ep.model.clone());
+                                    if fb_key != primary_key {
+                                        let fb_req = ModelRequest {
+                                            endpoint: fb_ep,
+                                            messages: kv.messages.clone(),
+                                            tools: kv.tools.clone(),
+                                            stream: true,
+                                            cache_key: kv.cache_key.clone(),
+                                            session_id: kv.session_id.clone(),
+                                            conversation_id: kv.conversation_id.clone(),
+                                        };
+                                        self.invoke_semantic_compaction_once(
+                                            &fb_req,
+                                            abort_rx.as_deref_mut(),
+                                        )
+                                        .await
+                                    } else {
+                                        Err(err)
+                                    }
+                                } else {
+                                    Err(err)
+                                }
+                            }
+                            Err(err) => Err(err),
                         }
                     }
-                    res = tokio::time::timeout(timeout, call_fut) => {
-                        if res.is_err() {
-                            return Err(RetryError {
-                                code: "compaction.timeout".into(),
-                                message: "语义压缩请求超时".into(),
-                                retryable: true,
-                            });
+                    Err(e) => {
+                        let primary_err = RetryError {
+                            code: "compaction.provider".into(),
+                            message: e,
+                            retryable: true,
+                        };
+                        if let Some((fb_ep, _fb_pid, _)) = self
+                            .resolve_fallback_intake_endpoint(base.agent_key.as_deref())
+                            .await
+                        {
+                            let fb_req = ModelRequest {
+                                endpoint: fb_ep,
+                                messages: kv.messages.clone(),
+                                tools: kv.tools.clone(),
+                                stream: true,
+                                cache_key: kv.cache_key.clone(),
+                                session_id: kv.session_id.clone(),
+                                conversation_id: kv.conversation_id.clone(),
+                            };
+                            self.invoke_semantic_compaction_once(&fb_req, abort_rx.as_deref_mut())
+                                .await
+                        } else {
+                            Err(primary_err)
+                        }
+                    }
+                };
+
+                match attempt_res {
+                    Ok(text) => {
+                        out_text = Some(text);
+                        break;
+                    }
+                    Err(err) => {
+                        let can_retry = err.retryable
+                            && err.code != "compaction.aborted"
+                            && attempt + 1 < SEMANTIC_COMPACTION_MAX_ATTEMPTS;
+                        last_err = Some(err);
+                        if !can_retry {
+                            break;
+                        }
+                        let backoff = std::time::Duration::from_secs(
+                            SEMANTIC_COMPACTION_RETRY_BACKOFF_SECS,
+                        );
+                        if let Some(rx) = abort_rx.as_deref_mut() {
+                            tokio::select! {
+                                biased;
+                                _ = rx.changed() => {
+                                    if *rx.borrow() {
+                                        return Err(RetryError {
+                                            code: "compaction.aborted".into(),
+                                            message: "语义压缩被中止".into(),
+                                            retryable: true,
+                                        });
+                                    }
+                                }
+                                _ = tokio::time::sleep(backoff) => {}
+                            }
+                        } else {
+                            tokio::time::sleep(backoff).await;
                         }
                     }
                 }
-            } else if tokio::time::timeout(timeout, call_fut).await.is_err() {
-                return Err(RetryError {
-                    code: "compaction.timeout".into(),
-                    message: "语义压缩请求超时".into(),
-                    retryable: true,
-                });
             }
-            if let Some(err) = stream_err {
-                return Err(RetryError {
-                    code: "compaction.model_error".into(),
-                    message: err,
-                    retryable: true,
-                });
+
+            match out_text {
+                Some(text) => text,
+                None => {
+                    return Err(last_err.unwrap_or_else(|| RetryError {
+                        code: "compaction.failed".into(),
+                        message: "语义压缩失败".into(),
+                        retryable: true,
+                    }));
+                }
             }
-            if saw_tool_call && out_text.trim().is_empty() {
-                return Err(RetryError {
-                    code: "compaction.unexpected_tool_call".into(),
-                    message: "语义压缩返回了工具调用而非 JSON 摘要".into(),
-                    retryable: true,
-                });
-            }
-            if out_text.trim().is_empty() {
-                return Err(RetryError {
-                    code: "compaction.empty_output".into(),
-                    message: "语义压缩返回空内容".into(),
-                    retryable: true,
-                });
-            }
-            out_text
         };
 
         let ctx_tunables = self.bedrock_tunables().context;

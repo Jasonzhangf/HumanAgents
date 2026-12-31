@@ -18,7 +18,22 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-const BACKFILL_TIMEOUT_SECS: u64 = 60;
+const BACKFILL_TIMEOUT_SECS: u64 = 180;
+const BACKFILL_CHUNK_SIZE: usize = 2;
+
+/// Canonical scope predicate for batch 3-tier checkpoint backfill:
+/// only online (non-archived, non-terminal, non-closed) interactive root agents
+/// (`:explicit`, `global:ceo`, `:tech_master`, and not a subagent).
+pub(crate) fn is_online_interactive_backfill_target(snap: &ha_types::TaskSnapshot) -> bool {
+    !snap.archived
+        && !snap.status.is_terminal()
+        && snap.stage != Some(ha_types::TaskStage::Closed)
+        && snap.subagent_role.is_none()
+        && snap
+            .agent_key
+            .as_deref()
+            .is_some_and(crate::session_task_tags::is_interactive_role)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -197,8 +212,121 @@ impl KernelRuntime {
         Ok(applied)
     }
 
-    /// Scans one existing task for incomplete 3-tier checkpoints, sends ALL checkpoints in full
-    /// to the task's resolved model, and batch-commits generated 3-tier fields via WAL.
+    async fn invoke_backfill_prompt_with_endpoint(
+        &self,
+        task_id: &str,
+        snap: &ha_types::TaskSnapshot,
+        endpoint: ha_types::ModelEndpointConfig,
+        prompt: &str,
+    ) -> Result<String, RetryError> {
+        let mut kv = self.build_preserved_kv_prefix_for_task(task_id, snap, None);
+        kv.messages.push(ModelMessage {
+            role: MessageRole::User,
+            content: format!(
+                "[三段式补齐指令] 你是 HumanAgent Checkpoint 三段式补齐器（复用当前会话上下文前缀以保持 KV-Cache 命中率）。请严格只输出合法 JSON 对象，严禁调用工具。\n\n{prompt}"
+            ),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        });
+        let req = ModelRequest {
+            endpoint,
+            messages: kv.messages,
+            tools: kv.tools,
+            stream: true,
+            cache_key: kv.cache_key,
+            session_id: kv.session_id,
+            conversation_id: kv.conversation_id,
+        };
+        let mut codec = ha_operators::ModelCodecSession::with_turn_state(None);
+        let mut out_text = String::new();
+        let mut stream_err: Option<String> = None;
+        let call_fut = codec.invoke(&self.client, &req, |evt| match evt {
+            ModelEvent::TextDelta { delta } => out_text.push_str(&delta),
+            ModelEvent::Error { message, .. } => {
+                if stream_err.is_none() {
+                    stream_err = Some(message);
+                }
+            }
+            _ => {}
+        });
+        let timeout = std::time::Duration::from_secs(BACKFILL_TIMEOUT_SECS);
+        if tokio::time::timeout(timeout, call_fut).await.is_err() {
+            return Err(RetryError {
+                code: "checkpoint.backfill_timeout".into(),
+                message: "三段式批量补齐请求超时".into(),
+                retryable: true,
+            });
+        }
+        if let Some(err) = stream_err {
+            return Err(RetryError {
+                code: "checkpoint.backfill_model_error".into(),
+                message: err,
+                retryable: true,
+            });
+        }
+        Ok(out_text)
+    }
+
+    async fn invoke_backfill_chunk(
+        &self,
+        task_id: &str,
+        snap: &ha_types::TaskSnapshot,
+        prompt: &str,
+    ) -> Result<String, RetryError> {
+        let primary = crate::provider_router::resolve_live_task_endpoint_via_chip(self, snap).await;
+        let (primary_key, primary_err) = match primary {
+            Ok((endpoint, pid, _key_id)) => {
+                let key = (pid, endpoint.base_url.clone(), endpoint.model.clone());
+                match self
+                    .invoke_backfill_prompt_with_endpoint(task_id, snap, endpoint, prompt)
+                    .await
+                {
+                    Ok(out) => return Ok(out),
+                    Err(err) if err.code == "checkpoint.backfill_timeout" => return Err(err),
+                    Err(err) if err.code == "checkpoint.backfill_model_error" => {
+                        (Some(key), err)
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(e) => (
+                None,
+                RetryError {
+                    code: "checkpoint.backfill_provider".into(),
+                    message: e,
+                    retryable: true,
+                },
+            ),
+        };
+
+        // Primary provider failed to resolve or hit a non-timeout transport/model error:
+        // try the runtime's default intake provider once if it points to a different endpoint.
+        let fallback_admitted = crate::provider_router::admit_provider_select(
+            self,
+            ha_types::ProviderSelectMode::Intake,
+            (None, snap.agent_key.as_deref()),
+            (None, None),
+            (true, true, false),
+        );
+        let Ok(admitted) = fallback_admitted else {
+            return Err(primary_err);
+        };
+        let Ok((fb_endpoint, fb_pid, _fb_key_id)) =
+            crate::provider_router::materialize_admitted_endpoint(self, &admitted).await
+        else {
+            return Err(primary_err);
+        };
+        let fb_key = (fb_pid, fb_endpoint.base_url.clone(), fb_endpoint.model.clone());
+        if primary_key.as_ref() == Some(&fb_key) {
+            return Err(primary_err);
+        }
+        self.invoke_backfill_prompt_with_endpoint(task_id, snap, fb_endpoint, prompt)
+            .await
+    }
+
+    /// Scans one existing task for incomplete 3-tier checkpoints, processes incomplete items in
+    /// bounded chunks, and batch-commits generated 3-tier fields via WAL.
     pub async fn backfill_task_three_tier_checkpoints(
         self: &Arc<Self>,
         task_id: &str,
@@ -210,8 +338,12 @@ impl KernelRuntime {
             retryable: false,
         })?;
         let total = snap.checkpoints.len();
-        let incomplete_before =
-            collect_incomplete_three_tier_checkpoints(&snap.checkpoints).len();
+        let incomplete_list: Vec<CheckpointData> =
+            collect_incomplete_three_tier_checkpoints(&snap.checkpoints)
+                .into_iter()
+                .cloned()
+                .collect();
+        let incomplete_before = incomplete_list.len();
         if incomplete_before == 0 || dry_run {
             return Ok(BackfillTaskReport {
                 task_id: task_id.to_string(),
@@ -224,87 +356,33 @@ impl KernelRuntime {
             });
         }
 
-        let raw_output = if self.config.provider_mode == "fake" {
-            let synthetic = synthesize_fake_backfills_for_incomplete(&snap.checkpoints);
-            json!({ "checkpointBackfills": synthetic }).to_string()
-        } else {
-            let (endpoint, _pid, _key_id) =
-                crate::provider_router::resolve_live_task_endpoint_via_chip(self, &snap)
-                    .await
-                    .map_err(|e| RetryError {
-                        code: "checkpoint.backfill_provider".into(),
-                        message: e,
-                        retryable: true,
-                    })?;
-            let prompt = build_batch_three_tier_backfill_instruction(
-                &snap.title,
-                &snap.directive,
-                &snap.checkpoints,
-            );
-            let req = ModelRequest {
-                endpoint,
-                messages: vec![
-                    ModelMessage {
-                        role: MessageRole::System,
-                        content: "你是 HumanAgent Checkpoint 三段式补齐器。请严格只输出合法 JSON 对象，严禁调用工具。".into(),
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: None,
-                    },
-                    ModelMessage {
-                        role: MessageRole::User,
-                        content: prompt,
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: None,
-                    },
-                ],
-                tools: Vec::new(),
-                stream: true,
-                cache_key: None,
-                session_id: None,
-                conversation_id: None,
+        let mut backfilled_count = 0usize;
+        for chunk in incomplete_list.chunks(BACKFILL_CHUNK_SIZE) {
+            let raw_output = if self.config.provider_mode == "fake" {
+                let synthetic = synthesize_fake_backfills_for_incomplete(chunk);
+                json!({ "checkpointBackfills": synthetic }).to_string()
+            } else {
+                let prompt = build_batch_three_tier_backfill_instruction(
+                    &snap.title,
+                    &snap.directive,
+                    chunk,
+                );
+                self.invoke_backfill_chunk(task_id, &snap, &prompt).await?
             };
-            let mut codec = ha_operators::ModelCodecSession::with_turn_state(None);
-            let mut out_text = String::new();
-            let mut stream_err: Option<String> = None;
-            let call_fut = codec.invoke(&self.client, &req, |evt| match evt {
-                ModelEvent::TextDelta { delta } => out_text.push_str(&delta),
-                ModelEvent::Error { message, .. } => {
-                    if stream_err.is_none() {
-                        stream_err = Some(message);
-                    }
-                }
-                _ => {}
-            });
-            let timeout = std::time::Duration::from_secs(BACKFILL_TIMEOUT_SECS);
-            if tokio::time::timeout(timeout, call_fut).await.is_err() {
-                return Err(RetryError {
-                    code: "checkpoint.backfill_timeout".into(),
-                    message: "三段式批量补齐请求超时".into(),
-                    retryable: true,
-                });
-            }
-            if let Some(err) = stream_err {
-                return Err(RetryError {
-                    code: "checkpoint.backfill_model_error".into(),
-                    message: err,
-                    retryable: true,
-                });
-            }
-            out_text
-        };
 
-        let parsed = parse_structured_checkpoint_summary(&raw_output).ok_or_else(|| RetryError {
-            code: "checkpoint.backfill_parse".into(),
-            message: "模型未返回合法的三段式补齐 JSON".into(),
-            retryable: true,
-        })?;
-        let backfilled_count = self.apply_three_tier_checkpoint_backfills(
-            task_id,
-            &snap.checkpoints,
-            &parsed.checkpoint_backfills,
-        )?;
+            let parsed =
+                parse_structured_checkpoint_summary(&raw_output).ok_or_else(|| RetryError {
+                    code: "checkpoint.backfill_parse".into(),
+                    message: "模型未返回合法的三段式补齐 JSON".into(),
+                    retryable: true,
+                })?;
+            backfilled_count += self.apply_three_tier_checkpoint_backfills(
+                task_id,
+                chunk,
+                &parsed.checkpoint_backfills,
+            )?;
+        }
+
         let incomplete_after = self
             .store
             .rebuild_task_snapshot(task_id)
@@ -340,8 +418,9 @@ impl KernelRuntime {
         .await
     }
 
-    /// Scans all known tasks in the scheduler/runtime store and batch-backfills every task
-    /// that has incomplete 3-tier checkpoints.
+    /// Scans only online interactive root tasks (`:explicit` / `global:ceo` / `:tech_master`,
+    /// non-archived, non-terminal, non-closed, non-subagent) and batch-backfills those with
+    /// incomplete 3-tier checkpoints.
     pub async fn backfill_all_tasks_three_tier_checkpoints(
         self: &Arc<Self>,
         dry_run: bool,
@@ -349,12 +428,19 @@ impl KernelRuntime {
         let mut task_ids: Vec<String> = self
             .read_scheduler()
             .tasks
-            .keys()
-            .cloned()
+            .iter()
+            .filter(|(_, snap)| is_online_interactive_backfill_target(snap))
+            .map(|(tid, _)| tid.clone())
             .collect();
         task_ids.sort();
         let mut reports = Vec::new();
         for tid in task_ids {
+            let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) else {
+                continue;
+            };
+            if !is_online_interactive_backfill_target(&rebuilt) {
+                continue;
+            }
             match self.backfill_task_three_tier_checkpoints(&tid, dry_run).await {
                 Ok(report) => {
                     if report.incomplete_before > 0 {

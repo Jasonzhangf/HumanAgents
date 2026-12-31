@@ -325,7 +325,12 @@ impl KernelRuntime {
             Ok(s) => s,
             Err(err) => {
                 if !*abort_rx.borrow() {
-                    self.report_turn_failure(task_id, &err.code, &err.message);
+                    self.report_turn_failure_with_retryability(
+                        task_id,
+                        &err.code,
+                        &err.message,
+                        err.retryable,
+                    );
                 }
                 return None;
             }

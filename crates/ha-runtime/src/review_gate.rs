@@ -1137,11 +1137,27 @@ impl KernelRuntime {
         };
         verdict
     }
-        pub(crate) fn report_turn_failure(&self, task_id: &str, code: &str, message: &str) {
+    pub(crate) fn report_turn_failure(&self, task_id: &str, code: &str, message: &str) {
+        self.report_turn_failure_with_retryability(task_id, code, message, false);
+    }
+
+    pub(crate) fn report_turn_failure_with_retryability(
+        &self,
+        task_id: &str,
+        code: &str,
+        message: &str,
+        retryable: bool,
+    ) {
+        let recovery_class = if retryable {
+            "transient"
+        } else {
+            "terminal_logic"
+        };
         let failure = BTreeMap::from([
             ("code".into(), json!(code)),
             ("message".into(), json!(message)),
-            ("retryable".into(), json!(false)),
+            ("retryable".into(), json!(retryable)),
+            ("recoveryClass".into(), json!(recovery_class)),
         ]);
         if let Err(err) =
             self.store
