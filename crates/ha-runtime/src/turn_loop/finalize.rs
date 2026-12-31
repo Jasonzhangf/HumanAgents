@@ -160,6 +160,12 @@ impl KernelRuntime {
                 );
             // Result producers own the commit. Cleanup must never manufacture
             // a result for a wait, rollback, interrupted or already closed turn.
+            // A semantic save committed after the live layout was built owns recovery.
+            // Never stamp pre-compaction messages with the new checkpoint cursor.
+            let unseen_compaction = committed_new_checkpoint
+                && rebuilt.checkpoint.as_ref().is_some_and(|ck| {
+                    ck.compaction_status == ha_types::CheckpointCompactionStatus::Compacted
+                });
             let mut to_store = rebuilt;
             if ended_terminally {
                 Self::slim_cold_task_snapshot(&mut to_store);
@@ -169,7 +175,7 @@ impl KernelRuntime {
                 .tasks
                 .insert(task_id.to_string(), Arc::new(to_store));
             self.bump_tasks_version();
-            if !retain_live_turn_ctx {
+            if !retain_live_turn_ctx || unseen_compaction {
                 // Terminal turns OR checkpoints at/above the 45% context watermark clear live
                 // history so context resets to System + Tools + Checkpoints cleanly.
                 self.clear_live_turn_context(task_id);

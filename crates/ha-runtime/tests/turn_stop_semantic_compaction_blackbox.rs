@@ -193,6 +193,117 @@ fn seed_stale_checkpoint(rt: &KernelRuntime, tid: &str, outcome: &str) {
 }
 
 #[tokio::test]
+async fn staged_save_turn_end_reopens_with_fresh_semantics_in_first_model_input() {
+    let dir = make_temp_dir("staged-end-reopen");
+    let (base_url, captured, srv) = spawn_mock_server(|idx, body| {
+        if !body["tools"].as_array().is_some_and(|tools| !tools.is_empty()) {
+            return (200, mock_text_sse(
+                r#"{"title":"Current","conclusion":"final state","verifiedFacts":["fresh-proof-241"],"artifacts":["fresh-241.md"],"nextGoal":"continue"}"#,
+                "resp-semantic",
+            ));
+        }
+        let response = match idx {
+            0 => mock_multi_tool_sse(
+                &[("seed", "checkpoint.op", json!({
+                    "action":"save", "compact":false, "title":"Previous", "conclusion":"previous state",
+                    "verifiedFacts":["obsolete-a-241", "obsolete-b-241", "obsolete-c-241"],
+                    "artifacts":["obsolete-241.md"]
+                }))],
+                "resp-seed",
+            ),
+            1 => mock_multi_tool_sse(
+                &[
+                    ("stage", "checkpoint.op", json!({
+                        "action":"save", "compact":true, "title":"Current", "conclusion":"final state",
+                        "artifacts":["durable-241.md"]
+                    })),
+                    ("finish", "turn.end", json!({
+                        "outcome":"stopped", "summary":"internal-241",
+                        "userSummary":"Stopped after recording progress 241.",
+                        "deliveryOutcome":"investigated_only", "stopReason":"cancelled", "nextStep":"resume"
+                    })),
+                ],
+                "resp-stage-end",
+            ),
+            _ => mock_multi_tool_sse(
+                &[("done", "turn.end", json!({
+                    "outcome":"succeeded", "deliveryOutcome":"investigated_only", "summary":"reopened ok"
+                }))],
+                "resp-reopened",
+            ),
+        };
+        (200, response)
+    }).await;
+    let (rt, proj_id, holder) = seed_runtime(&dir, base_url);
+    let created = rt.create_task(
+        TaskCreateInput {
+            title: "Staged save and turn end".into(),
+            directive: "Save previous state, then stage current progress and stop".into(),
+            project_id: Some(proj_id),
+            creator_id: Some(holder.clone()),
+            initial_owner: Some(holder.clone()),
+            agent_key: Some(holder),
+            session_id: Some("main".into()),
+            ..Default::default()
+        },
+        false,
+        CreateTrustLevel::Internal,
+    ).expect("create task");
+    let tid = created.snapshot.task_id;
+    rt.enqueue(&tid).expect("enqueue");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let snap = loop {
+        let task = rt.get_task(&tid).expect("task exists");
+        if task.snapshot.status == TaskStatus::Stopped
+            && task.active_checkpoint_compaction_status == Some(CheckpointCompactionStatus::Compacted)
+        {
+            break task.snapshot;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "expected stopped + compacted");
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    };
+    let active = snap.checkpoints.iter()
+        .find(|c| Some(c.checkpoint_id.as_str()) == snap.active_checkpoint_id.as_deref())
+        .expect("active checkpoint");
+    let comp = active.compressed.as_ref().expect("stored semantic checkpoint");
+    assert_eq!(comp.summary, "final state");
+    assert!(comp.key_facts.iter().any(|f| f == "fresh-proof-241"));
+    for artifact in ["durable-241.md", "fresh-241.md"] {
+        assert!(comp.artifacts.iter().any(|a| a == artifact), "not stored: {artifact}");
+    }
+
+    let before = captured.lock().unwrap().len();
+    rt.store.append(
+        &rt.store.journal_path(&tid),
+        "task.input",
+        BTreeMap::from([
+            ("source".into(), json!("user")),
+            ("isHumanOrigin".into(), json!(true)),
+            ("text".into(), json!("Resume staged work 241")),
+        ]),
+    ).expect("reopen input");
+    rt.reopen_task_by_actor(&tid, "admin").expect("reopen task");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let input = loop {
+        let first = captured.lock().unwrap().iter().skip(before)
+            .find(|b| b["tools"].as_array().is_some_and(|tools| !tools.is_empty()))
+            .map(|b| b["input"].to_string());
+        if let Some(input) = first {
+            break input;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "missing reopened model request");
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    };
+    srv.abort();
+    drop(std::fs::remove_dir_all(&dir));
+    let missing: Vec<_> = comp.key_facts.iter().chain(&comp.artifacts)
+        .chain(std::iter::once(&comp.summary))
+        .filter(|field| !input.contains(field.as_str())).collect();
+    assert!(missing.is_empty(), "stored but missing from first reopened input: {missing:?}");
+    assert!(!input.contains("obsolete-"), "replayed previous checkpoint fields");
+}
+
+#[tokio::test]
 async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compaction() {
     check_same_turn_save_close("Stopped after saving milestone", "same-turn-save-close").await;
 }

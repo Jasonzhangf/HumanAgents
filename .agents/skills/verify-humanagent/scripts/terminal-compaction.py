@@ -183,7 +183,8 @@ def verify(root):
     assert resumed['activeCheckpointId'] == resumed['checkpoint']['checkpointId'] == active
     assert resumed['checkpoint']['compactionStatus'] == 'compacted'
     body = json.dumps(payload['input'])
-    assert all(m in body for m in facts + artifacts + [fresh['summary']])
+    missing = [m for m in facts + artifacts + [fresh['summary']] if m not in body]
+    assert not missing, f'{name} first reopened model input missing: {missing!r}'
     stale = [m for m in old['keyFacts'] + old['artifacts'] if m in body]
     print('reopen main', tid, active, 'compacted before model; stale:', stale, flush=True)
     assert not stale, stale
