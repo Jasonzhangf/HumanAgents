@@ -44,22 +44,36 @@ pub enum DependencyRequirement {
     LegacySuccess,
 }
 
+// @table:protocols id=ha_types.task_category_alias object=TaskCategory direction=inbound
+const TASK_CATEGORY_ALIAS_TABLE: &[(&str, TaskCategory)] = &[
+    ("standard", TaskCategory::Standard),
+    ("design_member", TaskCategory::DesignMember),
+    ("designmember", TaskCategory::DesignMember),
+    ("design", TaskCategory::DesignMember),
+    ("deep_audit", TaskCategory::DeepAudit),
+    ("deepaudit", TaskCategory::DeepAudit),
+    ("memory_audit", TaskCategory::MemoryAudit),
+    ("memoryaudit", TaskCategory::MemoryAudit),
+    ("system_diagnostic", TaskCategory::SystemDiagnostic),
+    ("systemdiagnostic", TaskCategory::SystemDiagnostic),
+    ("system_notice", TaskCategory::SystemNotice),
+    ("systemnotice", TaskCategory::SystemNotice),
+    ("wakeup_relay", TaskCategory::WakeupRelay),
+    ("wakeuprelay", TaskCategory::WakeupRelay),
+];
+
 impl TaskCategory {
     pub fn is_standard(&self) -> bool {
         matches!(self, Self::Standard)
     }
 
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "standard" => Some(Self::Standard),
-            "design_member" | "designmember" | "design" => Some(Self::DesignMember),
-            "deep_audit" | "deepaudit" => Some(Self::DeepAudit),
-            "memory_audit" | "memoryaudit" => Some(Self::MemoryAudit),
-            "system_diagnostic" | "systemdiagnostic" => Some(Self::SystemDiagnostic),
-            "system_notice" | "systemnotice" => Some(Self::SystemNotice),
-            "wakeup_relay" | "wakeuprelay" => Some(Self::WakeupRelay),
-            _ => None,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(TASK_CATEGORY_ALIAS_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("TASK_CATEGORY_ALIAS_TABLE must have unique aliases")
+        .map(|&(_, category)| category)
     }
 }
 
@@ -144,6 +158,11 @@ pub enum InteractiveMode {
     TechMaster,
 }
 
+// @table:protocols id=ha_types.interactive_mode_wire object=InteractiveMode direction=inbound
+const INTERACTIVE_MODE_WIRE_TABLE: &[(&str, InteractiveMode)] = &[
+    ("tech_master", InteractiveMode::TechMaster),
+];
+
 impl InteractiveMode {
     /// Whether this interactive mode is valid for the given agent role.
     /// TechMaster mode is exclusive to interactive console agents (Ceo / Explicit).
@@ -158,18 +177,19 @@ impl InteractiveMode {
         let Some(clean) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(None);
         };
-        match clean.to_ascii_lowercase().as_str() {
-            "tech_master" => Ok(Some(Self::TechMaster)),
-            other => Err(format!("invalid interactiveMode: {other}")),
-        }
+        Self::parse_loose(clean)
+            .map(Some)
+            .ok_or_else(|| format!("invalid interactiveMode: {}", clean.to_ascii_lowercase()))
     }
 
     /// Loose parser used by journal snapshot replay; unknown legacy values restore as normal.
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "tech_master" => Some(Self::TechMaster),
-            _ => None,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(INTERACTIVE_MODE_WIRE_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("INTERACTIVE_MODE_WIRE_TABLE must have unique aliases")
+        .map(|&(_, mode)| mode)
     }
 }
 
@@ -692,17 +712,41 @@ pub enum TaskKind {
     Work,
 }
 
+// @table:protocols id=ha_types.task_kind_alias object=TaskKind direction=inbound
+const TASK_KIND_ALIAS_TABLE: &[(&str, TaskKind)] = &[
+    ("simple", TaskKind::Simple),
+    ("simple_task", TaskKind::Simple),
+    ("simple-task", TaskKind::Simple),
+    ("discussion", TaskKind::Simple),
+    ("fast", TaskKind::Fast),
+    ("small", TaskKind::Fast),
+    ("minor", TaskKind::Fast),
+    ("quick", TaskKind::Fast),
+    ("search", TaskKind::Search),
+    ("research", TaskKind::Search),
+    ("readonly", TaskKind::Search),
+    ("audit", TaskKind::Search),
+    ("coding", TaskKind::Coding),
+    ("dev", TaskKind::Coding),
+    ("code", TaskKind::Coding),
+    ("implement", TaskKind::Coding),
+    ("refactor", TaskKind::Coding),
+    ("feature", TaskKind::Coding),
+    ("debug", TaskKind::Debug),
+    ("fix", TaskKind::Debug),
+    ("bugfix", TaskKind::Debug),
+    ("bug", TaskKind::Debug),
+    ("work", TaskKind::Work),
+];
+
 impl TaskKind {
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "simple" | "simple_task" | "simple-task" | "discussion" => Some(Self::Simple),
-            "fast" | "small" | "minor" | "quick" => Some(Self::Fast),
-            "search" | "research" | "readonly" | "audit" => Some(Self::Search),
-            "coding" | "dev" | "code" | "implement" | "refactor" | "feature" => Some(Self::Coding),
-            "debug" | "fix" | "bugfix" | "bug" => Some(Self::Debug),
-            "work" => Some(Self::Work),
-            _ => None,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(TASK_KIND_ALIAS_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("TASK_KIND_ALIAS_TABLE must have unique aliases")
+        .map(|&(_, kind)| kind)
     }
 
     pub fn requires_plan_and_review(self) -> bool {
@@ -735,6 +779,21 @@ pub enum DeliveryOutcome {
     HandedOff,
 }
 
+// @table:protocols id=ha_types.delivery_outcome_alias object=DeliveryOutcome direction=inbound
+const DELIVERY_OUTCOME_ALIAS_TABLE: &[(&str, DeliveryOutcome)] = &[
+    ("investigated_only", DeliveryOutcome::InvestigatedOnly),
+    ("investigatedonly", DeliveryOutcome::InvestigatedOnly),
+    ("plan_proposed", DeliveryOutcome::PlanProposed),
+    ("planproposed", DeliveryOutcome::PlanProposed),
+    ("executed_pending_review", DeliveryOutcome::ExecutedPendingReview),
+    ("executedpendingreview", DeliveryOutcome::ExecutedPendingReview),
+    ("verified_delivered", DeliveryOutcome::VerifiedDelivered),
+    ("verifieddelivered", DeliveryOutcome::VerifiedDelivered),
+    ("rejected", DeliveryOutcome::Rejected),
+    ("handed_off", DeliveryOutcome::HandedOff),
+    ("handedoff", DeliveryOutcome::HandedOff),
+];
+
 impl DeliveryOutcome {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -748,17 +807,12 @@ impl DeliveryOutcome {
     }
 
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "investigated_only" | "investigatedonly" => Some(Self::InvestigatedOnly),
-            "plan_proposed" | "planproposed" => Some(Self::PlanProposed),
-            "executed_pending_review" | "executedpendingreview" => {
-                Some(Self::ExecutedPendingReview)
-            }
-            "verified_delivered" | "verifieddelivered" => Some(Self::VerifiedDelivered),
-            "rejected" => Some(Self::Rejected),
-            "handed_off" | "handedoff" => Some(Self::HandedOff),
-            _ => None,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(DELIVERY_OUTCOME_ALIAS_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("DELIVERY_OUTCOME_ALIAS_TABLE must have unique aliases")
+        .map(|&(_, outcome)| outcome)
     }
 
     /// True ONLY when this delivery outcome represents an actual verified deliverable eligible
@@ -845,6 +899,14 @@ pub enum GoalPatchMode {
     Replace,
 }
 
+// @table:protocols id=ha_types.goal_patch_mode_alias object=GoalPatchMode direction=inbound
+const GOAL_PATCH_MODE_ALIAS_TABLE: &[(&str, GoalPatchMode)] = &[
+    ("replace", GoalPatchMode::Replace),
+    ("reset", GoalPatchMode::Replace),
+    ("rewrite", GoalPatchMode::Replace),
+    ("override", GoalPatchMode::Replace),
+];
+
 impl GoalPatchMode {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -854,10 +916,13 @@ impl GoalPatchMode {
     }
 
     pub fn parse_loose(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "replace" | "reset" | "rewrite" | "override" => Self::Replace,
-            _ => Self::Append,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(GOAL_PATCH_MODE_ALIAS_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("GOAL_PATCH_MODE_ALIAS_TABLE must have unique aliases")
+        .map(|&(_, mode)| mode)
+        .unwrap_or(Self::Append)
     }
 }
 

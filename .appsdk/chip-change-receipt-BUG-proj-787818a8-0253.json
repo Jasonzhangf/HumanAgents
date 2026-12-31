@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/wave4a-types-g15-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0253",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    "crates/ha-types/build.rs",
+    "crates/ha-types/src/identity.rs",
+    "crates/ha-types/src/mcp.rs",
+    "crates/ha-types/src/plugin.rs",
+    "crates/ha-types/src/task.rs",
+    "crates/ha-types/src/ticket_bug.rs",
+    "crates/ha-types/tests/g15_protocol_tables_blackbox.rs",
+    "crates/ha-types/tests/g15_protocol_tables_whitebox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave4a-types-target cargo test -p ha-types --test g15_protocol_tables_whitebox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest all_wave4a_files_declare_protocol_tables_for_wire_parsers ... FAILED\ntest build_rs_g15_allowlist_has_no_non_ontology_entries ... FAILED\n\nfailures:\n\n---- all_wave4a_files_declare_protocol_tables_for_wire_parsers stdout ----\n\nthread 'all_wave4a_files_declare_protocol_tables_for_wire_parsers' (284255557) panicked at crates/ha-types/tests/g15_protocol_tables_whitebox.rs:87:13:\nsrc/identity.rs missing expected declarative protocol table marker `id=ha_types.inbox_priority_alias`\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- build_rs_g15_allowlist_has_no_non_ontology_entries stdout ----\n\nthread 'build_rs_g15_allowlist_has_no_non_ontology_entries' (284255558) panicked at crates/ha-types/tests/g15_protocol_tables_whitebox.rs:19:9:\nALLOWED_G15_LEGACY_STRING_MATCH_FNS still contains legacy prefix `identity.rs::`\n\n\nfailures:\n    all_wave4a_files_declare_protocol_tables_for_wire_parsers\n    build_rs_g15_allowlist_has_no_non_ontology_entries\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": ".0.27\n   Compiling serde_core v1.0.229\n   Compiling syn v3.0.10\n   Compiling zmij v1.0.23\n   Compiling serde_json v1.0.154\n   Compiling serde v1.0.229\n   Compiling serde_derive v1.0.229\n   Compiling syn v2.0.119\n   Compiling memchr v2.8.3\n   Compiling itoa v1.0.19\n   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/wave4a-types-g15-20261230/crates/ha-compile-gate)\n   Compiling thiserror v2.0.21\n   Compiling appsdk-table-engine v0.1.0 (https://github.com/Jasonzhangf/routecodex.git?rev=c1a255e95c34f57a87df61ed36e4897f766c4b09#c1a255e9)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/wave4a-types-g15-20261230/crates/ha-types)\n   Compiling thiserror-impl v2.0.21\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n   Compiling bytes v1.12.2\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.54s\n     Running tests/g15_protocol_tables_whitebox.rs (/Volumes/extension/tmp/humanagent/wave4a-types-target/debug/deps/g15_protocol_tables_whitebox-427a67a4d5f951a4)\nerror: test failed, to rerun pass `-p ha-types --test g15_protocol_tables_whitebox`\n",
+    "ran_at": "2026-12-31T03:27:24Z"
+  },
+  "blackbox_repro": {
+    "cmd": "python3 -c 'import pathlib, sys; b = pathlib.Path(\"crates/ha-types/build.rs\").read_text(); bad = [k for k in (\"identity.rs::\", \"mcp.rs::\", \"plugin.rs::\", \"task.rs::\", \"ticket_bug.rs::\") if k in b]; print(\"legacy_prefixes:\", bad); sys.exit(1 if bad else 0)'",
+    "exit_code": 1,
+    "stdout_tail": "legacy_prefixes: ['identity.rs::', 'mcp.rs::', 'plugin.rs::', 'task.rs::', 'ticket_bug.rs::']\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T03:27:24Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave4a-types-target cargo test -p ha-types --test g15_protocol_tables_whitebox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest build_rs_g15_allowlist_has_no_non_ontology_entries ... ok\ntest all_wave4a_files_declare_protocol_tables_for_wire_parsers ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/wave4a-types-g15-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.61s\n     Running tests/g15_protocol_tables_whitebox.rs (/Volumes/extension/tmp/humanagent/wave4a-types-target/debug/deps/g15_protocol_tables_whitebox-427a67a4d5f951a4)\n",
+    "ran_at": "2026-12-31T03:28:01Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave4a-types-target cargo test -p ha-types --test g15_protocol_tables_blackbox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 5 tests\ntest mcp_event_delivery_mode_wire_aliases_and_none ... ok\ntest identity_inbox_priority_and_category_aliases_and_defaults ... ok\ntest upgrade_inbox_status_wire_is_case_sensitive ... ok\ntest ticket_bug_protocol_parsers_cover_all_aliases_and_defaults ... ok\ntest task_protocol_parsers_cover_all_aliases_and_defaults ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/wave4a-types-g15-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.58s\n     Running tests/g15_protocol_tables_blackbox.rs (/Volumes/extension/tmp/humanagent/wave4a-types-target/debug/deps/g15_protocol_tables_blackbox-b4250ff77951f099)\n",
+    "ran_at": "2026-12-31T03:28:02Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 626,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 517,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 289,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T03:28:06Z",
+  "bug_bound_at": "2026-12-31T03:27:45Z",
+  "verified_at": "2026-12-31T03:28:06Z"
+}

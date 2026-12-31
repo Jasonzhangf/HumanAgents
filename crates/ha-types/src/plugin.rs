@@ -254,17 +254,27 @@ pub enum UpgradeInboxStatus {
     Rejected,
 }
 
+// @table:protocols id=ha_types.upgrade_inbox_status_wire object=UpgradeInboxStatus direction=inbound
+const UPGRADE_INBOX_STATUS_WIRE_TABLE: &[(&str, UpgradeInboxStatus)] = &[
+    ("pendingApproval", UpgradeInboxStatus::PendingApproval),
+    ("pending_approval", UpgradeInboxStatus::PendingApproval),
+    ("approved", UpgradeInboxStatus::Approved),
+    ("inProgress", UpgradeInboxStatus::InProgress),
+    ("in_progress", UpgradeInboxStatus::InProgress),
+    ("rehearsalPassed", UpgradeInboxStatus::RehearsalPassed),
+    ("rehearsal_passed", UpgradeInboxStatus::RehearsalPassed),
+    ("completed", UpgradeInboxStatus::Completed),
+    ("rejected", UpgradeInboxStatus::Rejected),
+];
+
 impl UpgradeInboxStatus {
     pub fn parse_wire(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "pendingApproval" | "pending_approval" => Some(Self::PendingApproval),
-            "approved" => Some(Self::Approved),
-            "inProgress" | "in_progress" => Some(Self::InProgress),
-            "rehearsalPassed" | "rehearsal_passed" => Some(Self::RehearsalPassed),
-            "completed" => Some(Self::Completed),
-            "rejected" => Some(Self::Rejected),
-            _ => None,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(UPGRADE_INBOX_STATUS_WIRE_TABLE, |&(wire, _)| {
+            wire == trimmed
+        })
+        .expect("UPGRADE_INBOX_STATUS_WIRE_TABLE must have unique wire keys")
+        .map(|&(_, status)| status)
     }
 
     pub fn is_terminal(self) -> bool {

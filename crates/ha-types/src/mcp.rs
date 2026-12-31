@@ -218,6 +218,14 @@ pub enum McpEventDeliveryMode {
     Webhook,
 }
 
+// @table:protocols id=ha_types.mcp_event_delivery_mode_wire object=McpEventDeliveryMode direction=inbound
+const MCP_EVENT_DELIVERY_MODE_WIRE_TABLE: &[(&str, McpEventDeliveryMode)] = &[
+    ("push", McpEventDeliveryMode::Push),
+    ("stream", McpEventDeliveryMode::Push),
+    ("poll", McpEventDeliveryMode::Poll),
+    ("webhook", McpEventDeliveryMode::Webhook),
+];
+
 impl McpEventDeliveryMode {
     pub fn as_wire_str(self) -> &'static str {
         match self {
@@ -228,12 +236,12 @@ impl McpEventDeliveryMode {
     }
 
     pub fn from_wire_str(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "push" | "stream" => Some(Self::Push),
-            "poll" => Some(Self::Poll),
-            "webhook" => Some(Self::Webhook),
-            _ => None,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(MCP_EVENT_DELIVERY_MODE_WIRE_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("MCP_EVENT_DELIVERY_MODE_WIRE_TABLE must have unique aliases")
+        .map(|&(_, mode)| mode)
     }
 }
 
