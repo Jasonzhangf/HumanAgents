@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="a3e6856694aebe1b" />
+  <meta name="ha-ui-build-id" content="941ad4bade56ab26" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -182,6 +182,7 @@
       pendingPrependAnchor = {
         prevScrollHeight: el.scrollHeight,
         prevScrollTop: el.scrollTop,
+        ready: false,
       };
       clearOlderChatFallbackTimer();
       olderChatFallbackTimer = setTimeout(() => {
@@ -2277,7 +2278,7 @@
                 ? mountedRegion
                 : (mountedRegion.querySelector('#ha-stream-scroll') || mountedRegion);
               const nextIsDrill = Boolean(mountedRegion.querySelector('[data-drill-view]'));
-              if (pendingPrependAnchor && !nextIsDrill) {
+              if (pendingPrependAnchor && pendingPrependAnchor.ready && !nextIsDrill) {
                 const { prevScrollHeight, prevScrollTop } = pendingPrependAnchor;
                 pendingPrependAnchor = null;
                 olderChatLoading = false;
@@ -2286,6 +2287,10 @@
                 setProgrammaticScrollTop(scrollTarget, nextTop, 'stream');
                 lastObservedStreamScrollTop = scrollTarget.scrollTop;
                 lastOlderChatTriggeredAt = Date.now();
+              } else if (pendingPrependAnchor && !pendingPrependAnchor.ready && !nextIsDrill) {
+                restoreScrollTopAfterSwap(scrollTarget, streamTop, 'stream', streamScrollTsBefore);
+                pendingPrependAnchor.prevScrollHeight = scrollTarget.scrollHeight;
+                pendingPrependAnchor.prevScrollTop = scrollTarget.scrollTop;
               } else if (nextIsDrill && !inDrillView) {
                 setProgrammaticScrollTop(scrollTarget, 0, 'stream');
               } else if (nextIsPanelStage) {
@@ -2579,7 +2584,7 @@
                 const nextStageTab = mountedRegion.getAttribute('data-center-stage-tab') || '';
                 const nextIsPanelStage = Boolean(nextStageTab);
                 const nextIsDrill = Boolean(mountedRegion.querySelector('[data-drill-view]'));
-                if (pendingPrependAnchor && !nextIsDrill) {
+                if (pendingPrependAnchor && pendingPrependAnchor.ready && !nextIsDrill) {
                   const { prevScrollHeight, prevScrollTop } = pendingPrependAnchor;
                   pendingPrependAnchor = null;
                   olderChatLoading = false;
@@ -2588,6 +2593,10 @@
                   setProgrammaticScrollTop(scrollTarget, nextTop, 'stream');
                   lastObservedStreamScrollTop = scrollTarget.scrollTop;
                   lastOlderChatTriggeredAt = Date.now();
+                } else if (pendingPrependAnchor && !pendingPrependAnchor.ready && !nextIsDrill) {
+                  restoreScrollTopAfterSwap(scrollTarget, streamTop, 'stream', streamScrollTsBefore);
+                  pendingPrependAnchor.prevScrollHeight = scrollTarget.scrollHeight;
+                  pendingPrependAnchor.prevScrollTop = scrollTarget.scrollTop;
                 } else if (nextIsDrill && !inDrillView) {
                   setProgrammaticScrollTop(scrollTarget, 0, 'stream');
                 } else if (nextIsPanelStage) {
@@ -3449,20 +3458,24 @@
       }
       if (action && action.act === 'ingest_http_response') {
         const respTag = String(action.tag || '');
-        if (respTag.startsWith('chat:') && Number(action.status) === 200 && pendingInitialBottomPin) {
+        const respStatus = Number(action.status_code ?? action.status);
+        if (respTag.startsWith('chat:') && respStatus === 200 && pendingInitialBottomPin) {
           forcePinBottomNext = true;
         }
         if (respTag.startsWith('chat_older:')) {
           clearOlderChatFallbackTimer();
-          if (Number(action.status) !== 200) {
+          if (respStatus !== 200) {
             olderChatLoading = false;
             pendingPrependAnchor = null;
           } else {
+            if (pendingPrependAnchor) {
+              pendingPrependAnchor.ready = true;
+            }
             olderChatFallbackTimer = setTimeout(() => {
               olderChatFallbackTimer = 0;
               olderChatLoading = false;
               pendingPrependAnchor = null;
-            }, 300);
+            }, 1500);
           }
         }
       }

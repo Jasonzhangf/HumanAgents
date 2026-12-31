@@ -71,5 +71,7 @@ test('V2 pins project entry to newest bottom tail and anchors on-demand older hi
   assert.match(INDEX, /&& !pendingInitialBottomPin/);
   assert.match(INDEX, /&& \(deltaTop < 0 \|\| \(now - lastUserUpwardScrollAt < 1200\)\)/);
   assert.match(INDEX, /&& \(now - lastOlderChatTriggeredAt >= 450\)/);
+  assert.match(INDEX, /const respStatus = Number\(action\.status_code \?\? action\.status\);/);
+  assert.match(INDEX, /pendingPrependAnchor\.ready/);
   assert.match(INDEX, /scheduleInitialBottomSettle\(\)/);
 });
