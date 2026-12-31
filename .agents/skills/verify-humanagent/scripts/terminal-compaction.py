@@ -250,9 +250,10 @@ def verify(root):
     active_body = json.dumps(active_msgs)
     missing = [m for m in facts + artifacts + [fresh['summary']] if m not in active_body]
     assert not missing, f'{name} first reopened model input missing: {missing!r}'
-    stale = [m for m in old['keyFacts'] + old['artifacts'] if m in active_body]
+    input_body = json.dumps(payload['input'])
+    stale = [m for m in old['keyFacts'] + old['artifacts'] if m in input_body]
     print('reopen main', tid, active, 'compacted before model; stale:', stale, flush=True)
-    assert not stale, stale
+    assert not stale, f'{name} first reopened model input contains stale markers: {stale!r}'
 
 
 def run():

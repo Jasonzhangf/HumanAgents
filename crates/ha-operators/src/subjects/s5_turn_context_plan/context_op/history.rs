@@ -409,10 +409,10 @@ fn render_delta_checkpoint_entry_body(
     sections.join("\n\n")
 }
 
-/// Renders the active checkpoint spine as an append-only sequence of immutable `User` messages
-/// placed BEFORE `Layer::Directive`. Nothing rendered for index `idx` depends on `spine.len()`,
-/// whether `idx` is the newest entry, or `abandoned_branches`. Appending checkpoint `K+1` leaves
-/// messages `0..K` 100% byte-identical for KV-cache prefix reuse.
+/// Renders the semantically current checkpoint spine as immutable `User` messages
+/// placed BEFORE `Layer::Directive`. Ordinary appends leave earlier messages byte-identical
+/// for KV-cache reuse. A new semantic compaction supersedes the older prefix; those bodies
+/// remain available through checkpoint read/trace, not in the current model input.
 pub fn render_append_only_checkpoint_messages(
     checkpoints: &[CheckpointData],
     active_checkpoint_id: Option<&str>,
@@ -424,11 +424,14 @@ pub fn render_append_only_checkpoint_messages(
         checkpoints,
         active_checkpoint_id,
     );
-    let spine = &lineage.active_spine;
+    // A semantic checkpoint replaces earlier verified facts and artifacts. Keep those
+    // entries in the WAL/tree, but never replay their immutable bodies as current context.
+    let spine = crate::checkpoint_op::semantic_compaction_spine_floor(&lineage.active_spine);
     if spine.is_empty() {
         return Vec::new();
     }
-    let boundary = committed_boundary.min(spine.len());
+    let superseded = lineage.active_spine.len() - spine.len();
+    let boundary = committed_boundary.saturating_sub(superseded).min(spine.len());
     let mut out: Vec<ModelMessage> = Vec::new();
     if boundary > 0 {
         if let Some(folded_block) = wrap_history(render_references_with_policy(

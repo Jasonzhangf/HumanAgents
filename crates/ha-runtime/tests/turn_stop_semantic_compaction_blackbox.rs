@@ -305,6 +305,11 @@ async fn staged_save_turn_end_reopens_with_fresh_semantics_in_first_model_input(
         .chain(std::iter::once(&comp.summary))
         .filter(|field| !input.contains(field.as_str())).collect();
     assert!(missing.is_empty(), "stored but missing from first reopened input: {missing:?}");
+    let stale: Vec<_> = ["obsolete-a-241", "obsolete-b-241", "obsolete-c-241", "obsolete-241.md"]
+        .into_iter()
+        .filter(|marker| input.contains(marker))
+        .collect();
+    assert!(stale.is_empty(), "superseded checkpoint fields anywhere in first reopened input: {stale:?}");
     // KeepUnchanged lifecycle preserves the prior KV prefix; fresh compacted fields must still be present.
     let chat_raw: String = std::fs::read_dir(dir.join("chat"))
         .expect("chat dir")
@@ -578,6 +583,10 @@ async fn ui_v2_stop_persists_pending_clears_live_context_compacts_async_and_reop
                 .find(|b| b.to_string().contains("REOPEN-CHECK-0241"))
                 .unwrap()
                 .to_string();
+            assert!(
+                !req_str.contains("8174233e"),
+                "UI-stop reopened request replayed pre-compaction facts/artifacts: {req_str}"
+            );
             assert!(
                 req_str.contains("final-clean-artifact") || req_str.contains("clean-fact-only"),
                 "reopened request should reference compacted checkpoint"

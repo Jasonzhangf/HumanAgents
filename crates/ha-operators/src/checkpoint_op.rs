@@ -367,7 +367,7 @@ pub fn needs_turn_stop_semantic_compaction(
 
 /// Slices `active_spine` starting at the most recent `Compacted` checkpoint so pruned
 /// stale artifacts and deduplicated `key_facts` can never be resurrected by older entries.
-fn semantic_compaction_spine_floor<'a>(
+pub(crate) fn semantic_compaction_spine_floor<'a>(
     active_spine: &'a [&'a CheckpointData],
 ) -> &'a [&'a CheckpointData] {
     let floor = active_spine
