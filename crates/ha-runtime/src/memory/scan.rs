@@ -225,13 +225,15 @@ mod tests {
             "Completed task referenced workspace AlphaLedger ({}) and project id {alpha_id}.",
             proj_dir.display()
         );
-        let (scope, project_id) = rt.resolve_memory_scope_and_project(
-            MemoryTargetScope::GlobalMemory,
-            None,
-            None,
-            &title,
-            &content,
-        );
+        let (scope, project_id) = rt
+            .resolve_memory_scope_and_project(
+                MemoryTargetScope::GlobalMemory,
+                None,
+                None,
+                &title,
+                &content,
+            )
+            .expect("resolve global memory scope");
         assert_eq!(scope, MemoryTargetScope::GlobalMemory);
         assert_eq!(project_id, DEFAULT_GLOBAL_PROJECT_ID);
     }

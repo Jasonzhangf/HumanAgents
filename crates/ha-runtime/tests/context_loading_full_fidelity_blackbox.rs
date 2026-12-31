@@ -113,6 +113,21 @@ fn sse_tool_call(resp_id: &str, call_id: &str, tool_name: &str, args: Value) -> 
     )
 }
 
+fn sse_text(resp_id: &str, text: &str) -> String {
+    format!(
+        "event: response.output_text.delta\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({ "type": "response.output_text.delta", "delta": text }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": { "input_tokens": 40, "output_tokens": 10, "total_tokens": 50 }
+            }
+        })
+    )
+}
+
 async fn spawn_scripted_server<F>(
     handler: F,
 ) -> (
@@ -335,7 +350,17 @@ async fn full_fidelity_agents_md_skills_yaml_and_dollar_skill_body_blackbox() {
         "---\nname: fsm-operator-architecture\ndescription: Builtin FSM skill.\n---\n# FSM\n",
     );
 
-    let (mock_url, captured, srv) = spawn_scripted_server(move |idx, _body| {
+    let (mock_url, captured, srv) = spawn_scripted_server(move |idx, body| {
+        let is_intake = body
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_none_or(|tools| tools.is_empty());
+        if is_intake {
+            return sse_text(
+                &format!("resp-intake-{idx}"),
+                r#"{"kind":"dispatch","title":"Follow-up $big-skill","directive":"run $big-skill again","sessionTitle":"Follow-up"}"#,
+            );
+        }
         sse_tool_call(
             &format!("resp-{idx}"),
             &format!("call_end_{idx}"),
@@ -519,7 +544,9 @@ async fn full_fidelity_agents_md_skills_yaml_and_dollar_skill_body_blackbox() {
             .unwrap()
             .iter()
             .map(|v| v.to_string())
-            .find(|s| s.contains("run $big-skill again"))
+            .find(|s| {
+                s.contains("run $big-skill again") && s.contains("BIG_SKILL_TAIL_24K")
+            })
         {
             break req;
         }
