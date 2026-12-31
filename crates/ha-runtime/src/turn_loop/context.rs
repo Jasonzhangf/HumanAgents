@@ -4420,7 +4420,7 @@ mod checkpoint_version_transition_tests {
         // Explicit checkpoint.save overwrites from_goal_update placeholder, and a later update_goal preserves it.
         rt.write_scheduler().pending_atomic_checkpoint_saves.insert(
             tid.clone(),
-            crate::PendingAtomicCheckpointSave {
+            Arc::new(crate::PendingAtomicCheckpointSave {
                 reason: Some("explicit save".into()),
                 title_hint: Some("Explicit title".into()),
                 goal_id: Some("goal:A".into()),
@@ -4430,7 +4430,7 @@ mod checkpoint_version_transition_tests {
                 hint_artifacts: vec![],
                 defer_on_steering: true,
                 from_goal_update: false,
-            },
+            }),
         );
         let res3 = rt
             .handle_kernel_tool_in_live_turn(

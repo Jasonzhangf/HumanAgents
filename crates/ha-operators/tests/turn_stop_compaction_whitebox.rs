@@ -562,3 +562,93 @@ fn resolve_turn_end_checkpoint_outcome_downgrades_handoff_and_incomplete_goals()
         "failed"
     );
 }
+
+#[test]
+fn pending_terminal_commit_cannot_be_reused_or_edited_away() {
+    for summary in ["Stopped pending semantic compaction", "different summary"] {
+        let mut snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-stopped-closed",
+            "title": "Stopped task",
+            "directive": "test promotion",
+            "currentOwner": "proj:explicit",
+            "ownerEpoch": 1,
+            "status": "stopped",
+            "stage": "closed",
+            "createdAt": "2026-12-30T15:00:00Z",
+            "updatedAt": "2026-12-30T15:01:00Z"
+        }))
+        .expect("snapshot");
+        let pending_ckpt = CheckpointData {
+            checkpoint_id: "ckpt-pending-stop".into(),
+            outcome: "stopped".into(),
+            title: "Stopped pending".into(),
+            summary: "Stopped pending semantic compaction".into(),
+            compaction_status: CheckpointCompactionStatus::Compacted,
+            ..Default::default()
+        };
+        snap.stage = None;
+        snap.status = TaskStatus::Stopped;
+        snap.active_checkpoint_id = Some(pending_ckpt.checkpoint_id.clone());
+        snap.checkpoint = Some(pending_ckpt.clone());
+        snap.checkpoints = vec![pending_ckpt];
+
+        let sink = ClosedTaskSink {
+            snap: Mutex::new(snap),
+            appended: Mutex::new(Vec::new()),
+        };
+
+        let mut prepared = prepare_checkpoint(CommitCheckpointInput {
+            outcome: "stopped".into(),
+            summary: summary.into(),
+            turn_count: 0,
+            compressed: None,
+            recovery_state: None,
+        });
+        prepared.set_compaction_status(CheckpointCompactionStatus::Pending);
+        let saved = prepared.commit(&sink, "task-stopped-closed", None).unwrap();
+        assert_eq!(saved.compaction_status, CheckpointCompactionStatus::Pending);
+        assert_ne!(saved.checkpoint_id, "ckpt-pending-stop");
+        assert_eq!(sink.appended.lock().unwrap()[0].0, "checkpoint");
+    }
+}
+
+#[test]
+fn retained_tail_pairs_work_without_replaying_checkpoint_arguments_or_results() {
+    use ha_operators::checkpoint_op::slice_agent_save_retained_tail;
+    use ha_types::{MessageRole, ModelMessage, ToolCall};
+    let call = |id: &str, name: &str| ToolCall {
+        call_id: id.into(),
+        name: name.into(),
+        arguments: Default::default(),
+    };
+    let result = |id: &str, text: &str| ModelMessage {
+        role: MessageRole::Tool,
+        content: text.into(),
+        images: vec![],
+        tool_calls: vec![],
+        tool_call_id: Some(id.into()),
+    };
+    let messages = vec![
+        ModelMessage {
+            role: MessageRole::Assistant,
+            content: String::new(),
+            images: vec![],
+            tool_calls: vec![call("old", "checkpoint__op"), call("work", "read_file")],
+            tool_call_id: None,
+        },
+        result("old", "obsolete"),
+        result("work", "fresh"),
+        ModelMessage {
+            role: MessageRole::Assistant,
+            content: String::new(),
+            images: vec![],
+            tool_calls: vec![call("again", "checkpoint.op")],
+            tool_call_id: None,
+        },
+        result("again", "obsolete"),
+    ];
+    let tail = slice_agent_save_retained_tail(&messages, 0, messages.len(), 10, 4096, None, "");
+    assert_eq!(tail.messages.len(), 2);
+    assert_eq!(tail.messages[0].tool_calls, vec![call("work", "read_file")]);
+    assert_eq!(tail.messages[1], result("work", "fresh"));
+}

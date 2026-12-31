@@ -763,7 +763,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             let mut st = ctx.rt.write_scheduler();
             match st.pending_atomic_checkpoint_saves.entry(tid.clone()) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(crate::PendingAtomicCheckpointSave {
+                    slot.insert(std::sync::Arc::new(crate::PendingAtomicCheckpointSave {
                         reason: Some(format!(
                             "task_table_update:{}",
                             goal_id.as_deref().unwrap_or("root")
@@ -776,10 +776,10 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         hint_artifacts: Vec::new(),
                         defer_on_steering: true,
                         from_goal_update: true,
-                    });
+                    }));
                 }
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
-                    let existing = slot.get_mut();
+                    let existing = std::sync::Arc::make_mut(slot.get_mut());
                     existing.defer_on_steering = true;
                     if existing.from_goal_update {
                         if let Some(ref gid) = goal_id {

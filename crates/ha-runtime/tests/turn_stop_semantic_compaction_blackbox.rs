@@ -193,8 +193,134 @@ fn seed_stale_checkpoint(rt: &KernelRuntime, tid: &str, outcome: &str) {
 }
 
 #[tokio::test]
+async fn staged_save_turn_end_reopens_with_fresh_semantics_in_first_model_input() {
+    let dir = make_temp_dir("staged-end-reopen");
+    let (base_url, captured, srv) = spawn_mock_server(|idx, body| {
+        let s = body.to_string();
+        if s.contains("你是 HumanAgent 语义压缩器")
+            || !body["tools"].as_array().is_some_and(|tools| !tools.is_empty())
+        {
+            return (200, mock_text_sse(
+                r#"{"title":"Current","conclusion":"final state","verifiedFacts":["fresh-proof-241"],"artifacts":["fresh-241.md"],"nextGoal":"continue"}"#,
+                "resp-semantic",
+            ));
+        }
+        let response = match idx {
+            0 => mock_multi_tool_sse(
+                &[("seed", "checkpoint.op", json!({
+                    "action":"save", "compact":false, "title":"Previous", "conclusion":"previous state",
+                    "verifiedFacts":["obsolete-a-241", "obsolete-b-241", "obsolete-c-241"],
+                    "artifacts":["obsolete-241.md"]
+                }))],
+                "resp-seed",
+            ),
+            1 => mock_multi_tool_sse(
+                &[
+                    ("stage", "checkpoint.op", json!({
+                        "action":"save", "compact":true, "title":"Current", "conclusion":"final state",
+                        "artifacts":["durable-241.md"]
+                    })),
+                    ("finish", "turn.end", json!({
+                        "outcome":"stopped", "summary":"internal-241",
+                        "userSummary":"Stopped after recording progress 241.",
+                        "deliveryOutcome":"investigated_only", "stopReason":"cancelled", "nextStep":"resume"
+                    })),
+                ],
+                "resp-stage-end",
+            ),
+            _ => mock_multi_tool_sse(
+                &[("done", "turn.end", json!({
+                    "outcome":"succeeded", "deliveryOutcome":"investigated_only", "summary":"reopened ok"
+                }))],
+                "resp-reopened",
+            ),
+        };
+        (200, response)
+    }).await;
+    let (rt, proj_id, holder) = seed_runtime(&dir, base_url);
+    let created = rt.create_task(
+        TaskCreateInput {
+            title: "Staged save and turn end".into(),
+            directive: "Save previous state, then stage current progress and stop".into(),
+            project_id: Some(proj_id),
+            creator_id: Some(holder.clone()),
+            initial_owner: Some(holder.clone()),
+            agent_key: Some(holder),
+            session_id: Some("main".into()),
+            ..Default::default()
+        },
+        false,
+        CreateTrustLevel::Internal,
+    ).expect("create task");
+    let tid = created.snapshot.task_id;
+    rt.enqueue(&tid).expect("enqueue");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let snap = loop {
+        let task = rt.get_task(&tid).expect("task exists");
+        if task.snapshot.status == TaskStatus::Stopped
+            && task.active_checkpoint_compaction_status == Some(CheckpointCompactionStatus::Compacted)
+        {
+            break task.snapshot;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "expected stopped + compacted");
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    };
+    let active = snap.checkpoints.iter()
+        .find(|c| Some(c.checkpoint_id.as_str()) == snap.active_checkpoint_id.as_deref())
+        .expect("active checkpoint");
+    let comp = active.compressed.as_ref().expect("stored semantic checkpoint");
+    assert_eq!(comp.summary, "final state");
+    assert!(comp.key_facts.iter().any(|f| f == "fresh-proof-241"));
+    for artifact in ["durable-241.md", "fresh-241.md"] {
+        assert!(comp.artifacts.iter().any(|a| a == artifact), "not stored: {artifact}");
+    }
+
+    let before = captured.lock().unwrap().len();
+    rt.store.append(
+        &rt.store.journal_path(&tid),
+        "task.input",
+        BTreeMap::from([
+            ("source".into(), json!("user")),
+            ("isHumanOrigin".into(), json!(true)),
+            ("text".into(), json!("Resume staged work 241")),
+        ]),
+    ).expect("reopen input");
+    rt.reopen_task_by_actor(&tid, "admin").expect("reopen task");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let input = loop {
+        let first = captured.lock().unwrap().iter().skip(before)
+            .find(|b| {
+                !b.to_string().contains("你是 HumanAgent 语义压缩器")
+                    && b["tools"].as_array().is_some_and(|tools| !tools.is_empty())
+            })
+            .map(|b| b["input"].to_string());
+        if let Some(input) = first {
+            break input;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "missing reopened model request");
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    };
+    srv.abort();
+    drop(std::fs::remove_dir_all(&dir));
+    let missing: Vec<_> = comp.key_facts.iter().chain(&comp.artifacts)
+        .chain(std::iter::once(&comp.summary))
+        .filter(|field| !input.contains(field.as_str())).collect();
+    assert!(missing.is_empty(), "stored but missing from first reopened input: {missing:?}");
+    assert!(!input.contains("obsolete-"), "replayed previous checkpoint fields");
+}
+
+#[tokio::test]
 async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compaction() {
-    let dir = make_temp_dir("same-turn-save-close");
+    check_same_turn_save_close("Stopped after saving milestone", "same-turn-save-close").await;
+}
+
+#[tokio::test]
+async fn same_turn_save_close_identical_summaries_still_promotes_pending() {
+    check_same_turn_save_close("Semantic compaction flushed before close", "same-summary-close").await;
+}
+
+async fn check_same_turn_save_close(summary: &'static str, tag: &str) {
+    let dir = make_temp_dir(tag);
     let step = Arc::new(AtomicUsize::new(0));
     let (base_url, _captured, srv) = spawn_mock_server(move |_idx, body| {
         let s = body.to_string();
@@ -232,6 +358,7 @@ async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compactio
                                 "action": "save",
                                 "reason": "compact before stopping",
                                 "title": "Pre-stop compaction",
+                                "conclusion": summary,
                                 "compact": true
                             }),
                         ),
@@ -240,7 +367,7 @@ async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compactio
                             "task.close",
                             json!({
                                 "outcome": "stopped",
-                                "summary": "Stopped after saving milestone",
+                                "summary": summary,
                                 "stopReason": "cancelled",
                                 "nextStep": "resume from compacted checkpoint",
                                 "userReply": "Stopped cleanly after saving compacted checkpoint"
@@ -317,6 +444,10 @@ async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compactio
         .iter()
         .find(|c| Some(c.checkpoint_id.as_str()) == final_snap.active_checkpoint_id.as_deref())
         .expect("active checkpoint");
+    let pending = final_snap.checkpoints.iter().find(|c| {
+        c.compaction_status == CheckpointCompactionStatus::Pending && c.summary == summary
+    }).expect("close must persist Pending before semantic commit");
+    assert_ne!(pending.checkpoint_id, active.checkpoint_id);
     assert_eq!(active.kind, CheckpointKind::AgentSave);
     assert_eq!(active.compaction_status, CheckpointCompactionStatus::Compacted);
     let comp = active.compressed.as_ref().expect("compressed checkpoint");
@@ -652,9 +783,20 @@ async fn unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice
             role: MessageRole::Assistant,
             content: String::new(),
             images: vec![],
-            tool_calls: vec![ToolCall { call_id: "u-c1".into(), name: "read_file".into(), arguments: BTreeMap::new() }],
+            tool_calls: vec![
+                ToolCall {
+                    call_id: "u-old".into(),
+                    name: "checkpoint.op".into(),
+                    arguments: BTreeMap::from([
+                        ("action".into(), json!("save")),
+                        ("artifacts".into(), json!(["OBSOLETE_SAVE_0241"])),
+                    ]),
+                },
+                ToolCall { call_id: "u-c1".into(), name: "read_file".into(), arguments: BTreeMap::new() },
+            ],
             tool_call_id: None,
         },
+        ModelMessage { role: MessageRole::Tool, content: "OBSOLETE_RECEIPT_0241".into(), images: vec![], tool_calls: vec![], tool_call_id: Some("u-old".into()) },
         ModelMessage { role: MessageRole::Tool, content: "LIVE_TAIL_SENTINEL_0244".into(), images: vec![], tool_calls: vec![], tool_call_id: Some("u-c1".into()) },
     ];
     rt.save_live_turn_context(
@@ -761,6 +903,7 @@ async fn unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice
 
     // (c) Reopen renders <checkpoint-entry> body, retains clean live tail, uses InterruptedResume, never "无关则忽略".
     assert!(req_str.contains(&format!("<checkpoint-entry id=\\\"{saved_ckpt_id}\\\"")) || req_str.contains(&saved_ckpt_id));
+    assert!(!req_str.contains("OBSOLETE_SAVE_0241") && !req_str.contains("OBSOLETE_RECEIPT_0241"), "reopened request replayed obsolete checkpoint call or receipt");
     assert!(req_str.contains("LIVE_TAIL_SENTINEL_0244"), "retained live tail must be present");
     assert!(!req_str.contains("<checkpoint-pointer active=\\\"stale\\\">"), "stacked wrapper must be stripped from tail");
     assert!(req_str.contains("原始主干目标尚未完成"), "must emit InterruptedResume guidance");

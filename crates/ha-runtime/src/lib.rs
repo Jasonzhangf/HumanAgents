@@ -276,7 +276,7 @@ pub(crate) struct TaskSchedulerState {
     pub(crate) active_intake_aborts: HashMap<String, watch::Sender<bool>>,
     pub(crate) completed_intake_results: HashMap<String, Value>,
     pub(crate) pending_context_resets: HashMap<String, PendingContextReset>,
-    pub(crate) pending_atomic_checkpoint_saves: HashMap<String, PendingAtomicCheckpointSave>,
+    pub(crate) pending_atomic_checkpoint_saves: HashMap<String, Arc<PendingAtomicCheckpointSave>>,
     pub(crate) pending_compaction_notifies: HashMap<String, Arc<Notify>>,
     pub(crate) checkpoint_loads_by_task: HashMap<String, u8>,
 }
