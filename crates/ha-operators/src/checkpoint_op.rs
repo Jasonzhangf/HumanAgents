@@ -1777,6 +1777,36 @@ fn strip_inline_diff_fences(raw: &str) -> String {
     out.join("\n")
 }
 
+/// Maximum rendered characters for the persisted `nextGoal` / `compressed.process`
+/// handoff line. Long multi-part next steps must keep their tail instead of being
+/// silently cut at the old 260-char limit.
+pub const PROMPT_NEXT_GOAL_MAX_CHARS: usize = 1_200;
+
+/// Extracts bullet items from an optional `## <heading>` section that was appended
+/// into `compressed.result` (e.g. `关键约束` / `错误与纠偏`).
+pub fn extract_result_section_items(result: &str, heading: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_section = false;
+    for raw in result.lines() {
+        let line = raw.trim();
+        if let Some(h) = line.strip_prefix("## ") {
+            in_section = h.trim() == heading;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some(item) = line.strip_prefix("- ") else {
+            continue;
+        };
+        let item = item.trim();
+        if !item.is_empty() {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
 /// Renders the bounded, zero-diff, canonical-path-keyed `<current-checkpoint-handoff>` body
 /// (`<= 4,800` chars) while preserving `<task-target-spec>` (Root Goal + Active Steering + Next Focus).
 pub fn render_prompt_handoff_summary(
@@ -1838,7 +1868,34 @@ pub fn render_prompt_handoff_summary(
         sections.push(format!("### 当前阶段结论\n{conclusion}"));
     }
 
+    // Keep nextGoal ahead of facts/file indexes so the bounded body truncation can never
+    // silently discard the remaining mainline action.
+    if let Some(goal) = comp
+        .and_then(|c| c.process.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != STOP_PROCESS_PLACEHOLDER)
+    {
+        sections.push(format!(
+            "### 下一步行动\n{}",
+            compact_single_line(goal, PROMPT_NEXT_GOAL_MAX_CHARS)
+        ));
+    }
+
     if let Some(c) = comp {
+        let result_body = c.result.as_deref().unwrap_or("");
+        for (section_heading, rendered_heading) in
+            [("关键约束", "当前关键约束"), ("错误与纠偏", "错误与纠偏")]
+        {
+            let items: Vec<String> = extract_result_section_items(result_body, section_heading)
+                .into_iter()
+                .take(8)
+                .map(|item| format!("- {}", compact_single_line(&item, 200)))
+                .collect();
+            if !items.is_empty() {
+                sections.push(format!("### {rendered_heading}\n{}", items.join("\n")));
+            }
+        }
+
         let active_facts: Vec<String> = c
             .key_facts
             .iter()
@@ -1903,14 +1960,6 @@ pub fn render_prompt_handoff_summary(
         sections.push(format!("### 已读文件与代码检索索引（按路径合并行号）\n{}", lines.join("\n")));
     }
 
-    if let Some(goal) = comp
-        .and_then(|c| c.process.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != STOP_PROCESS_PLACEHOLDER)
-    {
-        sections.push(format!("### 下一步行动\n{}", compact_single_line(goal, 260)));
-    }
-
     let spec_chars = target_spec_opt
         .as_ref()
         .map(|s| s.chars().count() + 2)
@@ -1973,7 +2022,9 @@ fn fold_older_retained_tool_output(content: &str) -> String {
 /// in older retained steps (`4..=10` back from head while keeping the newest 3 steps verbatim),
 /// and preserving the latest user goal anchor when it differs from `base_directive`.
 /// Remove checkpoint control calls and their matching results as one unit.
-/// Keep normal work from a mixed assistant step paired with its own results.
+/// Remove checkpoint control calls and their matching results as one unit.
+/// A pure checkpoint-control step is dropped whole, even when the assistant spoke
+/// explanatory text alongside the control call.
 fn strip_retained_checkpoint_control(
     assistant: &mut ModelMessage,
     results: &mut Vec<ModelMessage>,
@@ -1987,7 +2038,7 @@ fn strip_retained_checkpoint_control(
         }
         !control
     });
-    before == 0 || !assistant.tool_calls.is_empty() || !assistant.content.trim().is_empty()
+    before == 0 || !assistant.tool_calls.is_empty()
 }
 
 pub fn slice_agent_save_retained_tail(

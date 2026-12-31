@@ -70,7 +70,11 @@ pub fn history_detail(outcome: &str, folded: bool, index_only: bool) -> HistoryD
     }
     const RULES: &[Row] = &[
         Row {
-            matches: |o, _, _| o == "failed",
+            matches: |o, f, _| o == "failed" && f,
+            detail: HistoryDetail::Summary,
+        },
+        Row {
+            matches: |o, f, _| o == "failed" && !f,
             detail: HistoryDetail::ErrorTitle,
         },
         Row {

@@ -466,7 +466,8 @@ fn slice_atomic_save_retained_tail_preserves_mixed_batch_and_allows_step_zero_sa
     use ha_operators::checkpoint_op::slice_atomic_save_retained_tail;
     use std::collections::BTreeMap;
 
-    // 1. Mixed batch `[read_file, checkpoint.op(action="save")]` must NOT be stripped.
+    // 1. Mixed batch `[read_file, checkpoint.op(action="save")]`: checkpoint control
+    // call/result is stripped while the normal work call/result stays paired.
     let mixed = vec![
         user_msg("System"),
         assistant_tool_msg("r1", "read_file"),
@@ -500,7 +501,7 @@ fn slice_atomic_save_retained_tail_preserves_mixed_batch_and_allows_step_zero_sa
         .filter(|m| m.role == MessageRole::Assistant)
         .flat_map(|m| m.tool_calls.iter().map(|tc| tc.call_id.as_str()))
         .collect();
-    assert_eq!(mixed_ids, vec!["r1", "r2", "s2"]);
+    assert_eq!(mixed_ids, vec!["r1", "r2"]);
 
     // 2. Step-0 immediate pure checkpoint.save yields 0 retained steps cleanly.
     let step_zero = vec![

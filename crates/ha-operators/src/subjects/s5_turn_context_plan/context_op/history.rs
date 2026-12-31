@@ -277,6 +277,31 @@ fn render_delta_checkpoint_entry_body(
         if !delta_artifacts.is_empty() {
             sections.push(format!("### 新增/更新产物\n{}", delta_artifacts.join("\n")));
         }
+
+        let prev_result = prev
+            .compressed
+            .as_ref()
+            .and_then(|p| p.result.as_deref())
+            .unwrap_or("");
+        let cur_result = c.result.as_deref().unwrap_or("");
+        for (section_heading, rendered_heading) in
+            [("关键约束", "新增/更新关键约束"), ("错误与纠偏", "新增/更新错误与纠偏")]
+        {
+            let prev_items: std::collections::HashSet<String> =
+                crate::checkpoint_op::extract_result_section_items(prev_result, section_heading)
+                    .into_iter()
+                    .collect();
+            let delta_items: Vec<String> =
+                crate::checkpoint_op::extract_result_section_items(cur_result, section_heading)
+                    .into_iter()
+                    .filter(|item| !prev_items.contains(item))
+                    .take(8)
+                    .map(|item| format!("- {}", truncate_chars_clean(&item, 200)))
+                    .collect();
+            if !delta_items.is_empty() {
+                sections.push(format!("### {rendered_heading}\n{}", delta_items.join("\n")));
+            }
+        }
     }
 
     // Compare canonical path-keyed working-set against previous checkpoint so merged read ranges
@@ -368,7 +393,10 @@ fn render_delta_checkpoint_entry_body(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        sections.push(format!("### 下一步行动\n{}", truncate_chars_clean(goal, 260)));
+        sections.push(format!(
+            "### 下一步行动\n{}",
+            truncate_chars_clean(goal, crate::checkpoint_op::PROMPT_NEXT_GOAL_MAX_CHARS)
+        ));
     }
     if let Some(learned) = current.learned.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         sections.push(format!("learned: {}", truncate_chars_clean(learned, 240)));
@@ -861,6 +889,44 @@ pub(crate) fn render_references_with_policy<'a>(
                     out.push_str(" — ");
                     out.extend(summary.chars().take(hp.summary_chars));
                 }
+                // Folded history keeps a compact recall anchor: failed checkpoints are no longer
+                // title-only, and key constraints / errors survive even after the detail body is folded.
+                if i < boundary {
+                    if let Some(comp) = c.compressed.as_ref() {
+                        let facts: Vec<String> = comp
+                            .key_facts
+                            .iter()
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .take(3)
+                            .map(|s| truncate_chars_clean(s, 150))
+                            .collect();
+                        if !facts.is_empty() {
+                            out.push_str("\n>   keyFacts: ");
+                            out.push_str(&facts.join(" | "));
+                        }
+                        let result_body = comp.result.as_deref().unwrap_or("");
+                        for (section_heading, label) in
+                            [("关键约束", "critical"), ("错误与纠偏", "errors")]
+                        {
+                            let items: Vec<String> =
+                                crate::checkpoint_op::extract_result_section_items(
+                                    result_body,
+                                    section_heading,
+                                )
+                                .into_iter()
+                                .take(3)
+                                .map(|item| truncate_chars_clean(&item, 150))
+                                .collect();
+                            if !items.is_empty() {
+                                out.push_str("\n>   ");
+                                out.push_str(label);
+                                out.push_str(": ");
+                                out.push_str(&items.join(" | "));
+                            }
+                        }
+                    }
+                }
                 let detail = c.detail.trim();
                 if matches!(mode, layers::HistoryDetail::Expanded)
                     && !detail.is_empty()
@@ -1081,5 +1147,128 @@ mod trace_seq_bounds_tests {
         assert!(refs.contains(">   note: temp worktree cleaned"), "refs={refs}");
         assert_eq!(refs.matches(">   learned:").count(), 1, "refs={refs}");
         assert_eq!(refs.matches(">   note:").count(), 1, "refs={refs}");
+    }
+
+    fn compressed_ckpt(
+        id: &str,
+        outcome: &str,
+        title: &str,
+        summary: &str,
+        result: &str,
+        process: &str,
+        facts: Vec<&str>,
+    ) -> CheckpointData {
+        CheckpointData {
+            checkpoint_id: id.into(),
+            outcome: outcome.into(),
+            title: title.into(),
+            summary: summary.into(),
+            detail: result.into(),
+            created_at: "2026-12-31T00:00:00Z".into(),
+            turn_count: 1,
+            compressed: Some(ha_types::CompressedCheckpoint {
+                summary: summary.into(),
+                purpose: Some(title.into()),
+                process: Some(process.into()),
+                result: Some(result.into()),
+                key_facts: facts.into_iter().map(ToString::to_string).collect(),
+                artifacts: Vec::new(),
+                file_changes: Vec::new(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn delta_checkpoint_keeps_critical_constraints_errors_and_long_next_goal() {
+        let c1 = compressed_ckpt(
+            "ckpt-1",
+            "continued",
+            "phase 1",
+            "phase 1 summary",
+            "phase 1 detail\n\n## 关键约束\n- old constraint\n\n## 错误与纠偏\n- old error",
+            "continue phase 1",
+            vec!["fact 1"],
+        );
+        let long_goal = format!(
+            "STEP-START {} NEXT-GOAL-TAIL",
+            "下一步必须保留完整主线和约束.".repeat(40)
+        );
+        assert!(long_goal.chars().count() > 260);
+        let c2 = compressed_ckpt(
+            "ckpt-2",
+            "continued",
+            "phase 2",
+            "phase 2 summary",
+            "phase 2 detail\n\n## 关键约束\n- MUST-KEEP-CONSTRAINT: never drop critical context\n- old constraint\n\n## 错误与纠偏\n- MUST-KEEP-ERROR: fixed transient failure",
+            &long_goal,
+            vec!["fact 2"],
+        );
+        let msgs = render_append_only_checkpoint_messages(
+            &[c1.clone(), c2.clone()],
+            Some("ckpt-2"),
+            0,
+            &[],
+            &layers::HISTORY,
+        );
+        let full_anchor = crate::checkpoint_op::render_prompt_handoff_summary(&[&c1, &c2], &c2);
+        assert!(
+            full_anchor.contains("NEXT-GOAL-TAIL"),
+            "full-anchor long nextGoal tail was truncated:\n{full_anchor}"
+        );
+        let joined = msgs
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(
+            joined.contains("MUST-KEEP-CONSTRAINT: never drop critical context"),
+            "critical constraint missing:\n{joined}"
+        );
+        assert!(
+            joined.contains("old constraint") && joined.contains("old error"),
+            "full-anchor critical constraints/errors missing:\n{joined}"
+        );
+        assert!(
+            joined.contains("MUST-KEEP-ERROR: fixed transient failure"),
+            "errors and corrections missing:\n{joined}"
+        );
+        assert!(
+            joined.contains("NEXT-GOAL-TAIL"),
+            "long nextGoal tail was truncated:\n{joined}"
+        );
+    }
+
+    #[test]
+    fn folded_failed_checkpoint_keeps_summary_facts_and_constraints() {
+        let failed = compressed_ckpt(
+            "ckpt-failed",
+            "failed",
+            "failed phase",
+            "FAIL-SUMMARY-MARKER: compaction request failed",
+            "detail\n\n## 关键约束\n- FAIL-CRITICAL-MARKER\n\n## 错误与纠偏\n- FAIL-ERROR-MARKER",
+            "failed next goal",
+            vec!["FAIL-FACT-MARKER"],
+        );
+        let latest = compressed_ckpt(
+            "ckpt-latest",
+            "succeeded",
+            "latest phase",
+            "latest summary",
+            "latest detail",
+            "latest next goal",
+            vec!["latest fact"],
+        );
+        let refs = render_references_with_policy(
+            &[failed, latest],
+            1,
+            true,
+            &[],
+            &layers::HISTORY,
+        );
+        assert!(refs.contains("FAIL-SUMMARY-MARKER"), "failed summary missing: {refs}");
+        assert!(refs.contains("FAIL-FACT-MARKER"), "failed keyFacts missing: {refs}");
+        assert!(refs.contains("FAIL-CRITICAL-MARKER"), "failed critical context missing: {refs}");
+        assert!(refs.contains("FAIL-ERROR-MARKER"), "failed errors missing: {refs}");
     }
 }
