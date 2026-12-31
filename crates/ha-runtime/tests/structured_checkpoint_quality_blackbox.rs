@@ -142,12 +142,44 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
             .expect("append extra tool.call");
     }
 
-    // (a) Hollow save after >= 5 tool calls must be rejected.
-    let snap = rt.store.rebuild_task_snapshot(&tid).expect("snap");
+    // (a) Hollow save after >= 5 tool calls persists with a non-blocking enrichment advisory.
+    // Use a separate task so its persisted checkpoint does not become the main task's lineage parent.
+    let hollow_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Hollow checkpoint advisory".into(),
+                directive: "Verify non-blocking enrichment advisory".into(),
+                project_id: Some("proj-ckpt-q".into()),
+                creator_id: Some("human".into()),
+                initial_owner: Some(holder.into()),
+                agent_key: Some(holder.into()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create hollow task");
+    let hollow_tid = hollow_task.snapshot.task_id.clone();
+    let hollow_jp = rt.store.journal_path(&hollow_tid);
+    for idx in 1..=5 {
+        rt.store
+            .append(
+                &hollow_jp,
+                "tool.call",
+                BTreeMap::from([
+                    ("callId".into(), json!(format!("hollow-{idx}"))),
+                    ("name".into(), json!("read_file")),
+                    ("arguments".into(), json!({ "path": format!("src/hollow_{idx}.rs") })),
+                ]),
+            )
+            .expect("append hollow tool.call");
+    }
+    let hollow_snap = rt.store.rebuild_task_snapshot(&hollow_tid).expect("hollow snap");
     let hollow = call_ckpt_op(
         &rt,
-        &tid,
-        &snap,
+        &hollow_tid,
+        &hollow_snap,
         holder,
         BTreeMap::from([
             ("action".into(), json!("save")),
@@ -157,17 +189,21 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
     )
     .await;
     assert!(
-        !hollow.ok,
-        "hollow checkpoint.save must be rejected after >= 5 tool calls, got: {}",
+        hollow.ok,
+        "hollow checkpoint.save must be accepted in non-blocking mode after >= 5 tool calls, got: {}",
         hollow.output
     );
+    let hollow_payload: Value =
+        serde_json::from_str(&hollow.output).expect("hollow save output json");
+    let advisory = hollow_payload["advisory"].as_str().unwrap_or_default();
     assert!(
-        hollow.output.contains("verifiedFacts"),
-        "rejection must mention verifiedFacts, got: {}",
+        advisory.contains("verifiedFacts") && advisory.contains("无阻断"),
+        "hollow save must return an enrichment advisory mentioning verifiedFacts, got: {}",
         hollow.output
     );
 
     // (b) Rich save persists structured detail, auto-extracts lookupHistory, and returns queryCommands.
+    let snap = rt.store.rebuild_task_snapshot(&tid).expect("snap");
     let save1 = call_ckpt_op(
         &rt,
         &tid,
@@ -195,10 +231,10 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
     assert_eq!(p1["verifiedFactsCount"], 1);
     assert_eq!(p1["artifactsCount"], 1);
     assert_eq!(p1["lookupHistoryCount"], 5, "got: {p1}");
-    assert!(p1["queryCommands"]["detail"].as_str().unwrap().contains("action=\"read\""));
-    assert!(p1["queryCommands"]["trace"].as_str().unwrap().contains("action=\"trace\""));
-    assert!(p1["queryCommands"]["bySeq"].as_str().unwrap().contains("action=\"trace\""));
-    assert!(p1["queryCommands"]["crossTask"].as_str().unwrap().contains("taskId=\"task-...\""));
+    assert!(p1["queryCommands"]["detail"].as_str().unwrap().contains("checkpoint.read("));
+    assert!(p1["queryCommands"]["trace"].as_str().unwrap().contains("includeTrace=true"));
+    assert!(p1["queryCommands"]["bySeq"].as_str().unwrap().contains("checkpoint.read(seq="));
+    assert!(p1["queryCommands"]["crossTask"].as_str().unwrap().contains("checkpoint.search("));
 
     let snap_after_1 = rt.store.rebuild_task_snapshot(&tid).expect("snap after 1");
     let ckpt1 = snap_after_1
@@ -218,7 +254,7 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
         search_call_entry.seq, search_res_entry.seq
     )));
     assert!(ckpt1.detail.contains(&format!(
-        "checkpoint.op(action=\"trace\", checkpointId=\"{ckpt1_id}\", keyword=\"<关键词>\")"
+        "checkpoint.read(checkpointId=\"{ckpt1_id}\", includeTrace=true, keyword=\"<关键词>\")"
     )));
 
     // Context rebuild exposes structured handoff + checkpoint-first lookup reminder.

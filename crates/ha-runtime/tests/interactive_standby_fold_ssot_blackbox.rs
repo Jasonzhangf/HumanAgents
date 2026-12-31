@@ -1,7 +1,7 @@
 //! Blackbox test verifying that when an interactive user-facing session (`:explicit`)
-//! yields into `Waiting` via `turn.end`, it commits through the single context-fold exit:
-//! appends `turn.compacted`, resets stale `last_request_input_tokens`, and clears reusable
-//! external CLI (`agy-session.json`) state (`BUG-proj-787818a8-0240`).
+//! yields into `Waiting` via `turn.end`, it commits a TurnTerminal checkpoint while
+//! preserving the KV-cache-compatible live context (no standby fold) and the reusable
+//! external CLI (`agy-session.json`) session state.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,7 +92,7 @@ impl Drop for TempRunDir {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interactive_turn_end_wait_folds_context_resets_live_tokens_and_clears_agy_session() {
+async fn interactive_turn_end_wait_preserves_kv_cache_and_reusable_agy_session() {
     let tmp = TempRunDir::new("explicit_wait");
     let cfg = resolve_kernel_config(Some(ConfigOverrides {
         data_root: Some(tmp.path.clone()),
@@ -229,37 +229,27 @@ async fn interactive_turn_end_wait_folds_context_resets_live_tokens_and_clears_a
     let after = rt.get_task(&root.task_id).unwrap();
     assert_eq!(after.snapshot.status, TaskStatus::Waiting);
 
-    // 1. Journal must contain `turn.compacted` AFTER the TurnTerminal checkpoint.
+    // 1. Journal must not fold live context (`turn.compacted`) on standby so KV cache survives.
     let entries = rt.store.replay(&rt.store.journal_path(&root.task_id));
     let ckpt_pos = entries
         .iter()
         .rposition(|e| e.kind == "checkpoint")
         .expect("checkpoint appended");
-    let ckpt_id = entries[ckpt_pos]
-        .data
-        .get("checkpointId")
-        .and_then(|v| v.as_str())
-        .expect("checkpointId");
-    let fold_entry = entries[ckpt_pos + 1..]
-        .iter()
-        .find(|e| e.kind == "turn.compacted")
-        .expect("expected turn.compacted fold event after interactive standby checkpoint");
-    assert_eq!(
-        fold_entry.data.get("historyThroughId").and_then(|v| v.as_str()),
-        Some(ckpt_id),
-        "turn.compacted must anchor historyThroughId to the TurnTerminal checkpoint"
+    assert!(
+        !entries[ckpt_pos + 1..].iter().any(|e| e.kind == "turn.compacted"),
+        "standby must preserve live context instead of emitting turn.compacted after checkpoint"
     );
 
-    // 2. Projected live single-request token watermark must no longer stay at 158_900.
+    // 2. Projected live single-request token watermark must preserve the cache-consistent usage.
     let proj_json = serde_json::to_value(&after).unwrap();
     let live_tokens = proj_json["liveStats"]["lastRequestInputTokens"]
         .as_u64()
         .unwrap_or(0);
-    assert!(
-        live_tokens < 158_900,
-        "expected lastRequestInputTokens to drop below stale 158900 after fold, got {live_tokens}"
+    assert_eq!(
+        live_tokens, 158_900,
+        "standby must preserve cached live token telemetry, got {live_tokens}"
     );
-    let projected_after = rt.get_task(&root.task_id).expect("projected task after fold");
+    let projected_after = rt.get_task(&root.task_id).expect("projected task after standby");
     let debug_projection = rt.debug_context_projection(&explicit_key, Some(&projected_after));
     let system_prompt_tokens =
         ha_operators::context_op::budget::estimate(&debug_projection.system_prompt) as u64;
@@ -271,9 +261,9 @@ async fn interactive_turn_end_wait_folds_context_resets_live_tokens_and_clears_a
         "post-fold context {live_tokens} must include system prompt {system_prompt_tokens} + tools {tool_schema_tokens}"
     );
 
-    // 3. Stale reusable AGY session binding must be cleared.
+    // 3. Reusable AGY session binding must be preserved for cache-warm resume.
     assert!(
-        !agy_session_file.exists(),
-        "expected stale agy-session.json to be cleared after interactive standby fold"
+        agy_session_file.exists(),
+        "expected agy-session.json to be preserved across interactive standby"
     );
 }

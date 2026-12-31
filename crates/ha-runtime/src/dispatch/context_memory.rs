@@ -377,8 +377,33 @@ pub(super) fn op_checkpoint_search(ctx: &KernelToolCtx<'_>) -> Result<String, St
     }))
 }
 
+fn ensure_checkpoint_task_access(ctx: &KernelToolCtx<'_>, tid: &str) -> Result<(), String> {
+    if tid == ctx.task_id {
+        return Ok(());
+    }
+    let snap = load_full_task_snapshot(ctx.rt, tid)
+        .ok_or_else(|| err_text(AgentErrorCode::ResourceNotFound, &format!("找不到任务：{tid}")))?;
+    let caller_pid = ctx.caller_project_id();
+    let visibility = ha_operators::fsm::lookup_scope_visibility(
+        ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
+    );
+    if visibility.can_see_foreign_projects
+        || ha_types::is_global_project(caller_pid)
+        || ctx.rt.task_belongs_to_project(&snap, caller_pid)
+    {
+        return Ok(());
+    }
+    Err(err_text(
+        AgentErrorCode::CrossProjectAccessDenied,
+        &format!(
+            "跨项目访问拒绝：调用者项目 {caller_pid} 无权读取或修改任务 {tid} 的 checkpoint"
+        ),
+    ))
+}
+
 pub(super) fn op_checkpoint_edit(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
+    ensure_checkpoint_task_access(ctx, tid)?;
     let cid = ctx.args.str_or("checkpointId", "");
     let has_tags_arg = ctx.call.arguments.contains_key("tags")
         || ctx
@@ -511,6 +536,7 @@ fn extract_match_snippet(
 
 pub(super) fn op_checkpoint_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let tid = ctx.args.str_or("taskId", ctx.task_id);
+    ensure_checkpoint_task_access(ctx, tid)?;
     let target_cid = ctx.args.trimmed("checkpointId");
     let compact = ctx.args.bool_or("compact", true);
     let include_trace = ctx.args.bool_or("includeTrace", false);
@@ -943,6 +969,7 @@ pub(super) fn op_checkpoint_tree(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         return Err("CheckpointCursor transition forbids InspectTree".into());
     }
     let tid = ctx.args.str_or("taskId", ctx.task_id);
+    ensure_checkpoint_task_access(ctx, tid)?;
     let snap = load_full_task_snapshot(ctx.rt, tid)
         .ok_or_else(|| format!("找不到任务：{tid}"))?;
     let lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
@@ -1362,8 +1389,19 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 &ctx_tunables,
             )
         });
+    let spec_suffix = prepared
+        .data()
+        .detail
+        .rfind("<task-target-spec")
+        .map(|pos| prepared.data().detail[pos..].trim().to_string())
+        .filter(|spec| !spec.is_empty() && !raw_full_detail.contains("<task-target-spec"));
+    let inline_limit = spec_suffix.as_deref().map_or(detail_limit, |spec| {
+        detail_limit.saturating_sub(spec.chars().count().saturating_add(2))
+    });
     let blob_path = if ha_operators::fsm::evaluate_lossless_blob_spill_policy(
-        raw_full_detail.chars().count(),
+        raw_full_detail.chars().count().saturating_add(
+            spec_suffix.as_deref().map_or(0, |spec| spec.chars().count().saturating_add(2)),
+        ),
         detail_limit,
     ) == ha_operators::fsm::LosslessBlobSpillAction::SpillLosslessBlobAndPreview
     {
@@ -1381,11 +1419,17 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     } else {
         None
     };
-    let bounded = ha_operators::checkpoint_op::apply_lossless_detail_bound(
+    let mut bounded = ha_operators::checkpoint_op::apply_lossless_detail_bound(
         &raw_full_detail,
-        detail_limit,
+        inline_limit,
         blob_path.as_deref(),
     );
+    if let Some(spec) = spec_suffix {
+        if !bounded.is_empty() {
+            bounded.push_str("\n\n");
+        }
+        bounded.push_str(&spec);
+    }
     prepared.set_detail(bounded);
     let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
         &raw_tags,
@@ -2973,7 +3017,7 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
         Some(ctx.task_id),
         title,
         &full_content,
-    );
+    )?;
     let ceo_review = ctx
         .rt
         .request_memory_independent_review(&entry.id, true)

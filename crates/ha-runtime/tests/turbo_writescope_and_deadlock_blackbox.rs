@@ -244,14 +244,20 @@ async fn turn_end_rejects_silent_yield_with_unresolved_internal_approval() {
         .await
         .expect("turn.end handled");
     assert!(
-        !end_res.ok,
-        "turn.end MUST be rejected while downstream internal approval is unresolved: {}",
+        end_res.ok,
+        "turn.end must proceed with a non-blocking reminder while downstream internal approval is unresolved: {}",
         end_res.output
     );
+    let parent_with_reminder = rt.get_task(&parent_now.task_id).unwrap().snapshot;
+    let reminder_note = parent_with_reminder
+        .active_checkpoint_id
+        .as_deref()
+        .and_then(|cid| parent_with_reminder.checkpoints.iter().find(|c| c.checkpoint_id == cid))
+        .and_then(|c| c.note.as_deref())
+        .unwrap_or_default();
     assert!(
-        end_res.output.contains(&child.snapshot.task_id),
-        "rejection must name blocked child taskId: {}",
-        end_res.output
+        reminder_note.contains(&child.snapshot.task_id),
+        "reminder note must name blocked child taskId, got: {reminder_note}"
     );
 
     // After approving, turn.end must succeed.

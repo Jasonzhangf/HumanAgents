@@ -66,6 +66,7 @@ fn all_roles_receive_global_memory_project_memory_user_md_and_approved_preferenc
     let rt = make_fake_runtime(&dir);
 
     for role in [
+        ConsoleAgentRole::Ceo,
         ConsoleAgentRole::Explicit,
         ConsoleAgentRole::Implicit,
         ConsoleAgentRole::Memory,
@@ -108,7 +109,7 @@ fn all_roles_receive_global_memory_project_memory_user_md_and_approved_preferenc
             !persona.contains("BODY_MUST_NOT_BE_DUMPED_PREF"),
             "user-preferences.md body prose must not be dumped: {persona}"
         );
-        if role == ConsoleAgentRole::Explicit {
+        if matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo) {
             assert!(persona.contains("frontstage-proactive-only"));
         } else {
             assert!(
@@ -338,7 +339,7 @@ async fn ceo_delegated_review_auto_commits_and_user_can_remove_or_revise_stored_
         None,
         "固定脚本自动登录规则",
         "凭据齐备时必须直接执行自动登录脚本。",
-    );
+    ).expect("valid project memory proposal");
     let review = rt
         .request_memory_independent_review(&entry.id, true)
         .unwrap()
@@ -393,7 +394,7 @@ async fn ceo_delegated_review_auto_commits_and_user_can_remove_or_revise_stored_
         None,
         "待修订全局规则",
         "初版内容",
-    );
+    ).expect("valid global memory proposal");
     rt.settle_memory_via_chip(&entry2.id, true, true).unwrap();
     let global_md = dir.join("memory").join("global-memory.md");
     assert!(fs::read_to_string(&global_md).unwrap().contains(&entry2.id));
@@ -644,6 +645,65 @@ async fn needs_user_correction_flag_wakes_memory_agent_on_demand_and_dedupes() {
         .filter(|t| t.snapshot.task_category == TaskCategory::MemoryAudit)
         .count();
     assert_eq!(count_after_task2, 2, "second task with needsUserCorrection=true must enqueue a new MemoryAudit task");
+
+    drop(fs::remove_dir_all(&dir));
+}
+
+
+#[test]
+fn memory_proposal_rejects_orphan_project_and_keeps_global_scope() {
+    let dir = make_temp_dir("mem-scope-validation");
+    let rt = make_fake_runtime(&dir);
+
+    let err_missing = rt
+        .propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            None,
+            None,
+            "无项目归属规则",
+            "这条项目记忆无法确定归属项目。",
+        )
+        .expect_err("project memory without a valid project must be rejected");
+    assert!(
+        err_missing.contains("项目记忆提案无法归属"),
+        "unexpected error: {err_missing}"
+    );
+
+    let err_invalid = rt
+        .propose_memory_for_approval(
+            MemoryTargetScope::ProjectMemory,
+            Some("proj-does-not-exist"),
+            None,
+            "无效项目规则",
+            "显式传入了不存在的 projectId。",
+        )
+        .expect_err("invalid explicit projectId must be rejected");
+    assert!(
+        err_invalid.contains("不是已注册项目"),
+        "unexpected error: {err_invalid}"
+    );
+
+    let global = rt
+        .propose_memory_for_approval(
+            MemoryTargetScope::GlobalMemory,
+            None,
+            None,
+            "全局规则覆盖 proj-demo 项目",
+            "提到项目名称也不能把全局记忆漂移到项目文件。",
+        )
+        .expect("global memory proposal must remain valid");
+    assert_eq!(global.scope, MemoryTargetScope::GlobalMemory);
+    assert_eq!(global.project_id.as_deref(), Some("global"));
+    assert!(
+        global.target_file.ends_with("memory/global-memory.md"),
+        "unexpected global target: {}",
+        global.target_file
+    );
+    assert!(
+        !dir.join("memory").join("projects").join("global.md").exists()
+            && !dir.join("memory").join("projects").join("proj-does-not-exist.md").exists(),
+        "rejected/inferred orphan project memory files must not be created"
+    );
 
     drop(fs::remove_dir_all(&dir));
 }

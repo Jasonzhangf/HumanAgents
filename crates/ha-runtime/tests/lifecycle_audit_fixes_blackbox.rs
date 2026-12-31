@@ -118,11 +118,11 @@ async fn utf8_goal_short_tag_and_default_main_session_intake_fastpath_regression
     rt.insert_task_snapshot_for_test(snap);
 
     // Default HTTP/FIFO path passes `session_id: None`, resolving internally to `"main"`.
-    // With 1 active steerable root task on `"main"`, intake asks the LLM to distinguish a
-    // follow-up amend from a genuinely new parallel task; when offline it degrades to the
-    // most recently updated active task instead of dropping user input.
+    // With 1 active steerable root task on `"main"`, zero-intelligence intake must call the
+    // LLM to distinguish a follow-up amend from a genuinely new parallel task; when the
+    // provider is offline it fails closed instead of guessing the most recently updated task.
     let future_cutoff = (10u64, "2099-01-01T00:00:00Z");
-    let prepared = rt
+    let err = match rt
         .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
             text: "补充一下边界条件",
             agent_key: Some(agent_key),
@@ -138,23 +138,17 @@ async fn utf8_goal_short_tag_and_default_main_session_intake_fastpath_regression
             confirm_transfer_ingress: false,
         })
         .await
-        .expect("default main session intake must degrade cleanly to main active task");
-    match prepared.action {
-        PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
-            IntakeSettlementAction::AmendExistingTask { task_id, .. } => {
-                assert_eq!(task_id, "task-main-1");
-            }
-            other => panic!("expected AmendExistingTask, got {other:?}"),
-        },
-        _ => panic!("expected Settlement::AmendExistingTask"),
-    }
-    if let Some(g) = prepared.guard {
-        g.fail("test cleanup");
-    }
+    {
+        Ok(_) => panic!("offline intake must fail closed instead of guessing an active task"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string().contains("模型请求失败") || err.to_string().contains("请稍后重试"),
+        "unexpected offline intake error: {err}"
+    );
 
-    // With 2 active steerable tasks on `"main"`, deterministic fastpath defers to LLM router;
-    // when upstream is unreachable, intake MUST degrade deterministically to the most recently
-    // updated active task instead of dropping user input.
+    // With 2 active steerable tasks on `"main"`, zero-intelligence intake must call the LLM;
+    // when upstream is unreachable, intake MUST fail closed rather than guessing a task.
     let root_fail = TempDataRoot::new("intake-upstream-fallback");
     let rt_fail = build_offline_http_provider_runtime(&root_fail);
     for (tid, updated) in [
@@ -177,7 +171,7 @@ async fn utf8_goal_short_tag_and_default_main_session_intake_fastpath_regression
         .unwrap();
         rt_fail.insert_task_snapshot_for_test(s);
     }
-    let degraded = rt_fail
+    let err = match rt_fail
         .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
             text: "请跟进最新进展",
             agent_key: Some(agent_key),
@@ -193,22 +187,14 @@ async fn utf8_goal_short_tag_and_default_main_session_intake_fastpath_regression
             confirm_transfer_ingress: false,
         })
         .await
-        .expect("upstream intake failure must degrade deterministically instead of dropping user input");
-    match degraded.action {
-        PreparedIntakeAction::Settlement(settled) => match &settled.0.action {
-            IntakeSettlementAction::AmendExistingTask { task_id, .. } => {
-                assert_eq!(
-                    task_id, "task-ambig-b",
-                    "must route to most recently active task"
-                );
-            }
-            other => panic!("expected degraded AmendExistingTask, got {other:?}"),
-        },
-        _ => panic!("expected degraded Settlement"),
-    }
-    if let Some(g) = degraded.guard {
-        g.fail("test cleanup");
-    }
+    {
+        Ok(_) => panic!("offline multi-task intake must fail closed instead of guessing a task"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string().contains("模型请求失败") || err.to_string().contains("请稍后重试"),
+        "unexpected offline intake error: {err}"
+    );
 }
 
 #[test]

@@ -48,6 +48,11 @@ impl KernelRuntime {
     /// Resolve the authoritative `(scope, project_id)` for a memory approval proposal
     /// via `MEMORY_SCOPE_RESOLUTION_TABLE` using explicit project or dispatch lineage only
     /// (free-text content matching is intentionally disallowed).
+    ///
+    /// Inference (dispatch lineage) is only valid for `project_memory`.
+    /// Global/user-preference proposals never drift into a project bucket, and a project
+    /// proposal that cannot be mapped to a registered project is rejected instead of
+    /// creating an invisible `projects/<invalid>.md` / `projects/global.md` orphan.
     pub fn resolve_memory_scope_and_project(
         &self,
         requested_scope: MemoryTargetScope,
@@ -55,15 +60,20 @@ impl KernelRuntime {
         task_id: Option<&str>,
         _title: &str,
         _content: &str,
-    ) -> (MemoryTargetScope, String) {
+    ) -> Result<(MemoryTargetScope, String), String> {
         let req_pid = parse_gate::first_non_empty(&[requested_project_id.as_deref()]);
         let explicit_exists = req_pid
             .filter(|pid| *pid != DEFAULT_GLOBAL_PROJECT_ID)
             .is_some_and(|pid| self.project_exists(pid));
 
-        let needs_inference = requested_scope != MemoryTargetScope::UserPreference && !explicit_exists;
-
-        let single_lineage_proj = if needs_inference {
+        let project_scope = requested_scope == MemoryTargetScope::ProjectMemory;
+        if project_scope && req_pid.is_some() && !explicit_exists {
+            return Err(format!(
+                "项目记忆提案的 projectId={:?} 不是已注册项目；请传入当前项目有效 ID，拒绝自动猜测归属。",
+                requested_project_id
+            ));
+        }
+        let single_lineage_proj = if project_scope && req_pid.is_none() {
             task_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -71,14 +81,26 @@ impl KernelRuntime {
         } else {
             None
         };
-
-        decide_memory_scope_and_project(
+        let (effective_scope, effective_proj) = decide_memory_scope_and_project(
             requested_scope,
             req_pid,
             explicit_exists,
             single_lineage_proj.as_deref(),
             None,
-        )
+        );
+        if effective_scope == MemoryTargetScope::ProjectMemory {
+            let valid_project = effective_proj != DEFAULT_GLOBAL_PROJECT_ID
+                && !effective_proj.trim().is_empty()
+                && self.project_exists(&effective_proj);
+            if !valid_project {
+                return Err(format!(
+                    "项目记忆提案无法归属到已注册项目（requestedProjectId={:?}, resolvedProjectId={:?}）；请显式传入有效的 projectId，拒绝写入孤儿项目记忆文件。",
+                    requested_project_id, effective_proj
+                ));
+            }
+            return Ok((effective_scope, effective_proj));
+        }
+        Ok((effective_scope, DEFAULT_GLOBAL_PROJECT_ID.to_string()))
     }
 
     fn infer_single_dispatch_lineage_project(&self, tid: &str) -> Option<String> {
@@ -203,13 +225,15 @@ mod tests {
             "Completed task referenced workspace AlphaLedger ({}) and project id {alpha_id}.",
             proj_dir.display()
         );
-        let (scope, project_id) = rt.resolve_memory_scope_and_project(
-            MemoryTargetScope::GlobalMemory,
-            None,
-            None,
-            &title,
-            &content,
-        );
+        let (scope, project_id) = rt
+            .resolve_memory_scope_and_project(
+                MemoryTargetScope::GlobalMemory,
+                None,
+                None,
+                &title,
+                &content,
+            )
+            .expect("resolve global memory scope");
         assert_eq!(scope, MemoryTargetScope::GlobalMemory);
         assert_eq!(project_id, DEFAULT_GLOBAL_PROJECT_ID);
     }
