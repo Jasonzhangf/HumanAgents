@@ -549,7 +549,7 @@ impl KernelRuntime {
         let admitted = s11_board_projection().run(&board_ctx, board_req)
             .expect("ProjectCenter projection admission must succeed");
         let s11_facts_by_id: HashMap<&str, &ha_types::ProjectedTaskBoardFacts> = admitted
-            .projected_tasks
+            .projected_tasks()
             .iter()
             .map(|f| (f.task_id.as_str(), f))
             .collect();
@@ -668,14 +668,14 @@ impl KernelRuntime {
             ha_operators::subjects::s11_project_center::ProjectCenterReadContextInput {
                 project_id: pid.to_string(),
                 project_name: project_name.clone(),
-                viewer_agent_key: admitted.viewer_agent_key.clone(),
-                root_filter: admitted.root_task_id.clone(),
+                viewer_agent_key: admitted.viewer_agent_key().to_string(),
+                root_filter: admitted.root_task_id().map(ToString::to_string),
                 boot_check,
-                history_limit: admitted.history_limit,
-                history_offset: admitted.history_offset,
-                done_limit: admitted.done_limit,
-                done_offset: admitted.done_offset,
-                deliverables_limit: admitted.deliverables_limit,
+                history_limit: admitted.history_limit(),
+                history_offset: admitted.history_offset(),
+                done_limit: admitted.done_limit(),
+                done_offset: admitted.done_offset(),
+                deliverables_limit: admitted.deliverables_limit(),
                 active_set,
                 agent_live_map,
                 tasks: entries,
@@ -754,8 +754,8 @@ impl KernelRuntime {
         let swarm_board_val = if need_board {
             let topo = read_ctx.indexed_topology();
             let swarm_board_root_id = admitted
-                .root_task_id
-                .clone()
+                .root_task_id()
+                .map(ToString::to_string)
                 .or_else(|| {
                     topo.active_root_indices
                         .first()
@@ -813,9 +813,9 @@ impl KernelRuntime {
         resp.insert("unchanged".into(), Value::Bool(false));
         resp.insert("projectId".into(), json!(pid));
         resp.insert("projectName".into(), json!(project_name));
-        resp.insert("rootTaskId".into(), json!(admitted.root_task_id));
+        resp.insert("rootTaskId".into(), json!(admitted.root_task_id()));
         resp.insert("section".into(), json!(section_key));
-        resp.insert("tasksVersion".into(), json!(admitted.tasks_version));
+        resp.insert("tasksVersion".into(), json!(admitted.tasks_version()));
         resp.insert("projectVersion".into(), json!(project_version));
         resp.insert("swarmConcurrency".into(), swarm_concurrency_val);
         if let Some(mut ov) = overview_val {

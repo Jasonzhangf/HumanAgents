@@ -23,9 +23,10 @@ use crate::fsm::{
     AgentErrorCode, DispatchBugFact,
 };
 use ha_types::{
-    default_explicit_agent_for_project, default_implicit_agent_for_project, is_global_project,
-    AdmittedBugCreate, AdmittedBugDispatch, AdmittedBugTransition, BugArchiveRef, BugKind,
-    BugRecord, BugStatus, ProjectScopeId, TaskKind, DEFAULT_GLOBAL_PROJECT_ID,
+    __mint_seal, default_explicit_agent_for_project, default_implicit_agent_for_project,
+    is_global_project, AdmittedBugCreate, AdmittedBugDispatch, AdmittedBugTransition,
+    BugArchiveRef, BugKind, BugRecord, BugStatus, ProjectScopeId, TaskKind,
+    DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{CompositeChip, Effect};
 use pipeline_runtime::operators::{cmp, logic, mux};
@@ -125,7 +126,8 @@ fn normalize_bug_create(
         validated.title.as_str(),
         validated.description.as_str(),
     );
-    let mut admitted = AdmittedBugCreate::new(
+    let admitted = AdmittedBugCreate::mint(
+        __mint_seal(),
         validated.project,
         validated.kind,
         &validated.title,
@@ -133,8 +135,8 @@ fn normalize_bug_create(
         validated.severity.as_deref(),
         &validated.created_by,
     )?;
-    admitted.severity = normalize_bug_severity(validated.severity.as_deref(), &admitted.title);
-    Ok(admitted)
+    let normalized_severity = normalize_bug_severity(validated.severity.as_deref(), admitted.title());
+    Ok(admitted.with_severity(__mint_seal(), normalized_severity))
 }
 
 pub const CHIP_CHAIN_S2_BUG_CREATE: ChipChainSpec<2> = ChipChainSpec::new(
@@ -312,7 +314,13 @@ fn evaluate_bug_fsm_transition_with_plan(
         increment_reopen_count: plan.as_ref().is_some_and(|p| p.increment_reopen_count),
     };
     Ok((
-        AdmittedBugTransition::new(checked.bug_ref, existing.status, next_status, resolution),
+        AdmittedBugTransition::mint(
+            __mint_seal(),
+            checked.bug_ref,
+            existing.status,
+            next_status,
+            resolution,
+        ),
         exec_plan,
     ))
 }
@@ -448,7 +456,7 @@ fn adjudicate_bug_dispatch_reuse_with_plan(
         canonical_kind: admitted.canonical_kind,
     };
     Ok((
-        AdmittedBugDispatch::new(admitted.bug_ref, &target_agent_key)?,
+        AdmittedBugDispatch::mint(__mint_seal(), admitted.bug_ref, &target_agent_key)?,
         plan,
     ))
 }

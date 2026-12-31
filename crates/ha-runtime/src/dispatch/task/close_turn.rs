@@ -193,7 +193,7 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         msg
     })?;
     let is_self_close = tid == ctx.task_id && !ctx.call.call_id.is_empty();
-    let outcome_is_succeeded = admitted.outcome.eq_ignore_ascii_case("succeeded");
+    let outcome_is_succeeded = admitted.outcome().eq_ignore_ascii_case("succeeded");
     let root_cap = ha_operators::fsm::lookup_tool_capability_for_key(
         ctx.snap.agent_key.as_deref().unwrap_or(ctx.holder),
         ctx.snap.policy_subagent_role(),
@@ -242,8 +242,8 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx,
         "task.close",
         tid == ctx.task_id,
-        &admitted.outcome,
-        admitted.effective_delivery_outcome,
+        admitted.outcome(),
+        admitted.effective_delivery_outcome(),
         &mut closeout,
     )?;
     close_task(ctx, &target_snap, &admitted, closeout)
@@ -309,7 +309,7 @@ impl crate::KernelRuntime {
         crate::task_lifecycle::admit_task_close_via_chip(
             self, target_snap, closing_self, outcome, delivery, pending_edits,
         )
-        .map(|admitted| admitted.verified_review_receipt_id)
+        .map(|admitted| admitted.into_parts().verified_review_receipt_id)
         .map_err(|e| e.to_string())
     }
 
@@ -351,12 +351,12 @@ fn close_task(
     admitted: &ha_types::AdmittedCloseTurn,
     closeout: ha_types::CloseoutMetadata,
 ) -> Result<String, String> {
-    let tid = admitted.task.task_id();
-    let outcome = admitted.outcome.as_str();
-    let raw_summary = admitted.summary.as_str();
-    let effective_user_delivery = admitted.effective_user_delivery.as_str();
+    let tid = admitted.task().task_id();
+    let outcome = admitted.outcome();
+    let raw_summary = admitted.summary();
+    let effective_user_delivery = admitted.effective_user_delivery();
     let fc = if tid == ctx.task_id { ctx.turn_file_changes } else { &[] };
-    let process_label = match (admitted.stop_reason, admitted.next_step.as_deref()) {
+    let process_label = match (admitted.stop_reason(), admitted.next_step()) {
         (Some(sr), Some(ns)) => format!(
             "{} (stopReason={}, nextStep={})",
             DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE.task_close_process_note_zh,
@@ -433,8 +433,8 @@ fn close_task(
                     policy.initial_status,
                 )?;
             task_close_at_snapshot_op(
-                journal, &locked, ctx.holder, &admitted.close_roles, outcome,
-                Some(raw_summary), admitted.effective_delivery_outcome,
+                journal, &locked, ctx.holder, admitted.close_roles(), outcome,
+                Some(raw_summary), admitted.effective_delivery_outcome(),
             )
         })
         .flatten();
@@ -467,7 +467,7 @@ fn close_task(
             }
             ctx.rt.emit_explicit_session_conclusion_if_top_level(
                 tid,
-                &admitted.ui_conclusion_outcome,
+                admitted.ui_conclusion_outcome(),
                 raw_summary,
                 effective_user_delivery,
             );
@@ -487,7 +487,7 @@ fn close_task(
                     actor_agent_key: ctx.holder,
                     action: "task.close",
                     status: outcome,
-                    review_receipt_id: admitted.verified_review_receipt_id.as_deref(),
+                    review_receipt_id: admitted.verified_review_receipt_id(),
                     summary: Some(raw_summary),
                     ..Default::default()
                 },
@@ -584,13 +584,13 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         msg
     })?;
     let is_terminal_closeout = matches!(
-        admitted.effect,
+        admitted.effect(),
         CloseTurnEffectKind::Close | CloseTurnEffectKind::Idle | CloseTurnEffectKind::Return
     );
     if !ctx.call.call_id.is_empty()
-        && admitted.outcome.eq_ignore_ascii_case("succeeded")
+        && admitted.outcome().eq_ignore_ascii_case("succeeded")
         && matches!(
-            admitted.effect,
+            admitted.effect(),
             CloseTurnEffectKind::Wait
                 | CloseTurnEffectKind::Idle
                 | CloseTurnEffectKind::Close
@@ -674,18 +674,18 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         ctx,
         "turn.end",
         is_terminal_closeout,
-        &admitted.outcome,
-        admitted.parsed_delivery_outcome,
+        admitted.outcome(),
+        admitted.parsed_delivery_outcome(),
         &mut closeout,
     )?;
 
-    if admitted.effect == CloseTurnEffectKind::Return && admitted.closing_self {
+    if admitted.effect() == CloseTurnEffectKind::Return && admitted.closing_self() {
         if let Some(target) = ctx.rt.resume_review_return(
-            &effective_snap, ctx.holder, &admitted.outcome, admitted.explicit_verdict.as_deref(),
-            admitted.verified_review_report_path.as_deref(), admitted.reviewed_delivery_version,
+            &effective_snap, ctx.holder, admitted.outcome(), admitted.explicit_verdict(),
+            admitted.verified_review_report_path(), admitted.reviewed_delivery_version(),
         ).map_err(format_close_turn_operation_error_pure)? {
             return ok_payload(build_idempotent_review_return_ack_json_pure(
-                &admitted.outcome, admitted.review_breaker_escalated, &target,
+                admitted.outcome(), admitted.review_breaker_escalated(), &target,
             ));
         }
     }
@@ -712,7 +712,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         };
         let mutation_plan = s5_turn_end_journal_mutation_plan().run(
             &mutation_ctx,
-            TurnEndJournalMutationRequest { effect: admitted.effect, turn_count: ctx.snap.turn_count },
+            TurnEndJournalMutationRequest { effect: admitted.effect(), turn_count: ctx.snap.turn_count },
         )?;
         match mutation_plan {
             AdmittedTurnEndJournalMutationPlan::Rollback { rollback_event } => {
@@ -745,7 +745,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                     ha_operators::checkpoint_op::needs_turn_stop_semantic_compaction(
                         &authorized,
                         &replay_entries,
-                        &admitted.outcome,
+                        admitted.outcome(),
                         has_pending_atomic_end,
                     );
                 let end_trigger = if has_pending_atomic_end {
@@ -755,7 +755,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 };
                 let policy = ha_operators::checkpoint_op::evaluate_turn_stop_compaction_policy(
                     end_trigger,
-                    admitted.effect == CloseTurnEffectKind::Close,
+                    admitted.effect() == CloseTurnEffectKind::Close,
                     needs_compaction,
                 );
                 turn_end_compaction_policy = Some(policy);
@@ -818,10 +818,10 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let post_plan = s5_turn_end_post_commit_plan().run(
         &post_ctx,
         TurnEndPostCommitRequest {
-            effect: admitted.effect,
-            check_board_lost_wakeup: admitted.check_board_lost_wakeup,
-            post_review_ok_board_message: admitted.post_review_ok_board_message,
-            emit_user_chat: admitted.emit_user_chat,
+            effect: admitted.effect(),
+            check_board_lost_wakeup: admitted.check_board_lost_wakeup(),
+            post_review_ok_board_message: admitted.post_review_ok_board_message(),
+            emit_user_chat: admitted.emit_user_chat(),
             has_inflight_delegations: ctx.rt.has_inflight_delegations(ctx.task_id),
             is_user_facing_interactive_role: ha_operators::stats_op::is_user_facing_role(
                 ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
@@ -855,7 +855,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             };
             ctx.rt.spawn_turn_stop_compaction_job(
                 ctx.task_id.to_string(),
-                format!("turn.end:{}", admitted.outcome),
+                format!("turn.end:{}", admitted.outcome()),
                 trigger,
                 pre_clear_live,
             );
@@ -885,7 +885,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     match post_plan.route {
         TurnEndPostCommitRoute::SkipRollback | TurnEndPostCommitRoute::PassiveAckOnly => {}
         TurnEndPostCommitRoute::CommitAdmittedClose => {
-            ctx.rt.commit_admitted_close(&committed, "admin", &admitted.outcome, &admitted.user_summary)?;
+            ctx.rt.commit_admitted_close(&committed, "admin", admitted.outcome(), admitted.user_summary())?;
         }
         TurnEndPostCommitRoute::BoardLostWakeupStandby { .. } => {
             if let Some(payload) = post_plan.wait_or_idle_broadcast {
@@ -914,16 +914,16 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             let returned_to = ctx.rt.return_authorized_turn(
                 &committed,
                 ctx.holder,
-                (&admitted.outcome, admitted.explicit_verdict.as_deref(), &admitted.user_summary),
-                (admitted.verified_review_report_path.as_deref(), admitted.reviewed_delivery_version),
+                (admitted.outcome(), admitted.explicit_verdict(), admitted.user_summary()),
+                (admitted.verified_review_report_path(), admitted.reviewed_delivery_version()),
             ).map_err(|e| {
                 err_text(AgentErrorCode::OperationFailed, &format!("任务交回或审查权威写入失败：{e}"))
             })?.ok_or_else(|| {
                 err_text(AgentErrorCode::OperationFailed, "任务交回未产生实际接收回执。")
             })?;
             actual_returned_to = Some(returned_to);
-            ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, &admitted.outcome);
-            ctx.rt.cascade_close_reviewed_children(ctx.task_id, &admitted.outcome);
+            ctx.rt.reconcile_plan_steps_on_terminal(ctx.task_id, admitted.outcome());
+            ctx.rt.cascade_close_reviewed_children(ctx.task_id, admitted.outcome());
             ctx.rt.wake_dependency_dependents(ctx.task_id).map_err(format_close_turn_operation_error_pure)?;
             peer_handoff_receipt = execute_hybrid_board_peer_handoff(ctx, &committed, &admitted)?;
             if let Some(board_msg) = post_plan.review_ok_board_message {
@@ -949,12 +949,12 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         TurnEndUserDeliveryMode::None => {}
         TurnEndUserDeliveryMode::PlainStandbyNote => {
             ctx.rt
-                .append_chat("assistant", &admitted.user_summary, Some(ctx.holder), Some(ctx.task_id), &[]);
+                .append_chat("assistant", admitted.user_summary(), Some(ctx.holder), Some(ctx.task_id), &[]);
             ctx.rt.maybe_stamp_charter_explore_on_user_output(
                 ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
                 committed.subagent_role.is_some() || committed.is_tech_master_mode(),
                 ctx.caller_project_id(),
-                &admitted.user_summary,
+                admitted.user_summary(),
                 !ctx.rt.has_inflight_delegations(ctx.task_id),
             );
         }
@@ -962,8 +962,8 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             if let Some(ref conclusion_body) = post_plan.conclusion_body {
                 ctx.rt.emit_explicit_session_conclusion_if_top_level(
                     ctx.task_id,
-                    &admitted.outcome,
-                    &admitted.summary,
+                    admitted.outcome(),
+                    admitted.summary(),
                     conclusion_body,
                 );
                 ctx.rt.maybe_stamp_charter_explore_on_user_output(
@@ -989,12 +989,12 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .cancel_managed_exec_for_task(ctx.task_id, "任务轮次已交回/进入验收/终态，终止托管命令");
     }
     let is_rollback_route = matches!(post_plan.route, TurnEndPostCommitRoute::SkipRollback);
-    if matches!(admitted.outcome.as_str(), "failed" | "stopped") || is_rollback_route {
+    if matches!(admitted.outcome(), "failed" | "stopped") || is_rollback_route {
         if let Some(pid) = committed.project_id.as_deref() {
             let reason = if is_rollback_route {
                 "turn_end:rollback".to_string()
             } else {
-                format!("turn_end:{}", admitted.outcome)
+                format!("turn_end:{}", admitted.outcome())
             };
             ctx.rt.revoke_project_learned_permissions_one_strike(pid, &reason, Some(ctx.task_id));
         }
@@ -1004,7 +1004,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             &committed,
             ctx.holder,
             "turn.end",
-            (!admitted.user_summary.is_empty()).then_some(admitted.user_summary.as_str()),
+            (!admitted.user_summary().is_empty()).then_some(admitted.user_summary()),
         ));
     }
     ok_payload(build_turn_end_ack_json_pure(
@@ -1017,14 +1017,14 @@ fn execute_hybrid_board_peer_handoff(
     committed: &ha_types::TaskSnapshot,
     admitted: &ha_types::AdmittedCloseTurn,
 ) -> Result<Option<Value>, String> {
-    if matches!(admitted.hybrid_handoff, ha_types::CloseTurnHybridHandoffAction::NotApplicable) {
+    if matches!(admitted.hybrid_handoff(), ha_types::CloseTurnHybridHandoffAction::NotApplicable) {
         return Ok(None);
     }
     let handoff_ctx = HybridPeerHandoffContext { committed };
     let plan = s5_hybrid_peer_handoff_settlement().run(
         &handoff_ctx,
         HybridPeerHandoffRequest(Box::new(HybridPeerHandoffRequestBody {
-            action: admitted.hybrid_handoff.clone(),
+            action: admitted.hybrid_handoff().clone(),
         })),
     )?;
     match plan {

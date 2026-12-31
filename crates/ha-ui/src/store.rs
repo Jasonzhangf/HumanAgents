@@ -1971,11 +1971,11 @@ impl UiV2AppStore {
 
     pub fn authoritative_reasoning_task_ids(&self) -> Option<std::collections::BTreeSet<&str>> {
         let proj = self.authoritative_projection.as_ref()?;
-        if proj.tasks_version < self.sse_store.last_tasks_version() {
+        if proj.tasks_version() < self.sse_store.last_tasks_version() {
             return None;
         }
         let mut set = std::collections::BTreeSet::new();
-        for p in proj.projects.values() {
+        for p in proj.projects().values() {
             for rt in &p.reasoning_tasks {
                 if let Some(tid) = rt.task_id.as_deref().filter(|s| !s.is_empty()) {
                     set.insert(tid);
@@ -3549,7 +3549,7 @@ impl UiV2AppStore {
         if self
             .authoritative_projection
             .as_ref()
-            .and_then(|p| p.projects.get(target))
+            .and_then(|p| p.projects().get(target))
             .is_some_and(|p| !p.reasoning_tasks.is_empty())
         {
             return true;

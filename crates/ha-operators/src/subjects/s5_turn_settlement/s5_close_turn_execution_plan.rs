@@ -345,16 +345,16 @@ pub fn build_turn_end_ack_json_pure(
     submitted_delivery: Option<&TaskSnapshot>,
     peer_handoff_receipt: Option<Value>,
 ) -> Value {
-    let effect = admitted.effect;
+    let effect = admitted.effect();
     let delivery_event_id = submitted_delivery
         .and_then(|s| s.checkpoint.as_ref())
         .map(|c| c.checkpoint_id.as_str());
     let delivery_version = submitted_delivery.map(|s| s.delivery_version);
     json!({
         "committed": true,
-        "outcome": admitted.outcome,
+        "outcome": admitted.outcome(),
         "idleYielded": effect == CloseTurnEffectKind::Idle,
-        "reviewCircuitBreakerEscalated": admitted.review_breaker_escalated,
+        "reviewCircuitBreakerEscalated": admitted.review_breaker_escalated(),
         "standbyWaitingChildren": effect == CloseTurnEffectKind::Wait,
         "returnedToCreator": actual_returned_to,
         "deliveryEventId": delivery_event_id,
@@ -557,7 +557,7 @@ fn build_rollback_event(ctx: &TurnEndJournalMutationContext<'_>) -> BTreeMap<Str
                 .raw_rollback_reason
                 .unwrap_or(ctx.policy.default_rollback_reason_zh)),
         ),
-        ("summary".into(), json!(ctx.admitted.summary)),
+        ("summary".into(), json!(ctx.admitted.summary())),
     ]);
     ctx.raw_rollback_to_cid
         .or(ctx.authorized_checkpoint_id)
@@ -576,7 +576,7 @@ fn build_rollback_event(ctx: &TurnEndJournalMutationContext<'_>) -> BTreeMap<Str
 fn build_pre_checkpoint_updates(ctx: &TurnEndJournalMutationContext<'_>) -> Vec<(&'static str, BTreeMap<String, Value>)> {
     let mut pre_updates = Vec::new();
     ctx.admitted
-        .parsed_delivery_outcome
+        .parsed_delivery_outcome()
         .map(|parsed| {
             let mut upd = BTreeMap::new();
             upd.insert(
@@ -587,22 +587,21 @@ fn build_pre_checkpoint_updates(ctx: &TurnEndJournalMutationContext<'_>) -> Vec<
         })
         .unwrap_or(());
     logic::or(
-        ctx.admitted.wait_since_board_seq.is_some(),
-        ctx.admitted.wake_on_board.is_some(),
+        ctx.admitted.wait_since_board_seq().is_some(),
+        ctx.admitted.wake_on_board().is_some(),
     )
     .then(|| {
         let mut upd = BTreeMap::new();
         ctx.admitted
-            .wait_since_board_seq
+            .wait_since_board_seq()
             .map(|seq| {
                 upd.insert("lastBoardSeq".into(), Value::from(seq));
             })
             .unwrap_or(());
         ctx.admitted
-            .wake_on_board
-            .as_ref()
+            .wake_on_board()
             .map(|mode| {
-                upd.insert("wakeOnBoard".into(), Value::String(mode.clone()));
+                upd.insert("wakeOnBoard".into(), Value::String(mode.to_string()));
             })
             .unwrap_or(());
         pre_updates.push(("Swarm Board 游标", upd));
@@ -646,11 +645,11 @@ fn build_turn_end_checkpoint_mutation_spec(
         },
         |port| {
             let checkpoint_input = CommitCheckpointInput {
-                outcome: ctx.admitted.outcome.clone(),
-                summary: ctx.admitted.summary.clone(),
+                outcome: ctx.admitted.outcome().to_string(),
+                summary: ctx.admitted.summary().to_string(),
                 turn_count: port.turn_count,
                 compressed: Some(CompressedCheckpoint {
-                    summary: ctx.admitted.summary.clone(),
+                    summary: ctx.admitted.summary().to_string(),
                     purpose: ctx.raw_purpose.map(String::from),
                     process: ctx.raw_process.map(String::from),
                     result: ctx.raw_result.map(String::from),
@@ -663,9 +662,9 @@ fn build_turn_end_checkpoint_mutation_spec(
             Ok(AdmittedTurnEndJournalMutationPlan::CommitCheckpoint {
                 pre_updates: port.pre_updates,
                 checkpoint_input,
-                turn_end_task_status: ctx.admitted.turn_end_task_status,
-                retain_from_queue: ctx.admitted.retain_from_queue,
-                update_in_memory_task: ctx.admitted.update_in_memory_task,
+                turn_end_task_status: ctx.admitted.turn_end_task_status(),
+                retain_from_queue: ctx.admitted.retain_from_queue(),
+                update_in_memory_task: ctx.admitted.update_in_memory_task(),
             })
         },
     )
@@ -776,9 +775,9 @@ fn is_authorized_return_route(route: TurnEndPostCommitRoute) -> bool {
 }
 
 fn resolve_conclusion_body(ctx: &TurnEndPostCommitContext<'_>) -> String {
-    let explicit_summary = ctx.admitted.user_summary.trim();
+    let explicit_summary = ctx.admitted.user_summary().trim();
     let explicit_ready = logic::and(
-        ctx.admitted.explicit_user_summary_provided,
+        ctx.admitted.explicit_user_summary_provided(),
         logic::not(explicit_summary.is_empty()),
     );
     let fallback = ctx
@@ -790,11 +789,11 @@ fn resolve_conclusion_body(ctx: &TurnEndPostCommitContext<'_>) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
-            let us = ctx.admitted.user_summary.trim();
+            let us = ctx.admitted.user_summary().trim();
             mux::mux2(
                 logic::not(us.is_empty()),
                 us,
-                ctx.admitted.summary.as_str(),
+                ctx.admitted.summary(),
             )
         });
     mux::mux2_owned(
@@ -817,7 +816,7 @@ fn synthesize_board_catchup_and_review_ok_notices(
             );
             let since_seq = ctx
                 .admitted
-                .wait_since_board_seq
+                .wait_since_board_seq()
                 .or(ctx.committed.last_board_seq);
             (Some(payload), since_seq)
         });
@@ -831,14 +830,14 @@ fn synthesize_board_catchup_and_review_ok_notices(
             "[review ok] Reviewer `{}`（{}）验收通过（reviewedVersion={:?}）：{}",
             ctx.committed.task_id,
             ctx.committed.title,
-            ctx.admitted.reviewed_delivery_version,
-            ctx.admitted.user_summary
+            ctx.admitted.reviewed_delivery_version(),
+            ctx.admitted.user_summary()
         )
     });
 
     let auto_rename_project = ctx
         .snap_project_id
-        .zip(ctx.admitted.auto_project_name.as_deref())
+        .zip(ctx.admitted.auto_project_name())
         .map(|(pid, name)| (pid.to_string(), name.to_string()));
 
     let user_delivery_mode = evaluate_turn_end_user_delivery(

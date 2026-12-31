@@ -1929,9 +1929,9 @@ pub fn build_global_workers_distribution(
 
     let auth_proj = store.authoritative_projection.as_ref();
     let auth_is_behind = auth_proj
-        .is_some_and(|p| store.sse_store.last_tasks_version() > p.tasks_version);
+        .is_some_and(|p| store.sse_store.last_tasks_version() > p.tasks_version());
     if let Some(proj) = auth_proj {
-        for (auth_pid, p_proj) in &proj.projects {
+        for (auth_pid, p_proj) in proj.projects() {
             for rt in &p_proj.reasoning_tasks {
                 let Some(tid) = rt.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
                     continue;
@@ -2041,7 +2041,7 @@ pub fn build_global_workers_distribution(
     }
 
     let allow_delta_running = auth_proj
-        .is_none_or(|p| store.sse_store.last_tasks_version() > p.tasks_version);
+        .is_none_or(|p| store.sse_store.last_tasks_version() > p.tasks_version());
 
     for task in store.sse_store.tasks().values() {
         if counted_running_ids.contains(&task.task_id) || !store.is_task_online(task) {
