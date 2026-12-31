@@ -84,7 +84,6 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
                 guard let self else { return }
                 switch result {
                 case .reused, .started:
-                    self.restartTimestamps.removeAll()
                     self.loadOnline(endpoint: endpoint)
                 case .failed(let message):
                     NSLog("[HumanAgentMac] local daemon unavailable: \(message)")
@@ -147,7 +146,10 @@ final class MainWindowController: NSWindowController, WKUIDelegate, WKNavigation
         let now = Date()
         restartTimestamps = restartTimestamps.filter { now.timeIntervalSince($0) < 120 }
         showOfflineFirstScreen()
-        guard restartTimestamps.count < 3 else { return }
+        guard restartTimestamps.count < 3 else {
+            window?.title = "HumanAgent — 守护进程重启已熔断"
+            return
+        }
         restartTimestamps.append(now)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, self.offline else { return }
