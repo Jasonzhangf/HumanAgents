@@ -1,9 +1,51 @@
 use ha_compile_gate::{
-    check_forbidden_mint_seal_usage, check_forbidden_proof_struct_literals, collect_rs_files,
+    check_forbidden_mint_seal_usage, check_forbidden_proof_struct_literals,
+    check_handwritten_string_match, collect_rs_files,
     contains_fn_decl, contains_manual_table_scan, strip_comments_and_cfg_test,
 };
 use std::fs;
 use std::path::Path;
+
+/// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-ui`.
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
+    "chips/borderless_stream_chip.rs::render_live_inline_turn_html",
+    "chips/dual_layer_settings_chip.rs::render_plugins_sub_tab",
+    "chips/dual_layer_settings_chip.rs::render_settings_subpage",
+    "chips/project_global_panels_chip.rs::render_comm_board",
+    "live_sync/actions.rs::hydrate_swarm_board",
+    "live_sync/actions.rs::ingest_http_response",
+    "live_sync/actions.rs::ingest_sse_event",
+    "live_sync/actions.rs::on_task_op_dispatched",
+    "live_sync/bootstrap.rs::on_panel_opened",
+    "live_sync/bootstrap.rs::queue_session_search",
+    "live_sync/bootstrap.rs::queue_usage_stats_refresh",
+    "live_sync/generic_ops.rs::on_generic_backend_op",
+    "live_sync/hydrate.rs::hydrate_active_intakes",
+    "live_sync/hydrate_extras.rs::hydrate_patrol_events",
+    "live_sync/hydrate_extras.rs::hydrate_vscreen_op_result",
+    "live_sync/hydrate_extras.rs::infer_zterm_auth_mode",
+    "live_sync/hydrate_extras.rs::parse_mobile_security_mode",
+    "live_sync/task_detail.rs::hydrate_chat_send_ack",
+    "ops/context_inspection_op.rs::group_meta",
+    "ops/context_inspection_op.rs::layer_scope",
+    "ops/context_inspection_op.rs::render_live_context",
+    "ops/context_inspection_op.rs::role_label",
+    "ops/endpoint_keyring_op.rs::classify_endpoint_profile",
+    "ops/task_fsm_gate_op.rs::build_global_workers_distribution",
+    "ops/task_fsm_gate_op.rs::classify_global_worker_role_parts",
+    "ops/task_fsm_gate_op.rs::resolve_ui_http_error_disposition",
+    "provider_editor.rs::ProviderWorkbenchState::set_field",
+    "provider_routing.rs::apply_fallback_to_slot",
+    "provider_routing.rs::apply_provider_route_mutation",
+    "provider_routing.rs::built_in_role_effort",
+    "provider_routing.rs::normalize_effort_input",
+    "store.rs::UiV2Action::from_json_value",
+    "store.rs::UiV2AppStore::apply_action",
+    "store.rs::UiV2AppStore::is_multi_session_agent_key",
+    "store.rs::UiV2AppStore::is_provider_picker_browsing",
+    "wasm_abi.rs::dispatch_ui_command_json",
+    "wasm_abi.rs::render_named_surface",
+];
 
 fn main() {
     println!("cargo:rerun-if-changed=src");
@@ -214,6 +256,11 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
         {
             violations.extend(check_forbidden_proof_struct_literals(&rel, &content));
             violations.extend(check_forbidden_mint_seal_usage(&rel, &content));
+            violations.extend(check_handwritten_string_match(
+                &rel,
+                &content,
+                ALLOWED_G15_LEGACY_STRING_MATCH_FNS,
+            ));
         }
     }
     if violations.is_empty() {

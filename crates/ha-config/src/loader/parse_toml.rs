@@ -2,13 +2,19 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+// @table:protocols id=ha_config.canonical_provider_id object=ProviderId direction=inbound protocol=provider-id-alias
+const CANONICAL_PROVIDER_ID_ALIAS_TABLE: &[(&str, &str)] = &[
+    ("anthropic", "rcc-anthropic"),
+    ("rcc", "rcc-responses"),
+];
+
 /// Normalizes legacy built-in provider aliases (`anthropic` -> `rcc-anthropic`, `rcc` -> `rcc-responses`).
 pub fn canonical_provider_id(raw: &str) -> &str {
-    match raw.trim() {
-        "anthropic" => "rcc-anthropic",
-        "rcc" => "rcc-responses",
-        other => other,
-    }
+    let trimmed = raw.trim();
+    appsdk_table_engine::find_rule(CANONICAL_PROVIDER_ID_ALIAS_TABLE, |row| row.0 == trimmed)
+        .expect("CANONICAL_PROVIDER_ID_ALIAS_TABLE must have unique aliases")
+        .map(|row| row.1)
+        .unwrap_or(trimmed)
 }
 
 /// Lightweight TOML key-value & [section] parser compatible with ~/.humanagent/config.toml.
@@ -49,10 +55,8 @@ pub fn parse_simple_toml(raw: &str) -> BTreeMap<String, Value> {
         } else if val_raw.starts_with('[') && val_raw.ends_with(']') {
             serde_json::from_str::<Value>(val_raw)
                 .unwrap_or_else(|_| Value::String(val_raw.to_string()))
-        } else if val_raw == "true" {
-            Value::Bool(true)
-        } else if val_raw == "false" {
-            Value::Bool(false)
+        } else if let Ok(b) = val_raw.parse::<bool>() {
+            Value::Bool(b)
         } else if let Ok(n) = val_raw.parse::<i64>() {
             Value::Number(n.into())
         } else if let Ok(f) = val_raw.parse::<f64>() {

@@ -49,6 +49,23 @@ const SANDBOX_MODE_TABLE: &[(&str, SandboxMode)] = &[
     ("unrestricted", SandboxMode::Unrestricted),
 ];
 
+// @table:protocols id=ha_config.power_tier_config_wire object=PowerTierParse direction=inbound protocol=power-tier-config-wire module=loader
+const POWER_TIER_CONFIG_TABLE: &[(&str, (bool, bool))] = &[
+    ("ultra_low_power", (true, true)),
+    ("ultra-low-power", (true, true)),
+    ("ultra", (true, true)),
+    ("edge", (true, true)),
+    ("low_power", (false, true)),
+    ("low-power", (false, true)),
+    ("low", (false, true)),
+];
+
+// @table:protocols id=ha_config.image_gen_protocols_section_wire object=ImageGenProtocolsSection direction=inbound protocol=image-gen-protocols-section-wire module=loader
+const IMAGE_GEN_PROVIDER_PROTOCOLS_SECTION_TABLE: &[(&str, bool)] = &[
+    ("image_generation.providerProtocols", true),
+    ("image_generation.provider_protocols", true),
+];
+
 struct ScalarConfigState {
     port: u16,
     host: String,
@@ -173,15 +190,17 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, ov| if let Some(b) = ov.ultra_low_power { s.ultra_low_power = b; if b { s.low_power = true; } }),
     cfg_row(&[], &["power", "low_power"], &["tier", "mode"],
         |s, v, _| if let Some(raw) = val_as_str(v) {
-            match raw.trim().to_ascii_lowercase().as_str() {
-                "ultra_low_power" | "ultra-low-power" | "ultra" | "edge" => {
+            if let Some((ultra, low)) = ha_types::table_match::find_alias_ci(
+                POWER_TIER_CONFIG_TABLE,
+                raw,
+                "POWER_TIER_CONFIG_TABLE must have unique aliases",
+            ) {
+                if ultra {
                     s.ultra_low_power = true;
+                }
+                if low {
                     s.low_power = true;
                 }
-                "low_power" | "low-power" | "low" => {
-                    s.low_power = true;
-                }
-                _ => {}
             }
         }, NO_OV),
     cfg_row(&[], &["power", "low_power"], &["enabled", "low_power"],
@@ -494,8 +513,12 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                         .provider_protocols
                         .insert(pid.to_string(), proto.to_string());
                 }
-            } else if sec_name == "image_generation.providerProtocols"
-                || sec_name == "image_generation.provider_protocols"
+            } else if appsdk_table_engine::find_rule(
+                IMAGE_GEN_PROVIDER_PROTOCOLS_SECTION_TABLE,
+                |row| row.0 == sec_name.as_str(),
+            )
+            .expect("IMAGE_GEN_PROVIDER_PROTOCOLS_SECTION_TABLE must have unique section names")
+            .is_some()
             {
                 if let Some(map) = sec_val.as_object() {
                     for (pid, v) in map {

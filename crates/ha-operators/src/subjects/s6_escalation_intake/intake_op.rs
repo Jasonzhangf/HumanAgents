@@ -278,6 +278,18 @@ pub fn sanitize_requirement_title(raw: &str) -> Result<String, String> {
     Ok(clean)
 }
 
+// @table:protocols id=ha_operators.placeholder_auto_project_name_wire object=PlaceholderAutoProjectName direction=inbound protocol=placeholder-auto-project-name-wire module=intake
+const PLACEHOLDER_AUTO_PROJECT_NAME_TABLE: &[(&str, bool)] = &[
+    ("新项目", true),
+    ("已完成", true),
+];
+
+fn is_placeholder_auto_project_name(name: &str) -> bool {
+    appsdk_table_engine::find_rule(PLACEHOLDER_AUTO_PROJECT_NAME_TABLE, |row| row.0 == name)
+        .expect("PLACEHOLDER_AUTO_PROJECT_NAME_TABLE must have unique names")
+        .is_some_and(|row| row.1)
+}
+
 /// Pure operator that normalizes a concise auto-generated project title from
 /// an explicit model `sessionTitle`, a checkpoint title/summary, or the user request.
 pub fn derive_auto_project_name(
@@ -296,7 +308,7 @@ pub fn derive_auto_project_name(
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        if cleaned.is_empty() || cleaned == "新项目" || cleaned == "已完成" {
+        if cleaned.is_empty() || is_placeholder_auto_project_name(&cleaned) {
             return None;
         }
         let max_chars = 18usize;

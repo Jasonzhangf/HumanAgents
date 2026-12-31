@@ -2,7 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use ha_compile_gate::{collect_rs_files, contains_fn_decl, contains_manual_table_scan, strip_comments_and_cfg_test};
+use ha_compile_gate::{
+    check_forbidden_mint_seal_usage, check_forbidden_proof_struct_literals,
+    check_handwritten_string_match, collect_rs_files, contains_fn_decl,
+    contains_manual_table_scan, strip_comments_and_cfg_test,
+};
+
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];
 
 #[path = "src/op_contract_table.rs"]
 pub mod op_contract_table;
@@ -170,6 +176,9 @@ fn main() {
 pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
     let mut violations = Vec::new();
     let src_dir = crate_dir.join("src");
+    if !src_dir.exists() {
+        return Ok(());
+    }
     let mut files = Vec::new();
     collect_rs_files(&src_dir, &mut files);
     files.sort();
@@ -193,6 +202,19 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                     idx + 1
                 ));
             }
+        }
+        if !rel.ends_with("/tests.rs")
+            && rel != "tests.rs"
+            && !rel.ends_with("_test.rs")
+            && !rel.contains("/tests/")
+        {
+            violations.extend(check_forbidden_proof_struct_literals(&rel, &content));
+            violations.extend(check_forbidden_mint_seal_usage(&rel, &content));
+            violations.extend(check_handwritten_string_match(
+                &rel,
+                &content,
+                ALLOWED_G15_LEGACY_STRING_MATCH_FNS,
+            ));
         }
     }
     if violations.is_empty() {

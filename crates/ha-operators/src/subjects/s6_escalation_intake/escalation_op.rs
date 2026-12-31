@@ -466,12 +466,23 @@ pub const ORIGIN_INITIATOR_RESOLUTION_TABLE: &[OriginInitiatorRule] = &[
     },
 ];
 
+// @table:protocols id=ha_operators.non_agent_reserved_actor_wire object=NonAgentReservedActor direction=inbound protocol=non-agent-reserved-actor-wire module=escalation
+const NON_AGENT_RESERVED_ACTOR_TABLE: &[(&str, bool)] = &[
+    ("user", true),
+    ("human", true),
+    ("auto-dispatch", true),
+];
+
+fn is_non_agent_reserved_actor(actor: &str) -> bool {
+    appsdk_table_engine::find_rule(NON_AGENT_RESERVED_ACTOR_TABLE, |row| row.0 == actor)
+        .expect("NON_AGENT_RESERVED_ACTOR_TABLE must have unique actor literals")
+        .is_some_and(|row| row.1)
+}
+
 fn normalize_persisted_task_actor(candidate: Option<&str>, project_id: Option<&str>) -> Option<String> {
     let c = candidate?.trim();
     if c.is_empty()
-        || c == "user"
-        || c == "human"
-        || c == "auto-dispatch"
+        || is_non_agent_reserved_actor(c)
         || c.starts_with("framework-")
         || !c.contains(':')
     {
@@ -484,9 +495,7 @@ fn normalize_persisted_task_actor(candidate: Option<&str>, project_id: Option<&s
 fn normalize_persisted_ticket_issuer(candidate: Option<&str>) -> Option<String> {
     let c = candidate?.trim();
     if c.is_empty()
-        || c == "user"
-        || c == "human"
-        || c == "auto-dispatch"
+        || is_non_agent_reserved_actor(c)
         || c.starts_with("framework-")
     {
         return None;

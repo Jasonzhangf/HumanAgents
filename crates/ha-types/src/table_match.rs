@@ -124,12 +124,8 @@ pub fn find_label_by_value<T: Copy + PartialEq>(
     value: T,
     table_name: &'static str,
 ) -> &'static str {
-    let mut matched = None;
-    for &(label, entry) in table {
-        if entry == value {
-            assert!(matched.is_none(), "{table_name} must have unique values");
-            matched = Some(label);
-        }
-    }
-    matched.unwrap_or_else(|| panic!("{table_name} missing label"))
+    find_rule(table, |(_, entry)| *entry == value)
+        .unwrap_or_else(|_| std::panic::panic_any(format!("{table_name} must have unique values")))
+        .unwrap_or_else(|| std::panic::panic_any(format!("{table_name} missing label")))
+        .0
 }

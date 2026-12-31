@@ -248,8 +248,20 @@ fn frontmatter_lines(raw: &str) -> Vec<&str> {
         .unwrap_or_else(|| raw.lines().take(32).collect())
 }
 
+// @table:protocols id=ha_operators.yaml_block_scalar_marker_wire object=YamlBlockScalarMarker direction=inbound protocol=yaml-block-scalar-marker-wire module=context_op
+const YAML_BLOCK_SCALAR_MARKER_TABLE: &[(&'static str, bool)] = &[
+    (">", true),
+    (">-", true),
+    (">+", true),
+    ("|", true),
+    ("|-", true),
+    ("|+", true),
+];
+
 fn is_yaml_block_scalar_marker(val: &str) -> bool {
-    matches!(val, ">" | ">-" | ">+" | "|" | "|-" | "|+")
+    lut::lookup_unique(YAML_BLOCK_SCALAR_MARKER_TABLE, |(marker, _)| *marker == val)
+        .ok()
+        .is_some_and(|(_, matched)| *matched)
 }
 
 pub fn parse_skill_frontmatter_metadata(raw: &str) -> SkillFrontmatterMeta {

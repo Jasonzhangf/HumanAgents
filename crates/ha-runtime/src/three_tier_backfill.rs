@@ -38,14 +38,9 @@ fn clean_opt(opt: &Option<String>) -> Option<&str> {
 }
 
 fn build_fake_three_tier_backfill(ckpt: &CheckpointData) -> StructuredCheckpointBackfillItem {
+    let audit = audit_checkpoint_three_tier(ckpt);
     let raw_title = ckpt.title.trim();
-    let title = if !raw_title.is_empty()
-        && raw_title.chars().count() <= 50
-        && !matches!(
-            raw_title.to_ascii_lowercase().as_str(),
-            "checkpoint" | "continued" | "yield" | "yield." | "progress" | "stopped" | "done"
-        )
-    {
+    let title = if audit.has_minimal_title && raw_title.chars().count() <= 50 {
         raw_title.to_string()
     } else {
         let base = if !ckpt.summary.trim().is_empty() {

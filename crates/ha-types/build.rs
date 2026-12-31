@@ -1,4 +1,5 @@
 use ha_compile_gate::{
+    check_forbidden_mint_seal_usage, check_forbidden_proof_struct_literals,
     check_handwritten_string_match, check_ontology_egress_unwrap_leakage,
     check_ontology_proof_struct_fields, check_ontology_serde_entry_bypass, collect_rs_files,
     contains_fn_decl, contains_manual_table_scan, strip_comments_and_cfg_test,
@@ -6,23 +7,19 @@ use ha_compile_gate::{
 use std::fs;
 use std::path::Path;
 
-// One-way ratchet allowlists for existing legacy ontology boundary debt.
-// Every new violation is blocked at compile time; burn these lists down to empty.
-
-/// G12 ratchet: sealed ontology structs currently deriving `Deserialize` + `#[serde(transparent)]`.
+// Zero-tolerance compile-time AST gates for `ha-types`.
 const ALLOWED_G12_TRANSPARENT_ONTOLOGY_STRUCTS: &[&str] = &[];
-
-/// G13a ratchet: legacy proof/stage structs currently exposing `pub` fields pending Wave 2 sealing.
 const ALLOWED_G13_PUB_PROOF_STRUCTS: &[&str] = &[];
-
-/// G14 ratchet: legacy ontology types exposing `Deref` / `DerefMut` / `From<T> for String`.
 const ALLOWED_G14_DEREF_TYPES: &[&str] = &[];
-
-/// G14 ratchet: legacy ontology ID types wired via `impl_ontology_str_ref!`.
 const ALLOWED_G14_STR_REF_MACRO_TYPES: &[&str] = &[];
-
-/// G15 ratchet: exact legacy function keys in `ha-types/src/` containing handwritten string-literal `match`.
 const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];
+
+fn is_non_test_source(rel: &str) -> bool {
+    !rel.ends_with("/tests.rs")
+        && rel != "tests.rs"
+        && !rel.ends_with("_test.rs")
+        && !rel.contains("/tests/")
+}
 
 fn main() {
     println!("cargo:rerun-if-changed=src");
@@ -38,6 +35,9 @@ fn main() {
 
 pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
     let src_dir = crate_dir.join("src");
+    if !src_dir.exists() {
+        return Ok(());
+    }
     let mut files = Vec::new();
     collect_rs_files(&src_dir, &mut files);
     files.sort();
@@ -63,8 +63,8 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 ));
             }
         }
-        // G12/G13a/G14: AST ontology boundary mediation checks (ontology/ only).
-        if rel.starts_with("ontology/") {
+        if is_non_test_source(&rel) {
+            // G12/G13a/G14: AST ontology boundary mediation checks across 100% of ha-types/src/.
             violations.extend(check_ontology_serde_entry_bypass(
                 &rel,
                 &content,
@@ -81,13 +81,18 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 ALLOWED_G14_DEREF_TYPES,
                 ALLOWED_G14_STR_REF_MACRO_TYPES,
             ));
+            // G13b/G13c: files outside `src/ontology/` must never construct proof literals or touch SubjectMintSeal.
+            if !rel.starts_with("ontology/") {
+                violations.extend(check_forbidden_proof_struct_literals(&rel, &content));
+                violations.extend(check_forbidden_mint_seal_usage(&rel, &content));
+            }
+            // G15: AST check forbidding handwritten string-literal `match`, `matches!`, and `if` chains.
+            violations.extend(check_handwritten_string_match(
+                &rel,
+                &content,
+                ALLOWED_G15_LEGACY_STRING_MATCH_FNS,
+            ));
         }
-        // G15: AST check forbidding new handwritten string-literal `match` in ha-types.
-        violations.extend(check_handwritten_string_match(
-            &rel,
-            &content,
-            ALLOWED_G15_LEGACY_STRING_MATCH_FNS,
-        ));
     }
     if violations.is_empty() {
         Ok(())

@@ -392,23 +392,32 @@ pub fn build_human_readable_changelog(session: &DesignSession) -> String {
     doc
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DesignReviewSection {
+    Pros,
+    Cons,
+    Proposal,
+    Verdict,
+}
+
 /// Accepted section headings, in evaluation order. For each row: a heading is claimed by the
 /// first row whose Chinese marker is contained in the heading, or whose ASCII marker appears in
 /// the lower-cased heading. This list is the single owner of section routing (audit R7).
-const DESIGN_SECTION_ALIASES: &[(&str, &[&str], &[&str])] = &[
-    ("pros", &["正面", "优点", "优势"], &["pros", "advantages"]),
-    ("cons", &["反面", "风险", "缺点", "劣势"], &["cons", "risks", "disadvantages"]),
-    ("proposal", &["设计建议", "我的设计", "替代方案", "替代"], &["proposal", "suggestion", "suggestions"]),
-    ("verdict", &["审批", "结论"], &["verdict", "conclusion"]),
+// @table:protocols id=ha_operators.design_section_aliases_wire object=DesignSectionAliases direction=inbound protocol=design-section-aliases-wire module=design_op
+const DESIGN_SECTION_ALIASES: &[(DesignReviewSection, &[&str], &[&str])] = &[
+    (DesignReviewSection::Pros, &["正面", "优点", "优势"], &["pros", "advantages"]),
+    (DesignReviewSection::Cons, &["反面", "风险", "缺点", "劣势"], &["cons", "risks", "disadvantages"]),
+    (DesignReviewSection::Proposal, &["设计建议", "我的设计", "替代方案", "替代"], &["proposal", "suggestion", "suggestions"]),
+    (DesignReviewSection::Verdict, &["审批", "结论"], &["verdict", "conclusion"]),
 ];
 
-fn design_section_for_heading(heading: &str) -> Option<&'static str> {
+fn design_section_for_heading(heading: &str) -> Option<DesignReviewSection> {
     let lower = heading.to_ascii_lowercase();
     for (section, cjk_markers, ascii_markers) in DESIGN_SECTION_ALIASES {
         if cjk_markers.iter().any(|marker| heading.contains(marker))
             || ascii_markers.iter().any(|marker| lower.contains(marker))
         {
-            return Some(section);
+            return Some(*section);
         }
     }
     None
@@ -446,7 +455,7 @@ pub fn parse_design_review_output(raw: &str) -> ParsedDesignReview {
     let mut pros = String::new();
     let mut cons = String::new();
     let mut proposal = String::new();
-    let mut section = "";
+    let mut section: Option<DesignReviewSection> = None;
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -456,24 +465,24 @@ pub fn parse_design_review_output(raw: &str) -> ParsedDesignReview {
             // one row per accepted heading, evaluated in order, so a new alias is a data edit
             // (audit R7). Unknown headings keep the current section instead of being re-bucketed.
             if let Some(resolved) = design_section_for_heading(heading_probe) {
-                section = resolved;
+                section = Some(resolved);
                 continue;
             }
         }
         match section {
-            "pros" => {
+            Some(DesignReviewSection::Pros) => {
                 pros.push_str(line);
                 pros.push('\n');
             }
-            "cons" => {
+            Some(DesignReviewSection::Cons) => {
                 cons.push_str(line);
                 cons.push('\n');
             }
-            "proposal" => {
+            Some(DesignReviewSection::Proposal) => {
                 proposal.push_str(line);
                 proposal.push('\n');
             }
-            _ => {}
+            Some(DesignReviewSection::Verdict) | None => {}
         }
     }
 

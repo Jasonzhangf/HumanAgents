@@ -18,3 +18,4 @@ fi
 node "$ROOT/scripts/chip-freeze-gate.mjs" "$@"
 node "$ROOT/scripts/slow-evolution-gate.mjs" "$@"
 node "$ROOT/scripts/permission-tool-gate.mjs" --staged
+node "$ROOT/scripts/quality-gates.mjs"

@@ -118,14 +118,17 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
     .chain(project_blocks)
     .collect();
 
+    let is_workspace_scope = |scope: &str| {
+        classify_skill_scope_kind(scope).ok() == Some(SkillScopeKind::Workspace)
+    };
     let global_skills: Vec<String> = skills
         .iter()
-        .filter(|s| !matches!(s.scope.as_str(), "workspace" | "project_override"))
+        .filter(|s| !is_workspace_scope(&s.scope))
         .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
     let workspace_skills: Vec<String> = skills
         .iter()
-        .filter(|s| matches!(s.scope.as_str(), "workspace" | "project_override"))
+        .filter(|s| is_workspace_scope(&s.scope))
         .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
 
