@@ -1,0 +1,634 @@
+//! AST-based Architecture Conformance gates (`G12`–`G15`) powered by `syn`.
+//!
+//! Unlike the legacy line-scanning helpers in `lib.rs`, these checks parse full Rust
+//! syntax trees, ignore `#[cfg(test)]` items accurately, and fail closed on parse errors.
+
+use std::collections::HashSet;
+use proc_macro2::TokenTree;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{
+    Attribute, Fields, GenericArgument, Item, ItemConst, ItemFn, ItemImpl, ItemMod,
+    ItemStatic, Lit, Meta, Pat, PathArguments, Type, Visibility,
+};
+
+fn line_of<T: Spanned>(node: &T) -> usize {
+    node.span().start().line
+}
+
+fn parse_ast(rel_path: &str, src: &str) -> Result<syn::File, String> {
+    syn::parse_file(src).map_err(|err| {
+        format!(
+            "COMPILE_GATE_VIOLATION [AST_PARSE]: src/{rel_path}:{}: failed to parse Rust AST: {err}",
+            err.span().start().line
+        )
+    })
+}
+
+fn tokens_indicate_cfg_test(tokens: proc_macro2::TokenStream) -> bool {
+    let mut iter = tokens.into_iter().peekable();
+    while let Some(tt) = iter.next() {
+        match tt {
+            TokenTree::Ident(id) if id == "not" => {
+                // Skip `not(...)` group so `#[cfg(not(test))]` is never treated as test-only.
+                if let Some(TokenTree::Group(_)) = iter.peek() {
+                    let _ = iter.next();
+                }
+            }
+            TokenTree::Ident(id) if id == "test" => return true,
+            TokenTree::Group(g) => {
+                if tokens_indicate_cfg_test(g.stream()) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_cfg_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        match &attr.meta {
+            Meta::List(list) => tokens_indicate_cfg_test(list.tokens.clone()),
+            _ => false,
+        }
+    })
+}
+
+fn has_derive_ident(attrs: &[Attribute], target: &str) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("derive") {
+            return false;
+        }
+        let mut found = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.segments.last().is_some_and(|seg| seg.ident == target) {
+                found = true;
+            }
+            Ok(())
+        });
+        found
+    })
+}
+
+fn has_serde_attr_flag(attrs: &[Attribute], flag: &str) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("serde") {
+            return false;
+        }
+        match &attr.meta {
+            Meta::List(list) => list.tokens.clone().into_iter().any(|tt| {
+                matches!(tt, TokenTree::Ident(id) if id == flag)
+            }),
+            _ => false,
+        }
+    })
+}
+
+/// Returns true for ontology proof/stage credential structs whose construction must stay sealed
+/// inside authoritative `ha-operators/src/subjects/` chips.
+pub fn is_proof_struct_name(name: &str) -> bool {
+    (name.starts_with("Admitted")
+        || name.starts_with("Authorized")
+        || name.starts_with("Validated")
+        || name.starts_with("Authoritative"))
+        && !name.ends_with("Input")
+}
+
+fn fields_slice(fields: &Fields) -> Vec<&syn::Field> {
+    fields.iter().collect()
+}
+
+fn last_type_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
+        Type::Reference(r) => last_type_ident(&r.elem),
+        Type::Group(g) => last_type_ident(&g.elem),
+        Type::Paren(p) => last_type_ident(&p.elem),
+        _ => None,
+    }
+}
+
+fn from_trait_inner_ident(seg: &syn::PathSegment) -> Option<String> {
+    match &seg.arguments {
+        PathArguments::AngleBracketed(ab) => ab.args.first().and_then(|arg| match arg {
+            GenericArgument::Type(ty) => last_type_ident(ty),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+fn walk_items(items: &[Item], f: &mut impl FnMut(&Item)) {
+    for item in items {
+        let attrs = match item {
+            Item::Struct(i) => &i.attrs,
+            Item::Impl(i) => &i.attrs,
+            Item::Macro(i) => &i.attrs,
+            Item::Mod(i) => &i.attrs,
+            _ => &[][..],
+        };
+        if is_cfg_test(attrs) {
+            continue;
+        }
+        f(item);
+        if let Item::Mod(m) = item {
+            if let Some((_, sub_items)) = &m.content {
+                walk_items(sub_items, f);
+            }
+        }
+    }
+}
+
+/// G12: forbids sealed (all-private-field) ontology structs from deriving `Deserialize`
+/// together with `#[serde(transparent)]`, which bypasses Smart Constructor validation.
+pub fn check_ontology_serde_entry_bypass(
+    rel_path: &str,
+    src: &str,
+    allowed_structs: &[&str],
+) -> Vec<String> {
+    let ast = match parse_ast(rel_path, src) {
+        Ok(ast) => ast,
+        Err(err) => return vec![err],
+    };
+    let mut violations = Vec::new();
+    walk_items(&ast.items, &mut |item| {
+        if let Item::Struct(st) = item {
+            let fields = fields_slice(&st.fields);
+            if fields.is_empty() {
+                return;
+            }
+            let any_pub = fields
+                .iter()
+                .any(|f| matches!(f.vis, Visibility::Public(_)));
+            if !any_pub
+                && has_derive_ident(&st.attrs, "Deserialize")
+                && has_serde_attr_flag(&st.attrs, "transparent")
+            {
+                let name = st.ident.to_string();
+                if !allowed_structs.contains(&name.as_str()) {
+                    violations.push(format!(
+                        "COMPILE_GATE_VIOLATION [G12]: src/{rel_path}:{}: sealed ontology struct `{name}` combines `Deserialize` with `#[serde(transparent)]`, bypassing Smart Constructor validation; use `#[serde(try_from = \"String\")]` or a custom `Deserialize` impl.",
+                        line_of(&st.ident)
+                    ));
+                }
+            }
+        }
+    });
+    violations
+}
+
+/// G13a: forbids public data fields on ontology proof/stage structs outside the allowlist ratchet.
+pub fn check_ontology_proof_struct_fields(
+    rel_path: &str,
+    src: &str,
+    allowed_pub_field_structs: &[&str],
+) -> Vec<String> {
+    let ast = match parse_ast(rel_path, src) {
+        Ok(ast) => ast,
+        Err(err) => return vec![err],
+    };
+    let mut violations = Vec::new();
+    walk_items(&ast.items, &mut |item| {
+        if let Item::Struct(st) = item {
+            if !matches!(st.vis, Visibility::Public(_)) {
+                return;
+            }
+            let name = st.ident.to_string();
+            if !is_proof_struct_name(&name) || allowed_pub_field_structs.contains(&name.as_str()) {
+                return;
+            }
+            let has_pub_field = fields_slice(&st.fields)
+                .iter()
+                .any(|f| matches!(f.vis, Visibility::Public(_)));
+            if has_pub_field {
+                violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G13]: src/{rel_path}:{}: proof/stage struct `{name}` exposes public fields; seal fields private with a Smart Constructor / mint boundary.",
+                    line_of(&st.ident)
+                ));
+            }
+        }
+    });
+    violations
+}
+
+struct ProofLiteralVisitor<'a> {
+    rel_path: &'a str,
+    local_structs: HashSet<String>,
+    violations: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for ProofLiteralVisitor<'_> {
+    fn visit_item_mod(&mut self, i: &'ast ItemMod) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_mod(self, i);
+    }
+    fn visit_item_fn(&mut self, i: &'ast ItemFn) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_fn(self, i);
+    }
+    fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_impl(self, i);
+    }
+    fn visit_item_const(&mut self, i: &'ast ItemConst) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_const(self, i);
+    }
+    fn visit_item_static(&mut self, i: &'ast ItemStatic) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_static(self, i);
+    }
+    fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
+        if let Some(seg) = expr.path.segments.last() {
+            let ident_str = seg.ident.to_string();
+            if is_proof_struct_name(&ident_str) && !self.local_structs.contains(&ident_str) {
+                self.violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G13]: src/{}:{}: direct struct-literal construction of ontology proof `{ident_str}` is forbidden outside `ha-operators/src/subjects/`; obtain it from the authoritative Subject chip.",
+                    self.rel_path,
+                    line_of(&seg.ident)
+                ));
+            }
+        }
+        visit::visit_expr_struct(self, expr);
+    }
+}
+
+/// G13b: forbids direct struct-literal construction of ontology proof/stage types outside
+/// `ha-operators/src/subjects/`. Zero allowlist.
+pub fn check_forbidden_proof_struct_literals(rel_path: &str, src: &str) -> Vec<String> {
+    let ast = match parse_ast(rel_path, src) {
+        Ok(ast) => ast,
+        Err(err) => return vec![err],
+    };
+    let mut local_structs = HashSet::new();
+    walk_items(&ast.items, &mut |item| {
+        if let Item::Struct(st) = item {
+            local_structs.insert(st.ident.to_string());
+        }
+    });
+    let mut visitor = ProofLiteralVisitor {
+        rel_path,
+        local_structs,
+        violations: Vec::new(),
+    };
+    visitor.visit_file(&ast);
+    visitor.violations
+}
+
+/// G14: forbids implicit egress unwrap impls (`Deref`, `DerefMut`, `From<T> for String`,
+/// or `impl_ontology_str_ref!`) on ontology types outside the one-way ratchet allowlists.
+pub fn check_ontology_egress_unwrap_leakage(
+    rel_path: &str,
+    src: &str,
+    allowed_deref_types: &[&str],
+    allowed_str_ref_macro_types: &[&str],
+) -> Vec<String> {
+    let ast = match parse_ast(rel_path, src) {
+        Ok(ast) => ast,
+        Err(err) => return vec![err],
+    };
+    let mut violations = Vec::new();
+    walk_items(&ast.items, &mut |item| match item {
+        Item::Impl(imp) => {
+            let Some((_, trait_path, _)) = &imp.trait_ else {
+                return;
+            };
+            let Some(seg) = trait_path.segments.last() else {
+                return;
+            };
+            let trait_name = seg.ident.to_string();
+            if trait_name == "Deref" || trait_name == "DerefMut" {
+                if let Some(ty_name) = last_type_ident(&imp.self_ty) {
+                    if !allowed_deref_types.contains(&ty_name.as_str()) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G14]: src/{rel_path}:{}: implicit `{trait_name}` egress unwrap on ontology type `{ty_name}` is forbidden; expose an explicit boundary accessor instead.",
+                            line_of(&seg.ident)
+                        ));
+                    }
+                }
+            } else if trait_name == "From"
+                && last_type_ident(&imp.self_ty).as_deref() == Some("String")
+            {
+                if let Some(inner) = from_trait_inner_ident(seg) {
+                    if !allowed_deref_types.contains(&inner.as_str()) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G14]: src/{rel_path}:{}: implicit `From<{inner}> for String` egress unwrap is forbidden; expose an explicit boundary accessor instead.",
+                            line_of(&seg.ident)
+                        ));
+                    }
+                }
+            }
+        }
+        Item::Macro(mac) => {
+            let is_str_ref_macro = mac
+                .mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "impl_ontology_str_ref");
+            if !is_str_ref_macro {
+                return;
+            }
+            if let Some(TokenTree::Ident(id)) = mac.mac.tokens.clone().into_iter().next() {
+                let ty_name = id.to_string();
+                if !allowed_str_ref_macro_types.contains(&ty_name.as_str()) {
+                    violations.push(format!(
+                        "COMPILE_GATE_VIOLATION [G14]: src/{rel_path}:{}: `impl_ontology_str_ref!({ty_name}, ...)` implicit egress unwrap is forbidden; expose an explicit boundary accessor instead.",
+                        line_of(&id)
+                    ));
+                }
+            }
+        }
+        _ => {}
+    });
+    violations
+}
+
+fn pat_contains_str_lit(pat: &Pat) -> bool {
+    match pat {
+        Pat::Lit(lit_pat) => matches!(&lit_pat.lit, Lit::Str(_)),
+        Pat::Or(or_pat) => or_pat.cases.iter().any(pat_contains_str_lit),
+        Pat::TupleStruct(ts) => ts.elems.iter().any(pat_contains_str_lit),
+        Pat::Tuple(t) => t.elems.iter().any(pat_contains_str_lit),
+        Pat::Reference(r) => pat_contains_str_lit(&r.pat),
+        Pat::Slice(s) => s.elems.iter().any(pat_contains_str_lit),
+        Pat::Paren(p) => pat_contains_str_lit(&p.pat),
+        Pat::Struct(st) => st.fields.iter().any(|fp| pat_contains_str_lit(&fp.pat)),
+        Pat::Type(pt) => pat_contains_str_lit(&pt.pat),
+        _ => false,
+    }
+}
+
+struct StringMatchVisitor<'a> {
+    rel_path: &'a str,
+    allowed_fn_keys: &'a [&'a str],
+    current_type: Option<String>,
+    current_fn: Option<String>,
+    violations: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for StringMatchVisitor<'_> {
+    fn visit_item_mod(&mut self, i: &'ast ItemMod) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_mod(self, i);
+    }
+    fn visit_item_const(&mut self, i: &'ast ItemConst) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_const(self, i);
+    }
+    fn visit_item_static(&mut self, i: &'ast ItemStatic) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        visit::visit_item_static(self, i);
+    }
+    fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        let prev = self.current_type.take();
+        self.current_type = last_type_ident(&i.self_ty);
+        visit::visit_item_impl(self, i);
+        self.current_type = prev;
+    }
+    fn visit_item_fn(&mut self, i: &'ast ItemFn) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        let prev = self.current_fn.take();
+        self.current_fn = Some(i.sig.ident.to_string());
+        visit::visit_item_fn(self, i);
+        self.current_fn = prev;
+    }
+    fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
+        if is_cfg_test(&i.attrs) {
+            return;
+        }
+        let prev = self.current_fn.take();
+        self.current_fn = Some(i.sig.ident.to_string());
+        visit::visit_impl_item_fn(self, i);
+        self.current_fn = prev;
+    }
+    fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+        let str_lit_arms = expr
+            .arms
+            .iter()
+            .filter(|arm| pat_contains_str_lit(&arm.pat))
+            .count();
+        if str_lit_arms >= 2 {
+            let fn_name = self.current_fn.as_deref().unwrap_or("<toplevel>");
+            let key = match self.current_type.as_deref() {
+                Some(t) => format!("{}::{t}::{fn_name}", self.rel_path),
+                None => format!("{}::{fn_name}", self.rel_path),
+            };
+            if !self.allowed_fn_keys.contains(&key.as_str()) {
+                self.violations.push(format!(
+                    "COMPILE_GATE_VIOLATION [G15]: src/{}:{}: handwritten string-literal `match` in `{key}` ({str_lit_arms} string arms) is forbidden; declare a `@table:protocols` / `@table:decisions` table evaluated via `lut::lookup_value` or `appsdk_table_engine`.",
+                    self.rel_path,
+                    line_of(&expr.match_token)
+                ));
+            }
+        }
+        visit::visit_expr_match(self, expr);
+    }
+}
+
+/// G15: forbids handwritten string-literal `match` expressions (`>= 2` string-literal arms)
+/// outside pinned legacy function keys (`rel::Type::fn` or `rel::fn`).
+pub fn check_handwritten_string_match(
+    rel_path: &str,
+    src: &str,
+    allowed_fn_keys: &[&str],
+) -> Vec<String> {
+    let ast = match parse_ast(rel_path, src) {
+        Ok(ast) => ast,
+        Err(err) => return vec![err],
+    };
+    let mut visitor = StringMatchVisitor {
+        rel_path,
+        allowed_fn_keys,
+        current_type: None,
+        current_fn: None,
+        violations: Vec::new(),
+    };
+    visitor.visit_file(&ast);
+    visitor.violations
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g12_catches_transparent_deserialize_on_sealed_struct_and_skips_try_from_and_tests() {
+        let bad = r#"
+            #[derive(Deserialize)]
+            #[serde(transparent)]
+            pub struct BadScope(String);
+        "#;
+        assert_eq!(check_ontology_serde_entry_bypass("ontology/a.rs", bad, &[]).len(), 1);
+        assert!(check_ontology_serde_entry_bypass("ontology/a.rs", bad, &["BadScope"]).is_empty());
+
+        let good_try_from = r#"
+            #[derive(Deserialize)]
+            #[serde(try_from = "String")]
+            pub struct GoodScope(String);
+        "#;
+        assert!(check_ontology_serde_entry_bypass("ontology/a.rs", good_try_from, &[]).is_empty());
+
+        let ignored_test = r#"
+            #[cfg(test)]
+            mod tests {
+                #[derive(Deserialize)]
+                #[serde(transparent)]
+                pub struct TestOnly(String);
+            }
+        "#;
+        assert!(check_ontology_serde_entry_bypass("ontology/a.rs", ignored_test, &[]).is_empty());
+    }
+
+    #[test]
+    fn g13a_catches_pub_fields_on_proof_structs_and_allows_input_structs() {
+        let bad = r#"
+            pub struct AdmittedFoo {
+                pub id: String,
+            }
+            pub struct AdmittedFooInput {
+                pub id: String,
+            }
+            pub struct AdmittedSealed {
+                id: String,
+            }
+        "#;
+        let v = check_ontology_proof_struct_fields("ontology/s.rs", bad, &[]);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].contains("AdmittedFoo"));
+        assert!(check_ontology_proof_struct_fields("ontology/s.rs", bad, &["AdmittedFoo"]).is_empty());
+    }
+
+    #[test]
+    fn g13b_catches_direct_proof_literals_and_skips_cfg_test() {
+        let bad = r#"
+            fn forge() -> AdmittedTaskCreate {
+                let x = crate::ontology::AdmittedTaskCreate { flag: true };
+                let _input = AdmittedTaskCreateInput { flag: true };
+                x
+            }
+            #[cfg(test)]
+            fn make_fixture() -> AdmittedTaskCreate {
+                AdmittedTaskCreate { flag: false }
+            }
+            #[cfg(not(test))]
+            fn prod_forge() -> AuthorizedPolicyPlan {
+                AuthorizedPolicyPlan { ok: true }
+            }
+        "#;
+        let v = check_forbidden_proof_struct_literals("foo.rs", bad);
+        assert_eq!(v.len(), 2);
+        assert!(v[0].contains("AdmittedTaskCreate"));
+        assert!(v[1].contains("AuthorizedPolicyPlan"));
+    }
+
+    #[test]
+    fn g13b_allows_file_local_proof_struct_and_rejects_external_proof_literal() {
+        let src = r#"
+            pub struct ValidatedLocalReq {
+                pub ok: bool,
+            }
+            pub fn build_local() -> ValidatedLocalReq {
+                ValidatedLocalReq { ok: true }
+            }
+            pub fn forge_external() -> AdmittedTaskCreate {
+                AdmittedTaskCreate { flag: true }
+            }
+            #[cfg(test)]
+            pub struct ValidatedTestOnly {
+                pub ok: bool,
+            }
+            pub fn forge_test_named() -> ValidatedTestOnly {
+                ValidatedTestOnly { ok: true }
+            }
+        "#;
+        let v = check_forbidden_proof_struct_literals("local.rs", src);
+        assert_eq!(v.len(), 2, "expected external + cfg(test)-named rejections, got: {v:?}");
+        assert!(v[0].contains("AdmittedTaskCreate"));
+        assert!(v[1].contains("ValidatedTestOnly"));
+    }
+
+    #[test]
+    fn g14_catches_deref_deref_mut_from_string_and_str_ref_macro() {
+        let bad = r#"
+            impl Deref for NewId { type Target = str; fn deref(&self) -> &str { &self.0 } }
+            impl DerefMut for NewId { fn deref_mut(&mut self) -> &mut str { &mut self.0 } }
+            impl From<NewId> for String { fn from(v: NewId) -> Self { v.0 } }
+            impl_ontology_str_ref!(MacroId, inner);
+        "#;
+        let v = check_ontology_egress_unwrap_leakage("ontology/mod.rs", bad, &[], &[]);
+        assert_eq!(v.len(), 4);
+        assert!(check_ontology_egress_unwrap_leakage(
+            "ontology/mod.rs",
+            bad,
+            &["NewId"],
+            &["MacroId"],
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn g15_catches_handwritten_string_match_and_respects_allowlist_and_cfg_test() {
+        let bad = r#"
+            impl Demo {
+                fn parse(raw: &str) -> Option<u8> {
+                    match raw {
+                        "a" => Some(1),
+                        "b" | "c" => Some(2),
+                        _ => None,
+                    }
+                }
+            }
+            fn single_arm(raw: &str) -> bool {
+                match raw {
+                    "only" => true,
+                    _ => false,
+                }
+            }
+            #[cfg(test)]
+            fn test_match(raw: &str) -> bool {
+                match raw {
+                    "x" => true,
+                    "y" => false,
+                    _ => false,
+                }
+            }
+        "#;
+        let v = check_handwritten_string_match("demo.rs", bad, &[]);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].contains("demo.rs::Demo::parse"));
+        assert!(check_handwritten_string_match("demo.rs", bad, &["demo.rs::Demo::parse"]).is_empty());
+    }
+
+    #[test]
+    fn ast_parse_error_fails_closed() {
+        let broken = "pub struct Broken { unclosed";
+        assert!(check_forbidden_proof_struct_literals("broken.rs", broken)[0].contains("[AST_PARSE]"));
+    }
+}

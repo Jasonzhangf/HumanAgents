@@ -4,6 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub mod ast_gate;
+pub use ast_gate::*;
+
 pub fn contains_let_discard(line: &str) -> bool {
     let trimmed = line.trim_start();
     let starts_discard = trimmed.strip_prefix("let _").is_some_and(|rest| {
