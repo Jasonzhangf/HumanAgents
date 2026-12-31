@@ -148,6 +148,26 @@ pub enum SubagentRole {
     TechMaster,
 }
 
+// @table:protocols id=ha_types.subagent_role_wire object=SubagentRole direction=inbound
+const SUBAGENT_ROLE_WIRE_TABLE: &[(&str, SubagentRole)] = &[
+    ("worker", SubagentRole::Worker),
+    ("planner", SubagentRole::Worker),
+    ("reviewer", SubagentRole::Reviewer),
+    ("auditor", SubagentRole::Auditor),
+    ("tech_master", SubagentRole::TechMaster),
+    ("techmaster", SubagentRole::TechMaster),
+];
+
+impl SubagentRole {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        crate::table_match::find_alias_ci(
+            SUBAGENT_ROLE_WIRE_TABLE,
+            raw,
+            "SUBAGENT_ROLE_WIRE_TABLE must have unique aliases",
+        )
+    }
+}
+
 /// Interactive-agent mode selected by the user on the composer (e.g. TechMaster mode).
 /// This is a task-level policy switch on an existing interactive agent (`explicit`/`ceo`)
 /// and never changes the agent identity or turns the root task into a leaf subagent.
@@ -218,7 +238,30 @@ pub enum TaskStatus {
     Failed,
 }
 
+// @table:protocols id=ha_types.task_status_wire object=TaskStatus direction=inbound
+const TASK_STATUS_WIRE_TABLE: &[(&str, TaskStatus)] = &[
+    ("created", TaskStatus::Created),
+    ("queued", TaskStatus::Queued),
+    ("running", TaskStatus::Running),
+    ("waiting", TaskStatus::Waiting),
+    ("ready_for_review", TaskStatus::ReadyForReview),
+    ("readyforreview", TaskStatus::ReadyForReview),
+    ("blocked", TaskStatus::Blocked),
+    ("succeeded", TaskStatus::Succeeded),
+    ("failed", TaskStatus::Failed),
+    ("stopped", TaskStatus::Stopped),
+];
+
 impl TaskStatus {
+    /// Strict wire/loose parser; unknown labels return `None` instead of downgrading state.
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        crate::table_match::find_alias_ci(
+            TASK_STATUS_WIRE_TABLE,
+            raw,
+            "TASK_STATUS_WIRE_TABLE must have unique aliases",
+        )
+    }
+
     pub fn is_terminal(self) -> bool {
         crate::lookup_task_lifecycle_flags(self).is_terminal
     }
@@ -244,6 +287,30 @@ pub enum TaskStage {
     BlockedEscalated,
     ReadyForReview,
     Closed,
+}
+
+// @table:protocols id=ha_types.task_stage_wire object=TaskStage direction=inbound
+const TASK_STAGE_WIRE_TABLE: &[(&str, TaskStage)] = &[
+    ("dispatching", TaskStage::Dispatching),
+    ("executing", TaskStage::Executing),
+    ("in_progress", TaskStage::Executing),
+    ("waiting_user", TaskStage::WaitingUser),
+    ("waitinguser", TaskStage::WaitingUser),
+    ("blocked_escalated", TaskStage::BlockedEscalated),
+    ("blockedescalated", TaskStage::BlockedEscalated),
+    ("ready_for_review", TaskStage::ReadyForReview),
+    ("readyforreview", TaskStage::ReadyForReview),
+    ("closed", TaskStage::Closed),
+];
+
+impl TaskStage {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        crate::table_match::find_alias_ci(
+            TASK_STAGE_WIRE_TABLE,
+            raw,
+            "TASK_STAGE_WIRE_TABLE must have unique aliases",
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1589,3 +1656,61 @@ mod goal_short_tag_tests {
     }
 }
 
+#[cfg(test)]
+mod task_wire_alias_tests {
+    use super::*;
+
+    #[test]
+    fn task_status_stage_and_role_tables_roundtrip_all_enum_variants() {
+        for status in [
+            TaskStatus::Created,
+            TaskStatus::Queued,
+            TaskStatus::Running,
+            TaskStatus::Waiting,
+            TaskStatus::Blocked,
+            TaskStatus::ReadyForReview,
+            TaskStatus::Succeeded,
+            TaskStatus::Stopped,
+            TaskStatus::Failed,
+        ] {
+            let wire = serde_json::to_value(status).expect("serialize status");
+            let raw = wire.as_str().expect("status wire string");
+            assert_eq!(TaskStatus::parse_loose(raw), Some(status));
+        }
+        for stage in [
+            TaskStage::Dispatching,
+            TaskStage::Executing,
+            TaskStage::WaitingUser,
+            TaskStage::BlockedEscalated,
+            TaskStage::ReadyForReview,
+            TaskStage::Closed,
+        ] {
+            let wire = serde_json::to_value(stage).expect("serialize stage");
+            let raw = wire.as_str().expect("stage wire string");
+            assert_eq!(TaskStage::parse_loose(raw), Some(stage));
+        }
+        for role in [
+            SubagentRole::Worker,
+            SubagentRole::Reviewer,
+            SubagentRole::Auditor,
+            SubagentRole::TechMaster,
+        ] {
+            let wire = serde_json::to_value(role).expect("serialize role");
+            let raw = wire.as_str().expect("role wire string");
+            assert_eq!(SubagentRole::parse_loose(raw), Some(role));
+        }
+    }
+
+    #[test]
+    fn task_wire_aliases_are_trimmed_case_insensitive_and_reject_unknown() {
+        assert_eq!(TaskStatus::parse_loose(" ReadyForReview "), Some(TaskStatus::ReadyForReview));
+        assert_eq!(TaskStatus::parse_loose("ready_for_review"), Some(TaskStatus::ReadyForReview));
+        assert_eq!(TaskStatus::parse_loose("teleporting"), None);
+        assert_eq!(TaskStage::parse_loose("in_progress"), Some(TaskStage::Executing));
+        assert_eq!(TaskStage::parse_loose("waitinguser"), Some(TaskStage::WaitingUser));
+        assert_eq!(TaskStage::parse_loose("unknown_stage"), None);
+        assert_eq!(SubagentRole::parse_loose("planner"), Some(SubagentRole::Worker));
+        assert_eq!(SubagentRole::parse_loose("techmaster"), Some(SubagentRole::TechMaster));
+        assert_eq!(SubagentRole::parse_loose("ghost"), None);
+    }
+}

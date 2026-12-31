@@ -34,85 +34,6 @@ pub(crate) fn parse_plan_steps_value(v: &Value) -> Vec<ha_types::PlanStep> {
     wire_dto::parse_plan_steps_value(v)
 }
 
-pub(crate) fn parse_task_status_str(raw: &str) -> TaskStatus {
-    let key = raw.trim().to_ascii_lowercase();
-    let keys = [
-        "created",
-        "queued",
-        "running",
-        "waiting",
-        "ready_for_review",
-        "readyforreview",
-        "blocked",
-        "succeeded",
-        "failed",
-        "stopped",
-    ];
-    let values = [
-        TaskStatus::Created,
-        TaskStatus::Queued,
-        TaskStatus::Running,
-        TaskStatus::Waiting,
-        TaskStatus::ReadyForReview,
-        TaskStatus::ReadyForReview,
-        TaskStatus::Blocked,
-        TaskStatus::Succeeded,
-        TaskStatus::Failed,
-        TaskStatus::Stopped,
-    ];
-    keys.iter()
-        .position(|k| *k == key.as_str())
-        .and_then(|i| values.get(i).copied())
-        .unwrap_or(TaskStatus::Queued)
-}
-
-pub(crate) fn parse_subagent_role_str(raw: &str) -> Option<SubagentRole> {
-    let key = raw.trim().to_ascii_lowercase();
-    let keys = ["worker", "planner", "reviewer", "auditor", "tech_master", "techmaster"];
-    let values = [
-        SubagentRole::Worker,
-        SubagentRole::Worker,
-        SubagentRole::Reviewer,
-        SubagentRole::Auditor,
-        SubagentRole::TechMaster,
-        SubagentRole::TechMaster,
-    ];
-    keys.iter()
-        .position(|k| *k == key.as_str())
-        .and_then(|i| values.get(i).copied())
-}
-
-pub(crate) fn parse_task_stage_str(raw: &str) -> Option<ha_types::TaskStage> {
-    let key = raw.trim().to_ascii_lowercase();
-    let keys = [
-        "dispatching",
-        "executing",
-        "in_progress",
-        "waiting_user",
-        "waitinguser",
-        "blocked_escalated",
-        "blockedescalated",
-        "ready_for_review",
-        "readyforreview",
-        "closed",
-    ];
-    let values = [
-        ha_types::TaskStage::Dispatching,
-        ha_types::TaskStage::Executing,
-        ha_types::TaskStage::Executing,
-        ha_types::TaskStage::WaitingUser,
-        ha_types::TaskStage::WaitingUser,
-        ha_types::TaskStage::BlockedEscalated,
-        ha_types::TaskStage::BlockedEscalated,
-        ha_types::TaskStage::ReadyForReview,
-        ha_types::TaskStage::ReadyForReview,
-        ha_types::TaskStage::Closed,
-    ];
-    keys.iter()
-        .position(|k| *k == key.as_str())
-        .and_then(|i| values.get(i).copied())
-}
-
 pub(crate) fn parse_pending_ask_value(v: &Value) -> Option<ha_types::PendingAsk> {
     wire_dto::parse_pending_ask_value(v)
 }
@@ -969,7 +890,7 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
                     let snap_status = store.sse_store.tasks().get(tid).map(|s| s.status);
                     store.task_details.get(tid).is_none_or(|detail| {
                         snap_status
-                            .is_some_and(|st| parse_task_status_str(&detail.status_label) != st)
+                            .is_some_and(|st| TaskStatus::parse_loose(&detail.status_label) != Some(st))
                     })
                 })
                 .collect();
