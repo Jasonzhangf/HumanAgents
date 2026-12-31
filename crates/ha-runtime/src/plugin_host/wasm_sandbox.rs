@@ -106,11 +106,17 @@ fn load_and_validate_module(engine: &Engine, wasm_bytes: &[u8]) -> Result<Module
     let mut has_alloc = false;
     let mut has_eval = false;
     for exp in module.exports() {
-        match exp.name() {
-            "memory" => has_memory = exp.ty().memory().is_some(),
-            "ha_alloc" => has_alloc = exp.ty().func().is_some(),
-            "ha_eval" => has_eval = exp.ty().func().is_some(),
-            _ => {}
+        match ha_operators::runtime_wire_op::parse_wasm_operator_export_wire(exp.name()) {
+            Some(ha_operators::runtime_wire_op::WasmOperatorExportKind::Memory) => {
+                has_memory = exp.ty().memory().is_some()
+            }
+            Some(ha_operators::runtime_wire_op::WasmOperatorExportKind::HaAlloc) => {
+                has_alloc = exp.ty().func().is_some()
+            }
+            Some(ha_operators::runtime_wire_op::WasmOperatorExportKind::HaEval) => {
+                has_eval = exp.ty().func().is_some()
+            }
+            None => {}
         }
     }
     if !has_memory || !has_alloc || !has_eval {

@@ -472,10 +472,12 @@ impl KernelRuntime {
         let target_agent = snap
             .agent_key
             .as_deref()
-            .filter(|k| !k.trim().is_empty() && !matches!(k.trim(), "user" | "human"))
+            .filter(|k| !ha_operators::runtime_wire_op::is_empty_or_human_principal_key(k))
             .or_else(|| {
-                (!matches!(approval.requested_by.trim(), "" | "user" | "human"))
-                    .then_some(approval.requested_by.as_str())
+                (!ha_operators::runtime_wire_op::is_empty_or_human_principal_key(
+                    &approval.requested_by,
+                ))
+                .then_some(approval.requested_by.as_str())
             })
             .unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let delivery_event_id = format!("ask_user:{}:{}", task_id, approval.approval_id);

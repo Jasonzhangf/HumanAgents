@@ -98,7 +98,10 @@ impl SidecarPluginDiscovery {
             let plugin_entry = plugin_entry
                 .map_err(|e| format!("failed reading entry in {}: {e}", root.display()))?;
             let name = plugin_entry.file_name();
-            if name == "run" || name == "rehearsals" {
+            if name
+                .to_str()
+                .is_some_and(ha_operators::runtime_wire_op::is_plugin_discovery_reserved_dir)
+            {
                 continue;
             }
             let versions_dir = plugin_entry.path().join("versions");

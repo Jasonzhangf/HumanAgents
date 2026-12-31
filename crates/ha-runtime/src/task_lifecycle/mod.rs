@@ -1874,7 +1874,11 @@ pub fn admit_turn_end_via_chip(
             journal_entries
                 .iter()
                 .rev()
-                .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
+                .take_while(|e| {
+                    !ha_operators::runtime_wire_op::is_reviewer_turn_boundary_journal_kind(
+                        e.kind.as_str(),
+                    )
+                })
                 .any(|e| {
                     e.kind == "task.handoff"
                         && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(cur.owner_epoch)

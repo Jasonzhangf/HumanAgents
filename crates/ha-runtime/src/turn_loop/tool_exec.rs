@@ -30,15 +30,7 @@ pub(crate) struct IncrementalResourceLedger {
 impl IncrementalResourceLedger {
     #[inline]
     pub fn is_resource_ledger_tool(name: &str) -> bool {
-        matches!(
-            name,
-            "browser.op"
-                | "exec_command"
-                | "exec.run"
-                | "exec.op"
-                | "write_file"
-                | "edit_file"
-        )
+        ha_operators::runtime_wire_op::is_resource_ledger_tracked_tool(name)
     }
 
     pub fn observe_journal_entry(&mut self, entry: &ha_types::JournalEntry, tool_name: &str) {
@@ -290,7 +282,7 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
         if tr.ok { "ok" } else { "失败" }
     );
 
-    let read_info = if tr.ok && matches!(tr.name.as_str(), "read_file" | "file.read") {
+    let read_info = if tr.ok && ha_operators::runtime_wire_op::is_read_file_info_tool(tr.name.as_str()) {
         call.arguments
             .get("path")
             .and_then(|v| v.as_str())
@@ -1583,7 +1575,7 @@ impl KernelRuntime {
                     let mut max_seq = 0u64;
                     let seeded_entries = self.store.replay_fold(&journal_path, Vec::new(), |acc, entry| {
                         max_seq = max_seq.max(entry.seq);
-                        if matches!(entry.kind.as_str(), "tool.call" | "tool.result")
+                        if ha_operators::runtime_wire_op::is_tool_invocation_journal_kind(entry.kind.as_str())
                             && entry
                                 .data
                                 .get("name")

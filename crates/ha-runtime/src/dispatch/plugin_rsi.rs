@@ -288,8 +288,9 @@ pub(crate) async fn op_plugin_rehearse(ctx: KernelToolCtx<'_>) -> Result<String,
         .args
         .req_str_with("version", "missing required `version`")?;
 
-    match action {
-        "begin" => {
+    use ha_operators::server_wire_op::{parse_plugin_rehearse_action, PluginRehearseAction};
+    match parse_plugin_rehearse_action(action) {
+        Some(PluginRehearseAction::Begin) => {
             let smoke_directive = ctx.args.opt_trimmed("smokeDirective");
             let spawn_subagent = ctx
                 .args
@@ -313,7 +314,7 @@ pub(crate) async fn op_plugin_rehearse(ctx: KernelToolCtx<'_>) -> Result<String,
                 "session": session,
             }))
         }
-        "complete" => {
+        Some(PluginRehearseAction::Complete) => {
             let e2e_task_id = ctx.args.opt_trimmed("e2eTaskId");
             let summary = ctx.args.opt_trimmed("summary").unwrap_or("");
             let outcome = ctx
@@ -327,9 +328,9 @@ pub(crate) async fn op_plugin_rehearse(ctx: KernelToolCtx<'_>) -> Result<String,
                 "outcome": outcome,
             }))
         }
-        other => Err(err_text(
+        None => Err(err_text(
             AgentErrorCode::InvalidInput,
-            &format!("unsupported plugin.rehearse action: '{other}'"),
+            &format!("unsupported plugin.rehearse action: '{action}'"),
         )),
     }
 }

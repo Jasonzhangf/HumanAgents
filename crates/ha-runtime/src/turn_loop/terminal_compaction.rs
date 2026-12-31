@@ -139,22 +139,26 @@ fn format_turn_stop_compaction_material(
         let tail_start = entries.len().saturating_sub(MAX_JOURNAL_ENTRIES_SCAN);
         let mut lines = Vec::new();
         for e in &entries[tail_start..] {
-            match e.kind.as_str() {
-                "task.input" => {
+            match ha_operators::runtime_wire_op::parse_compaction_transcript_journal_kind(
+                e.kind.as_str(),
+            ) {
+                Some(ha_operators::runtime_wire_op::CompactionTranscriptJournalKind::TaskInput) => {
                     if let Some(text) = e.data.get("text").and_then(|v| v.as_str()) {
                         lines.push(format!("[seq={} input] {}", e.seq, clip_chars(text, 400)));
                     }
                 }
-                "model.text" => {
+                Some(ha_operators::runtime_wire_op::CompactionTranscriptJournalKind::ModelText) => {
                     if let Some(text) = e.data.get("text").and_then(|v| v.as_str()) {
                         lines.push(format!("[seq={} text] {}", e.seq, clip_chars(text, 400)));
                     }
                 }
-                "tool.call" => {
+                Some(ha_operators::runtime_wire_op::CompactionTranscriptJournalKind::ToolCall) => {
                     let name = e.data.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     lines.push(format!("[seq={} call] {name}", e.seq));
                 }
-                "tool.result" => {
+                Some(
+                    ha_operators::runtime_wire_op::CompactionTranscriptJournalKind::ToolResult,
+                ) => {
                     let ok = e.data.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                     let out = e.data.get("output").and_then(|v| v.as_str()).unwrap_or("");
                     lines.push(format!(
@@ -163,7 +167,7 @@ fn format_turn_stop_compaction_material(
                         clip_chars(out, 240)
                     ));
                 }
-                _ => {}
+                None => {}
             }
         }
         if !lines.is_empty() {

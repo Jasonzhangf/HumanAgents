@@ -765,11 +765,8 @@ impl KernelRuntime {
         title: Option<&str>,
         kind: Option<&str>,
     ) -> Result<ChatSessionRecord, KernelError> {
-        let is_sub_override = match kind.map(str::trim).map(|s| s.to_ascii_lowercase()).as_deref() {
-            Some("sub") | Some("side") => Some(true),
-            Some("new") | Some("session") => Some(false),
-            _ => None,
-        };
+        let is_sub_override =
+            ha_operators::runtime_wire_op::parse_chat_session_sub_override_wire(kind);
         self.create_chat_session_with_id(agent_key, None, title, is_sub_override)
     }
 
@@ -1559,11 +1556,8 @@ impl KernelRuntime {
         let pid_filter = project_id
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
-        let normalized_state = match state_filter.trim().to_ascii_lowercase().as_str() {
-            "active" => "active",
-            "history" => "history",
-            _ => "all",
-        };
+        let normalized_state =
+            ha_operators::runtime_wire_op::parse_chat_session_search_state_wire(state_filter);
         let clamped_limit = limit.clamp(1, 200);
 
         let records: Vec<ChatSessionRecord> = {
@@ -1595,10 +1589,8 @@ impl KernelRuntime {
                 .or_insert_with(|| self.live_session_slots_for_agent(&rec.agent_key));
             let has_live_task = live_slots.contains(&rec.session_id);
             let is_active = !rec.archived && has_live_task;
-            match normalized_state {
-                "active" if !is_active => continue,
-                "history" if is_active => continue,
-                _ => {}
+            if !normalized_state.matches_is_active(is_active) {
+                continue;
             }
 
             let title_lower = rec.title.to_lowercase();

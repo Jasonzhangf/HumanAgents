@@ -810,9 +810,8 @@ impl KernelRuntime {
                         effective.project_id.as_deref(),
                     );
                 let tmw_override_map = (effective.parent_task_id.is_some()
-                    && matches!(
+                    && ha_operators::runtime_wire_op::is_tech_master_lineage_overridable_role_key(
                         ha_operators::provider_routing_op::role_routing_key_for_task(&effective),
-                        "worker" | "implicit"
                     )
                     && crate::provider_router::is_task_under_tech_master_lineage_in_map(
                         &st.tasks,
@@ -1321,9 +1320,8 @@ impl KernelRuntime {
         let eff_routing = self
             .effective_provider_routing_for_project_in_state(&ws_st, &prov, snap.project_id.as_deref());
         let tmw_override_map = (snap.parent_task_id.is_some()
-            && matches!(
+            && ha_operators::runtime_wire_op::is_tech_master_lineage_overridable_role_key(
                 ha_operators::provider_routing_op::role_routing_key_for_task(snap),
-                "worker" | "implicit"
             )
             && crate::provider_router::is_task_under_tech_master_lineage_in_map(
                 &st.tasks,
@@ -2013,10 +2011,7 @@ impl KernelRuntime {
             );
             let has_rollback = tail_raw.iter().any(|e| e.kind == "chat.rollback");
             let has_reset_boundary = tail_raw.iter().any(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "chat.clear" | "chat.session_new" | "chat.compact"
-                )
+                ha_operators::runtime_wire_op::is_chat_reset_boundary_journal_kind(e.kind.as_str())
             });
             if !tail_raw.is_empty() && !has_rollback {
                 let ctx = ChatJournalFoldPlanContext {

@@ -131,10 +131,8 @@ impl KernelRuntime {
         if let Some(id) = delivery_event_id {
             fields.insert("deliveryEventId".into(), json!(id));
         }
-        if spec.source == "steer" {
-            fields.insert("isSteer".into(), json!(true));
-        } else if spec.source == "answer" {
-            fields.insert("isAnswer".into(), json!(true));
+        if let Some(flag_key) = ha_operators::runtime_wire_op::task_input_source_flag_key(spec.source) {
+            fields.insert(flag_key.into(), json!(true));
         }
         if let Some(raw) = parse_gate::first_non_empty(&[raw_user_text.as_deref()]) {
             fields.insert("rawUserText".into(), Value::String(raw.to_string()));

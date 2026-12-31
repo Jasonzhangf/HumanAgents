@@ -1472,7 +1472,7 @@ pub(crate) fn synthesize_tech_master_worker_role_config(
 
 fn resolve_effective_task_role_key(rt: &KernelRuntime, snap: &TaskSnapshot) -> String {
     let base = role_routing_key_for_task(snap);
-    if matches!(base, "worker" | "implicit")
+    if ha_operators::runtime_wire_op::is_tech_master_lineage_overridable_role_key(base)
         && is_task_under_tech_master_lineage_in_map(&rt.read_scheduler().tasks, snap)
     {
         "tech_master_worker".to_string()

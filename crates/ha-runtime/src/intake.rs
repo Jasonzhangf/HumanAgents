@@ -419,7 +419,7 @@ impl KernelRuntime {
         st.active_intakes.values().any(|rec| {
             rec.agent_key == agent_key
                 && ha_types::normalize_session_id(rec.session_id.as_deref()) == target_sid
-                && !matches!(rec.stage.as_str(), "done" | "failed" | "cancelled")
+                && !ha_operators::runtime_wire_op::is_terminal_intake_stage_wire(rec.stage.as_str())
         })
     }
 

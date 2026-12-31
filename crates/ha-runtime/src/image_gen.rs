@@ -300,7 +300,7 @@ fn newest_image_in_dir(dir: &Path) -> Option<PathBuf> {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        if !matches!(lower.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        if !ha_operators::runtime_wire_op::is_generated_image_file_ext(lower.as_str()) {
             continue;
         }
         if let Ok(meta) = ent.metadata() {
@@ -520,7 +520,9 @@ impl KernelRuntime {
                         }
                     }
                 }
-            } else if matches!(ty, "response.completed" | "response.done") && collected.is_empty() {
+            } else if ha_operators::runtime_wire_op::is_responses_image_terminal_event(ty)
+                && collected.is_empty()
+            {
                 if let Some(r) = ev.get("response") {
                     if let Ok(imgs) = extract_responses_image_calls(r) {
                         collected.extend(imgs);

@@ -161,18 +161,7 @@ fn map_android_keycode_to_global_action(raw: &Value) -> Option<&'static str> {
             _ => None,
         };
     }
-    let s = raw.as_str()?.trim().to_ascii_uppercase();
-    match s.as_str() {
-        "3" | "KEYCODE_HOME" | "HOME" => Some("home"),
-        "4" | "KEYCODE_BACK" | "BACK" => Some("back"),
-        "24" | "KEYCODE_VOLUME_UP" | "VOLUME_UP" => Some("volume_up"),
-        "25" | "KEYCODE_VOLUME_DOWN" | "VOLUME_DOWN" => Some("volume_down"),
-        "26" | "KEYCODE_POWER" | "POWER" | "POWER_DIALOG" => Some("power_dialog"),
-        "82" | "KEYCODE_MENU" | "MENU" => Some("menu"),
-        "187" | "KEYCODE_APP_SWITCH" | "RECENTS" | "APP_SWITCH" => Some("recents"),
-        "223" | "KEYCODE_SLEEP" | "SLEEP" | "LOCK_SCREEN" => Some("lock_screen"),
-        _ => None,
-    }
+    ha_operators::runtime_wire_op::lookup_android_key_global_action_wire(raw.as_str()?)
 }
 
 fn is_power_or_sleep_key(raw: &Value) -> bool {
@@ -182,10 +171,7 @@ fn is_power_or_sleep_key(raw: &Value) -> bool {
     let Some(s) = raw.as_str() else {
         return false;
     };
-    matches!(
-        s.trim().to_ascii_uppercase().as_str(),
-        "26" | "KEYCODE_POWER" | "POWER" | "POWER_DIALOG" | "223" | "KEYCODE_SLEEP" | "SLEEP"
-    )
+    ha_operators::runtime_wire_op::is_android_power_or_sleep_key_wire(s)
 }
 
 fn extract_display_package_from_health(
@@ -1121,10 +1107,9 @@ impl KernelRuntime {
             .get("globalAction")
             .or_else(|| body.get("key"))
             .or_else(|| body.get("keycode"));
-        if matches!(
-            raw_action.to_ascii_lowercase().as_str(),
-            "global_action" | "keyevent"
-        ) {
+        let is_global_or_key_action =
+            ha_operators::runtime_wire_op::is_android_global_key_a11y_action(raw_action);
+        if is_global_or_key_action {
             if let Some(kv) = global_key_val {
                 if is_power_or_sleep_key(kv) && !human_confirmed {
                     return (
@@ -1142,15 +1127,13 @@ impl KernelRuntime {
                 }
             }
         }
-        let is_lock_screen = matches!(
-            raw_action.to_ascii_lowercase().as_str(),
-            "global_action" | "keyevent"
-        ) && global_key_val.is_some_and(|kv| {
-            map_android_keycode_to_global_action(kv) == Some("lock_screen")
-                || kv
-                    .as_str()
-                    .is_some_and(|g| g.trim().eq_ignore_ascii_case("lock_screen"))
-        });
+        let is_lock_screen = is_global_or_key_action
+            && global_key_val.is_some_and(|kv| {
+                map_android_keycode_to_global_action(kv) == Some("lock_screen")
+                    || kv
+                        .as_str()
+                        .is_some_and(|g| g.trim().eq_ignore_ascii_case("lock_screen"))
+            });
         let effective_activity = if is_lock_screen {
             Some("com.android.lockscreen.GlobalLock".to_string())
         } else {
@@ -1313,13 +1296,13 @@ fn map_vscreen_to_a11y_payload(action: MobileActionClass, body: &Value) -> Optio
         MobileActionClass::VScreenAct => {
             let sub = body.get("action").and_then(Value::as_str).unwrap_or("");
             let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
-            match sub {
-                "tap" | "click" => Some(json!({
+            match ha_operators::runtime_wire_op::parse_vscreen_act_sub_action(sub) {
+                Some(ha_operators::runtime_wire_op::VScreenActSubAction::Click) => Some(json!({
                     "action": "click",
                     "x": args.get("x").cloned().unwrap_or(Value::Null),
                     "y": args.get("y").cloned().unwrap_or(Value::Null),
                 })),
-                "swipe" => Some(json!({
+                Some(ha_operators::runtime_wire_op::VScreenActSubAction::Swipe) => Some(json!({
                     "action": "swipe",
                     "x1": args.get("x1").or_else(|| args.get("x")).cloned().unwrap_or(Value::Null),
                     "y1": args.get("y1").or_else(|| args.get("y")).cloned().unwrap_or(Value::Null),
@@ -1327,11 +1310,11 @@ fn map_vscreen_to_a11y_payload(action: MobileActionClass, body: &Value) -> Optio
                     "y2": args.get("y2").cloned().unwrap_or(Value::Null),
                     "durationMs": args.get("durationMs").cloned().unwrap_or(json!(300)),
                 })),
-                "text" | "set_text" => Some(json!({
+                Some(ha_operators::runtime_wire_op::VScreenActSubAction::SetText) => Some(json!({
                     "action": "set_text",
                     "text": args.get("text").cloned().unwrap_or(json!("")),
                 })),
-                "keyevent" | "global_action" => {
+                Some(ha_operators::runtime_wire_op::VScreenActSubAction::GlobalAction) => {
                     let raw_key = args
                         .get("globalAction")
                         .or_else(|| args.get("key"))
@@ -1350,7 +1333,7 @@ fn map_vscreen_to_a11y_payload(action: MobileActionClass, body: &Value) -> Optio
                     }
                     Some(Value::Object(m))
                 }
-                _ => None,
+                None => None,
             }
         }
         _ => None,
