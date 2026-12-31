@@ -43,9 +43,28 @@ function removeTreeSync(targetPath: string): void {
     if (!fs.accessSync(targetPath)) {
       return;
     }
+    for (const rel of ALL_ASSETS) {
+      const child = `${targetPath}/${rel}`;
+      try {
+        if (fs.accessSync(child)) {
+          fs.unlinkSync(child);
+        }
+      } catch {
+        // Ignore missing/locked child files.
+      }
+    }
     fs.rmdirSync(targetPath);
   } catch {
     // Ignore cleanup failures for missing/non-empty dirs.
+  }
+}
+
+function writeTextFileSync(filePath: string, content: string): void {
+  const file = fs.openSync(filePath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+  try {
+    fs.writeSync(file.fd, content);
+  } finally {
+    fs.closeSync(file);
   }
 }
 
@@ -121,6 +140,7 @@ export class UiOtaUpdater {
   private readonly currentDir: string;
   private readonly previousDir: string;
   private readonly stagingRoot: string;
+  private readonly baseBundledFile: string;
   private activeManifest: UiBundleManifest | null = null;
   private lastCheckedAt: number = 0;
   private lastError: string = '';
@@ -133,12 +153,26 @@ export class UiOtaUpdater {
     this.currentDir = `${this.rootDir}/current`;
     this.previousDir = `${this.rootDir}/previous`;
     this.stagingRoot = `${this.rootDir}/staging`;
+    this.baseBundledFile = `${this.rootDir}/base-bundled-build.txt`;
     ensureDirSync(this.rootDir);
     ensureDirSync(this.stagingRoot);
     this.reloadActiveManifest();
   }
 
   private reloadActiveManifest(): void {
+    const bundled = this.readBundledBuildId();
+    const recordedBase = (readTextFileSync(this.baseBundledFile) ?? '').trim();
+    if (bundled && recordedBase !== bundled) {
+      removeTreeSync(this.currentDir);
+      this.activeManifest = null;
+      try {
+        writeTextFileSync(this.baseBundledFile, bundled);
+      } catch {
+        // Non-fatal: next boot will keep ignoring stale OTA until updated.
+      }
+      hilog.info(0x0000, LOG_TAG, 'Bundled UI buildId changed; cleared stale OTA cache');
+      return;
+    }
     const raw = readTextFileSync(`${this.currentDir}/ui-version.json`);
     if (!raw) {
       this.activeManifest = null;
@@ -239,6 +273,14 @@ export class UiOtaUpdater {
       }
       fs.renameSync(stagingDir, this.currentDir);
       this.activeManifest = manifest;
+      const bundled = this.readBundledBuildId();
+      if (bundled) {
+        try {
+          writeTextFileSync(this.baseBundledFile, bundled);
+        } catch {
+          // Non-fatal.
+        }
+      }
       this.lastError = '';
       hilog.info(0x0000, LOG_TAG, 'Promoted Web/WASM UI OTA buildId=%{public}s', manifest.buildId);
       return true;

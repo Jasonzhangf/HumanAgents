@@ -327,11 +327,15 @@ test('Harmony UI-bundle OTA updater supports Range resume, atomic swap, LKG fall
   assert.match(updaterSrc, /beginRelayBundle\(/);
   assert.match(updaterSrc, /appendRelayChunk\(/);
   assert.match(updaterSrc, /commitRelayBundle\(/);
+  assert.match(updaterSrc, /base-bundled-build\.txt/);
+  assert.match(updaterSrc, /Bundled UI buildId changed; cleared stale OTA cache/);
 
   const indexSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
   assert.match(indexSrc, /this\.uiOtaUpdater\?\.resolveActiveOtaFile\(relPath\)/);
   assert.match(indexSrc, /this\.runUiBundleOtaCheck\(true\)/);
-  assert.match(indexSrc, /检查界面 OTA 更新（Web\/WASM）/);
+  assert.match(indexSrc, /检查界面更新/);
+  assert.match(indexSrc, /openMachineSwitcherInWeb\(/);
+  assert.doesNotMatch(indexSrc, /ZTerm 公网中继登录 \/ 选节点/);
 
   const bootSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/client/bootstrap.ts', import.meta.url), 'utf8');
   assert.match(bootSrc, /supportsUiBundleOta:\s*true/);
@@ -344,4 +348,5 @@ test('Harmony Index.ets restores main-frame error handlers, boot watchdog, and a
   assert.match(indexSrc, /\.onHttpErrorReceive\(/);
   assert.match(indexSrc, /scheduleBootWatchdog\(/);
   assert.match(indexSrc, /if \(isTextAsset\) \{\s*response\.setResponseEncoding\('utf-8'\);/);
+  assert.match(indexSrc, /runHarmonyRelayUiOta/);
 });

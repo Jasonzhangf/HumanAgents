@@ -118,6 +118,11 @@ object EndpointStore {
         return normalize(prefs.getString(KEY_ACTIVE_ENDPOINT, null)) ?: LOCAL_ENDPOINT
     }
 
+    fun hasExplicitSelection(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.contains(KEY_ACTIVE_ENDPOINT) || loadRelayConfigJson(context) != null
+    }
+
     fun loadCandidates(context: Context): List<String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val rawList = ArrayList<String>()

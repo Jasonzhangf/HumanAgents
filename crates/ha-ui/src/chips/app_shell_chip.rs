@@ -508,8 +508,21 @@ fn step_assemble_slots_opts(
     let search_ic = render_icon_svg(IconId::ToolSearch, 15, DotSemantic::None);
     let theme_ic = render_icon_svg(IconId::ActTheme, 15, DotSemantic::None);
     let gear_ic = render_icon_svg(IconId::SysGear, 15, gear_dot);
+    let remote_only = is_remote_ui_only_client(&store.bootstrap);
+    let current_machine_label = store
+        .hosts
+        .iter()
+        .find(|h| h.host_id == store.conn.connected_host_id)
+        .map(|h| h.display_name.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| mux::mux2(remote_only, "选择机器", "本机"));
+    let machine_dot_cls = mux::mux2(store.conn.last_probe_ok == Some(false), "dot warn", "dot live");
+    let machine_label_esc = escape_html(current_machine_label);
+    let machine_switch_html = format!(
+        r#"<button type="button" class="machine-switch-btn" id="btn-machine-switcher" data-ui-act="open-machine-switcher" title="切换机器" aria-label="切换机器"><span class="{machine_dot_cls}" id="ha-machine-dot" aria-hidden="true"></span><span class="machine-switch-name" id="ha-machine-name">{machine_label_esc}</span><span class="scope-caret" aria-hidden="true">▾</span></button>"#,
+    );
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row ha-topbar-single"><div class="group ha-topbar-left">{mobile_space_btn}{center_back_btn}<button type="button" class="scope-trigger" id="btn-scope-trigger" data-ui-act="toggle-scope-menu" aria-expanded="{scope_expanded}" aria-controls="ha-scope-menu"><span class="scope-title" id="btn-tr-session-identity">{header_title_esc}</span>{scope_sub_html}<span class="scope-caret" aria-hidden="true">▾</span></button></div><div class="group ha-topbar-right" id="header-right-actions">{ota_btn}{busy_pill_html}<button type="button" class="subtle-btn icon-only-btn" id="btn-open-search" data-ui-act="open-global-search" title="搜索历史会话" aria-label="搜索历史会话">{search_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div>{scope_menu_html}{l2_bar_html}{debug_strip_html}</header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row ha-topbar-single"><div class="group ha-topbar-left">{mobile_space_btn}{center_back_btn}<button type="button" class="scope-trigger" id="btn-scope-trigger" data-ui-act="toggle-scope-menu" aria-expanded="{scope_expanded}" aria-controls="ha-scope-menu"><span class="scope-title" id="btn-tr-session-identity">{header_title_esc}</span>{scope_sub_html}<span class="scope-caret" aria-hidden="true">▾</span></button></div><div class="group ha-topbar-right" id="header-right-actions">{ota_btn}{busy_pill_html}{machine_switch_html}<button type="button" class="subtle-btn icon-only-btn" id="btn-open-search" data-ui-act="open-global-search" title="搜索历史会话" aria-label="搜索历史会话">{search_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div>{scope_menu_html}{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
     let left_visible = proj.left_space_docked || proj.left_sheet_overlay_open;

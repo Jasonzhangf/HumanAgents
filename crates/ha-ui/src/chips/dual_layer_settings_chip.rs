@@ -3912,8 +3912,9 @@ mod tests {
             .unwrap();
         let nodes_html = render_dual_layer_settings_chip(&store).unwrap();
         assert!(nodes_html.contains("v2-settings-back-btn"));
-        assert!(nodes_html.contains("Tailscale"));
-        assert!(nodes_html.contains("登录账号：fanzhang"));
+        assert!(nodes_html.contains("可用机器"));
+        assert!(!nodes_html.contains("· Tailscale"));
+        assert!(nodes_html.contains("已登录：fanzhang"));
 
         store
             .apply_action(UiV2Action::SetServerSettingsTab { tab: "providers".into() })
