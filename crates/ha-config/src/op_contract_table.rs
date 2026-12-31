@@ -2684,6 +2684,31 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     ),
 ];
 
+struct CodeArgumentRejection {
+    action: &'static str,
+    flag: &'static str,
+    forbidden: &'static [char],
+    message: &'static str,
+}
+
+const CODE_ARGUMENT_REJECTIONS: &[CodeArgumentRejection] = &[CodeArgumentRejection {
+    action: "symbols",
+    flag: "--symbol",
+    forbidden: &['*', '?'],
+    message: "symbols requires an exact symbol without * or ?. Use list: true in params for top-level symbols or action: \"files\" for path/glob listing where available.",
+}];
+
+/// Decide on the lowered code.op arguments before resolving the backend.
+pub fn code_argument_rejection(action: &str, args: &[String]) -> Option<&'static str> {
+    appsdk_table_engine::find_rule(CODE_ARGUMENT_REJECTIONS, |row| {
+        row.action == action && args.windows(2).any(|pair| {
+            pair[0] == row.flag && pair[1].contains(row.forbidden)
+        })
+    })
+    .expect("code argument rejection rules must be unambiguous")
+    .map(|row| row.message)
+}
+
 /// Resolves an operation contract row by canonical `name` OR any registered legacy `aliases`.
 pub fn lookup_op_contract(name: &str) -> Option<&'static OpContractRow> {
     select_op_contract(OPERATION_CONTRACT_TABLE, name)

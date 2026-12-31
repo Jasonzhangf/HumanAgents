@@ -152,6 +152,13 @@ mod macos {
                 .arg(&self.workspace)
                 .args(args)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_OBJECT_DIRECTORY")
+                .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_PREFIX")
                 .output()
                 .unwrap();
             assert!(
@@ -401,5 +408,92 @@ mod macos {
             String::from_utf8_lossy(&child.stdout),
             String::from_utf8_lossy(&child.stderr)
         );
+    }
+
+    fn file_bytes(path: &Path) -> u64 {
+        match fs::metadata(path) {
+            Ok(info) => info.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => panic!("stat {}: {e}", path.display()),
+        }
+    }
+
+    // scripts/nncode-symbols-probe.py starts one process and empty home per query.
+    #[tokio::test]
+    #[ignore = "requires isolated NN_NODE_HOME and installed nn-code"]
+    async fn symbols_probe() {
+        use std::time::{Duration, Instant};
+        const LIMIT: Duration = Duration::from_secs(10);
+        let name = std::env::var("SYMBOLS_QUERY").unwrap();
+        assert!(matches!(name.as_str(), "*" | "?" | "alpha"));
+        let home = PathBuf::from(std::env::var_os("NN_NODE_HOME").unwrap());
+        assert!(home.starts_with("/Volumes/extension/tmp/humanagent"));
+        let db = home.join("nn_code_state.sqlite3");
+        let wal = home.join("nn_code_state.sqlite3-wal");
+        assert!(!db.try_exists().unwrap() && !wal.try_exists().unwrap());
+        let f = Fixture::new();
+        let ctx = ToolContext {
+            task_id: "symbols-probe",
+            agent_key: Some("proj:worker"),
+            workspace_root: &f.workspace,
+            logs_root: None,
+            sandbox: &f.sandbox,
+            is_runtime_data_root: false,
+            android_storage_policy: None,
+        };
+        let baseline = std::env::var_os("SYMBOLS_BASELINE").is_some();
+        for sample in 0..10 {
+            let db_start = file_bytes(&db);
+            let wal_start = file_bytes(&wal);
+            let (stop, stopped) = std::sync::mpsc::channel();
+            let path = wal.clone();
+            let poller = std::thread::spawn(move || {
+                let mut peak = wal_start;
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(Duration::from_millis(1))
+                {
+                    peak = peak.max(file_bytes(&path));
+                }
+                peak
+            });
+            let start = Instant::now();
+            let call = Fixture::call("symbols", json!({"scope":"src/lib.rs", "symbol":name}));
+            let result = tokio::time::timeout(
+                LIMIT,
+                run_tool_operator_with_cancel(&ctx, &call, None, None),
+            )
+            .await;
+            let elapsed = start.elapsed();
+            stop.send(()).unwrap();
+            let db_end = file_bytes(&db);
+            let wal_end = file_bytes(&wal);
+            let peak = poller.join().unwrap().max(wal_end);
+            let result = result.expect("symbols call exceeded 10s");
+            println!(
+                "probe {}",
+                json!({"query":name, "sample":sample, "elapsed_us":elapsed.as_micros(),
+                       "output_bytes":result.output.len(), "ok":result.ok,
+                       "sqlite_start_bytes":db_start, "sqlite_end_bytes":db_end,
+                       "wal_start_bytes":wal_start, "wal_end_bytes":wal_end,
+                       "wal_sampled_peak_bytes":peak})
+            );
+            assert!(elapsed <= LIMIT, "{name} sample {sample}: {elapsed:?}");
+            if name != "alpha" && !baseline {
+                assert!(
+                    !result.ok
+                        && result.output.contains("list: true")
+                        && result.output.contains("action: \"files\""),
+                    "{}",
+                    result.output
+                );
+                assert!(!db.try_exists().unwrap() && !wal.try_exists().unwrap());
+                assert_eq!(peak, 0);
+            } else {
+                assert!(result.ok && db_end > 0, "{}", result.output);
+                if name == "alpha" {
+                    assert!(result.output.contains("achieved"), "{}", result.output);
+                }
+            }
+        }
     }
 }

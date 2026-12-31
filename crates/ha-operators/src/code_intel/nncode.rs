@@ -133,6 +133,12 @@ pub fn execute_with_seatbelt(
     seatbelt_profile: Option<&str>,
 ) -> Outcome {
     let subcmd = cli_args.first().map(String::as_str).unwrap_or("");
+    if let Some(message) = ha_config::code_argument_rejection(subcmd, cli_args) {
+        return Outcome {
+            status: "rejected".into(),
+            ..Outcome::error(message.into())
+        };
+    }
     let bin = match resolve_binary() {
         Ok(b) => b,
         Err(e) => return Outcome::error(e),
