@@ -618,7 +618,7 @@ pub(super) fn parse_needs_user_correction_flag(
                 serde_json::Value::Bool(b) => *b,
                 serde_json::Value::Number(n) => n.as_i64().is_some_and(|v| v != 0),
                 serde_json::Value::String(s) => {
-                    matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+                    ha_operators::runtime_wire_op::is_truthy_user_correction_wire(s)
                 }
                 _ => false,
             };
