@@ -316,7 +316,7 @@ async fn bug_center_single_batch_and_force_dispatches_converge_to_sole_explicit_
     let tm_tid = tm_root.snapshot.task_id.clone();
 
     let mk_bug = |title: &str| {
-        rt.create_bug(ha_runtime::BugCreateChipInput {
+        ha_runtime::bugs::create_bug_via_chip(&rt, ha_runtime::BugCreateChipInput {
             project_id: Some(&proj_a),
             kind: ha_types::BugKind::Bug,
             title,
@@ -345,22 +345,19 @@ async fn bug_center_single_batch_and_force_dispatches_converge_to_sole_explicit_
         v.as_str().expect("taskId string").to_string()
     };
 
-    let r1 = rt
-        .dispatch_bugs_to_explicit(&[bug1.bug_id.clone()], "external-agent")
+    let r1 = ha_runtime::bugs::dispatch_bug_via_chip(&rt, &bug1.bug_id, "external-agent", false)
         .expect("single dispatch external-agent");
-    let id1 = task_id_of(&r1, "dispatched.0.taskId");
+    let id1 = task_id_of(&r1, "taskId");
     assert_ne!(id1, root_tid, "new bug dispatch must create a parallel tagged root");
-    assert_eq!(r1["dispatched"][0]["reused"], json!(false));
+    assert_eq!(r1["reused"], json!(false));
 
-    let r2 = rt
-        .dispatch_bugs_to_explicit(&[bug2.bug_id.clone()], "user")
+    let r2 = ha_runtime::bugs::dispatch_bug_via_chip(&rt, &bug2.bug_id, "user", false)
         .expect("single dispatch user");
-    let id2 = task_id_of(&r2, "dispatched.0.taskId");
+    let id2 = task_id_of(&r2, "taskId");
     assert_ne!(id2, id1, "each new bug dispatch gets its own root task");
-    assert_eq!(r2["dispatched"][0]["reused"], json!(false));
+    assert_eq!(r2["reused"], json!(false));
 
-    let r_batch = rt
-        .dispatch_bugs_to_explicit(&[bug3.bug_id.clone(), bug4.bug_id.clone()], "external-agent")
+    let r_batch = ha_runtime::bugs::dispatch_bugs_batch_to_explicit(&rt, &[bug3.bug_id.clone(), bug4.bug_id.clone()], "external-agent", false)
         .expect("batch dispatch");
     let batch_id = task_id_of(&r_batch, "batches.0.taskId");
     assert_ne!(batch_id, id2);

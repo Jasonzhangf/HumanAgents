@@ -261,8 +261,7 @@ async fn whitebox_2hop_worker_with_parent_review_resolves_bug_and_unreviewed_wor
     let tmp = TempRunDir::new("whitebox");
     let (rt, pid, explicit, implicit) = setup_runtime(&tmp);
 
-    let bug = rt
-        .create_bug(BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Bug, title: "P4-0 nn-code 拒绝优先", description: "fix normalize priority", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
+    let bug = ha_runtime::bugs::create_bug_via_chip(&rt, BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Bug, title: "P4-0 nn-code 拒绝优先", description: "fix normalize priority", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
         .expect("create bug");
 
     let (parent, _worker, reviewer) =
@@ -298,12 +297,10 @@ async fn blackbox_parent_explicit_task_close_blocked_until_delivered_bug_resolve
     let tmp = TempRunDir::new("blackbox");
     let (rt, pid, explicit, implicit) = setup_runtime(&tmp);
 
-    let bug_delivered = rt
-        .create_bug(BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Bug, title: "P4-0 已交付待关单", description: "delivered by child worker", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
+    let bug_delivered = ha_runtime::bugs::create_bug_via_chip(&rt, BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Bug, title: "P4-0 已交付待关单", description: "delivered by child worker", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
         .expect("create delivered bug");
 
-    let feat_backlog = rt
-        .create_bug(BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Feature, title: "P4-A 积压未派发特性", description: "untouched backlog feature", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
+    let feat_backlog = ha_runtime::bugs::create_bug_via_chip(&rt, BugCreateChipInput { project_id: Some(&pid), kind: BugKind::Feature, title: "P4-A 积压未派发特性", description: "untouched backlog feature", severity: Some("p2"), source: Some("agent"), tags: vec![], evidence: vec![], created_by: &explicit })
         .expect("create backlog feature");
 
     let (parent, _worker, reviewer) =

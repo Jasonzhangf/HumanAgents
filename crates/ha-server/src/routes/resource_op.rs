@@ -2399,8 +2399,9 @@ fn op_bug_create_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     let tags = str_vec(&body, "tags");
     let evidence = str_vec(&body, "evidence");
     sync_ok(
-        st.runtime
-            .create_bug(BugCreateChipInput {
+        ha_runtime::bugs::create_bug_via_chip(
+            &st.runtime,
+            BugCreateChipInput {
                 project_id: pid,
                 kind: kind,
                 title: title,
@@ -2410,9 +2411,10 @@ fn op_bug_create_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
                 tags: tags,
                 evidence: evidence,
                 created_by: "user",
-            })
-            .map(|bug| json!({ "ok": true, "bug": ha_operators::fsm::project_bug_with_ops(&bug) }))
-            .map_err(err_str),
+            },
+        )
+        .map(|bug| json!({ "ok": true, "bug": ha_operators::fsm::project_bug_with_ops(&bug) }))
+        .map_err(err_str),
     )
 }
 

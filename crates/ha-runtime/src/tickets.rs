@@ -407,7 +407,7 @@ impl KernelRuntime {
     /// - From CEO: `tkt-ceo-0001`, `tkt-ceo-0002`, ...
     /// - From a Project: `tkt-<projectId>-0001`, `tkt-<projectId>-0002`, ...
     /// - From External / Remote: `tkt-ext-0001`, `tkt-ext-0002`, ...
-    pub fn next_root_ticket_id(&self, from_agent_key: &str) -> String {
+    fn next_root_ticket_id(&self, from_agent_key: &str) -> String {
         let origin_seg = if ha_types::is_ceo_agent(from_agent_key) {
             "ceo".to_string()
         } else if from_agent_key.starts_with("ext:")
@@ -446,7 +446,7 @@ impl KernelRuntime {
 
     /// Generates the next hierarchical sub-ticket ID (`<parent>.1`, `<parent>.2`, ...)
     /// under an existing parent ticket ID so every sub-agent dispatch follows `ticket.subticket` coding.
-    pub fn next_sub_ticket_id(&self, parent_ticket_id: &str) -> String {
+    fn next_sub_ticket_id(&self, parent_ticket_id: &str) -> String {
         let prefix = format!("{parent_ticket_id}.");
         let idx = self.load_ticket_ledger_index();
         let mut max_seq: usize = 0;
@@ -498,6 +498,8 @@ impl KernelRuntime {
 
 
 
+    /// Kept `pub` solely for blackbox zombie-ticket reconciliation tests in `ontology_gates.rs`
+    /// (zero callers in `ha-server/src/` or `ha-plugins/src/`).
     pub fn mint_dispatch_ticket_with_kind_and_bugs(
         &self,
         (project_id, parent_ticket_id, explicit_kind): (&str, Option<&str>, Option<&str>),
@@ -770,6 +772,8 @@ impl KernelRuntime {
     /// Single authoritative Ticket creation / reuse entrypoint. Callers that already ran
     /// `admit_ticket_dispatch_and_bugs` (e.g., `op_ticket_create` / `task.create`) pass
     /// `pre_admitted = Some(...)` so kind and `bugIds` are validated once, never twice.
+    /// Kept `pub` as a thin wrapper over `create_ticket_via_chip` for blackbox integration tests
+    /// (zero callers in `ha-server/src/` or `ha-plugins/src/`).
     pub fn create_structured_ticket_with_wakeup_status_admitted(
         self: &Arc<Self>,
         input: StructuredTicketCreateInput<'_>,
@@ -885,6 +889,8 @@ impl KernelRuntime {
         )
     }
 
+    /// Kept `pub` for `ha-server` `op_ticket_triage` / `op_ticket_update`; rejects terminal
+    /// `Resolved`/`Rejected` states and runs `ha_operators::fsm::evaluate_ticket_transition`.
     pub fn update_structured_ticket(
         &self,
         ticket_id: &str,
@@ -952,7 +958,7 @@ impl KernelRuntime {
     /// Appends a runtime-minted, unforgeable `ReviewReceipt` directly onto `ticket_id` and its
     /// ancestor Ticket chain (up to root) in `tickets.jsonl`, so every Ticket carries verifiable
     /// independent Reviewer traces (`reviewTicketId`, model, verdict, answer summary, standalone `.md` report).
-    pub fn attach_ticket_review_receipt(
+    pub(crate) fn attach_ticket_review_receipt(
         &self,
         ticket_id: &str,
         receipt: &ha_types::ReviewReceipt,
@@ -1009,7 +1015,7 @@ impl KernelRuntime {
     /// Single-exit sub-ticket closure used by subagent `task.close`: writes to `tickets.jsonl`,
     /// cascades linked Bug status, and broadcasts SSE `ticket.updated`, without spawning duplicate
     /// top-level originator callback tasks.
-    pub fn close_sub_ticket(
+    pub(crate) fn close_sub_ticket(
         self: &Arc<Self>,
         ticket_id: &str,
         actor: &str,
@@ -1026,7 +1032,7 @@ impl KernelRuntime {
         )
     }
 
-    pub fn resolve_or_reject_ticket(
+    pub(crate) fn resolve_or_reject_ticket(
         self: &Arc<Self>,
         ticket_id: &str,
         actor: &str,
@@ -1042,7 +1048,7 @@ impl KernelRuntime {
         )
     }
 
-    pub fn resolve_or_reject_ticket_with_outcome(
+    pub(crate) fn resolve_or_reject_ticket_with_outcome(
         self: &Arc<Self>,
         ticket_id: &str,
         actor: &str,

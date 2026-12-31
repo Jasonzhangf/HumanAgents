@@ -1,0 +1,72 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/wave3b-effector-narrowing-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-global-0008",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    "crates/ha-runtime/src/bugs.rs",
+    "crates/ha-runtime/src/tickets.rs",
+    "crates/ha-runtime/tests/bug_2hop_review_close_gate_blackbox.rs",
+    "crates/ha-runtime/tests/closed_lifecycle_and_ticket_sessions_blackbox.rs",
+    "crates/ha-runtime/tests/effector_mediation_contract.rs",
+    "crates/ha-runtime/tests/ontology_gates.rs",
+    "crates/ha-runtime/tests/single_ingress_session_and_comm_schema_blackbox.rs",
+    "crates/ha-server/src/routes/resource_op.rs",
+    "crates/ha-server/tests/bug_regression_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave3b-effector-target cargo test -p ha-runtime --test effector_mediation_contract bugs_and_tickets_narrow_bare_string_bypass_methods_out_of_pub_surface --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest bugs_and_tickets_narrow_bare_string_bypass_methods_out_of_pub_surface ... FAILED\n\nfailures:\n\n---- bugs_and_tickets_narrow_bare_string_bypass_methods_out_of_pub_surface stdout ----\n\nthread 'bugs_and_tickets_narrow_bare_string_bypass_methods_out_of_pub_surface' (286022715) panicked at crates/ha-runtime/tests/effector_mediation_contract.rs:93:9:\nbugs.rs must NOT expose bare-string bypass `create_bug` as `pub fn`\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    bugs_and_tickets_narrow_bare_string_bypass_methods_out_of_pub_surface\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 17s\n     Running tests/effector_mediation_contract.rs (/Volumes/extension/tmp/humanagent/wave3b-effector-target/debug/deps/effector_mediation_contract-59d964692f55142e)\nerror: test failed, to rerun pass `-p ha-runtime --test effector_mediation_contract`\n",
+    "ran_at": "2026-12-31T04:36:45Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave3b-effector-target cargo test -p ha-runtime --test effector_mediation_contract external_crates_route_bug_and_ticket_mutations_through_mediated_entries --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest external_crates_route_bug_and_ticket_mutations_through_mediated_entries ... FAILED\n\nfailures:\n\n---- external_crates_route_bug_and_ticket_mutations_through_mediated_entries stdout ----\n\nthread 'external_crates_route_bug_and_ticket_mutations_through_mediated_entries' (286022784) panicked at crates/ha-runtime/tests/effector_mediation_contract.rs:152:5:\nexternal crates must not call narrowed bare-string Bug/Ticket mutation bypasses:\ncrates/ha-server/src/routes/resource_op.rs:2403: forbidden bypass call `.create_bug(`\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    external_crates_route_bug_and_ticket_mutations_through_mediated_entries\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "existing: &str, section: &str, entry: ...\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s\n     Running tests/effector_mediation_contract.rs (/Volumes/extension/tmp/humanagent/wave3b-effector-target/debug/deps/effector_mediation_contract-59d964692f55142e)\nerror: test failed, to rerun pass `-p ha-runtime --test effector_mediation_contract`\n",
+    "ran_at": "2026-12-31T04:36:46Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave3b-effector-target cargo test -p ha-runtime --test effector_mediation_contract bugs_and_tickets_narrow_bare_string_bypass_methods_out_of_pub_surface --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest bugs_and_tickets_narrow_bare_string_bypass_methods_out_of_pub_surface ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.02s\n\n",
+    "stderr_tail": "runtime/src/memory/approval.rs:1816:4\n     |\n1816 | fn insert_markdown_into_section(existing: &str, section: &str, entry: ...\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.19s\n     Running tests/effector_mediation_contract.rs (/Volumes/extension/tmp/humanagent/wave3b-effector-target/debug/deps/effector_mediation_contract-59d964692f55142e)\n",
+    "ran_at": "2026-12-31T04:41:35Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave3b-effector-target cargo test -p ha-runtime --test effector_mediation_contract external_crates_route_bug_and_ticket_mutations_through_mediated_entries --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest external_crates_route_bug_and_ticket_mutations_through_mediated_entries ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.08s\n\n",
+    "stderr_tail": "-runtime/src/memory/approval.rs:1816:4\n     |\n1816 | fn insert_markdown_into_section(existing: &str, section: &str, entry: ...\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, pani...\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s\n     Running tests/effector_mediation_contract.rs (/Volumes/extension/tmp/humanagent/wave3b-effector-target/debug/deps/effector_mediation_contract-59d964692f55142e)\n",
+    "ran_at": "2026-12-31T04:41:35Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T04:41:39Z",
+  "bug_bound_at": "2026-12-31T04:36:57Z",
+  "verified_at": "2026-12-31T04:41:39Z"
+}
