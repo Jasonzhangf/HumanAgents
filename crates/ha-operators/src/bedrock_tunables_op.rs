@@ -81,6 +81,15 @@ pub fn clamp_bedrock_tunables(mut raw: BedrockTunables) -> BedrockTunables {
     c.thinking_budget_medium = c.thinking_budget_medium.clamp(0, 65_536);
     c.thinking_budget_high = c.thinking_budget_high.clamp(0, 131_072);
     c.thinking_budget_max = c.thinking_budget_max.clamp(0, 131_072);
+    c.trace_tool_output_inline_chars = c.trace_tool_output_inline_chars.clamp(8_192, 262_144);
+    c.checkpoint_detail_inline_chars = c.checkpoint_detail_inline_chars.clamp(4_000, 131_072);
+    c.checkpoint_key_facts_max = c.checkpoint_key_facts_max.clamp(16, 512);
+    c.checkpoint_artifacts_max = c.checkpoint_artifacts_max.clamp(16, 256);
+    c.checkpoint_lookup_history_max = c.checkpoint_lookup_history_max.clamp(16, 256);
+    c.fallback_key_fact_max_chars = c.fallback_key_fact_max_chars.clamp(120, 2_000);
+    c.prompt_next_goal_max_chars = c.prompt_next_goal_max_chars.clamp(600, 16_000);
+    c.parent_handoff_digest_max_chars = c.parent_handoff_digest_max_chars.clamp(600, 12_000);
+    c.recent_goals_catalog_limit = c.recent_goals_catalog_limit.clamp(5, 100);
     c.prompt_section_overrides.retain(|k, _| !k.trim().is_empty());
     c.prompt_section_overrides = std::mem::take(&mut c.prompt_section_overrides)
         .into_iter()
@@ -224,6 +233,15 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_max!(errs, "context.thinkingBudgetMedium", c.thinking_budget_medium, 65_536);
     check_max!(errs, "context.thinkingBudgetHigh", c.thinking_budget_high, 131_072);
     check_max!(errs, "context.thinkingBudgetMax", c.thinking_budget_max, 131_072);
+    check_range!(errs, "context.traceToolOutputInlineChars", c.trace_tool_output_inline_chars, 8_192, 262_144);
+    check_range!(errs, "context.checkpointDetailInlineChars", c.checkpoint_detail_inline_chars, 4_000, 131_072);
+    check_range!(errs, "context.checkpointKeyFactsMax", c.checkpoint_key_facts_max, 16, 512);
+    check_range!(errs, "context.checkpointArtifactsMax", c.checkpoint_artifacts_max, 16, 256);
+    check_range!(errs, "context.checkpointLookupHistoryMax", c.checkpoint_lookup_history_max, 16, 256);
+    check_range!(errs, "context.fallbackKeyFactMaxChars", c.fallback_key_fact_max_chars, 120, 2_000);
+    check_range!(errs, "context.promptNextGoalMaxChars", c.prompt_next_goal_max_chars, 600, 16_000);
+    check_range!(errs, "context.parentHandoffDigestMaxChars", c.parent_handoff_digest_max_chars, 600, 12_000);
+    check_range!(errs, "context.recentGoalsCatalogLimit", c.recent_goals_catalog_limit, 5, 100);
     when(c.prompt_section_overrides.len() > 32, || {
         errs.push(format!(
             "context.promptSectionOverrides has {} entries; max is 32",

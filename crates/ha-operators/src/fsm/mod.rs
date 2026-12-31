@@ -26,6 +26,7 @@ pub mod error_fsm_op;
 pub mod error_storm_op;
 pub mod execution_dag_op;
 pub mod hot_override_fsm_op;
+pub mod storage_presentation_policy_op;
 pub use error_catalog::{
     format_agent_error, lookup_agent_error, AgentErrorCategory, AgentErrorCode, AgentErrorSpec,
     AGENT_ERROR_CATALOG,
@@ -479,6 +480,15 @@ pub use repeat_tool_guard_op::{
     UNSAVED_PROGRESS_PACING_TABLE, WORKER_PROACTIVE_SAVE_MIN_PERCENT,
     WORKER_PROACTIVE_SAVE_STEP_NUDGE, WORKER_PROACTIVE_SAVE_STEP_THRESHOLD,
     WORKER_READONLY_EXPLORATION_THRESHOLD_TABLE,
+};
+pub use storage_presentation_policy_op::{
+    evaluate_checkpoint_save_advisory, evaluate_lossless_blob_spill_policy,
+    evaluate_silent_exec_reminder, evaluate_unresolved_approval_turn_end,
+    CheckpointSaveAdvisoryAction, LosslessBlobSpillAction, SilentExecReminderDecision,
+    SilentExecReminderRule, UnresolvedApprovalTurnEndAction,
+    CHECKPOINT_SAVE_ADVISORY_MIN_DETAIL_CHARS, CHECKPOINT_SAVE_ADVISORY_MIN_TOOL_CALLS,
+    CHECKPOINT_SAVE_ADVISORY_POLICY_TABLE, LOSSLESS_BLOB_SPILL_POLICY_TABLE,
+    SILENT_EXEC_REMINDER_POLICY_TABLE, UNRESOLVED_APPROVAL_TURN_END_POLICY_TABLE,
 };
 
 pub use appsdk_table_engine::TableFsmEnabledOp as EnabledOp;

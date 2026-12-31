@@ -94,10 +94,9 @@ mod tests {
 }
 
 #[test]
-fn deterministic_intake_fastpath_table_owns_unbound_single_root_classify_fallback_directly() {
-    // Unbound single active root task in default (non-steer) mode must fall back to LLM
-    // directly in DETERMINISTIC_INTAKE_FASTPATH_TABLE rather than returning RouteBoundRootTaskAmend
-    // and relying on a handwritten post-table override in ha-runtime/src/intake.rs.
+fn deterministic_intake_fastpath_table_owns_single_coordinator_routing_directly() {
+    // Single active session-bound root task in default mode routes deterministically to the single
+    // coordinator (no sibling root task splitting in main).
     let decision = evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
         has_bound_steerable_task: false,
         competing_active_root_tasks: 1,
@@ -108,7 +107,7 @@ fn deterministic_intake_fastpath_table_owns_unbound_single_root_classify_fallbac
     .expect("DETERMINISTIC_INTAKE_FASTPATH_TABLE evaluation");
     assert_eq!(
         decision,
-        DeterministicIntakeFastPathDecision::FallbackLlmClassify
+        DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
     );
 
     // Explicit steer mode with a single active root task still steers deterministically.

@@ -176,7 +176,7 @@ fn engineering_delivery_and_bug_close_and_review_breaker_never_hard_block() {
             is_user_facing_root: true,
             has_open_verified_child_bugs: true,
         }),
-        ParentCloseOpenVerifiedBugAction::Allow
+        ParentCloseOpenVerifiedBugAction::WarnOpenVerifiedBugs
     );
 
     assert!(evaluate_task_close_ticket_conservation_table(TaskCloseTicketConservationFacts {

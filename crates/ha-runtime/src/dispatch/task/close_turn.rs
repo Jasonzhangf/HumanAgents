@@ -176,7 +176,7 @@ fn maybe_nudge_pre_close_checklist(
             let ev_data = std::collections::BTreeMap::from([
                 ("ownerEpoch".into(), serde_json::json!(ctx.snap.owner_epoch)),
                 ("tool".into(), serde_json::json!(tool_name)),
-                ("reason".into(), serde_json::json!("write_then_verify")),
+                ("reason".into(), serde_json::json!("write_then_verify_advisory")),
             ]);
             if let Err(err) = ctx.rt.store.append(
                 &ctx.rt.store.journal_path(ctx.task_id),
@@ -188,6 +188,17 @@ fn maybe_nudge_pre_close_checklist(
                     ctx.task_id
                 );
             }
+            // Non-blocking advisory reminder: allow closeout while recording unverified-write notice.
+            let existing = closeout.note.take().unwrap_or_default();
+            let merged = if existing.trim().is_empty() {
+                message
+            } else {
+                format!("{}\n\n{message}", existing.trim())
+            };
+            closeout.note = append_open_resources_handoff_note(Some(merged), &ledger);
+            Ok(())
+        }
+        PreCloseChecklistDecision::RejectContradictoryCloseout { message } => {
             Err(err_text(AgentErrorCode::InvalidInput, &message))
         }
     }
@@ -269,15 +280,18 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         },
     );
     if parent_bug_gate
-        == ha_operators::fsm::bug_fsm_op::ParentCloseOpenVerifiedBugAction::DenyOpenVerifiedBugs
+        == ha_operators::fsm::bug_fsm_op::ParentCloseOpenVerifiedBugAction::WarnOpenVerifiedBugs
     {
-        return Err(err_text(
-            AgentErrorCode::ErpReviewReceiptMissing,
-            &format!(
-                "拒绝以 succeeded 正式结案：本任务派发的实施子任务已完成验证交付，但以下关联 Bug/Feature 仍未收口（{}）。请先调用 ledger.op(action=\"bug_update\", bugId=\"...\", status=\"resolved\", resolution=\"...\") 关闭已验收单据后再调用 task.close；若确需暂停请改用 outcome=\"stopped\"。",
-                open_verified_bugs.join(", ")
-            ),
-        ));
+        let reminder = format!(
+            "提醒：以下关联 Bug/Feature 仍未收口（{}）。本次结案已按非阻断原则放行，请在后续顺手调用 bug.update(bugId=\"...\", status=\"resolved\", resolution=\"...\") 更新状态。",
+            open_verified_bugs.join(", ")
+        );
+        let existing = closeout.note.take().unwrap_or_default();
+        closeout.note = Some(if existing.trim().is_empty() {
+            reminder
+        } else {
+            format!("{}\n\n{reminder}", existing.trim())
+        });
     }
     maybe_nudge_pre_close_checklist(
         ctx,
@@ -680,14 +694,20 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             items.truncate(8);
             items
         };
-        if !unresolved_approvals.is_empty() {
-            return Err(err_text(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "仍有下游内部审批/请示处于阻塞态，禁止静默 turn.end；请先逐项裁决（escalate.op(action=\"approve\", taskId=..., note=...) / escalate.op(action=\"reject\", taskId=..., note=...) / swarm.stop）后再结束本轮：\n{}",
-                    unresolved_approvals.join("\n")
-                ),
-            ));
+        if ha_operators::fsm::evaluate_unresolved_approval_turn_end(
+            !unresolved_approvals.is_empty(),
+        ) == ha_operators::fsm::UnresolvedApprovalTurnEndAction::ProceedWithReminder
+        {
+            let reminder = format!(
+                "提醒：仍有下游内部审批/请示处于待裁决态（本次 turn.end 已按非阻断原则放行）；请尽快通过 escalate.approve / escalate.reject / swarm.stop 逐项处理：\n{}",
+                unresolved_approvals.join("\n")
+            );
+            let existing = closeout.note.take().unwrap_or_default();
+            closeout.note = Some(if existing.trim().is_empty() {
+                reminder
+            } else {
+                format!("{}\n\n{reminder}", existing.trim())
+            });
         }
     }
     maybe_nudge_pre_close_checklist(
@@ -855,14 +875,6 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         },
     )?;
 
-    if post_plan.fold_context_on_standby {
-        if let Err(err) = ctx
-            .rt
-            .fold_task_standby_checkpoint(ctx.task_id, ctx.holder, &committed)
-        {
-            eprintln!("[close_turn] standby context fold failed for {}: {err}", ctx.task_id);
-        }
-    }
     if let Some(policy) = turn_end_compaction_policy {
         apply_stop_policy(ctx, ctx.task_id, policy, format!("turn.end:{}", admitted.outcome()));
     }

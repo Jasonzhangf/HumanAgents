@@ -643,7 +643,14 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .filter(|s| !s.is_empty())
             .unwrap_or(ctx.task_id)
             .to_string();
-        let mode = ha_types::GoalPatchMode::parse_loose(ctx.args.trimmed_or("mode", "append"));
+        let raw_mode = ctx.args.trimmed_or("mode", "append");
+        let is_reopen_append = raw_mode.eq_ignore_ascii_case("reopen_append")
+            || raw_mode.eq_ignore_ascii_case("reopen");
+        let mode = if is_reopen_append {
+            ha_types::GoalPatchMode::Append
+        } else {
+            ha_types::GoalPatchMode::parse_loose(raw_mode)
+        };
         let confirm_full_pivot = ctx.args.bool_or("confirmFullGoalPivot", false);
         let goal_id = ctx
             .args
@@ -654,8 +661,14 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .args
             .trimmed("goalStatus")
             .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| is_reopen_append.then(|| "active".to_string()));
+        let base_checkpoint_id = ctx
+            .args
+            .trimmed("baseCheckpointId")
+            .filter(|s| !s.is_empty())
             .map(ToString::to_string);
-        let goal = ctx
+        let goal_base = ctx
             .args
             .trimmed("goal")
             .or_else(|| ctx.args.trimmed("summary"))
@@ -667,6 +680,10 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 Some(format!("更新目标 {gid} 状态为 {gst}"))
             })
             .ok_or_else(|| err_text(AgentErrorCode::InvalidInput, "task.update_goal 需要非空 goal 参数"))?;
+        let goal = match base_checkpoint_id.as_deref() {
+            Some(cid) => format!("{goal_base} (baseCheckpoint={cid})"),
+            None => goal_base,
+        };
         let linked_task_ids = ctx.args.str_vec("linkedTaskIds");
         let target_snap = ctx
             .rt

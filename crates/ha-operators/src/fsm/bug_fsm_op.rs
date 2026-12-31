@@ -820,7 +820,7 @@ pub fn is_bug_child_delivery_backed_by_parent_review(facts: BugChildParentReview
 #[serde(rename_all = "snake_case")]
 pub enum ParentCloseOpenVerifiedBugAction {
     Allow,
-    DenyOpenVerifiedBugs,
+    WarnOpenVerifiedBugs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -875,7 +875,7 @@ pub const PARENT_CLOSE_OPEN_VERIFIED_BUG_GATE_TABLE: &[ParentCloseOpenVerifiedBu
         outcome_is_succeeded: Some(true),
         is_user_facing_root: Some(true),
         has_open_verified_child_bugs: Some(true),
-        action: ParentCloseOpenVerifiedBugAction::Allow,
+        action: ParentCloseOpenVerifiedBugAction::WarnOpenVerifiedBugs,
         ..ParentCloseOpenVerifiedBugRule::dflt()
     },
 ];
@@ -930,7 +930,16 @@ mod tests {
                                 has_open_verified_child_bugs,
                             },
                         );
-                        assert_eq!(actual, ParentCloseOpenVerifiedBugAction::Allow);
+                        let expected = if is_self_close
+                            && outcome_is_succeeded
+                            && is_user_facing_root
+                            && has_open_verified_child_bugs
+                        {
+                            ParentCloseOpenVerifiedBugAction::WarnOpenVerifiedBugs
+                        } else {
+                            ParentCloseOpenVerifiedBugAction::Allow
+                        };
+                        assert_eq!(actual, expected);
                     }
                 }
             }

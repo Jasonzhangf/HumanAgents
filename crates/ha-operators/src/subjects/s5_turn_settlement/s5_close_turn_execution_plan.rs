@@ -127,8 +127,8 @@ pub struct TurnEndContextFoldRow {
 
 // @table:decisions object=TurnEndContextFold module=s5_close_turn_execution_plan
 pub const TURN_END_CONTEXT_FOLD_TABLE: &[TurnEndContextFoldRow] = &[
-    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Wait,     is_user_facing_interactive_role: true,  fold_context: true },
-    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Idle,     is_user_facing_interactive_role: true,  fold_context: true },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Wait,     is_user_facing_interactive_role: true,  fold_context: false },
+    TurnEndContextFoldRow { effect: CloseTurnEffectKind::Idle,     is_user_facing_interactive_role: true,  fold_context: false },
     TurnEndContextFoldRow { effect: CloseTurnEffectKind::Close,    is_user_facing_interactive_role: true,  fold_context: false },
     TurnEndContextFoldRow { effect: CloseTurnEffectKind::Return,   is_user_facing_interactive_role: true,  fold_context: false },
     TurnEndContextFoldRow { effect: CloseTurnEffectKind::Rollback, is_user_facing_interactive_role: true,  fold_context: false },

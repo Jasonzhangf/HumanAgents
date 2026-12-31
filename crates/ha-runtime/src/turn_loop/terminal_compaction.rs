@@ -812,6 +812,20 @@ impl KernelRuntime {
                     Some(after_tokens),
                 )?;
             }
+        } else {
+            self.clear_live_turn_context(task_id);
+            let holder = fresh_snap
+                .agent_key
+                .as_deref()
+                .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY);
+            let after_tokens = self.estimate_context_tokens_for_snapshot(&fresh_snap, holder);
+            self.update_task_live_context_after_compaction(task_id, after_tokens);
+            self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Task(task_id));
+            if !holder.trim().is_empty() {
+                self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Agent(
+                    holder.trim(),
+                ));
+            }
         }
         self.broadcast_update(
             "task.updated",

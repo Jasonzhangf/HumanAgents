@@ -15,18 +15,6 @@ _Empty._
 
 ## Level 2 — reviewed reusable
 
-### Ontology 总表（2026-12-04）：执行权闭环、单显式路由、隐式并发、记忆审计与唯一状态真源
-- tags: `dag`, `explicit-single-runtime`, `gate`, `implicit-concurrency`, `memory-audit`, `ontology`, `status-truth`
-- details: [L2/onto-20261204-full-runtime-governance-consolidation.md](L2/onto-20261204-full-runtime-governance-consolidation.md)
-
-### Ontology: 显式唯一交互、谁发 Ticket 谁收口与单次派发往前完成原则
-- tags: `explicit-only`, `gate`, `no-dup-dispatch`, `ontology`, `ticket-closure`
-- details: [L2/onto-ticket-issuer-closes-and-readonly-non-explicit-20261204.md](L2/onto-ticket-issuer-closes-and-readonly-non-explicit-20261204.md)
-
-### Ontology: 并发 Subagent 事件订阅、零槽位待机与无死锁 DAG
-- tags: `concurrency`, `dag`, `deadlock-free`, `gate`, `ontology`, `standby`, `subscription`
-- details: [L2/onto-concurrent-standby-subscription-dag-20261204.md](L2/onto-concurrent-standby-subscription-dag-20261204.md)
-
 ### Ontology: MVP delivery requires real frontend user-perspective acceptance
 - tags: `delivery`, `frontend-test`, `gate`, `mvp`, `ontology`
 - details: [L2/all-deliverables-frontend-test-20261108.md](L2/all-deliverables-frontend-test-20261108.md)
@@ -171,6 +159,38 @@ _Empty._
 - tags: `mvp`, `mvp-ui-v1`, `ontology`
 - details: [L2/mvp-v1-20-remote.md](L2/mvp-v1-20-remote.md)
 
+### 防踢皮球状态机熔断、ask.user 明确选项加自定义项与 Live Turn 结案 Recap
+- tags: `anti-pingpong`, `ask-user`, `dag`, `mvp`, `ontology`, `recap`
+- details: [L2/onto-anti-pingpong-dag-and-ask-options-20261204.md](L2/onto-anti-pingpong-dag-and-ask-options-20261204.md)
+
+### 双向责任交替、波次回收与待验收主动汇报闭环
+- tags: `ask-user`, `handoff`, `mvp`, `ontology`, `wakeup`
+- details: [L2/onto-bidirectional-handoff-and-review-wakeup-20261204.md](L2/onto-bidirectional-handoff-and-review-wakeup-20261204.md)
+
+### 跨项目封装红线：外部颗粒度止步于项目显式 Agent
+- tags: `cross-project`, `explicit-boundary`, `mvp`, `ontology`
+- details: [L2/onto-cross-project-explicit-boundary-20261204.md](L2/onto-cross-project-explicit-boundary-20261204.md)
+
+### DAG 上游失败阻塞下游、工作区 writeScope 隔离与作用域 Waiting 路由
+- tags: `dag`, `mvp`, `ontology`, `permission`, `waiting`
+- details: [L2/onto-dag-failure-block-and-scoped-waiting-20261204.md](L2/onto-dag-failure-block-and-scoped-waiting-20261204.md)
+
+### 执行权守恒：任务关闭前无接收方不得停机（含级联关闭）
+- tags: `ask-user`, `authority-conservation`, `cascade-close`, `handoff`, `mvp`, `ontology`
+- details: [L2/onto-execution-authority-conservation-20261204.md](L2/onto-execution-authority-conservation-20261204.md)
+
+### 只读意图边界与破坏性操作安全红线
+- tags: `destructive-guard`, `mvp`, `ontology`, `readonly-intent`, `safety`
+- details: [L2/onto-readonly-intent-and-destructive-safety-20261204.md](L2/onto-readonly-intent-and-destructive-safety-20261204.md)
+
+### 启动自检唤醒责任人、3次防风暴熔断与主动巡航持久化
+- tags: `mvp`, `ontology`, `patrol`, `persistence`, `recovery`
+- details: [L2/onto-startup-recovery-storm-cap-and-patrol-20261204.md](L2/onto-startup-recovery-storm-cap-and-patrol-20261204.md)
+
+### 跨项目结构化 Ticket 生命周期与结案回传
+- tags: `cross-project`, `mvp`, `ontology`, `ticket`
+- details: [L2/onto-structured-cross-project-ticket-20261204.md](L2/onto-structured-cross-project-ticket-20261204.md)
+
 ### Ontology: Goal carries target semantics, not dispatch control
 - tags: `busy-policy`, `dispatch-policy`, `goal`, `goal-revision`, `mvp`, `ontology`, `periodic`, `wakeup`
 - details: [L2/ontology-goal.md](L2/ontology-goal.md)
@@ -234,10 +254,6 @@ _Empty._
 ### 项目挂载记忆 Agent（默认直入库 + 待审批持久驻留收件箱/待办）与独立周期巡检
 - tags: `approval`, `inbox`, `memory-agent`, `mvp`, `ontology`, `patrol`, `project`, `todo`
 - details: [L2/project-memory-agent-approval-and-patrol-20261201.md](L2/project-memory-agent-approval-and-patrol-20261201.md)
-
-### HumanAgent 核心行为语义（R-01 ~ R-06）
-- tags: `architecture`, `bounded-memory`, `cancellation`, `deadlock-free`, `mvp`, `ontology`, `single-owner`
-- details: [L2/runtime-behavioral-semantics-20261204.md](L2/runtime-behavioral-semantics-20261204.md)
 
 ### ~/.humanagent 是 runtime root，与开发工作区分开
 - tags: `humanagent-root`, `mvp`, `ontology`, `runtime-root`
@@ -416,6 +432,10 @@ _Empty._
 ### 第一阶段非 UI 模块、逐轮上下文与完整请求观测设计（待审批）
 - tags: `context-tools`, `phase-one`
 - details: [L3/phase-one-non-ui-design-20261122.md](L3/phase-one-non-ui-design-20261122.md)
+
+### KV-Cache compaction, single-coordinator multi-task, lossless storage & zero workflow hard-intercept architecture
+- tags: `anti-hard-intercept`, `chip-config`, `compaction`, `kv-cache`, `lossless-storage`, `multi-task`
+- details: [L3/plan-kv-multitask-lossless-chip-20261231.md](L3/plan-kv-multitask-lossless-chip-20261231.md)
 
 ### Web search 不是 MVP 主路径
 - tags: `mvp`, `web-search`

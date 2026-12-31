@@ -378,21 +378,11 @@ fn checkpoint_compaction_lifecycle_table_is_total_and_prevents_self_fold() {
             } else {
                 assert_eq!(row.tail_retention, CompactionTailRetention::KeepRecentLiveSteps);
             }
-            if matches!(
-                trigger,
-                CompactionLifecycleTrigger::PendingAtomicSave
-                    | CompactionLifecycleTrigger::UiStop
-                    | CompactionLifecycleTrigger::Steered
-                    | CompactionLifecycleTrigger::TurnEnd
-                    | CompactionLifecycleTrigger::TaskClose
-            ) {
-                assert_eq!(
-                    row.fold_boundary,
-                    CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint
-                );
-            } else {
-                assert_eq!(row.fold_boundary, CompactionFoldBoundaryPolicy::KeepUnchanged);
-            }
+            assert_eq!(
+                row.fold_boundary,
+                CompactionFoldBoundaryPolicy::KeepUnchanged,
+                "ordinary lifecycle trigger {trigger:?}/{outcome} must preserve prior KV-cache prefix"
+            );
         }
     }
 
@@ -657,7 +647,7 @@ fn retained_tail_pairs_work_without_replaying_checkpoint_arguments_or_results() 
 fn derive_checkpoint_detail_enforces_char_cap_and_preserves_trace_footer() {
     use ha_operators::checkpoint_op::{derive_checkpoint_detail, MAX_CHECKPOINT_DETAIL_CHARS};
 
-    let huge_result = format!("核验输出：\n{}", "x".repeat(16_000));
+    let huge_result = format!("核验输出：\n{}", "x".repeat(40_000));
     let facts: Vec<String> = (0..12)
         .map(|i| format!("已核验事实 {i}：{}", "证据".repeat(40)))
         .collect();
@@ -691,5 +681,5 @@ fn derive_checkpoint_detail_enforces_char_cap_and_preserves_trace_footer() {
     assert!(detail.contains("### 回查指引"));
     assert!(detail.contains("checkpoint.op(action=\"trace\", checkpointId=\"ckpt-budget-001\""));
     assert!(detail.contains("seq=10..99"));
-    assert!(detail.contains("详版正文已按预算截断"));
+    assert!(detail.contains("详版正文已按展示预算截断"));
 }

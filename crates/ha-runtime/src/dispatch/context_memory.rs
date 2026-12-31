@@ -1182,11 +1182,18 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let tier3_result = detail_arg.or(conclusion_arg).unwrap_or(tier2_summary);
     let title: String = title_raw.replace('\n', " ").trim().chars().take(50).collect();
 
-    if span_tool_calls >= 5 && !has_verified_facts && tier3_result.chars().count() < 80 {
-        return Err(format!(
-            "checkpoint.save 质量不足：本段已执行 {span_tool_calls} 次工具调用，请先提炼具体 verifiedFacts（已核验的文件路径、符号、命令与实测结果）及重要成果 artifacts，或写出 >=80 字的事实核定 summary/conclusion/detail，再执行保存阶段进度。"
-        ));
-    }
+    let save_advisory = if ha_operators::fsm::evaluate_checkpoint_save_advisory(
+        span_tool_calls,
+        has_verified_facts,
+        tier3_result.chars().count(),
+    ) == ha_operators::fsm::CheckpointSaveAdvisoryAction::AcceptWithEnrichAdvisory
+    {
+        Some(format!(
+            "建议下次补充 verifiedFacts（已核验文件路径、符号、命令与实测结果）与 artifacts：本段已执行 {span_tool_calls} 次工具调用（本次已按无阻断原则正常保存）。"
+        ))
+    } else {
+        None
+    };
 
     let lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
         &snap.checkpoints,
@@ -1320,9 +1327,6 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             recovery_state: recovery.clone(),
         },
     );
-    if let Some(explicit_detail) = detail_arg {
-        prepared.set_detail(explicit_detail.to_string());
-    }
     prepared.set_title(title);
     prepared.set_tree_metadata(
         snap.active_checkpoint_id.clone(),
@@ -1336,6 +1340,45 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     }
     prepared.set_lookup_history(merged_lookups);
     prepared.attach_task_target_spec_from_snapshot(&snap, &entries);
+    let detail_limit = ctx.rt.bedrock_tunables().context.checkpoint_detail_inline_chars;
+    let raw_full_detail = detail_arg
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            ha_operators::checkpoint_op::derive_checkpoint_detail_uncapped(
+                &prepared.data().summary,
+                prepared.data().compressed.as_ref(),
+                &prepared.data().lookup_history,
+                &prepared.data().checkpoint_id,
+                prepared.data().journal_from_seq,
+                prepared.data().journal_to_seq,
+            )
+        });
+    let blob_path = if ha_operators::fsm::evaluate_lossless_blob_spill_policy(
+        raw_full_detail.chars().count(),
+        detail_limit,
+    ) == ha_operators::fsm::LosslessBlobSpillAction::SpillLosslessBlobAndPreview
+    {
+        let blob_name = format!("ckpt-{}-detail.md", prepared.data().checkpoint_id);
+        match ctx.rt.store.persist_task_blob(ctx.task_id, &blob_name, &raw_full_detail) {
+            Ok(p) => Some(p.display().to_string()),
+            Err(err) => {
+                eprintln!(
+                    "[checkpoint.save] lossless detail blob write failed for {}: {err}",
+                    ctx.task_id
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let bounded = ha_operators::checkpoint_op::apply_lossless_detail_bound(
+        &raw_full_detail,
+        detail_limit,
+        blob_path.as_deref(),
+    );
+    prepared.set_detail(bounded);
     let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
         &raw_tags,
         explicit_goal_id,
@@ -1412,11 +1455,12 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         "lookupHistoryCount": saved_lookup_count,
         "detailChars": saved_detail_chars,
         "queryCommands": {
-            "detail": format!("checkpoint.op(action=\"read\", checkpointId=\"{cid}\", full=true)"),
-            "trace": format!("checkpoint.op(action=\"trace\", checkpointId=\"{cid}\", keyword=\"...\")"),
-            "bySeq": "checkpoint.op(action=\"trace\", seq=<seq>, full=true)",
-            "crossTask": "checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"...\")",
+            "detail": format!("checkpoint.read(checkpointId=\"{cid}\", full=true)"),
+            "trace": format!("checkpoint.read(checkpointId=\"{cid}\", includeTrace=true, keyword=\"...\")"),
+            "bySeq": "checkpoint.read(seq=<seq>, full=true)",
+            "crossTask": "checkpoint.search(query=\"...\", taskId=\"task-...\")",
         },
+        "advisory": save_advisory,
         "liveContextResetScheduled": should_reset_live,
         "belowCompactWatermark": gated_by_low_watermark,
         "retainedSteps": retained.retained_steps,

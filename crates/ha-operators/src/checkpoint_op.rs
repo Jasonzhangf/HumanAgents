@@ -162,30 +162,30 @@ pub const CHECKPOINT_COMPACTION_LIFECYCLE_TABLE: &[CompactionLifecyclePolicyRow]
     CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::AutoRotation,      outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
     CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::AutoRotation,      outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
     // PendingAtomicSave
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::PendingAtomicSave, outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::PendingAtomicSave, outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::PendingAtomicSave, outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::PendingAtomicSave, outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::PendingAtomicSave, outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::PendingAtomicSave, outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::PendingAtomicSave, outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::PendingAtomicSave, outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
     // UiStop
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::UiStop,            outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::UiStop,            outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::UiStop,            outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::UiStop,            outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::UiStop,            outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::UiStop,            outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::UiStop,            outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::UiStop,            outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
     // Steered
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::Steered,           outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::Steered,           outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::Steered,           outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::Steered,           outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::Steered,           outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::Steered,           outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::Steered,           outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::Steered,           outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
     // TurnEnd
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TurnEnd,           outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TurnEnd,           outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TurnEnd,           outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TurnEnd,           outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TurnEnd,           outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TurnEnd,           outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TurnEnd,           outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TurnEnd,           outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
     // TaskClose
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TaskClose,         outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TaskClose,         outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TaskClose,         outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
-    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TaskClose,         outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::DropOnCompletedClose, fold_boundary: CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint, reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TaskClose,         outcome_class: CompactionOutcomeClass::Continued, tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::ActiveContinuation },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TaskClose,         outcome_class: CompactionOutcomeClass::Stopped,   tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TaskClose,         outcome_class: CompactionOutcomeClass::Failed,    tail_retention: CompactionTailRetention::KeepRecentLiveSteps,  fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::InterruptedResume },
+    CompactionLifecyclePolicyRow { trigger: CompactionLifecycleTrigger::TaskClose,         outcome_class: CompactionOutcomeClass::Succeeded, tail_retention: CompactionTailRetention::DropOnCompletedClose, fold_boundary: CompactionFoldBoundaryPolicy::KeepUnchanged,                   reopen_handoff_kind: ReopenHandoffKind::CompletedDeliveryReference },
 ];
 
 pub fn evaluate_compaction_lifecycle_policy(
@@ -740,9 +740,9 @@ pub fn parse_structured_checkpoint_summary(raw: &str) -> Option<StructuredCheckp
     has_any.then_some(parsed)
 }
 pub const ACTIVE_GOAL_ANCHOR_TAG: &str = "<active-goal-anchor>";
-pub const MAX_CHECKPOINT_KEY_FACTS: usize = 48;
-pub const MAX_CHECKPOINT_ARTIFACTS: usize = 32;
-pub const MAX_CHECKPOINT_LOOKUP_HISTORY: usize = 32;
+pub const MAX_CHECKPOINT_KEY_FACTS: usize = 128;
+pub const MAX_CHECKPOINT_ARTIFACTS: usize = 64;
+pub const MAX_CHECKPOINT_LOOKUP_HISTORY: usize = 64;
 pub const MAX_DETAIL_DIFF_LINES_PER_FILE: usize = 30;
 pub const MAX_DETAIL_DIFF_TOTAL_LINES: usize = 120;
 pub const MAX_CHECKPOINT_TAGS: usize = 24;
@@ -1780,7 +1780,7 @@ fn strip_inline_diff_fences(raw: &str) -> String {
 /// Maximum rendered characters for the persisted `nextGoal` / `compressed.process`
 /// handoff line. Long multi-part next steps must keep their tail instead of being
 /// silently cut at the old 260-char limit.
-pub const PROMPT_NEXT_GOAL_MAX_CHARS: usize = 1_200;
+pub const PROMPT_NEXT_GOAL_MAX_CHARS: usize = 4_000;
 
 /// Extracts bullet items from an optional `## <heading>` section that was appended
 /// into `compressed.result` (e.g. `关键约束` / `错误与纠偏`).
@@ -2280,41 +2280,57 @@ fn derive_checkpoint_title(summary: &str, compressed: Option<&CompressedCheckpoi
     }
 }
 
-/// Hard upper bound (chars) for materialized Tier-3 `detail` text while preserving
-/// the full `### 回查指引` footer for exact journal back-queries.
-pub const MAX_CHECKPOINT_DETAIL_CHARS: usize = 6_000;
+/// Upper bound (chars) for materialized inline Tier-3 `detail` text while preserving
+/// the full `### 回查指引` footer and optional lossless `fullDetailPath` pointer.
+pub const MAX_CHECKPOINT_DETAIL_CHARS: usize = 32_000;
 
 const TRACE_FOOTER_MARKER: &str = "\n\n### 回查指引";
 const DETAIL_TRUNCATION_NOTICE: &str =
-    "\n...（详版正文已按预算截断；完整历史请用下方回查命令或 checkpoint.op(action=\"trace\") 精确检索）";
+    "\n...（详版正文已按展示预算截断；完整历史请用下方回查命令或 checkpoint.read(includeTrace=true) 精确检索）";
 
-fn cap_checkpoint_detail_preserving_footer(rendered: String) -> String {
-    if rendered.chars().count() <= MAX_CHECKPOINT_DETAIL_CHARS {
-        return rendered;
+/// Bounds inline checkpoint detail text using `LOSSLESS_BLOB_SPILL_POLICY_TABLE` while
+/// preserving the `### 回查指引` footer and pointing to the lossless overflow blob when present.
+pub fn apply_lossless_detail_bound(
+    rendered: &str,
+    inline_limit_chars: usize,
+    full_detail_blob_path: Option<&str>,
+) -> String {
+    if crate::fsm::evaluate_lossless_blob_spill_policy(
+        rendered.chars().count(),
+        inline_limit_chars,
+    ) == crate::fsm::LosslessBlobSpillAction::InlineOnly
+    {
+        return rendered.to_string();
     }
+    let notice = match full_detail_blob_path.filter(|p| !p.trim().is_empty()) {
+        Some(path) => format!(
+            "\n...（详版正文已按展示预算 {inline_limit_chars} 字截断；完整无损全文已落盘至 `{path}`，或用 checkpoint.read(includeTrace=true) 精确检索）"
+        ),
+        None => DETAIL_TRUNCATION_NOTICE.to_string(),
+    };
     if let Some(pos) = rendered.find(TRACE_FOOTER_MARKER) {
         let body = &rendered[..pos];
         let footer = &rendered[pos..];
-        let reserved = footer
-            .chars()
-            .count()
-            .saturating_add(DETAIL_TRUNCATION_NOTICE.chars().count());
-        let body_budget = MAX_CHECKPOINT_DETAIL_CHARS.saturating_sub(reserved);
+        let reserved = footer.chars().count().saturating_add(notice.chars().count());
+        let body_budget = inline_limit_chars.saturating_sub(reserved);
         let prefix: String = body.chars().take(body_budget).collect();
         let trimmed = prefix
             .rfind('\n')
             .filter(|&nl| nl >= prefix.len().saturating_mul(3) / 4)
             .map(|nl| &prefix[..nl])
             .unwrap_or(prefix.as_str());
-        return format!("{trimmed}{DETAIL_TRUNCATION_NOTICE}{footer}");
+        return format!("{trimmed}{notice}{footer}");
     }
-    let body_budget =
-        MAX_CHECKPOINT_DETAIL_CHARS.saturating_sub(DETAIL_TRUNCATION_NOTICE.chars().count());
+    let body_budget = inline_limit_chars.saturating_sub(notice.chars().count());
     let prefix: String = rendered.chars().take(body_budget).collect();
-    format!("{prefix}{DETAIL_TRUNCATION_NOTICE}")
+    format!("{prefix}{notice}")
 }
 
-pub fn derive_checkpoint_detail(
+fn cap_checkpoint_detail_preserving_footer(rendered: String) -> String {
+    apply_lossless_detail_bound(&rendered, MAX_CHECKPOINT_DETAIL_CHARS, None)
+}
+
+pub fn derive_checkpoint_detail_uncapped(
     summary: &str,
     compressed: Option<&CompressedCheckpoint>,
     lookup_history: &[String],
@@ -2465,7 +2481,25 @@ pub fn derive_checkpoint_detail(
          - 查兄弟或前任任务流水：`checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"<关键词>\")`（禁止用 shell/python 手翻 `~/.humanagent/tasks/`）\n\
          - 下一轮如需核对已查文件、行号、命令或报错原文，先看上方查询历史与已核验事实并按 `seq` / `keyword` 回查流水，避免重复通读或盲目重搜。"
     ));
-    cap_checkpoint_detail_preserving_footer(sections.join("\n\n"))
+    sections.join("\n\n")
+}
+
+pub fn derive_checkpoint_detail(
+    summary: &str,
+    compressed: Option<&CompressedCheckpoint>,
+    lookup_history: &[String],
+    checkpoint_id: &str,
+    journal_from_seq: Option<u64>,
+    journal_to_seq: Option<u64>,
+) -> String {
+    cap_checkpoint_detail_preserving_footer(derive_checkpoint_detail_uncapped(
+        summary,
+        compressed,
+        lookup_history,
+        checkpoint_id,
+        journal_from_seq,
+        journal_to_seq,
+    ))
 }
 
 pub fn commit_checkpoint(
@@ -2744,7 +2778,7 @@ impl PreparedCheckpoint {
     }
 }
 
-const MAX_FALLBACK_KEY_FACT_CHARS: usize = 240;
+const MAX_FALLBACK_KEY_FACT_CHARS: usize = 600;
 
 fn derive_fallback_key_fact(
     summary: &str,
@@ -3331,7 +3365,7 @@ mod tests {
         assert_eq!(history[0], "[seq=3->4] code.search derive_checkpoint_detail @ crates");
         assert_eq!(history[1], "[seq=5->6] read_file src/a.rs (L1-50)");
 
-        for i in 0..40u64 {
+        for i in 0..70u64 {
             entries.push(mk(10 + i, "tool.call", BTreeMap::from([
                 ("callId".into(), serde_json::json!(format!("bulk-{i}"))),
                 ("name".into(), serde_json::json!("read_file")),
@@ -3340,7 +3374,7 @@ mod tests {
         }
         let capped = extract_lookup_history_from_journal(&entries, 1, 100);
         assert_eq!(capped.len(), MAX_CHECKPOINT_LOOKUP_HISTORY);
-        assert!(capped.last().unwrap().contains("src/f39.rs"));
+        assert!(capped.last().unwrap().contains("src/f69.rs"));
     }
 
     #[test]
@@ -3713,8 +3747,8 @@ mod tests {
             .expect("valid test snapshot")
         };
 
-        // 1. Seeds from compressed.result (preferred over summary), normalized and capped at 240 chars.
-        let long_result = format!("  {}  ", "fact-word ".repeat(35));
+        // 1. Seeds from compressed.result (preferred over summary), normalized and capped at 600 chars.
+        let long_result = format!("  {}  ", "fact-word ".repeat(75));
         let mut prepared_res = prepare_checkpoint(CommitCheckpointInput {
             outcome: "succeeded".into(),
             summary: "short summary".into(),
@@ -3739,7 +3773,7 @@ mod tests {
         );
         let res_facts = &prepared_res.data().compressed.as_ref().unwrap().key_facts;
         assert_eq!(res_facts.len(), 1);
-        assert_eq!(res_facts[0].chars().count(), 240);
+        assert_eq!(res_facts[0].chars().count(), 600);
         assert!(res_facts[0].ends_with('…'));
         assert!(res_facts[0].starts_with("fact-word "));
 

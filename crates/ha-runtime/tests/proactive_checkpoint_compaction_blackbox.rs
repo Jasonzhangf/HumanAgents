@@ -771,8 +771,12 @@ async fn mandatory_human_reply_gate_allows_one_fast_check_then_blocks_silent_exe
             }
             2 => {
                 assert!(
-                    s.contains("交互必回门禁"),
-                    "step 3 must see 交互必回门禁 rejection after 2nd silent exec batch"
+                    s.contains("[交互提醒]") && !s.contains("交互必回门禁"),
+                    "step 3 must keep emitting non-blocking [交互提醒] without hard-skipping tools"
+                );
+                assert!(
+                    s.contains("silent-2"),
+                    "step 3 must observe that exec_command executed (not hard-skipped)"
                 );
                 mock_responses_tool_sse(
                     "call-user-reply",
@@ -869,8 +873,8 @@ async fn mandatory_human_reply_gate_allows_one_fast_check_then_blocks_silent_exe
         &journal_text[journal_text.len().saturating_sub(1000)..]
     );
     assert!(
-        journal_text.contains("交互必回门禁"),
-        "journal must record the 交互必回门禁 rejection"
+        !journal_text.contains("交互必回门禁"),
+        "journal must NOT record a hard-skip 交互必回门禁 rejection"
     );
     assert!(
         journal_text.contains("收到，我已核查完毕"),

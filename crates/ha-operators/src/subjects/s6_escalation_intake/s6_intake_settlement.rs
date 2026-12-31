@@ -816,15 +816,23 @@ const DETERMINISTIC_INTAKE_FASTPATH_TABLE: &[DeterministicIntakeFastPathRule] = 
         has_session_binding: Some(true),
         is_global_ceo_routing: Some(false),
         explicit_mode_is_steer: Some(false),
-        decision: DeterministicIntakeFastPathDecision::FallbackLlmClassify,
+        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend,
     },
     DeterministicIntakeFastPathRule {
         has_bound_steerable_task: Some(false),
         competing_cardinality: Some(ActiveTaskCardinality::Single),
         has_session_binding: Some(true),
         is_global_ceo_routing: Some(true),
-        explicit_mode_is_steer: None,
-        decision: DeterministicIntakeFastPathDecision::FallbackLlmClassify,
+        explicit_mode_is_steer: Some(true),
+        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer,
+    },
+    DeterministicIntakeFastPathRule {
+        has_bound_steerable_task: Some(false),
+        competing_cardinality: Some(ActiveTaskCardinality::Single),
+        has_session_binding: Some(true),
+        is_global_ceo_routing: Some(true),
+        explicit_mode_is_steer: Some(false),
+        decision: DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend,
     },
     DeterministicIntakeFastPathRule {
         has_bound_steerable_task: Some(false),
@@ -1652,8 +1660,8 @@ mod deterministic_intake_tests {
             .unwrap(),
             DeterministicIntakeFastPathDecision::DispatchIdleSession
         );
-        // Unbound non-CEO session with single active root task in default mode falls back to LLM,
-        // while explicit steer mode steers directly.
+        // Single active session-bound root task always routes deterministically to the single
+        // coordinator (no sibling root splitting in main).
         assert_eq!(
             evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
                 has_bound_steerable_task: false,
@@ -1663,7 +1671,7 @@ mod deterministic_intake_tests {
                 explicit_mode_is_steer: false,
             })
             .unwrap(),
-            DeterministicIntakeFastPathDecision::FallbackLlmClassify
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
         );
         assert_eq!(
             evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
@@ -1676,7 +1684,7 @@ mod deterministic_intake_tests {
             .unwrap(),
             DeterministicIntakeFastPathDecision::RouteBoundRootTaskSteer
         );
-        // Genuine cross-task ambiguity across multiple active tasks falls back to LLM.
+        // Genuine cross-task ambiguity across multiple legacy active tasks falls back to LLM.
         assert_eq!(
             evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
                 has_bound_steerable_task: false,
@@ -1688,7 +1696,7 @@ mod deterministic_intake_tests {
             .unwrap(),
             DeterministicIntakeFastPathDecision::FallbackLlmClassify
         );
-        // Global CEO with active tasks and no explicit target falls back to LLM.
+        // Global CEO single active session-bound root also routes deterministically.
         assert_eq!(
             evaluate_deterministic_intake_fastpath(DeterministicIntakeFastPathFacts {
                 has_bound_steerable_task: false,
@@ -1698,7 +1706,7 @@ mod deterministic_intake_tests {
                 explicit_mode_is_steer: false,
             })
             .unwrap(),
-            DeterministicIntakeFastPathDecision::FallbackLlmClassify
+            DeterministicIntakeFastPathDecision::RouteBoundRootTaskAmend
         );
     }
 

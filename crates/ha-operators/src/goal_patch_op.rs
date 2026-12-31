@@ -81,7 +81,15 @@ pub fn fold_portfolio_goals(
                 {
                     existing.last_patch_seq = p.patch_seq;
                     if let Some(st) = next_status {
-                        existing.status = st;
+                        existing.status = if st.eq_ignore_ascii_case("reopened") {
+                            "active".to_string()
+                        } else {
+                            st
+                        };
+                    } else if is_terminal_portfolio_goal_status(&existing.status)
+                        && p.mode == GoalPatchMode::Append
+                    {
+                        existing.status = "active".to_string();
                     }
                     for lid in &p.linked_task_ids {
                         let clean = lid.trim();
@@ -121,7 +129,7 @@ pub fn fold_portfolio_goals(
     (global_replace, global_appends, items)
 }
 
-/// Returns all non-terminal portfolio goal short tags (e.g. `["goal:A", "goal:B"]`) in order.
+    /// Returns all non-terminal portfolio goal short tags (e.g. `["goal:A", "goal:B"]`) in order.
 pub fn active_portfolio_goal_ids(patches: &[GoalPatchEntry]) -> Vec<String> {
     let (_, _, items) = fold_portfolio_goals(patches, None);
     items
@@ -129,6 +137,44 @@ pub fn active_portfolio_goal_ids(patches: &[GoalPatchEntry]) -> Vec<String> {
         .filter(|it| !is_terminal_portfolio_goal_status(&it.status))
         .map(|it| it.goal_id)
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentGoalCatalogItem {
+    pub task_id: String,
+    pub goal_tags: Vec<String>,
+    pub title: String,
+    pub outcome: String,
+    pub final_checkpoint_id: String,
+}
+
+/// Renders a compact read-only `<recent-goals-catalog>` for discontinuous follow-up edits on
+/// previously closed tasks without mixing their context into the active goal.
+pub fn format_recent_goals_catalog(
+    entries: &[RecentGoalCatalogItem],
+    limit: usize,
+) -> Option<String> {
+    if entries.is_empty() || limit == 0 {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(entries.len().min(limit) + 2);
+    lines.push("<recent-goals-catalog>".to_string());
+    for item in entries.iter().take(limit) {
+        let tags = if item.goal_tags.is_empty() {
+            "untagged".to_string()
+        } else {
+            item.goal_tags.join(",")
+        };
+        let title_clean = item.title.replace('\n', " ");
+        let (title_preview, _) = parse_gate::truncate_chars(title_clean.trim(), 80, "...");
+        lines.push(format!(
+            "- [{} | {} | {}] {} (finalCheckpoint={})",
+            item.task_id, tags, item.outcome, title_preview, item.final_checkpoint_id
+        ));
+    }
+    lines.push("如需追改以上历史目标，先调用 checkpoint.read(taskId=\"...\", checkpointId=\"...\") 按需展开上下文，再调用 task.update_goal(goalId=\"goal:...\", mode=\"reopen_append\", baseCheckpointId=\"...\", goal=\"...\") 重新挂回活跃账本。".to_string());
+    lines.push("</recent-goals-catalog>".to_string());
+    Some(lines.join("\n"))
 }
 
 fn format_live_portfolio_mapping_summary(items: &[PortfolioGoalItem]) -> String {

@@ -60,6 +60,31 @@ impl JsonlStore {
         }))
     }
 
+    /// Atomically persists a lossless overflow blob (e.g. full tool trace output or full
+    /// checkpoint detail) under `<task_dir>/blobs/<safe_filename>` so inline records stay
+    /// bounded while raw data remains 100% recoverable on demand.
+    pub fn persist_task_blob(
+        &self,
+        task_id: &str,
+        filename: &str,
+        content: &str,
+    ) -> Result<std::path::PathBuf, KernelError> {
+        let safe_name = ha_types::sanitize_agent_dir_key(filename);
+        let clean = safe_name.trim_matches('.');
+        if clean.is_empty() || clean.contains("..") {
+            return Err(KernelError::Invalid(format!(
+                "invalid task blob filename: {filename}"
+            )));
+        }
+        let dir = self.task_dir(task_id).join("blobs");
+        std::fs::create_dir_all(&dir)?;
+        let target = dir.join(clean);
+        let tmp = dir.join(format!(".{clean}.{}.tmp", Uuid::new_v4()));
+        std::fs::write(&tmp, content.as_bytes())?;
+        std::fs::rename(&tmp, &target)?;
+        Ok(target)
+    }
+
     /// A failed fsync can still leave a visible checkpoint. Never discard a
     /// referenced tail, even if the publishing call returned an error.
     pub fn discard_checkpoint_tail(&self, task_id: &str, recovery: &Value) -> Result<(), KernelError> {

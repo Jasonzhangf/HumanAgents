@@ -13,8 +13,6 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
 
-const MAX_PARENT_HANDOFF_DIGEST_CHARS: usize = 1_200;
-
 fn truncate_chars_compact(s: &str, max_chars: usize) -> String {
     let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if trimmed.chars().count() <= max_chars {
@@ -27,7 +25,10 @@ fn truncate_chars_compact(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn build_compact_parent_handoff_digest(parent: &TaskSnapshot) -> Option<String> {
+fn build_compact_parent_handoff_digest(
+    parent: &TaskSnapshot,
+    max_chars: usize,
+) -> Option<String> {
     let active_ckpt = parent
         .active_checkpoint_id
         .as_deref()
@@ -112,7 +113,7 @@ fn build_compact_parent_handoff_digest(parent: &TaskSnapshot) -> Option<String> 
     let mut used = fixed_chars;
     for line in body_lines {
         let line_len = line.chars().count() + 1;
-        if used.saturating_add(line_len) > MAX_PARENT_HANDOFF_DIGEST_CHARS {
+        if used.saturating_add(line_len) > max_chars {
             break;
         }
         used = used.saturating_add(line_len);
@@ -845,7 +846,14 @@ async fn execute_single_swarm_spawn_with_snap(
                         .is_some_and(|p| !p.is_empty())
                     && !plan.task_input.directive.contains("<parent-handoff-digest")
                 {
-                    if let Some(digest) = build_compact_parent_handoff_digest(ctx.snap) {
+                    let max_digest_chars = ctx
+                        .rt
+                        .bedrock_tunables()
+                        .context
+                        .parent_handoff_digest_max_chars;
+                    if let Some(digest) =
+                        build_compact_parent_handoff_digest(ctx.snap, max_digest_chars)
+                    {
                         plan.task_input.directive =
                             format!("{}\n\n{digest}", plan.task_input.directive);
                     }

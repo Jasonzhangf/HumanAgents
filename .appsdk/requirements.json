@@ -1052,9 +1052,36 @@
         "version": 1
       },
       "version": 39
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "可以，将决策记入项目记忆，然后开始修复，用非手写逻辑配置的方式唯一配置这些参数，用芯片实现",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-kv-multitask-lossless-chip-20261231",
+        "requirement_id": "humanagent-kv-multitask-lossless-chip",
+        "text": "Preserve KV-cache checkpoint prefix across standby/compaction, converge single-coordinator multi-task routing with recent-goals catalog, remove workflow hard intercepts, and enforce lossless storage with bounded presentation via unified ContextTunables and pure policy chip storage_presentation_policy_op.\nappsdk-feature: {\"feature_id\":\"FEAT-kv-multitask-lossless-chip\",\"files\":[\"crates/ha-operators/src/bedrock_tunables_op.rs\",\"crates/ha-operators/src/closeout_checklist_op.rs\",\"crates/ha-operators/src/fsm/bug_fsm_op.rs\",\"crates/ha-operators/src/fsm/storage_presentation_policy_op.rs\",\"crates/ha-operators/src/subjects/s5_turn_settlement/s5_close_turn_execution_plan.rs\",\"crates/ha-operators/src/subjects/s6_escalation_intake/s6_intake_settlement.rs\",\"crates/ha-types/src/bedrock_tunables.rs\"],\"acceptance_cmd\":\"cargo test -p ha-runtime --test bug_0009_runtime_blackbox --test post0244_balance_and_spine_blackbox --test proactive_checkpoint_compaction_blackbox\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "可以，将决策记入项目记忆，然后开始修复，用非手写逻辑配置的方式唯一配置这些参数，用芯片实现",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-kv-multitask-lossless-chip",
+        "status": "active",
+        "text": "Preserve KV-cache checkpoint prefix across standby/compaction, converge single-coordinator multi-task routing with recent-goals catalog, remove workflow hard intercepts, and enforce lossless storage with bounded presentation via unified ContextTunables and pure policy chip storage_presentation_policy_op.\nappsdk-feature: {\"feature_id\":\"FEAT-kv-multitask-lossless-chip\",\"files\":[\"crates/ha-operators/src/bedrock_tunables_op.rs\",\"crates/ha-operators/src/closeout_checklist_op.rs\",\"crates/ha-operators/src/fsm/bug_fsm_op.rs\",\"crates/ha-operators/src/fsm/storage_presentation_policy_op.rs\",\"crates/ha-operators/src/subjects/s5_turn_settlement/s5_close_turn_execution_plan.rs\",\"crates/ha-operators/src/subjects/s6_escalation_intake/s6_intake_settlement.rs\",\"crates/ha-types/src/bedrock_tunables.rs\"],\"acceptance_cmd\":\"cargo test -p ha-runtime --test bug_0009_runtime_blackbox --test post0244_balance_and_spine_blackbox --test proactive_checkpoint_compaction_blackbox\"}",
+        "version": 1
+      },
+      "version": 40
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 39
+  "version": 40
 }

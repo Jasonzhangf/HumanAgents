@@ -137,8 +137,8 @@ fn turn_end_idle_never_routes_to_commit_admitted_close_or_conclusion_card() {
             )
             .expect("post commit plan");
         assert!(
-            plan.fold_context_on_standby,
-            "interactive Idle turn.end must fold context on standby"
+            !plan.fold_context_on_standby,
+            "interactive Idle turn.end must NOT fold context on standby (preserves KV cache)"
         );
         assert_eq!(
             plan.user_delivery_mode,

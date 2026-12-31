@@ -1187,7 +1187,8 @@ impl KernelRuntime {
         if agent_key.is_empty() || session_id.is_empty() {
             return None;
         }
-        let prev = {
+        let catalog_limit = self.bedrock_tunables().context.recent_goals_catalog_limit;
+        let mut closed_roots: Vec<Arc<TaskSnapshot>> = {
             let st = self.read_scheduler();
             st.tasks
                 .values()
@@ -1200,9 +1201,11 @@ impl KernelRuntime {
                         && t.session_id.as_deref().map(str::trim) == Some(session_id)
                         && !t.checkpoints.is_empty()
                 })
-                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
                 .cloned()
-        }?;
+                .collect()
+        };
+        closed_roots.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let prev = closed_roots.first()?;
         let lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
             &prev.checkpoints,
             prev.active_checkpoint_id.as_deref(),
@@ -1212,12 +1215,60 @@ impl KernelRuntime {
             .last()
             .copied()
             .or(prev.checkpoint.as_ref())
-            .filter(|ck| ck.outcome != "continued")?;
-        Some(ha_operators::context_op::render_recent_session_delivery_handoff(
-            &prev.task_id,
-            prev_ckpt,
-            &[],
-        ))
+            .filter(|ck| ck.outcome != "continued");
+        let handoff = prev_ckpt.map(|ck| {
+            ha_operators::context_op::render_recent_session_delivery_handoff(
+                &prev.task_id,
+                ck,
+                &[],
+            )
+        });
+        let catalog_items: Vec<ha_operators::goal_patch_op::RecentGoalCatalogItem> = closed_roots
+            .iter()
+            .take(catalog_limit)
+            .filter_map(|t| {
+                let t_lineage = ha_operators::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+                    &t.checkpoints,
+                    t.active_checkpoint_id.as_deref(),
+                );
+                let final_ckpt = t_lineage
+                    .active_spine
+                    .last()
+                    .copied()
+                    .or(t.checkpoint.as_ref())?;
+                let mut goal_tags: Vec<String> = Vec::new();
+                for tag in &final_ckpt.tags {
+                    if tag.starts_with("goal:") && !goal_tags.iter().any(|x| x == tag) {
+                        goal_tags.push(tag.clone());
+                    }
+                }
+                for p in &t.goal_patches {
+                    if let Some(gid) = p.goal_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let norm = ha_types::normalize_goal_short_tag(gid);
+                        if !norm.is_empty() && !goal_tags.iter().any(|x| x == &norm) {
+                            goal_tags.push(norm);
+                        }
+                    }
+                }
+                Some(ha_operators::goal_patch_op::RecentGoalCatalogItem {
+                    task_id: t.task_id.clone(),
+                    goal_tags,
+                    title: t.title.clone(),
+                    outcome: final_ckpt.outcome.clone(),
+                    final_checkpoint_id: final_ckpt.checkpoint_id.clone(),
+                })
+            })
+            .collect();
+        let catalog = ha_operators::goal_patch_op::format_recent_goals_catalog(
+            &catalog_items,
+            catalog_limit,
+        );
+        match (handoff, catalog) {
+            (Some(h), Some(c)) => Some(format!("{h}\n\n{c}")),
+            (Some(h), None) => Some(h),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        }
     }
 
     pub(crate) fn assemble_turn_context(
@@ -2402,45 +2453,6 @@ impl KernelRuntime {
         Ok(())
     }
 
-    /// Shared standby fold exit for interactive sessions parking into `Waiting` / `Idle`
-    /// with a committed `TurnTerminal` checkpoint (`turn.end` and external-CLI plain-text yield).
-    pub(crate) fn fold_task_standby_checkpoint(
-        &self,
-        task_id: &str,
-        holder_agent: &str,
-        committed: &TaskSnapshot,
-    ) -> Result<(), RetryError> {
-        let Some(ckpt_id) = committed.active_checkpoint_id.as_deref() else {
-            return Ok(());
-        };
-        let before_tokens = self
-            .snapshot_task_live_stats(task_id)
-            .map(|s| s.last_request_input_tokens as usize)
-            .unwrap_or(0);
-        let provisional_receipt = build_fold_commit_receipt_pure(
-            committed,
-            committed.checkpoints.len(),
-            false,
-            before_tokens,
-            0,
-            Some(ckpt_id),
-        );
-        let after_tokens = self.estimate_context_tokens_for_snapshot_with_fold_receipt(
-            committed,
-            holder_agent,
-            &provisional_receipt,
-        );
-        let receipt = build_fold_commit_receipt_pure(
-            committed,
-            committed.checkpoints.len(),
-            false,
-            before_tokens,
-            after_tokens,
-            Some(ckpt_id),
-        );
-        self.commit_context_fold_boundary(task_id, Some(holder_agent), receipt, Some(after_tokens))
-    }
-
     pub(crate) fn prepare_step_context_budget(
         &self,
         task_id: &str,
@@ -2806,6 +2818,45 @@ impl KernelRuntime {
             .persist_checkpoint_tail(task_id, rot.retained_steps, &rot.retained)
             .map_err(|err| context_error("context.checkpoint", format!("保存保留轮次失败：{err}")))?;
         draft.set_recovery_state(recovery.clone());
+        let detail_limit = self.bedrock_tunables().context.checkpoint_detail_inline_chars;
+        let raw_detail = ha_operators::checkpoint_op::derive_checkpoint_detail_uncapped(
+            &draft.data().summary,
+            draft.data().compressed.as_ref(),
+            &draft.data().lookup_history,
+            &draft.data().checkpoint_id,
+            draft.data().journal_from_seq,
+            draft.data().journal_to_seq,
+        );
+        let full_detail = if draft.data().detail.chars().count() > raw_detail.chars().count() {
+            draft.data().detail.clone()
+        } else {
+            raw_detail
+        };
+        if ha_operators::fsm::evaluate_lossless_blob_spill_policy(
+            full_detail.chars().count(),
+            detail_limit,
+        ) == ha_operators::fsm::LosslessBlobSpillAction::SpillLosslessBlobAndPreview
+        {
+            let blob_name = format!("ckpt-{}-detail.md", draft.data().checkpoint_id);
+            let blob_path = match self
+                .store
+                .persist_task_blob(task_id, &blob_name, &full_detail)
+            {
+                Ok(p) => Some(p.display().to_string()),
+                Err(err) => {
+                    eprintln!(
+                        "[context.rotate] lossless detail blob write failed for {task_id}/{blob_name}: {err}"
+                    );
+                    None
+                }
+            };
+            let bounded = ha_operators::checkpoint_op::apply_lossless_detail_bound(
+                &full_detail,
+                detail_limit,
+                blob_path.as_deref(),
+            );
+            draft.set_detail(bounded);
+        }
         let saved_ckpt_id = draft.data().checkpoint_id.clone();
         let saved_ckpt_outcome = draft.data().outcome.clone();
         if let Err(err) = draft.commit(&self.store, task_id, None) {

@@ -163,7 +163,9 @@ const FALSE_BOOL_TOKENS: &[(&str, ())] = &[
 
 pub const PRE_CLOSE_NUDGE_MESSAGE: &str = "Quick closeout check before finishing this succeeded turn (you ran write/exec/external tools): 1) goalsDone — are all requested goals complete? 2) verified — were changes/outputs verified (or true if N/A)? 3) resourcesCleaned — were temp files, background processes, worktrees, or ad-hoc resources created in this turn cleaned up (or true if none)? If anything remains, finish or clean it now; otherwise re-call `turn.end` / `task.close` with `closeoutChecklist: {\"goalsDone\": true, \"verified\": true, \"resourcesCleaned\": true}` (optional `learned` and `note` are also persisted to the checkpoint).";
 
-pub const WRITE_THEN_VERIFY_MESSAGE: &str = "Write-Then-Verify check before closing `outcome=\"succeeded\"`: you modified workspace files without a post-write verification step (or marked `closeoutChecklist.verified` / `goalsDone` false). Run 1 direct verification command/read against the Done Condition first, then re-call `turn.end` / `task.close` with `closeoutChecklist: {\"goalsDone\": true, \"verified\": true, \"resourcesCleaned\": true}` (or state an explicit verification exemption in `note`; a subsequent retry in this epoch will not deadlock).";
+pub const CONTRADICTORY_CLOSEOUT_MESSAGE: &str = "Contradictory closeout rejected: you explicitly set closeoutChecklist.verified=false or goalsDone=false while requesting outcome=\"succeeded\". Either run 1 verification step and update the checklist truthfully, or close with an accurate non-succeeded outcome (\"stopped\" / \"failed\").";
+
+pub const WRITE_THEN_VERIFY_MESSAGE: &str = "Write-Then-Verify reminder: you modified workspace files without a post-write verification step. This closeout was allowed (non-blocking), and you should verify the changed files or note the exemption clearly in future closeouts.";
 
 const CONFIRMED_FILE_WRITE_TOOLS: &[(&str, ())] = &[
     ("write_file", ()),
@@ -1251,6 +1253,7 @@ pub enum PreCloseChecklistDecision {
     Allow,
     NudgeOnce { message: String },
     RequireVerificationOnce { message: String },
+    RejectContradictoryCloseout { message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1258,6 +1261,7 @@ enum GateAction {
     Allow,
     NudgeOnce,
     RequireVerificationOnce,
+    RejectContradictoryCloseout,
 }
 
 struct PreCloseGateRow {
@@ -1277,6 +1281,18 @@ const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
         id: "allow_non_terminal",
         matches: |i| !i.is_terminal_closeout,
         action: GateAction::Allow,
+    },
+    PreCloseGateRow {
+        id: "reject_explicitly_unverified_succeeded",
+        matches: |i| {
+            i.outcome_is_succeeded
+                && !i.role_exempt
+                && !i.role_is_daemon_exempt
+                && !i.delivery_outcome_exempt
+                && i.checklist_explicitly_unverified
+                && !i.verification_exemption_noted
+        },
+        action: GateAction::RejectContradictoryCloseout,
     },
     PreCloseGateRow {
         id: "allow_already_prompted_this_epoch",
@@ -1303,11 +1319,8 @@ const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
         action: GateAction::Allow,
     },
     PreCloseGateRow {
-        id: "require_verification_after_file_write_once",
-        matches: |i| {
-            (i.has_unverified_file_write || i.checklist_explicitly_unverified)
-                && !i.verification_exemption_noted
-        },
+        id: "remind_verification_after_file_write_once",
+        matches: |i| i.has_unverified_file_write && !i.verification_exemption_noted,
         action: GateAction::RequireVerificationOnce,
     },
     PreCloseGateRow {
@@ -1328,7 +1341,8 @@ const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
 ];
 
 /// Evaluates whether the current closeout call should proceed immediately, emit
-/// a single gentle reminder, or require 1 post-write verification step.
+/// a single non-blocking reminder, or reject an explicitly self-contradictory
+/// `verified=false`/`goalsDone=false` + `succeeded` submission.
 pub fn evaluate_pre_close_checklist_gate(
     input: &PreCloseChecklistGateInput,
 ) -> PreCloseChecklistDecision {
@@ -1351,6 +1365,11 @@ pub fn evaluate_pre_close_checklist_gate(
         GateAction::RequireVerificationOnce => PreCloseChecklistDecision::RequireVerificationOnce {
             message: WRITE_THEN_VERIFY_MESSAGE.to_string(),
         },
+        GateAction::RejectContradictoryCloseout => {
+            PreCloseChecklistDecision::RejectContradictoryCloseout {
+                message: CONTRADICTORY_CLOSEOUT_MESSAGE.to_string(),
+            }
+        }
     }
 }
 

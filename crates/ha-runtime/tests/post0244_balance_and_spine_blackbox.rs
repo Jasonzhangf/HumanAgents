@@ -149,69 +149,50 @@ async fn closeout_catches_blind_verified_true_after_unverified_file_write_and_pa
             }
         }),
     );
+    // 1. Explicit self-contradictory `verified: false` + `outcome: "succeeded"` MUST be rejected.
+    let contradictory_call = mk_call(
+        "end-contra",
+        "turn.end",
+        json!({
+            "outcome": "succeeded",
+            "deliveryOutcome": "verified_delivered",
+            "summary": "Edited parser.rs",
+            "closeoutChecklist": {
+                "goalsDone": true,
+                "verified": false,
+                "resourcesCleaned": true
+            }
+        }),
+    );
+    let contra_res = rt
+        .handle_kernel_tool(&tid, &snap, holder, &contradictory_call, &[])
+        .await
+        .expect("handle contradictory turn.end");
+    assert!(
+        !contra_res.ok && contra_res.output.contains("Contradictory closeout rejected"),
+        "explicit verified:false + succeeded must be rejected, got: {}",
+        contra_res.output
+    );
+
+    // 2. Unverified write with `verified: true` succeeds non-blockingly with a Write-Then-Verify reminder.
     let first_res = rt
         .handle_kernel_tool(&tid, &snap, holder, &close_call, &[])
         .await
         .expect("handle turn.end");
     assert!(
-        !first_res.ok,
-        "blind `verified: true` after unverified `edit_file` must trigger 1-shot Write-Then-Verify check, got: {}",
+        first_res.ok,
+        "unverified write without explicit contradiction must proceed non-blockingly, got: {}",
         first_res.output
     );
-
-    rt.store
-        .append(
-            &jp,
-            "tool.call",
-            BTreeMap::from([
-                ("callId".into(), json!("v-1")),
-                ("name".into(), json!("exec.op")),
-                ("arguments".into(), json!({"action": "run", "command": "cargo test parser"})),
-            ]),
-        )
-        .expect("record verify call");
-    rt.store
-        .append(
-            &jp,
-            "tool.result",
-            BTreeMap::from([
-                ("callId".into(), json!("v-1")),
-                ("name".into(), json!("exec.op")),
-                ("ok".into(), json!(true)),
-                ("output".into(), json!("test result: ok. 4 passed")),
-            ]),
-        )
-        .expect("record verify result");
-
-    let snap_after_verify = rt.store.rebuild_task_snapshot(&tid).expect("rebuild after verify");
-    rt.cache_task_snapshot(&tid, snap_after_verify.clone());
-    let second_res = rt
-        .handle_kernel_tool(
-            &tid,
-            &snap_after_verify,
-            holder,
-            &mk_call(
-                "end-2",
-                "turn.end",
-                json!({
-                    "outcome": "succeeded",
-                    "deliveryOutcome": "verified_delivered",
-                    "summary": "Edited parser.rs and verified 4 tests pass",
-                    "closeoutChecklist": {
-                        "goalsDone": true,
-                        "verified": true,
-                        "resourcesCleaned": true
-                    }
-                }),
-            ),
-            &[],
-        )
-        .await
-        .expect("handle second turn.end");
+    let saved_snap = rt.store.rebuild_task_snapshot(&tid).expect("rebuild after close");
+    let last_note = saved_snap
+        .checkpoints
+        .last()
+        .and_then(|c| c.note.as_deref())
+        .unwrap_or("");
     assert!(
-        second_res.ok,
-        "turn.end after real verification must succeed immediately: {}",
-        second_res.output
+        last_note.contains("Write-Then-Verify reminder"),
+        "checkpoint note must record non-blocking Write-Then-Verify reminder, got: {last_note}"
     );
 
     drop(std::fs::remove_dir_all(&dir));

@@ -191,18 +191,6 @@ impl KernelRuntime {
             self.emit_explicit_session_conclusion_if_top_level(id, outcome, &summary, text);
             return;
         }
-        if matches!(effect, WaitForDelegations { .. } | WaitForTimer)
-            && ha_operators::subjects::s5_turn_settlement::s5_close_turn_execution_plan::should_fold_context_on_turn_end(
-                ha_types::CloseTurnEffectKind::Wait,
-                ha_operators::stats_op::is_user_facing_role(
-                    ha_types::ConsoleAgentRole::from_agent_key(holder),
-                ),
-            )
-        {
-            if let Err(err) = self.fold_task_standby_checkpoint(id, holder, &committed) {
-                eprintln!("[backend_dispatch] standby context fold failed for {id}: {err}");
-            }
-        }
         self.cache_task_snapshot(id, committed);
         if matches!(effect, DisplayShared | WaitForDelegations { display: true }) {
             self.append_chat("assistant", text, Some(holder), Some(id), &[]);

@@ -50,6 +50,15 @@ pub struct ContextTunables {
     pub thinking_budget_medium: usize,
     pub thinking_budget_high: usize,
     pub thinking_budget_max: usize,
+    pub trace_tool_output_inline_chars: usize,
+    pub checkpoint_detail_inline_chars: usize,
+    pub checkpoint_key_facts_max: usize,
+    pub checkpoint_artifacts_max: usize,
+    pub checkpoint_lookup_history_max: usize,
+    pub fallback_key_fact_max_chars: usize,
+    pub prompt_next_goal_max_chars: usize,
+    pub parent_handoff_digest_max_chars: usize,
+    pub recent_goals_catalog_limit: usize,
     #[serde(default)]
     pub prompt_section_overrides: BTreeMap<String, String>,
 }
@@ -91,6 +100,15 @@ impl Default for ContextTunables {
             thinking_budget_medium: 8_192,
             thinking_budget_high: 16_384,
             thinking_budget_max: 32_768,
+            trace_tool_output_inline_chars: 65_536,
+            checkpoint_detail_inline_chars: 32_000,
+            checkpoint_key_facts_max: 128,
+            checkpoint_artifacts_max: 64,
+            checkpoint_lookup_history_max: 64,
+            fallback_key_fact_max_chars: 600,
+            prompt_next_goal_max_chars: 4_000,
+            parent_handoff_digest_max_chars: 3_200,
+            recent_goals_catalog_limit: 20,
             prompt_section_overrides: BTreeMap::new(),
         }
     }

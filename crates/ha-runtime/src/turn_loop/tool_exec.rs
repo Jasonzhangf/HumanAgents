@@ -205,7 +205,6 @@ pub(crate) struct ReducedToolRecord {
     pub needs_spill: bool,
 }
 
-const MAX_TRACE_TOOL_OUTPUT_CHARS: usize = 64 * 1024;
 pub(crate) const MAX_PERSISTED_FILE_CHANGES: usize = 64;
 const MAX_PERSISTED_FILE_CHANGES_WITH_DIFF: usize = 16;
 const MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS: usize = 4_000;
@@ -316,11 +315,21 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
             .or_else(|| clip_diff_chars(sem.diff.as_deref(), MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS));
         cloned
     });
-    let (bounded_trace_output, trace_output_truncated) = clip_chars(
-        &tr.output,
-        MAX_TRACE_TOOL_OUTPUT_CHARS,
-        "\n... [trace output truncated at 64K chars]",
-    );
+    let trace_inline_limit = ctx_tunables.trace_tool_output_inline_chars;
+    let orig_chars = tr.output.chars().count();
+    let should_spill_trace_blob = ha_operators::fsm::evaluate_lossless_blob_spill_policy(
+        orig_chars,
+        trace_inline_limit,
+    ) == ha_operators::fsm::LosslessBlobSpillAction::SpillLosslessBlobAndPreview;
+    let (bounded_trace_output, trace_output_truncated) = if should_spill_trace_blob {
+        clip_chars(
+            &tr.output,
+            trace_inline_limit,
+            &format!("\n... [trace preview bounded at {trace_inline_limit} chars]"),
+        )
+    } else {
+        (tr.output.clone(), false)
+    };
 
     let mut trace_entry = BTreeMap::new();
     trace_entry.insert("callId".into(), Value::String(tr.call_id.clone()));
@@ -331,6 +340,7 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
     if trace_output_truncated {
         trace_entry.insert("outputTruncated".into(), Value::Bool(true));
         trace_entry.insert("originalOutputBytes".into(), Value::from(tr.output.len() as u64));
+        trace_entry.insert("originalOutputChars".into(), Value::from(orig_chars as u64));
     }
     if let Some(ref sem) = bounded_semantic {
         trace_entry.insert("semantic".into(), json!(sem));
@@ -566,9 +576,8 @@ impl KernelRuntime {
         // Count tool calls strictly for telemetry observability; zero artificial request/call caps.
         state.turn_tool_calls_used = state.turn_tool_calls_used.saturating_add(tool_calls.len());
 
-        // Mandatory human-reply gate for user-facing interactive roles:
-        // Allow 1 fast check batch on new human input; if still unanswered on the next batch,
-        // block silent execution/orchestration tools until a user-facing reply tool is included.
+        // Non-blocking human-reply reminder for user-facing interactive roles:
+        // Driven by pure policy table `SILENT_EXEC_REMINDER_POLICY_TABLE`; never hard-skips tools.
         let role_can_chat = ha_operators::fsm::lookup_role_policy_for_key(
             holder,
             snap.policy_subagent_role(),
@@ -578,18 +587,13 @@ impl KernelRuntime {
         let batch_has_user_reply = tool_calls
             .iter()
             .any(ha_operators::fsm::is_user_reply_tool_call);
-        let mut emit_unanswered_human_reminder = false;
-        let mut block_silent_exec = false;
-        if role_can_chat {
-            if batch_has_user_reply {
-                state.unanswered_human_steps = None;
-            } else if state.unanswered_human_steps == Some(0) {
-                state.unanswered_human_steps = Some(1);
-                emit_unanswered_human_reminder = true;
-            } else if state.unanswered_human_steps.is_some_and(|n| n >= 1) {
-                block_silent_exec = true;
-            }
-        }
+        let reply_reminder = ha_operators::fsm::evaluate_silent_exec_reminder(
+            role_can_chat,
+            batch_has_user_reply,
+            state.unanswered_human_steps,
+        );
+        state.unanswered_human_steps = reply_reminder.next_unanswered_steps;
+        let emit_unanswered_human_reminder = reply_reminder.emit_non_blocking_reminder;
 
         // Execute pre-dispatch gate through S5 Subject `S5_TOOL_EXEC_GATE`
         // (`AssembleEffectiveSandbox -> FilterAuthorizedToolCalls -> PlanToolBatchExecution`).
@@ -954,13 +958,6 @@ impl KernelRuntime {
                     "[tool skipped: earlier tool paused or ended this turn]"
                 };
                 (skipped(reason), 0)
-            } else if block_silent_exec
-                && ha_operators::fsm::is_gated_silent_exec_tool(&call.name)
-            {
-                (
-                    skipped("交互必回门禁：用户刚发来新消息且已连续 1 步未向用户回复。请立即调用 user.reply（可与调度工具同批并行）或 ask.user / task.close 回应用户，再继续后续操作。"),
-                    0,
-                )
             } else {
                 assert!(!parallel, "every parallel call must have a result");
                 let t0 = std::time::Instant::now();
@@ -1238,7 +1235,7 @@ impl KernelRuntime {
                     self.cache_task_snapshot(task_id, current);
                 }
             }
-            let reduced = reduce_single_tool_result_with_tunables(
+            let mut reduced = reduce_single_tool_result_with_tunables(
                 call,
                 &tr,
                 duration_ms,
@@ -1246,6 +1243,33 @@ impl KernelRuntime {
                 &trace_path_display,
                 &bedrock_tunables.context,
             );
+            if ha_operators::fsm::evaluate_lossless_blob_spill_policy(
+                tr.output.chars().count(),
+                bedrock_tunables.context.trace_tool_output_inline_chars,
+            ) == ha_operators::fsm::LosslessBlobSpillAction::SpillLosslessBlobAndPreview
+            {
+                let safe_call_id: String = ha_types::sanitize_agent_dir_key(&tr.call_id)
+                    .chars()
+                    .take(64)
+                    .collect();
+                let blob_name = format!("trace-{safe_call_id}.txt");
+                match self.store.persist_task_blob(task_id, &blob_name, &tr.output) {
+                    Ok(blob_path) => {
+                        let blob_str = blob_path.display().to_string();
+                        reduced
+                            .trace_entry
+                            .insert("fullOutputPath".into(), Value::String(blob_str.clone()));
+                        reduced
+                            .journal_entry
+                            .insert("fullOutputPath".into(), Value::String(blob_str));
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[ha-runtime] lossless trace blob write failed for {task_id}/{blob_name}: {err}"
+                        );
+                    }
+                }
+            }
             let receipt = {
                 self.store
                     .append(&journal_path, "tool.result", reduced.journal_entry)
