@@ -884,22 +884,23 @@ pub fn ingest_http_response(
             push_get_effect(store, "providers_config", "api/providers");
         });
         when(tag == "op:provider.upsert", || {
-            store.provider_editor.saving = false;
+            store.provider_workbench.on_upsert_err();
         });
         when(tag == "op:provider.discover_models:editor", || {
-            store.provider_editor.discovering = false;
             let err_msg = serde_json::from_str::<Value>(body)
                 .ok()
                 .and_then(|v| str_or(&v, "error", "message").map(str::to_string))
                 .unwrap_or_else(|| format!("HTTP {status_code}"));
-            store.provider_editor.discover_error = Some(err_msg);
+            store.provider_workbench.on_discover_err(err_msg);
         });
         when(tag.starts_with("op:provider.probe:"), || {
             let err_msg = serde_json::from_str::<Value>(body)
                 .ok()
                 .and_then(|v| str_or(&v, "error", "message").map(str::to_string))
                 .unwrap_or_else(|| format!("HTTP {status_code}"));
-            crate::provider_editor::handle_model_probe_http_error(store, tag, err_msg);
+            on_some(store.provider_workbench.on_probe_err(tag, err_msg), |notice| {
+                store.remote_flags.status_notice = Some(notice);
+            });
         });
         when(tag == "put:safety_guard", || {
             store.remote_flags.sandbox_fence_on = !store.remote_flags.sandbox_fence_on;
@@ -1483,21 +1484,26 @@ pub fn ingest_http_response(
         });
         when(tag == "op:provider.upsert", || {
             store.provider_ui_open_cell = None;
-            crate::provider_editor::mark_draft_saved(store, &val);
+            let notice = store.provider_workbench.on_upsert_ok(&val);
             when(!has_auth, || {
-                store.remote_flags.status_notice =
-                    Some("已保存 Provider 配置".to_string());
+                store.remote_flags.status_notice = Some(notice);
             });
         });
         when(tag == "op:provider.delete", || {
             store.provider_ui_open_cell = None;
-            crate::provider_editor::ensure_provider_editor_selected(store);
+            store.provider_workbench.on_delete_ok(
+                &store.provider_pool,
+                &store.default_provider_id,
+                &store.active_center_tab,
+            );
         });
         when(is_editor_discover, || {
-            crate::provider_editor::handle_draft_discover_response(store, &val);
+            store.provider_workbench.on_discover_ok(&val);
         });
         when(is_per_model_probe, || {
-            crate::provider_editor::handle_model_probe_response(store, tag, &val);
+            on_some(store.provider_workbench.on_probe_ok(tag, &val), |notice| {
+                store.remote_flags.status_notice = Some(notice);
+            });
         });
         when(!has_auth && tag == "op:provider.discover_models", || {
             on_some(val.get("models").and_then(Value::as_array).map(Vec::len), |cnt| {

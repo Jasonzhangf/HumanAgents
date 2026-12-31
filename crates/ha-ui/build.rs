@@ -167,6 +167,45 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 }
             }
         }
+        if rel != "provider_editor.rs" {
+            let utf8_prod = strip_comments_and_cfg_test_utf8(&content);
+            for (idx, line) in utf8_prod.lines().enumerate() {
+                for pat in [
+                    ".provider_editor.",
+                    ".provider_model_probes",
+                    ".provider_probe_inflight_tags",
+                    ".provider_probe_seq",
+                    "fn render_pool_tab",
+                    "data-bop-form=\"provider-upsert\"",
+                ] {
+                    if line.contains(pat) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G4]: src/{}:{}: unmediated Provider Workbench access or legacy bypass '{}' is forbidden outside provider_editor.rs.",
+                            rel,
+                            idx + 1,
+                            pat
+                        ));
+                    }
+                }
+                if rel == "chips/dual_layer_settings_chip.rs" {
+                    for pat in [
+                        "== \"codex-responses\"",
+                        "== \"chat-completions\"",
+                        "== \"anthropic-messages\"",
+                        "== \"openai-chat\"",
+                    ] {
+                        if line.contains(pat) {
+                            violations.push(format!(
+                                "COMPILE_GATE_VIOLATION [G4]: src/{}:{}: handwritten provider protocol branch '{}' is forbidden; consume PROVIDER_EDITOR_PROTOCOL_TABLE.",
+                                rel,
+                                idx + 1,
+                                pat
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         // G13b: forbid direct struct-literal forging of ontology proofs in production code.
         if !rel.ends_with("/tests.rs")
             && rel != "tests.rs"
