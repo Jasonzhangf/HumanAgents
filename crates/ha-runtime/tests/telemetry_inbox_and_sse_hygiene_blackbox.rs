@@ -420,14 +420,25 @@ async fn runtime_turn_sends_zero_turn_telemetry_and_settles_claimed_inbox_on_wai
         );
     }
 
-    let raw = std::fs::read_to_string(tmp.path.join("agent-inbox.json")).expect("read inbox");
-    let items: Vec<ha_types::AgentInboxItem> = serde_json::from_str(&raw).expect("parse inbox");
-    let found = items.iter().find(|x| x.id == item.id).expect("inbox item exists");
+    let settle_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let found_status = loop {
+        let raw = std::fs::read_to_string(tmp.path.join("agent-inbox.json")).expect("read inbox");
+        let items: Vec<ha_types::AgentInboxItem> = serde_json::from_str(&raw).expect("parse inbox");
+        let status = items
+            .iter()
+            .find(|x| x.id == item.id)
+            .expect("inbox item exists")
+            .status;
+        if status == InboxItemStatus::Done || tokio::time::Instant::now() >= settle_deadline {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert_eq!(
-        found.status,
+        found_status,
         InboxItemStatus::Done,
         "claimed inbox item must settle to Done when task finishes turn into Waiting/Succeeded (got {:?})",
-        found.status
+        found_status
     );
 
     let proj_src = std::fs::read_to_string(

@@ -2919,6 +2919,7 @@ impl KernelRuntime {
 #[cfg(test)]
 mod checkpoint_version_transition_tests {
     use super::*;
+    use ha_operators::fsm::SHARED_MAIN_SESSION_IDLE_DIRECTIVE;
 
     fn mk_msg(role: MessageRole, content: &str, tool_calls: Vec<ToolCall>, tool_call_id: Option<&str>) -> ModelMessage {
         ModelMessage {
