@@ -10,7 +10,7 @@ use std::path::Path;
 // Every new violation is blocked at compile time; burn these lists down to empty.
 
 /// G12 ratchet: sealed ontology structs currently deriving `Deserialize` + `#[serde(transparent)]`.
-const ALLOWED_G12_TRANSPARENT_ONTOLOGY_STRUCTS: &[&str] = &["ProjectScopeId"];
+const ALLOWED_G12_TRANSPARENT_ONTOLOGY_STRUCTS: &[&str] = &[];
 
 /// G13a ratchet: legacy proof/stage structs currently exposing `pub` fields pending Wave 2 sealing.
 const ALLOWED_G13_PUB_PROOF_STRUCTS: &[&str] = &[
@@ -75,7 +75,6 @@ const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
     "identity.rs::InboxPriority::from_str_loose",
     "identity.rs::InboxCategory::from_str_loose",
     "mcp.rs::McpEventDeliveryMode::from_wire_str",
-    "ontology/mod.rs::CloseStopReason::parse_str",
     "plugin.rs::UpgradeInboxStatus::parse_wire",
     "task.rs::TaskCategory::parse_loose",
     "task.rs::InteractiveMode::parse_wire",

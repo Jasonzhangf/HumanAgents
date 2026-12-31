@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/wave1b-ontology-g12-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0252",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    "crates/ha-types/build.rs",
+    "crates/ha-types/src/ontology/mod.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave1b-ontology-target cargo test -p ha-types --test ontology_entry_mediation_whitebox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest project_scope_id_serde_enforces_parse_mediation ... FAILED\ntest close_stop_reason_parse_str_uses_declarative_wire_table ... FAILED\n\nfailures:\n\n---- project_scope_id_serde_enforces_parse_mediation stdout ----\n\nthread 'project_scope_id_serde_enforces_parse_mediation' (284262600) panicked at crates/ha-types/tests/ontology_entry_mediation_whitebox.rs:7:5:\nempty JSON string must be rejected by ProjectScopeId deserialization\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- close_stop_reason_parse_str_uses_declarative_wire_table stdout ----\n\nthread 'close_stop_reason_parse_str_uses_declarative_wire_table' (284262599) panicked at crates/ha-types/tests/ontology_entry_mediation_whitebox.rs:51:5:\nCloseStopReason wire table must declare @table:protocols\n\n\nfailures:\n    close_stop_reason_parse_str_uses_declarative_wire_table\n    project_scope_id_serde_enforces_parse_mediation\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s\n     Running tests/ontology_entry_mediation_whitebox.rs (/Volumes/extension/tmp/humanagent/wave1b-ontology-target/debug/deps/ontology_entry_mediation_whitebox-a8a7f5d701b5b9a9)\nerror: test failed, to rerun pass `-p ha-types --test ontology_entry_mediation_whitebox`\n",
+    "ran_at": "2026-12-31T03:27:44Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave1b-ontology-target cargo test -p ha-operators --test ontology_entry_mediation_blackbox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest project_scope_id_json_boundary_rejects_blank_and_trims ... FAILED\ntest s4_task_close_turn_resolves_close_stop_reason_wire_variants ... ok\n\nfailures:\n\n---- project_scope_id_json_boundary_rejects_blank_and_trims stdout ----\n\nthread 'project_scope_id_json_boundary_rejects_blank_and_trims' (284263632) panicked at crates/ha-operators/tests/ontology_entry_mediation_blackbox.rs:31:5:\nassertion failed: serde_json::from_str::<ProjectScopeId>(r#\"\"\"\"#).is_err()\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    project_scope_id_json_boundary_rejects_blank_and_trims\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": " has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/wave1b-ontology-g12-20261230/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.83s\n     Running tests/ontology_entry_mediation_blackbox.rs (/Volumes/extension/tmp/humanagent/wave1b-ontology-target/debug/deps/ontology_entry_mediation_blackbox-233e2c8535e5c27f)\nerror: test failed, to rerun pass `-p ha-operators --test ontology_entry_mediation_blackbox`\n",
+    "ran_at": "2026-12-31T03:27:46Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave1b-ontology-target cargo test -p ha-types --test ontology_entry_mediation_whitebox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest project_scope_id_serde_enforces_parse_mediation ... ok\ntest close_stop_reason_parse_str_uses_declarative_wire_table ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/wave1b-ontology-g12-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.47s\n     Running tests/ontology_entry_mediation_whitebox.rs (/Volumes/extension/tmp/humanagent/wave1b-ontology-target/debug/deps/ontology_entry_mediation_whitebox-a8a7f5d701b5b9a9)\n",
+    "ran_at": "2026-12-31T03:28:05Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave1b-ontology-target cargo test -p ha-operators --test ontology_entry_mediation_blackbox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest project_scope_id_json_boundary_rejects_blank_and_trims ... ok\ntest s4_task_close_turn_resolves_close_stop_reason_wire_variants ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "|                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 45.75s\n     Running tests/ontology_entry_mediation_blackbox.rs (/Volumes/extension/tmp/humanagent/wave1b-ontology-target/debug/deps/ontology_entry_mediation_blackbox-233e2c8535e5c27f)\n",
+    "ran_at": "2026-12-31T03:28:51Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 626,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 517,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 285,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T03:28:55Z",
+  "bug_bound_at": "2026-12-31T03:27:53Z",
+  "verified_at": "2026-12-31T03:28:55Z"
+}
