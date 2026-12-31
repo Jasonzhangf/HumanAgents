@@ -241,7 +241,7 @@ impl KernelRuntime {
         }
     }
 
-    pub fn create_bug(&self, input: BugCreateChipInput<'_>) -> Result<BugRecord, KernelError> {
+    pub(crate) fn create_bug(&self, input: BugCreateChipInput<'_>) -> Result<BugRecord, KernelError> {
         crate::bugs::create_bug_via_chip(self, input)
     }
 
@@ -342,6 +342,8 @@ impl KernelRuntime {
         Ok(updated)
     }
 
+    /// Kept `pub` for `ha-server` `op_bug_reopen` (guarded by G6 in `build.rs`) and blackbox tests;
+    /// validates `BugOp::Reopen` via `ha_operators::fsm::is_bug_op_enabled` before writing.
     pub fn reopen_bug(
         &self,
         bug_id: &str,
@@ -384,7 +386,7 @@ impl KernelRuntime {
         crate::bugs::update_bug_via_chip_ref(self, bug, patch)
     }
 
-    pub fn update_bug_with_actor(
+    pub(crate) fn update_bug_with_actor(
         &self,
         bug_id: &str,
         status: Option<BugStatus>,
@@ -529,14 +531,9 @@ impl KernelRuntime {
         Ok(unique_ids)
     }
 
-    pub fn dispatch_bugs_to_explicit(
-        self: &std::sync::Arc<Self>,
-        bug_ids: &[String],
-        actor: &str,
-    ) -> Result<Value, KernelError> {
-        self.dispatch_bugs_inner(bug_ids, actor, false, false)
-    }
-
+    /// Kept `pub` as the single HTTP dispatch facade (`op_bug_dispatch_ticket` / `op_bug_dispatch_batch`):
+    /// checks `is_restarting_freeze()`, normalizes IDs, collects per-bug errors, and delegates 100%
+    /// through `dispatch_bug_via_chip_with_mode` / `dispatch_bugs_batch_to_explicit`.
     pub fn dispatch_bugs_to_explicit_with_force(
         self: &std::sync::Arc<Self>,
         bug_ids: &[String],
@@ -961,7 +958,7 @@ impl KernelRuntime {
         });
     }
 
-    pub fn clear_auto_dispatch_cooldown(&self, proj_id: &str) {
+    pub(crate) fn clear_auto_dispatch_cooldown(&self, proj_id: &str) {
         self.mutate_auto_dispatch_state(|map| map.remove(proj_id).is_some());
     }
 

@@ -493,12 +493,13 @@ async fn settled_ticket_auto_archives_sub_session_and_reconcile_cleans_stale_emp
         .snapshot;
     assert_eq!(triage_task.session_id.as_deref(), Some("main"));
 
-    rt.resolve_or_reject_ticket_with_outcome(
+    ha_runtime::tickets::settle_ticket_via_chip(
+        &rt,
         &tkt.ticket_id,
         &exp_b,
-        false,
-        "Delivered endpoint",
+        (false, "Delivered endpoint"),
         Some(DeliveryOutcome::VerifiedDelivered),
+        (true, None),
     )
     .expect("resolve ticket");
 
