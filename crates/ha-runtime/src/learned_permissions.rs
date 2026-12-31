@@ -4,7 +4,8 @@
 
 use crate::KernelRuntime;
 use ha_operators::fsm::{
-    lookup_permission_learning_tier, PermissionLearningTier, SoftConfirmClass,
+    evaluate_learned_permission_transition, lookup_permission_learning_tier,
+    LearnedPermissionEvent, LearnedPermissionStatus, PermissionLearningTier, SoftConfirmClass,
 };
 use ha_types::TaskSnapshot;
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ pub struct LearnedPermissionRecord {
     pub confirm_class: String,
     pub canonical_target_prefix: String,
     /// `"candidate"` | `"active"` | `"revoked"`
-    pub status: String,
+    pub status: LearnedPermissionStatus,
     pub consecutive_approvals: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promoted_by: Option<String>,
@@ -204,7 +205,7 @@ impl KernelRuntime {
                 project_id: project_id.to_string(),
                 confirm_class: confirm_class.as_str().to_string(),
                 canonical_target_prefix: target_prefix.clone(),
-                status: "candidate".to_string(),
+                status: LearnedPermissionStatus::Candidate,
                 consecutive_approvals: 0,
                 promoted_by: None,
                 updated_at_ms: now_ms,
@@ -222,10 +223,15 @@ impl KernelRuntime {
                 } else {
                     "consecutive_approvals"
                 };
-                rec.status = "active".to_string();
-                rec.promoted_by = Some(via.to_string());
-                rec.expires_at_ms = Some(now_ms.saturating_add(ttl_ms));
-                promoted_audit = Some((rec.clone(), via));
+                if let Some(next_status) = evaluate_learned_permission_transition(
+                    rec.status,
+                    LearnedPermissionEvent::ApprovePromote,
+                ) {
+                    rec.status = next_status;
+                    rec.promoted_by = Some(via.to_string());
+                    rec.expires_at_ms = Some(now_ms.saturating_add(ttl_ms));
+                    promoted_audit = Some((rec.clone(), via));
+                }
             }
             (true, rec.clone())
         })
@@ -270,21 +276,27 @@ impl KernelRuntime {
                 if rec.project_id != project_id {
                     continue;
                 }
-                if rec.status == "candidate" && rec.consecutive_approvals > 0 {
-                    rec.consecutive_approvals = 0;
-                    rec.updated_at_ms = now_ms;
-                    dirty = true;
-                } else if rec.status == "active"
-                    && target_opt
-                        .as_deref()
-                        .is_some_and(|tp| tp.starts_with(&rec.canonical_target_prefix))
+                if rec.status == LearnedPermissionStatus::Candidate
+                    && rec.consecutive_approvals > 0
                 {
-                    rec.status = "revoked".to_string();
                     rec.consecutive_approvals = 0;
-                    rec.expires_at_ms = None;
-                    rec.revoked_reason = Some("human_rejected".to_string());
                     rec.updated_at_ms = now_ms;
                     dirty = true;
+                } else if target_opt
+                    .as_deref()
+                    .is_some_and(|tp| tp.starts_with(&rec.canonical_target_prefix))
+                {
+                    if let Some(next_status) = evaluate_learned_permission_transition(
+                        rec.status,
+                        LearnedPermissionEvent::HumanRejectTargetMatch,
+                    ) {
+                        rec.status = next_status;
+                        rec.consecutive_approvals = 0;
+                        rec.expires_at_ms = None;
+                        rec.revoked_reason = Some("human_rejected".to_string());
+                        rec.updated_at_ms = now_ms;
+                        dirty = true;
+                    }
                 }
             }
             (dirty, ())
@@ -315,7 +327,7 @@ impl KernelRuntime {
             .values()
             .filter(|rec| {
                 rec.project_id == project_id
-                    && rec.status == "active"
+                    && rec.status == LearnedPermissionStatus::Active
                     && rec.expires_at_ms.is_none_or(|exp| exp > now_ms)
             })
             .map(|rec| (rec.confirm_class.clone(), rec.canonical_target_prefix.clone()))
@@ -343,17 +355,22 @@ impl KernelRuntime {
         let count = ha_store::mutate_json_document(&path, |doc: &mut LearnedPermissionsDoc| {
             let mut n = 0usize;
             for rec in doc.entries.values_mut() {
-                if rec.project_id == pid
-                    && (rec.status == "active"
-                        || (rec.status == "candidate" && rec.consecutive_approvals > 0))
-                {
-                    rec.status = "revoked".to_string();
-                    rec.consecutive_approvals = 0;
-                    rec.expires_at_ms = None;
-                    rec.revoked_reason = Some(trigger_reason.to_string());
-                    rec.updated_at_ms = now_ms;
-                    revoked_keys.push(rec.key.clone());
-                    n += 1;
+                let eligible = rec.status == LearnedPermissionStatus::Active
+                    || (rec.status == LearnedPermissionStatus::Candidate
+                        && rec.consecutive_approvals > 0);
+                if rec.project_id == pid && eligible {
+                    if let Some(next_status) = evaluate_learned_permission_transition(
+                        rec.status,
+                        LearnedPermissionEvent::OneStrikeRevoke,
+                    ) {
+                        rec.status = next_status;
+                        rec.consecutive_approvals = 0;
+                        rec.expires_at_ms = None;
+                        rec.revoked_reason = Some(trigger_reason.to_string());
+                        rec.updated_at_ms = now_ms;
+                        revoked_keys.push(rec.key.clone());
+                        n += 1;
+                    }
                 }
             }
             (n > 0, n)
@@ -533,5 +550,161 @@ impl KernelRuntime {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use std::sync::Arc;
+
+    fn make_test_runtime(name: &str) -> (Arc<KernelRuntime>, tempfile::TempDir) {
+        let temp_root = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+            PathBuf::from(ha_types::test_tmp_root())
+        } else {
+            std::env::temp_dir()
+        };
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("ha-learned-perm-{name}-"))
+            .tempdir_in(temp_root)
+            .expect("create learned-perm test tempdir");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, true), tmp)
+    }
+
+    fn make_task_snap(project_id: &str, ws_cwd: &str) -> TaskSnapshot {
+        let now = chrono::Utc::now().to_rfc3339();
+        serde_json::from_value(json!({
+            "taskId": "task-lp-1",
+            "title": "learned perm test",
+            "directive": "d",
+            "projectId": project_id,
+            "workspaceCwd": ws_cwd,
+            "ownerEpoch": 1,
+            "status": "waiting",
+            "createdAt": now,
+            "updatedAt": now
+        }))
+        .expect("TaskSnapshot fixture")
+    }
+
+    #[test]
+    fn approval_promotes_via_table_and_preserves_wire_json() {
+        let (rt, _tmp) = make_test_runtime("promote");
+        let snap = make_task_snap("proj-lp", "/ws/main");
+
+        let first = rt
+            .record_human_approval_for_learning(&snap, Some("/external/shared/a.rs"), None, false)
+            .expect("first approval");
+        assert_eq!(first.status, LearnedPermissionStatus::Candidate);
+        assert_eq!(first.consecutive_approvals, 1);
+
+        let second = rt
+            .record_human_approval_for_learning(&snap, Some("/external/shared/b.rs"), None, false)
+            .expect("second approval");
+        assert_eq!(second.status, LearnedPermissionStatus::Active);
+        assert_eq!(second.consecutive_approvals, 2);
+
+        let raw = std::fs::read_to_string(rt.learned_permissions_path()).expect("read json");
+        let parsed: Value = serde_json::from_str(&raw).expect("parse json");
+        assert_eq!(parsed["entries"][&second.key]["status"], "active");
+
+        let active = rt.active_pre_confirmed_scopes_for_project(
+            "proj-lp",
+            second.updated_at_ms.saturating_add(1_000),
+        );
+        assert_eq!(
+            active,
+            vec![("cross_workspace_write".to_string(), "/external/shared".to_string())]
+        );
+    }
+
+    #[test]
+    fn rejection_and_one_strike_revoke_via_table() {
+        let (rt, _tmp) = make_test_runtime("revoke");
+        let snap_active = make_task_snap("proj-lp", "/ws/main");
+        let promoted = rt
+            .record_human_approval_for_learning(
+                &snap_active,
+                Some("/external/dir-a/file.rs"),
+                None,
+                true,
+            )
+            .expect("explicit promote");
+        assert_eq!(promoted.status, LearnedPermissionStatus::Active);
+
+        // Rejection matching target revokes active entry.
+        let mut snap_reject = make_task_snap("proj-lp", "/ws/main");
+        snap_reject.write_scope = vec!["/external/dir-a/other.rs".to_string()];
+        rt.record_human_rejection_for_learning(&snap_reject);
+
+        let raw = std::fs::read_to_string(rt.learned_permissions_path()).expect("read json");
+        let parsed: Value = serde_json::from_str(&raw).expect("parse json");
+        assert_eq!(parsed["entries"][&promoted.key]["status"], "revoked");
+        assert_eq!(
+            parsed["entries"][&promoted.key]["revokedReason"],
+            "human_rejected"
+        );
+
+        // Candidate with approval streak is revoked by one-strike.
+        let cand = rt
+            .record_human_approval_for_learning(
+                &snap_active,
+                Some("/external/dir-b/file.rs"),
+                None,
+                false,
+            )
+            .expect("candidate");
+        assert_eq!(cand.status, LearnedPermissionStatus::Candidate);
+
+        let revoked_count =
+            rt.revoke_project_learned_permissions_one_strike("proj-lp", "task_failed", Some("t1"));
+        assert_eq!(revoked_count, 1);
+        assert_eq!(
+            rt.revoke_project_learned_permissions_one_strike("proj-lp", "task_failed", Some("t1")),
+            0
+        );
+    }
+
+    #[test]
+    fn legacy_string_status_json_round_trips() {
+        let (rt, _tmp) = make_test_runtime("legacy");
+        let path = rt.learned_permissions_path();
+        ha_types::atomic_fs::ensure_dir(path.parent().unwrap()).unwrap();
+        let future_ms = chrono::Utc::now().timestamp_millis() + 86_400_000;
+        let legacy = json!({
+            "entries": {
+                "proj-lp::cross_workspace_write::/ext/ok": {
+                    "key": "proj-lp::cross_workspace_write::/ext/ok",
+                    "projectId": "proj-lp",
+                    "confirmClass": "cross_workspace_write",
+                    "canonicalTargetPrefix": "/ext/ok",
+                    "status": "active",
+                    "consecutiveApprovals": 2,
+                    "updatedAtMs": future_ms - 1000,
+                    "expiresAtMs": future_ms
+                },
+                "proj-lp::cross_workspace_write::/ext/rev": {
+                    "key": "proj-lp::cross_workspace_write::/ext/rev",
+                    "projectId": "proj-lp",
+                    "confirmClass": "cross_workspace_write",
+                    "canonicalTargetPrefix": "/ext/rev",
+                    "status": "revoked",
+                    "consecutiveApprovals": 0,
+                    "updatedAtMs": future_ms - 1000
+                }
+            }
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+        let active = rt.active_pre_confirmed_scopes_for_project("proj-lp", future_ms - 500);
+        assert_eq!(
+            active,
+            vec![("cross_workspace_write".to_string(), "/ext/ok".to_string())]
+        );
     }
 }
