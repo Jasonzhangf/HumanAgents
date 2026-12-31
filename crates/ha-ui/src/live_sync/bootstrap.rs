@@ -89,6 +89,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.scope_menu_open = false;
     store.composer_plus_open = false;
     store.startup_gate_reason = None;
+    store.remote_flags.restarting_freeze = false;
     store.self_source_repo_path = None;
     store.upgrade_inbox.clear();
     store.upgrade_auto_promote_draft.clear();

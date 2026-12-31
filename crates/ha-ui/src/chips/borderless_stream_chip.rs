@@ -59,6 +59,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub header_title: String,
     pub header_subtitle: String,
     pub startup_gate_reason: Option<&'a str>,
+    pub restarting_freeze: bool,
     pub status_notice: Option<&'a str>,
     pub status_error_notice: Option<&'a str>,
     pub role_tabs: Vec<RoleTabView>,
@@ -452,6 +453,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         header_title,
         header_subtitle,
         startup_gate_reason: store.startup_gate_reason.as_deref(),
+        restarting_freeze: store.remote_flags.restarting_freeze,
         status_notice: store.remote_flags.status_notice.as_deref(),
         status_error_notice: store.remote_flags.status_error_notice.as_deref(),
         role_tabs,
@@ -5189,6 +5191,18 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         String::new,
     ));
 
+    out.push_str(&mux::mux2_lazy(
+        vm.restarting_freeze,
+        (),
+        |_| {
+            format!(
+                r#"<div class="group-box" id="ha-restarting-freeze-banner" role="alert" style="margin-bottom:14px;padding:12px 14px;border-color:color-mix(in srgb, var(--status-danger) 45%, transparent);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13px;color:var(--text);line-height:1.55;margin-bottom:10px;">守护进程已冻结新任务调度以等待重启切换。如未自动恢复，请点击下方按钮触发重启。</div><div style="display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-bop="daemon:local:restart" style="background:var(--text);color:var(--bg);font-weight:650;">立即重启恢复</button></div></div>"#,
+                render_dot_label(DotSemantic::Abnormal, "守护进程处于重启冻结态（调度已暂停）", true),
+            )
+        },
+        |_| String::new(),
+    ));
+
     out.push_str(&mux::mux_opt_lazy(
         vm.status_error_notice,
         |notice| {
@@ -6363,5 +6377,25 @@ mod tests {
         assert!(ceo_html.contains(r#"data-set-agent-mode="normal""#), "{ceo_html}");
         assert!(ceo_html.contains(r#"data-set-agent-mode="tech_master""#), "{ceo_html}");
         assert!(ceo_html.contains("CEO") && ceo_html.contains("技术大师"), "{ceo_html}");
+    }
+
+    #[test]
+    fn restarting_freeze_banner_and_pulse_dot_reflect_remote_flag() {
+        let mut store = UiV2AppStore::new(1280);
+        store.scene = PrimaryScene::CeoOriginHome;
+        store.active_project_id.clear();
+        store.active_agent_key = "global:ceo".into();
+        store.active_session_id = "main".into();
+
+        store.remote_flags.restarting_freeze = false;
+        let idle_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(!idle_html.contains("ha-restarting-freeze-banner"), "{idle_html}");
+
+        store.remote_flags.restarting_freeze = true;
+        assert_eq!(store.ceo_pulse_dot(), DotSemantic::Abnormal);
+        let frozen_html = render_borderless_stream_chip(&store).unwrap();
+        assert!(frozen_html.contains("ha-restarting-freeze-banner"), "{frozen_html}");
+        assert!(frozen_html.contains(r#"data-bop="daemon:local:restart""#), "{frozen_html}");
+        assert!(frozen_html.contains("守护进程处于重启冻结态"), "{frozen_html}");
     }
 }

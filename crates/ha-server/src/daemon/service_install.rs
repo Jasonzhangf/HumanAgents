@@ -530,43 +530,48 @@ pub fn reconcile_auto_permissions(data_root: &Path) -> Value {
 
 pub fn trigger_daemon_self_restart() -> Value {
     if cfg!(target_os = "macos") {
-        // When running as a launchd LaunchAgent (KeepAlive=true), a clean self-exit is the
-        // most reliable restart path: launchd re-launches the already-applied release without
-        // a `launchctl kickstart` child that can race with its own job teardown.
         let under_launchd = std::env::var("XPC_SERVICE_NAME")
             .ok()
             .is_some_and(|v| v.trim() == LAUNCHD_LABEL);
-        if under_launchd {
-            std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(350));
+        let plist_path = home_dir()
+            .join("Library/LaunchAgents")
+            .join(format!("{LAUNCHD_LABEL}.plist"));
+        let plan = ha_operators::ota_op::resolve_macos_self_restart_plan(
+            under_launchd,
+            plist_path.exists(),
+        );
+        if plan.kickstart_launchd {
+            let uid = current_uid();
+            let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
+            // Detach kickstart so launchd re-launches the new release AFTER this process exits
+            // and releases runtime.lock instead of racing the live holder.
+            let cmd = format!(
+                "sleep 0.7; launchctl kickstart -k {target} >/dev/null 2>&1 || true"
+            );
+            if let Err(err) = Command::new("/bin/sh")
+                .args(["-c", &cmd])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                eprintln!("[ha-server][daemon] detached launchctl kickstart spawn failed: {err}");
+            }
+        }
+        if plan.exit_self {
+            let delay_ms = plan.exit_delay_ms;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 std::process::exit(0);
             });
-            return json!({
-                "ok": true,
-                "restarting": true,
-                "platform": "macos-launchd-keepalive-exit"
-            });
         }
-        let uid = current_uid();
-        let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(120));
-            match Command::new("launchctl")
-                .args(["kickstart", "-k", &target])
-                .output()
-            {
-                Ok(out) if out.status.success() => {}
-                Ok(out) => eprintln!(
-                    "[ha-server][daemon] launchctl kickstart -k {target} exited {}: {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ),
-                Err(err) => {
-                    eprintln!("[ha-server][daemon] launchctl kickstart -k {target} failed: {err}")
-                }
-            }
+        return json!({
+            "ok": true,
+            "restarting": true,
+            "platform": plan.platform_tag,
+            "exitSelf": plan.exit_self,
+            "kickstartLaunchd": plan.kickstart_launchd,
         });
-        return json!({ "ok": true, "restarting": true, "platform": "macos-launchd" });
     }
     if cfg!(target_os = "linux") {
         let openwrt_init = if Path::new("/etc/init.d/humanagent-rs").exists() {

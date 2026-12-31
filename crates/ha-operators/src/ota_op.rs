@@ -266,6 +266,76 @@ pub fn evaluate_ota_decision(
     .decision
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacOsSelfRestartPolicyRow {
+    pub id: &'static str,
+    pub under_launchd: bool,
+    pub has_launchd_plist: Option<bool>,
+    pub kickstart_launchd: bool,
+    pub exit_self: bool,
+    pub exit_delay_ms: u64,
+    pub platform_tag: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacOsSelfRestartPlan {
+    pub kickstart_launchd: bool,
+    pub exit_self: bool,
+    pub exit_delay_ms: u64,
+    pub platform_tag: &'static str,
+}
+
+// @table:decisions object=MacOsSelfRestartPlan module=ota_op
+pub const MACOS_SELF_RESTART_POLICY_TABLE: &[MacOsSelfRestartPolicyRow] = &[
+    MacOsSelfRestartPolicyRow {
+        id: "launchd_keepalive",
+        under_launchd: true,
+        has_launchd_plist: None,
+        kickstart_launchd: false,
+        exit_self: true,
+        exit_delay_ms: 350,
+        platform_tag: "macos-launchd-keepalive-exit",
+    },
+    MacOsSelfRestartPolicyRow {
+        id: "external_with_launchd_plist",
+        under_launchd: false,
+        has_launchd_plist: Some(true),
+        kickstart_launchd: true,
+        exit_self: true,
+        exit_delay_ms: 350,
+        platform_tag: "macos-external-handover-exit",
+    },
+    MacOsSelfRestartPolicyRow {
+        id: "standalone_without_launchd",
+        under_launchd: false,
+        has_launchd_plist: Some(false),
+        kickstart_launchd: false,
+        exit_self: true,
+        exit_delay_ms: 350,
+        platform_tag: "macos-standalone-exit",
+    },
+];
+
+/// Resolves macOS self-restart handover behavior. Every rule exits the current process so a
+/// daemon that entered `restarting_freeze` can never stay alive and deadlock scheduling.
+pub fn resolve_macos_self_restart_plan(
+    under_launchd: bool,
+    has_launchd_plist: bool,
+) -> MacOsSelfRestartPlan {
+    let row = appsdk_table_engine::find_rule(MACOS_SELF_RESTART_POLICY_TABLE, |r| {
+        r.under_launchd == under_launchd
+            && r.has_launchd_plist.is_none_or(|p| p == has_launchd_plist)
+    })
+    .expect("MACOS_SELF_RESTART_POLICY_TABLE rules must be disjoint")
+    .expect("MACOS_SELF_RESTART_POLICY_TABLE must be exhaustive");
+    MacOsSelfRestartPlan {
+        kickstart_launchd: row.kickstart_launchd,
+        exit_self: row.exit_self,
+        exit_delay_ms: row.exit_delay_ms,
+        platform_tag: row.platform_tag,
+    }
+}
+
 /// Renders an OpenWrt `procd` init script (`/etc/init.d/humanagent`) with automatic crash respawn.
 pub fn render_openwrt_init_script(
     bin_path: &str,
@@ -914,6 +984,33 @@ mod tests {
         assert!(CONTROL_PLANE_SNAPSHOT_FILES
             .iter()
             .all(|p| !p.starts_with("tasks/")));
+    }
+
+    #[test]
+    fn macos_self_restart_policy_always_exits_and_hands_over_when_plist_exists() {
+        let under = resolve_macos_self_restart_plan(true, true);
+        assert_eq!(under.platform_tag, "macos-launchd-keepalive-exit");
+        assert!(!under.kickstart_launchd);
+        assert!(under.exit_self);
+
+        let under_no_plist = resolve_macos_self_restart_plan(true, false);
+        assert_eq!(under_no_plist.platform_tag, "macos-launchd-keepalive-exit");
+        assert!(!under_no_plist.kickstart_launchd);
+        assert!(under_no_plist.exit_self);
+
+        let external = resolve_macos_self_restart_plan(false, true);
+        assert_eq!(external.platform_tag, "macos-external-handover-exit");
+        assert!(external.kickstart_launchd);
+        assert!(external.exit_self);
+
+        let standalone = resolve_macos_self_restart_plan(false, false);
+        assert_eq!(standalone.platform_tag, "macos-standalone-exit");
+        assert!(!standalone.kickstart_launchd);
+        assert!(standalone.exit_self);
+
+        for row in MACOS_SELF_RESTART_POLICY_TABLE {
+            assert!(row.exit_self, "every macOS self-restart row must exit self: {}", row.id);
+        }
     }
 }
 

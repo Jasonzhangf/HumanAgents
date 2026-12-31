@@ -1,8 +1,8 @@
 {
   "schema": "humanagent-bug-ledger-ids/v1",
-  "generated_at": "2026-12-31T06:18:53Z",
+  "generated_at": "2026-12-31T06:24:24Z",
   "source": "bugs.jsonl",
-  "bug_count": 449,
+  "bug_count": 450,
   "bug_ids": [
     "BUG-global-0001",
     "BUG-global-0003",
@@ -283,6 +283,7 @@
     "BUG-proj-787818a8-0267",
     "BUG-proj-787818a8-0268",
     "BUG-proj-787818a8-0269",
+    "BUG-proj-787818a8-0273",
     "BUG-proj-787818a8-0274",
     "BUG-proj-8c8b3584-0002",
     "BUG-proj-8c8b3584-0013",

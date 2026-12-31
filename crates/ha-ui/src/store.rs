@@ -1043,6 +1043,7 @@ pub struct TaskDetailView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteServerFlags {
     pub global_paused: bool,
+    pub restarting_freeze: bool,
     pub qq_gateway_on: bool,
     pub sandbox_fence_on: bool,
     pub low_power_mode: bool,
@@ -1059,6 +1060,7 @@ impl Default for RemoteServerFlags {
     fn default() -> Self {
         Self {
             global_paused: false,
+            restarting_freeze: false,
             qq_gateway_on: true,
             sandbox_fence_on: true,
             low_power_mode: false,
@@ -4293,6 +4295,7 @@ impl UiV2AppStore {
 
     pub fn ceo_pulse_dot(&self) -> DotSemantic {
         if self.remote_flags.global_paused
+            || self.remote_flags.restarting_freeze
             || self.ceo_pending_approval_count() > 0
             || self.startup_gate_reason.is_some()
         {
