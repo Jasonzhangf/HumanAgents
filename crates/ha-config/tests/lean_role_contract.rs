@@ -1110,8 +1110,8 @@ fn isomorphic_scope_bounded_managers_and_tagged_checkpoint_buoy_contract() {
     assert!(
         core_identity.contains("checkpoint.op(action=\"save\"")
             && core_identity.contains("atomically summarize")
-            && core_identity.contains("any watermark"),
-        "core_identity.md must document watermark-independent atomic checkpoint.op(action=\"save\")"
+            && core_identity.contains("stage ends"),
+        "core_identity.md must document stage-end atomic checkpoint.op(action=\"save\")"
     );
 }
 
@@ -1294,7 +1294,7 @@ fn adaptive_ceremony_scales_by_tier_l0_exempt_vs_l1_l2_4d_review() {
         "Done Condition",
         "Skip `task.op(action=\"plan\")` on `< 3` steps",
         "atomically summarize",
-        "any watermark",
+        "stage ends",
     ] {
         assert!(core.contains(anchor), "core_identity.md missing `{anchor}`");
     }
