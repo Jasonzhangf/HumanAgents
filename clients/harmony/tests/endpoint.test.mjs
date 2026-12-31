@@ -62,6 +62,8 @@ test('document start publishes the active and saved addresses only on the select
       supportsInboundShare: true,
       supportsZTermRelay: true,
       supportsNetworkLifecycle: true,
+      supportsUiBundleOta: true,
+      nativeHapOtaSupported: false,
     },
     preferences: {
       autoFloatOnExit: true,

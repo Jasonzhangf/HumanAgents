@@ -438,6 +438,18 @@ fn durable_agent_vocabulary_contracts_stay_locked() {
         workspace_write.contains("Reconcile-Before-Act"),
         "tools_workspace_write.md must document Reconcile-Before-Act side-effect idempotency"
     );
+    assert!(
+        workspace_write.contains("Worktree & Resource Cleanup")
+            && workspace_write.contains("git worktree list"),
+        "tools_workspace_write.md must mandate worktree cleanup and git worktree list verification"
+    );
+
+    let role_implicit = std::fs::read_to_string(manifest_dir.join("prompts/items/role_implicit.md"))
+        .expect("read role_implicit.md");
+    assert!(
+        role_implicit.contains("git worktree list") && role_implicit.contains("git worktree remove"),
+        "role_implicit.md must mandate removing self-owned worktrees and verifying via git worktree list"
+    );
 
     for rel in [
         "prompts/items/problem_explicit_ceo.md",
