@@ -191,7 +191,7 @@ final class DaemonManager {
             }
             do {
                 let pid = try self.spawnDaemon()
-                let deadline = Date().addingTimeInterval(15)
+                let deadline = Date().addingTimeInterval(35)
                 var healthy = false
                 while Date() < deadline {
                     if Self.probeHealth(endpoint: self.localEndpoint, timeout: 0.5) {
@@ -203,7 +203,7 @@ final class DaemonManager {
                 }
                 let result: DaemonEnsureResult = healthy
                     ? .started(pid: pid)
-                    : .failed("本地守护进程未在 15 秒内通过健康检查")
+                    : .failed("本地守护进程未在 35 秒内通过健康检查")
                 DispatchQueue.main.async { completion(result) }
             } catch {
                 DispatchQueue.main.async { completion(.failed(error.localizedDescription)) }

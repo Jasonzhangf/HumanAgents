@@ -1384,11 +1384,19 @@
       });
     }
 
+    let wasLiveDisconnected = false;
+
     function reportLiveConnection(ok) {
       const next = Boolean(ok);
       if (liveConnectionReported === next) return;
       liveConnectionReported = next;
       if (wasmExports) dispatchAction({ act: 'note_live_connection', ok: next }, true);
+      if (!next) {
+        wasLiveDisconnected = true;
+      } else if (wasLiveDisconnected) {
+        wasLiveDisconnected = false;
+        void pollOtaStatusOnce(true, { announcePendingAfterRestart: true });
+      }
     }
 
     function markDirectTransportOnline() {
@@ -3508,6 +3516,9 @@
         } else if (res.status >= 500 && scheduleChatRetry(`HTTP ${res.status}`)) {
           return;
         }
+        if (effect.tag === 'op:daemon.apply_update_restart') {
+          handleOtaApplyResult(res.status, text);
+        }
         dispatchAction(
           {
             act: 'ingest_http_response',
@@ -3521,6 +3532,9 @@
       } catch (err) {
         if (scheduleChatRetry(String(err && err.message ? err.message : err))) {
           return;
+        }
+        if (effect.tag === 'op:daemon.apply_update_restart') {
+          handleOtaApplyResult(0, String(err && err.message ? err.message : err));
         }
         dispatchAction(
           {
@@ -5966,11 +5980,17 @@
     const OTA_CONFIRM_EL = document.getElementById('ha-ota-confirm');
     const OTA_TOAST_EL = document.getElementById('ha-ota-toast');
     let otaConfirmBusy = false;
+    let otaApplyInFlight = false;
     let otaRestartWatchTimer = 0;
+    let otaToastClearTimer = 0;
     let otaBeforeStatusPromise = null;
 
-    function setOtaToast(text) {
+    function setOtaToast(text, autoClearMs = 0) {
       if (!OTA_TOAST_EL) return;
+      if (otaToastClearTimer) {
+        clearTimeout(otaToastClearTimer);
+        otaToastClearTimer = 0;
+      }
       const msg = String(text || '').trim();
       if (!msg) {
         OTA_TOAST_EL.hidden = true;
@@ -5979,9 +5999,48 @@
       }
       OTA_TOAST_EL.textContent = msg;
       OTA_TOAST_EL.hidden = false;
+      if (autoClearMs > 0) {
+        otaToastClearTimer = setTimeout(() => {
+          otaToastClearTimer = 0;
+          setOtaToast('');
+        }, autoClearMs);
+      }
+    }
+
+    function handleOtaApplyResult(statusCode, bodyText) {
+      if (!otaApplyInFlight) return;
+      if (statusCode >= 200 && statusCode < 300) return;
+      otaApplyInFlight = false;
+      if (otaRestartWatchTimer) {
+        clearTimeout(otaRestartWatchTimer);
+        otaRestartWatchTimer = 0;
+      }
+      let detail = '';
+      try {
+        const parsed = JSON.parse(String(bodyText || ''));
+        detail = String(parsed?.error || parsed?.message || '').trim();
+      } catch {
+        detail = String(bodyText || '').trim().slice(0, 120);
+      }
+      setOtaToast(
+        `重启更新请求失败（${detail || '守护进程无响应'}），请确认节点在线后重试。`,
+        8000,
+      );
+      void pollOtaStatusOnce(true);
     }
 
     async function fetchOtaStatusRaw() {
+      if (activeTransportMode === 'zterm-relay') {
+        const r = await ZTermRelayClient.request({
+          method: 'GET',
+          url: '/api/daemon/update/status',
+          timeoutMs: 8000,
+        });
+        if (!r || r.status < 200 || r.status >= 300) {
+          throw new Error(`ota status ${r ? r.status : 0}`);
+        }
+        return JSON.parse(String(r.text || '{}'));
+      }
       const base = readStored(DAEMON_URL_KEY).replace(/\/+$/, '');
       const url = base ? `${base}/api/daemon/update/status` : '/api/daemon/update/status';
       const tok = readStored(DAEMON_TOKEN_KEY);
@@ -6023,14 +6082,17 @@
       let beforeBuild = '';
       try { beforeBuild = await fetchUiBuildId(); } catch {}
       closeOtaConfirm();
+      otaApplyInFlight = true;
       setOtaToast('正在提交重启更新，页面会在新版本启动后自动刷新…');
       dispatchAction({ act: 'toggle_remote_flag', flag: 'apply_ota' });
       if (otaRestartWatchTimer) clearTimeout(otaRestartWatchTimer);
       const startedAt = Date.now();
       let sawUnavailable = false;
       const poll = async () => {
+        if (!otaApplyInFlight) return;
         if (Date.now() - startedAt > 90000) {
-          setOtaToast('重启更新请求已提交，但暂未检测到新版本；可稍后手动刷新本页。');
+          otaApplyInFlight = false;
+          setOtaToast('重启更新请求已提交，但暂未检测到新版本；可稍后手动刷新本页。', 8000);
           return;
         }
         let status = null;
@@ -6050,6 +6112,7 @@
         const buildChanged = Boolean(liveBuild && beforeBuild && liveBuild !== beforeBuild);
         const restartLikelyDone = versionChanged || buildChanged || (!pendingReady && sawUnavailable);
         if (restartLikelyDone) {
+          otaApplyInFlight = false;
           reloadToUiBuild(liveBuild || `ota-${Date.now()}`);
           return;
         }
@@ -6219,7 +6282,7 @@
         pendingVersion: pending?.version || '',
       });
     };
-    async function pollOtaStatusOnce(forceDispatch = false) {
+    async function pollOtaStatusOnce(forceDispatch = false, opts = {}) {
       if (!wasmExports) return;
       if (!forceDispatch && document.visibilityState === 'hidden') return;
       try {
@@ -6227,6 +6290,16 @@
         endpointHealthFailures = 0;
         markDirectTransportOnline();
         reportLiveConnection(true);
+        const pendingReady = otaPendingReadyForStatus(status);
+        if (opts && opts.announcePendingAfterRestart && pendingReady && !otaApplyInFlight) {
+          const pendingVer = String(
+            status?.pendingRelease?.version || status?.pendingRelease?.releaseId || '',
+          ).trim();
+          setOtaToast(
+            `守护进程已重启恢复；发现已暂存更新 ${pendingVer}，可点击右上角「重启更新 →」应用 OTA。`,
+            8000,
+          );
+        }
         const key = otaStatusPollKey(status);
         if (!forceDispatch && key === lastOtaStatusPollKey) return;
         lastOtaStatusPollKey = key;
