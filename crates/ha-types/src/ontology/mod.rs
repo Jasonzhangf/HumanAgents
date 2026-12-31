@@ -366,17 +366,15 @@ pub struct AdmittedWorkspaceCreate {
 }
 
 impl AdmittedWorkspaceCreate {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedWorkspaceCreateInput) -> Self {
-        Self {
-            raw_cwd: input.raw_cwd,
-            name: input.name,
-            project_name: input.project_name,
-            create_if_missing: input.create_if_missing,
-            need_mkdir_local: input.need_mkdir_local,
-            machine_id: input.machine_id,
-            machine_name: input.machine_name,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedWorkspaceCreateInput {
+        raw_cwd,
+        name,
+        project_name,
+        create_if_missing,
+        need_mkdir_local,
+        machine_id,
+        machine_name,
+    });
 
     pub fn raw_cwd(&self) -> &str {
         &self.raw_cwd
@@ -406,17 +404,15 @@ impl AdmittedWorkspaceCreate {
         self.machine_name.as_deref()
     }
 
-    pub fn into_parts(self) -> AdmittedWorkspaceCreateInput {
-        AdmittedWorkspaceCreateInput {
-            raw_cwd: self.raw_cwd,
-            name: self.name,
-            project_name: self.project_name,
-            create_if_missing: self.create_if_missing,
-            need_mkdir_local: self.need_mkdir_local,
-            machine_id: self.machine_id,
-            machine_name: self.machine_name,
-        }
-    }
+    crate::sealed_into_parts_fn!(AdmittedWorkspaceCreateInput {
+        raw_cwd,
+        name,
+        project_name,
+        create_if_missing,
+        need_mkdir_local,
+        machine_id,
+        machine_name,
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1009,39 +1005,37 @@ pub struct ValidatedCloseTurnOwnership {
 }
 
 impl ValidatedCloseTurnOwnership {
-    pub fn mint(_seal: SubjectMintSeal, input: ValidatedCloseTurnOwnershipInput) -> Self {
-        Self {
-            mode: input.mode,
-            task: input.task,
-            closing_self: input.closing_self,
-            holder: input.holder,
-            outcome: input.outcome,
-            summary: input.summary,
-            user_summary: input.user_summary,
-            explicit_user_summary_provided: input.explicit_user_summary_provided,
-            user_reply: input.user_reply,
-            parsed_stop_reason: input.parsed_stop_reason,
-            next_step: input.next_step,
-            parsed_delivery_outcome: input.parsed_delivery_outcome,
-            effective_delivery_outcome: input.effective_delivery_outcome,
-            checkpoint_title: input.checkpoint_title,
-            should_rollback: input.should_rollback,
-            explicit_verdict: input.explicit_verdict,
-            verified_review_report_path: input.verified_review_report_path,
-            reviewed_delivery_version: input.reviewed_delivery_version,
-            wait_since_board_seq: input.wait_since_board_seq,
-            wake_on_board: input.wake_on_board,
-            is_shared_main_session: input.is_shared_main_session,
-            close_roles: input.close_roles,
-            unsettled_inbound_ticket_id: input.unsettled_inbound_ticket_id,
-            has_inflight_delegations: input.has_inflight_delegations,
-            requires_engineering_review: input.requires_engineering_review,
-            has_valid_review_escalation_recipient: input.has_valid_review_escalation_recipient,
-            delivery_facts: input.delivery_facts,
-            delivery_facts_error: input.delivery_facts_error,
-            parent_prior_valid_rejection_count: input.parent_prior_valid_rejection_count,
-        }
-    }
+    crate::sealed_mint_fn!(ValidatedCloseTurnOwnershipInput {
+        mode,
+        task,
+        closing_self,
+        holder,
+        outcome,
+        summary,
+        user_summary,
+        explicit_user_summary_provided,
+        user_reply,
+        parsed_stop_reason,
+        next_step,
+        parsed_delivery_outcome,
+        effective_delivery_outcome,
+        checkpoint_title,
+        should_rollback,
+        explicit_verdict,
+        verified_review_report_path,
+        reviewed_delivery_version,
+        wait_since_board_seq,
+        wake_on_board,
+        is_shared_main_session,
+        close_roles,
+        unsettled_inbound_ticket_id,
+        has_inflight_delegations,
+        requires_engineering_review,
+        has_valid_review_escalation_recipient,
+        delivery_facts,
+        delivery_facts_error,
+        parent_prior_valid_rejection_count,
+    });
 
     pub fn mode(&self) -> CloseTurnMode {
         self.mode
@@ -1051,39 +1045,37 @@ impl ValidatedCloseTurnOwnership {
         &self.task
     }
 
-    pub fn into_parts(self) -> ValidatedCloseTurnOwnershipInput {
-        ValidatedCloseTurnOwnershipInput {
-            mode: self.mode,
-            task: self.task,
-            closing_self: self.closing_self,
-            holder: self.holder,
-            outcome: self.outcome,
-            summary: self.summary,
-            user_summary: self.user_summary,
-            explicit_user_summary_provided: self.explicit_user_summary_provided,
-            user_reply: self.user_reply,
-            parsed_stop_reason: self.parsed_stop_reason,
-            next_step: self.next_step,
-            parsed_delivery_outcome: self.parsed_delivery_outcome,
-            effective_delivery_outcome: self.effective_delivery_outcome,
-            checkpoint_title: self.checkpoint_title,
-            should_rollback: self.should_rollback,
-            explicit_verdict: self.explicit_verdict,
-            verified_review_report_path: self.verified_review_report_path,
-            reviewed_delivery_version: self.reviewed_delivery_version,
-            wait_since_board_seq: self.wait_since_board_seq,
-            wake_on_board: self.wake_on_board,
-            is_shared_main_session: self.is_shared_main_session,
-            close_roles: self.close_roles,
-            unsettled_inbound_ticket_id: self.unsettled_inbound_ticket_id,
-            has_inflight_delegations: self.has_inflight_delegations,
-            requires_engineering_review: self.requires_engineering_review,
-            has_valid_review_escalation_recipient: self.has_valid_review_escalation_recipient,
-            delivery_facts: self.delivery_facts,
-            delivery_facts_error: self.delivery_facts_error,
-            parent_prior_valid_rejection_count: self.parent_prior_valid_rejection_count,
-        }
-    }
+    crate::sealed_into_parts_fn!(ValidatedCloseTurnOwnershipInput {
+        mode,
+        task,
+        closing_self,
+        holder,
+        outcome,
+        summary,
+        user_summary,
+        explicit_user_summary_provided,
+        user_reply,
+        parsed_stop_reason,
+        next_step,
+        parsed_delivery_outcome,
+        effective_delivery_outcome,
+        checkpoint_title,
+        should_rollback,
+        explicit_verdict,
+        verified_review_report_path,
+        reviewed_delivery_version,
+        wait_since_board_seq,
+        wake_on_board,
+        is_shared_main_session,
+        close_roles,
+        unsettled_inbound_ticket_id,
+        has_inflight_delegations,
+        requires_engineering_review,
+        has_valid_review_escalation_recipient,
+        delivery_facts,
+        delivery_facts_error,
+        parent_prior_valid_rejection_count,
+    });
 }
 
 /// Inputs for minting an `AdjudicatedCloseTurnConservation` inside `ha-operators/src/subjects/`.
@@ -1151,36 +1143,34 @@ pub struct AdjudicatedCloseTurnConservation {
 }
 
 impl AdjudicatedCloseTurnConservation {
-    pub fn mint(_seal: SubjectMintSeal, input: AdjudicatedCloseTurnConservationInput) -> Self {
-        Self {
-            mode: input.mode,
-            task: input.task,
-            closing_self: input.closing_self,
-            holder: input.holder,
-            effect: input.effect,
-            outcome: input.outcome,
-            ui_conclusion_outcome: input.ui_conclusion_outcome,
-            summary: input.summary,
-            user_summary: input.user_summary,
-            explicit_user_summary_provided: input.explicit_user_summary_provided,
-            user_reply: input.user_reply,
-            stop_reason: input.stop_reason,
-            next_step: input.next_step,
-            parsed_delivery_outcome: input.parsed_delivery_outcome,
-            effective_delivery_outcome: input.effective_delivery_outcome,
-            checkpoint_title: input.checkpoint_title,
-            close_roles: input.close_roles,
-            turn_end_task_status: input.turn_end_task_status,
-            review_breaker_escalated: input.review_breaker_escalated,
-            explicit_verdict: input.explicit_verdict,
-            verified_review_report_path: input.verified_review_report_path,
-            reviewed_delivery_version: input.reviewed_delivery_version,
-            verified_review_receipt_id: input.verified_review_receipt_id,
-            wait_since_board_seq: input.wait_since_board_seq,
-            wake_on_board: input.wake_on_board,
-            parent_prior_valid_rejection_count: input.parent_prior_valid_rejection_count,
-        }
-    }
+    crate::sealed_mint_fn!(AdjudicatedCloseTurnConservationInput {
+        mode,
+        task,
+        closing_self,
+        holder,
+        effect,
+        outcome,
+        ui_conclusion_outcome,
+        summary,
+        user_summary,
+        explicit_user_summary_provided,
+        user_reply,
+        stop_reason,
+        next_step,
+        parsed_delivery_outcome,
+        effective_delivery_outcome,
+        checkpoint_title,
+        close_roles,
+        turn_end_task_status,
+        review_breaker_escalated,
+        explicit_verdict,
+        verified_review_report_path,
+        reviewed_delivery_version,
+        verified_review_receipt_id,
+        wait_since_board_seq,
+        wake_on_board,
+        parent_prior_valid_rejection_count,
+    });
 
     pub fn mode(&self) -> CloseTurnMode {
         self.mode
@@ -1214,36 +1204,34 @@ impl AdjudicatedCloseTurnConservation {
         self.parent_prior_valid_rejection_count
     }
 
-    pub fn into_parts(self) -> AdjudicatedCloseTurnConservationInput {
-        AdjudicatedCloseTurnConservationInput {
-            mode: self.mode,
-            task: self.task,
-            closing_self: self.closing_self,
-            holder: self.holder,
-            effect: self.effect,
-            outcome: self.outcome,
-            ui_conclusion_outcome: self.ui_conclusion_outcome,
-            summary: self.summary,
-            user_summary: self.user_summary,
-            explicit_user_summary_provided: self.explicit_user_summary_provided,
-            user_reply: self.user_reply,
-            stop_reason: self.stop_reason,
-            next_step: self.next_step,
-            parsed_delivery_outcome: self.parsed_delivery_outcome,
-            effective_delivery_outcome: self.effective_delivery_outcome,
-            checkpoint_title: self.checkpoint_title,
-            close_roles: self.close_roles,
-            turn_end_task_status: self.turn_end_task_status,
-            review_breaker_escalated: self.review_breaker_escalated,
-            explicit_verdict: self.explicit_verdict,
-            verified_review_report_path: self.verified_review_report_path,
-            reviewed_delivery_version: self.reviewed_delivery_version,
-            verified_review_receipt_id: self.verified_review_receipt_id,
-            wait_since_board_seq: self.wait_since_board_seq,
-            wake_on_board: self.wake_on_board,
-            parent_prior_valid_rejection_count: self.parent_prior_valid_rejection_count,
-        }
-    }
+    crate::sealed_into_parts_fn!(AdjudicatedCloseTurnConservationInput {
+        mode,
+        task,
+        closing_self,
+        holder,
+        effect,
+        outcome,
+        ui_conclusion_outcome,
+        summary,
+        user_summary,
+        explicit_user_summary_provided,
+        user_reply,
+        stop_reason,
+        next_step,
+        parsed_delivery_outcome,
+        effective_delivery_outcome,
+        checkpoint_title,
+        close_roles,
+        turn_end_task_status,
+        review_breaker_escalated,
+        explicit_verdict,
+        verified_review_report_path,
+        reviewed_delivery_version,
+        verified_review_receipt_id,
+        wait_since_board_seq,
+        wake_on_board,
+        parent_prior_valid_rejection_count,
+    });
 }
 
 /// Inputs for minting an `AdmittedCloseTurn` inside `ha-operators/src/subjects/`.
@@ -1317,40 +1305,38 @@ pub struct AdmittedCloseTurn {
 }
 
 impl AdmittedCloseTurn {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedCloseTurnInput) -> Self {
-        Self {
-            mode: input.mode,
-            task: input.task,
-            closing_self: input.closing_self,
-            effect: input.effect,
-            outcome: input.outcome,
-            ui_conclusion_outcome: input.ui_conclusion_outcome,
-            summary: input.summary,
-            user_summary: input.user_summary,
-            explicit_user_summary_provided: input.explicit_user_summary_provided,
-            effective_user_delivery: input.effective_user_delivery,
-            stop_reason: input.stop_reason,
-            next_step: input.next_step,
-            parsed_delivery_outcome: input.parsed_delivery_outcome,
-            effective_delivery_outcome: input.effective_delivery_outcome,
-            close_roles: input.close_roles,
-            turn_end_task_status: input.turn_end_task_status,
-            review_breaker_escalated: input.review_breaker_escalated,
-            explicit_verdict: input.explicit_verdict,
-            verified_review_report_path: input.verified_review_report_path,
-            reviewed_delivery_version: input.reviewed_delivery_version,
-            verified_review_receipt_id: input.verified_review_receipt_id,
-            wait_since_board_seq: input.wait_since_board_seq,
-            wake_on_board: input.wake_on_board,
-            hybrid_handoff: input.hybrid_handoff,
-            auto_project_name: input.auto_project_name,
-            emit_user_chat: input.emit_user_chat,
-            update_in_memory_task: input.update_in_memory_task,
-            retain_from_queue: input.retain_from_queue,
-            check_board_lost_wakeup: input.check_board_lost_wakeup,
-            post_review_ok_board_message: input.post_review_ok_board_message,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedCloseTurnInput {
+        mode,
+        task,
+        closing_self,
+        effect,
+        outcome,
+        ui_conclusion_outcome,
+        summary,
+        user_summary,
+        explicit_user_summary_provided,
+        effective_user_delivery,
+        stop_reason,
+        next_step,
+        parsed_delivery_outcome,
+        effective_delivery_outcome,
+        close_roles,
+        turn_end_task_status,
+        review_breaker_escalated,
+        explicit_verdict,
+        verified_review_report_path,
+        reviewed_delivery_version,
+        verified_review_receipt_id,
+        wait_since_board_seq,
+        wake_on_board,
+        hybrid_handoff,
+        auto_project_name,
+        emit_user_chat,
+        update_in_memory_task,
+        retain_from_queue,
+        check_board_lost_wakeup,
+        post_review_ok_board_message,
+    });
 
     pub fn mode(&self) -> CloseTurnMode { self.mode }
     pub fn task(&self) -> &TaskExecutionRef { &self.task }
@@ -1383,39 +1369,37 @@ impl AdmittedCloseTurn {
     pub fn check_board_lost_wakeup(&self) -> bool { self.check_board_lost_wakeup }
     pub fn post_review_ok_board_message(&self) -> bool { self.post_review_ok_board_message }
 
-    pub fn into_parts(self) -> AdmittedCloseTurnInput {
-        AdmittedCloseTurnInput {
-            mode: self.mode,
-            task: self.task,
-            closing_self: self.closing_self,
-            effect: self.effect,
-            outcome: self.outcome,
-            ui_conclusion_outcome: self.ui_conclusion_outcome,
-            summary: self.summary,
-            user_summary: self.user_summary,
-            explicit_user_summary_provided: self.explicit_user_summary_provided,
-            effective_user_delivery: self.effective_user_delivery,
-            stop_reason: self.stop_reason,
-            next_step: self.next_step,
-            parsed_delivery_outcome: self.parsed_delivery_outcome,
-            effective_delivery_outcome: self.effective_delivery_outcome,
-            close_roles: self.close_roles,
-            turn_end_task_status: self.turn_end_task_status,
-            review_breaker_escalated: self.review_breaker_escalated,
-            explicit_verdict: self.explicit_verdict,
-            verified_review_report_path: self.verified_review_report_path,
-            reviewed_delivery_version: self.reviewed_delivery_version,
-            verified_review_receipt_id: self.verified_review_receipt_id,
-            wait_since_board_seq: self.wait_since_board_seq,
-            wake_on_board: self.wake_on_board,
-            hybrid_handoff: self.hybrid_handoff,
-            auto_project_name: self.auto_project_name,
-            emit_user_chat: self.emit_user_chat,
-            update_in_memory_task: self.update_in_memory_task,
-            retain_from_queue: self.retain_from_queue,
-            check_board_lost_wakeup: self.check_board_lost_wakeup,
-            post_review_ok_board_message: self.post_review_ok_board_message,
-        }
-    }
+    crate::sealed_into_parts_fn!(AdmittedCloseTurnInput {
+        mode,
+        task,
+        closing_self,
+        effect,
+        outcome,
+        ui_conclusion_outcome,
+        summary,
+        user_summary,
+        explicit_user_summary_provided,
+        effective_user_delivery,
+        stop_reason,
+        next_step,
+        parsed_delivery_outcome,
+        effective_delivery_outcome,
+        close_roles,
+        turn_end_task_status,
+        review_breaker_escalated,
+        explicit_verdict,
+        verified_review_report_path,
+        reviewed_delivery_version,
+        verified_review_receipt_id,
+        wait_since_board_seq,
+        wake_on_board,
+        hybrid_handoff,
+        auto_project_name,
+        emit_user_chat,
+        update_in_memory_task,
+        retain_from_queue,
+        check_board_lost_wakeup,
+        post_review_ok_board_message,
+    });
 }
 
