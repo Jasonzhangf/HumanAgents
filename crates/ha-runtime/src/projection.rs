@@ -1397,9 +1397,12 @@ impl KernelRuntime {
             );
             (active_count, queued_count, def_id, list)
         };
+        let boot_ready = self.is_boot_recovery_ready();
         json!({
             "ok": true,
             "engine": "rust",
+            "bootReady": boot_ready,
+            "booting": !boot_ready,
             "uptimeMs": self.started_at.elapsed().as_millis() as u64,
             "activeCount": active_count,
             "queuedCount": queued_count,

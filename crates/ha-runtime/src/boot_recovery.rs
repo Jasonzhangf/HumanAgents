@@ -147,23 +147,7 @@ impl KernelRuntime {
     /// `task.reopened`) strictly AFTER its latest `turn.end` / `task.closed` / `task.completed` /
     /// `task.failed` / `task.stopped`, meaning the turn was cut off mid-flight before finishing.
     pub(crate) fn has_unfinished_inbound_turn(&self, tid: &str) -> bool {
-        let (last_inbound_seq, last_finished_seq) = self.store.replay_fold(
-            &self.store.journal_path(tid),
-            (0u64, 0u64),
-            |(last_in, last_fin), e| match e.kind.as_str() {
-                "task.input" | "task.created" | "task.reopened" => {
-                    if e.seq > *last_in {
-                        *last_in = e.seq;
-                    }
-                }
-                "turn.end" | "task.closed" | "task.completed" | "task.failed" | "task.stopped"
-                    if e.seq > *last_fin => {
-                        *last_fin = e.seq;
-                    }
-                _ => {}
-            },
-        );
-        last_inbound_seq > last_finished_seq
+        self.store.has_unfinished_inbound_turn(tid)
     }
 
     /// Single authoritative ticket-holder wakeup operator shared by boot recovery and runtime
@@ -411,6 +395,7 @@ impl KernelRuntime {
             last_patrol_wakeup: Option<String>,
             last_review_wakeup: Option<(String, String)>,
             has_unfinished_turn: bool,
+            is_quarantined: bool,
         }
 
         let task_ids = self.store.list_task_ids();
@@ -484,7 +469,9 @@ impl KernelRuntime {
                     .push(format!("{tid}: degraded journal recovery: {detail}"));
             }
             Self::slim_cold_task_snapshot(&mut snap);
+            let is_quarantined = !skip_recovery && self.store.has_task_quarantine(&tid).is_some();
             let has_unfinished_turn = !skip_recovery
+                && !is_quarantined
                 && !snap.archived
                 && snap.stage != Some(TaskStage::Closed)
                 && !snap.status.is_terminal()
@@ -498,6 +485,7 @@ impl KernelRuntime {
                 last_patrol_wakeup,
                 last_review_wakeup,
                 has_unfinished_turn,
+                is_quarantined,
             })
         };
 
@@ -715,9 +703,12 @@ impl KernelRuntime {
         let mut ckpt_mismatch_count: usize = 0;
         let mut ckpt_mismatch_samples: Vec<String> = Vec::new();
         let mut hydrated_batch: Vec<HydratedBatchItem> = Vec::with_capacity(loaded_tasks.len());
+        let mut quarantined_task_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
 
         for mut item in loaded_tasks {
-            if !skip_recovery && self.store.has_task_quarantine(&item.tid).is_some() {
+            if !skip_recovery && item.is_quarantined {
+                quarantined_task_ids.insert(item.tid.clone());
                 if self.has_live_turn_context(&item.tid) {
                     self.clear_live_turn_context(&item.tid);
                 }
@@ -864,6 +855,7 @@ impl KernelRuntime {
                                 item.tid
                             );
                         } else {
+                            quarantined_task_ids.insert(item.tid.clone());
                             ha_operators::fsm::task_fsm_op::mark_task_quarantined_failed(&mut item.snap);
                             item.snap.error = Some(ha_types::TaskErrorInfo {
                                 code: "poison_pill_quarantined".into(),
@@ -1152,9 +1144,12 @@ impl KernelRuntime {
                 let mut progressed = false;
                 for tid in remaining {
                     // Quarantined tasks are terminal dead-letter records, never silently pruned.
-                    if self.store.has_task_quarantine(&tid).is_some() {
+                    if quarantined_task_ids.contains(&tid) {
                         continue;
                     }
+                    // Inspect persisted WAL status (hitting hot snapshot_cache) rather than the
+                    // boot-normalized in-memory `Stopped` snapshot so interrupted `Running`
+                    // children of a quarantined parent receive a durable `task.failed` WAL event.
                     let snap = self.store.rebuild_task_snapshot(&tid);
                     let was_unsettled = snap.as_ref().is_some_and(|s| {
                         !s.archived
@@ -1164,7 +1159,7 @@ impl KernelRuntime {
                     if was_unsettled {
                         let parent_id = snap.as_ref().and_then(|s| s.parent_task_id.clone());
                         let reason = match parent_id.as_deref() {
-                            Some(pid) if self.store.has_task_quarantine(pid).is_some() => {
+                            Some(pid) if quarantined_task_ids.contains(pid) => {
                                 "parent_quarantined"
                             }
                             Some(pid) => match self.store.rebuild_task_snapshot(pid) {
@@ -1427,7 +1422,13 @@ impl KernelRuntime {
         push_unique(snap.current_owner.as_deref());
         push_unique(snap.creator_id.as_deref());
         if let Some(parent_id) = snap.parent_task_id.as_deref() {
-            if let Some(parent) = self.store.rebuild_task_snapshot(parent_id) {
+            let parent_snap = self
+                .read_scheduler()
+                .tasks
+                .get(parent_id)
+                .map(|s| s.as_ref().clone())
+                .or_else(|| self.store.rebuild_task_snapshot(parent_id));
+            if let Some(parent) = parent_snap {
                 push_unique(parent.current_owner.as_deref());
                 push_unique(parent.creator_id.as_deref());
             }
