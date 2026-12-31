@@ -122,6 +122,155 @@ impl KernelRuntime {
         self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Task(task_id));
     }
 
+    fn prune_task_checkpoint_tails(
+        &self,
+        task_id: &str,
+        keep_active_only: bool,
+        now_epoch_secs: i64,
+        retention_days: u64,
+    ) -> usize {
+        let tails_dir = self.store.task_dir(task_id).join("checkpoint-tails");
+        let Ok(entries) = std::fs::read_dir(&tails_dir) else {
+            return 0;
+        };
+        let protected_ids: std::collections::HashSet<String> = if keep_active_only {
+            self.read_scheduler()
+                .tasks
+                .get(task_id)
+                .map(|snap| {
+                    let active_id = snap.active_checkpoint_id.as_deref();
+                    snap.checkpoints
+                        .iter()
+                        .filter(|c| active_id.is_some_and(|id| id == c.checkpoint_id))
+                        .chain(snap.checkpoint.iter())
+                        .filter_map(|c| {
+                            c.recovery_state
+                                .as_ref()
+                                .and_then(|r| r.pointer("/compactTail/artifactId"))
+                                .and_then(Value::as_str)
+                                .map(|id| format!("{id}.json"))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            std::collections::HashSet::new()
+        };
+        let cutoff = if keep_active_only {
+            Some(
+                std::time::UNIX_EPOCH
+                    + std::time::Duration::from_secs(
+                        (now_epoch_secs.max(0) as u64)
+                            .saturating_sub(retention_days.max(1).saturating_mul(86_400)),
+                    ),
+            )
+        } else {
+            None
+        };
+        let mut pruned = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if protected_ids.contains(name) {
+                    continue;
+                }
+            }
+            if let Some(cutoff_ts) = cutoff {
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                let Ok(modified) = meta.modified() else {
+                    continue;
+                };
+                if modified > cutoff_ts {
+                    continue;
+                }
+            }
+            if ha_types::atomic_fs::remove_file_if_exists(&path).is_ok() {
+                pruned += 1;
+            }
+        }
+        pruned
+    }
+
+    fn prune_terminal_task_checkpoint_tails(
+        &self,
+        now_epoch_secs: i64,
+        retention_days: u64,
+    ) -> usize {
+        let candidates: Vec<(String, bool)> = {
+            let st = self.read_scheduler();
+            st.tasks
+                .values()
+                .filter(|snap| {
+                    let is_terminal_or_archived = snap.archived
+                        || snap.stage == Some(ha_types::TaskStage::Closed)
+                        || snap.status.is_terminal();
+                    is_terminal_or_archived
+                        && !Self::is_shared_main_session_task(snap)
+                        && !st.active.contains(&snap.task_id)
+                        && !st.queue.iter().any(|q| q == &snap.task_id)
+                })
+                .map(|snap| (snap.task_id.clone(), snap.archived))
+                .collect()
+        };
+        let mut total = 0usize;
+        for (tid, is_archived) in candidates {
+            total += self.prune_task_checkpoint_tails(
+                &tid,
+                !is_archived,
+                now_epoch_secs,
+                retention_days,
+            );
+        }
+        total
+    }
+
+    fn prune_stale_managed_exec_logs(&self, now_epoch_secs: i64, retention_days: u64) -> usize {
+        let logs_dir = self.config.data_root.join("logs").join("managed-exec");
+        let Ok(entries) = std::fs::read_dir(&logs_dir) else {
+            return 0;
+        };
+        let running_logs: std::collections::HashSet<String> = self
+            .read_exec_pool()
+            .managed_exec_jobs
+            .values()
+            .filter(|rec| rec.status == ha_types::ManagedExecStatus::Running)
+            .map(|rec| format!("{}.log", rec.job_id))
+            .collect();
+        let cutoff = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(
+                (now_epoch_secs.max(0) as u64)
+                    .saturating_sub(retention_days.max(1).saturating_mul(86_400)),
+            );
+        let mut pruned = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("log") {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.starts_with("exec-") || running_logs.contains(name) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if modified <= cutoff && ha_types::atomic_fs::remove_file_if_exists(&path).is_ok() {
+                pruned += 1;
+            }
+        }
+        pruned
+    }
+
     fn prune_shared_main_stale_checkpoint_tails(
         &self,
         task_id: &str,
@@ -243,6 +392,12 @@ impl KernelRuntime {
             }
             if archived {
                 self.prune_external_task_caches(task_id);
+                drop(self.prune_task_checkpoint_tails(
+                    task_id,
+                    false,
+                    chrono::Utc::now().timestamp(),
+                    0,
+                ));
             }
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "archived": archived }));
@@ -591,6 +746,11 @@ impl KernelRuntime {
                 self.config.global_session_retention_days,
             );
         }
+        let subagent_retention_days = self.config.subagent_session_retention_days.max(1);
+        let pruned_terminal_tails_count =
+            self.prune_terminal_task_checkpoint_tails(now.timestamp(), subagent_retention_days);
+        let pruned_managed_exec_logs_count =
+            self.prune_stale_managed_exec_logs(now.timestamp(), subagent_retention_days);
 
         let total_bytes_before = self.managed_sessions_bytes();
         let mut current_bytes = total_bytes_before;
@@ -728,6 +888,8 @@ impl KernelRuntime {
             "archivedCount": archived_count,
             "purgedTasksCount": purged_tasks_count,
             "prunedSharedTailsCount": pruned_shared_tails_count,
+            "prunedTerminalTailsCount": pruned_terminal_tails_count,
+            "prunedManagedExecLogsCount": pruned_managed_exec_logs_count,
             "backedUpCount": backed_up_count,
             "evictedCount": evicted_count,
             "backupRequiredWarning": sweep_plan.backup_required_warning,
