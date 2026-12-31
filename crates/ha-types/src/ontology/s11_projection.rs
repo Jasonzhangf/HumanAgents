@@ -12,7 +12,6 @@ use crate::{
 use serde_json::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ops::{Deref, DerefMut};
 
 /// Global summary slice inside `AuthoritativeStatusProjection`.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -496,25 +495,23 @@ pub struct DeadUpstreamAuditProjectionBody {
 /// Typed, compact dead-upstream audit status projection (`<= 128B` boxed port; consumed directly by Graph HTTP & UI).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub struct DeadUpstreamAuditProjection(pub Box<DeadUpstreamAuditProjectionBody>);
+pub struct DeadUpstreamAuditProjection(Box<DeadUpstreamAuditProjectionBody>);
 
 impl DeadUpstreamAuditProjection {
     pub fn new(body: DeadUpstreamAuditProjectionBody) -> Self {
         Self(Box::new(body))
     }
-}
 
-impl Deref for DeadUpstreamAuditProjection {
-    type Target = DeadUpstreamAuditProjectionBody;
-
-    fn deref(&self) -> &Self::Target {
+    pub fn body(&self) -> &DeadUpstreamAuditProjectionBody {
         &self.0
     }
-}
 
-impl DerefMut for DeadUpstreamAuditProjection {
-    fn deref_mut(&mut self) -> &mut Self::Target {
+    pub fn body_mut(&mut self) -> &mut DeadUpstreamAuditProjectionBody {
         &mut self.0
+    }
+
+    pub fn into_body(self) -> Box<DeadUpstreamAuditProjectionBody> {
+        self.0
     }
 }
 

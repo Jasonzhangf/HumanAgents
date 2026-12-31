@@ -251,6 +251,7 @@ fn validate_task_close_mode(
     outcome: String,
     req: &CloseTurnRequest<'_>,
 ) -> Result<ValidatedCloseTurnOwnership, KernelError> {
+    let req = req.body();
     let outcome_lower = outcome.trim().to_ascii_lowercase();
     let alias_row = appsdk_table_engine::find_rule(TASK_CLOSE_OUTCOME_ALIAS_TABLE, |row| {
         cmp::eq(row.raw, outcome_lower.as_str())
@@ -369,6 +370,7 @@ fn validate_admit_close_mode(
     outcome: String,
     req: &CloseTurnRequest<'_>,
 ) -> Result<ValidatedCloseTurnOwnership, KernelError> {
+    let req = req.body();
     let summary = req.raw_summary.map(str::trim).unwrap_or_default().to_string();
     let parsed_delivery_outcome = parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
     let effective_delivery_outcome = parsed_delivery_outcome.or(target.delivery_outcome);
@@ -442,6 +444,7 @@ fn validate_turn_end_mode(
     outcome: String,
     req: &CloseTurnRequest<'_>,
 ) -> Result<ValidatedCloseTurnOwnership, KernelError> {
+    let req = req.body();
     let explicit_verdict = parse_gate::first_non_empty(&[req.explicit_verdict])
         .map(str::to_ascii_lowercase);
     let is_reviewer_turn =
@@ -532,10 +535,11 @@ fn validate_close_turn_ownership<'a>(
     req: CloseTurnRequest<'a>,
 ) -> Result<Result<ValidatedCloseTurnOwnership, KernelError>, String> {
     Ok((|| -> Result<ValidatedCloseTurnOwnership, KernelError> {
+        let req_body = req.body();
         let target = ctx.target_task.as_ref().ok_or_else(|| {
             mux::mux2_lazy(
-                cmp::eq(req.mode, CloseTurnMode::TaskClose),
-                (req.target_task_id, req.holder),
+                cmp::eq(req_body.mode, CloseTurnMode::TaskClose),
+                (req_body.target_task_id, req_body.holder),
                 |(tid, holder)| {
                     let detail = mux::mux2_lazy(
                         cmp::eq(tid.trim(), holder.trim()),
@@ -556,8 +560,8 @@ fn validate_close_turn_ownership<'a>(
             )
         })?;
 
-        let closing_self = cmp::eq(target.task_id.as_str(), req.caller_task_id);
-        let check_turn_snapshot = cmp::eq(req.mode, CloseTurnMode::TurnEnd);
+        let closing_self = cmp::eq(target.task_id.as_str(), req_body.caller_task_id);
+        let check_turn_snapshot = cmp::eq(req_body.mode, CloseTurnMode::TurnEnd);
         mux::mux2_lazy(
             check_turn_snapshot,
             (ctx, target, closing_self),
@@ -609,10 +613,10 @@ fn validate_close_turn_ownership<'a>(
             ProjectScopeId::parse_optional(target.project_id.as_deref()),
         )
         .map_err(KernelError::Invalid)?;
-        let outcome = req.outcome.trim().to_string();
+        let outcome = req_body.outcome.trim().to_string();
 
         let (_, run) = lut::lookup_unique(CLOSE_TURN_OWNERSHIP_MODE_TABLE, |(mode, _)| {
-            cmp::eq(*mode, req.mode)
+            cmp::eq(*mode, req_body.mode)
         })
         .expect("CLOSE_TURN_OWNERSHIP_MODE_TABLE covers every CloseTurnMode");
         run(ctx, target, task, closing_self, outcome, &req)

@@ -53,22 +53,10 @@ const ALLOWED_G13_PUB_PROOF_STRUCTS: &[&str] = &[
 ];
 
 /// G14 ratchet: legacy ontology types exposing `Deref` / `DerefMut` / `From<T> for String`.
-const ALLOWED_G14_DEREF_TYPES: &[&str] = &[
-    "ProjectScopeId",
-    "CloseTurnRequest",
-    "DeadUpstreamAuditProjection",
-];
+const ALLOWED_G14_DEREF_TYPES: &[&str] = &[];
 
 /// G14 ratchet: legacy ontology ID types wired via `impl_ontology_str_ref!`.
-const ALLOWED_G14_STR_REF_MACRO_TYPES: &[&str] = &[
-    "TaskExecutionRef",
-    "DesignSessionRef",
-    "MemorySettlementRef",
-    "EscalationTargetRef",
-    "PatrolSweepRef",
-    "BugArchiveRef",
-    "TicketCommitmentRef",
-];
+const ALLOWED_G14_STR_REF_MACRO_TYPES: &[&str] = &[];
 
 /// G15 ratchet: exact legacy function keys in `ha-types/src/` containing handwritten string-literal `match`.
 const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];

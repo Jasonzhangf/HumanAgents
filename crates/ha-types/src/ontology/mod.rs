@@ -26,7 +26,6 @@ use crate::{
 };
 use serde::{Deserialize, Serialize, Serializer};
 use std::fmt;
-use std::ops::Deref;
 
 pub mod s5_turn_verification;
 pub use s5_turn_verification::*;
@@ -81,20 +80,6 @@ impl AsRef<str> for ProjectScopeId {
     }
 }
 
-impl Deref for ProjectScopeId {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl From<ProjectScopeId> for String {
-    fn from(value: ProjectScopeId) -> Self {
-        value.0
-    }
-}
-
 impl TryFrom<&str> for ProjectScopeId {
     type Error = String;
 
@@ -111,7 +96,7 @@ impl TryFrom<String> for ProjectScopeId {
     }
 }
 
-macro_rules! impl_ontology_str_ref {
+macro_rules! impl_ontology_explicit_str_ref {
     ($ty:ident, $accessor:ident) => {
         impl $ty {
             pub fn as_str(&self) -> &str {
@@ -131,20 +116,6 @@ macro_rules! impl_ontology_str_ref {
             }
         }
 
-        impl Deref for $ty {
-            type Target = str;
-
-            fn deref(&self) -> &Self::Target {
-                self.$accessor()
-            }
-        }
-
-        impl From<$ty> for String {
-            fn from(value: $ty) -> Self {
-                value.$accessor().to_string()
-            }
-        }
-
         impl Serialize for $ty {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 serializer.serialize_str(self.$accessor())
@@ -153,11 +124,11 @@ macro_rules! impl_ontology_str_ref {
     };
 }
 
-impl_ontology_str_ref!(TaskExecutionRef, task_id);
-impl_ontology_str_ref!(DesignSessionRef, design_id);
-impl_ontology_str_ref!(MemorySettlementRef, memory_id);
-impl_ontology_str_ref!(EscalationTargetRef, task_id);
-impl_ontology_str_ref!(PatrolSweepRef, sweep_id);
+impl_ontology_explicit_str_ref!(TaskExecutionRef, task_id);
+impl_ontology_explicit_str_ref!(DesignSessionRef, design_id);
+impl_ontology_explicit_str_ref!(MemorySettlementRef, memory_id);
+impl_ontology_explicit_str_ref!(EscalationTargetRef, task_id);
+impl_ontology_explicit_str_ref!(PatrolSweepRef, sweep_id);
 
 impl fmt::Display for TurnStepRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -309,7 +280,7 @@ impl BugArchiveRef {
     }
 }
 
-impl_ontology_str_ref!(BugArchiveRef, bug_id);
+impl_ontology_explicit_str_ref!(BugArchiveRef, bug_id);
 
 /// Bug/Feature creation that passed boundary parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,7 +371,7 @@ impl TicketCommitmentRef {
     }
 }
 
-impl_ontology_str_ref!(TicketCommitmentRef, ticket_id);
+impl_ontology_explicit_str_ref!(TicketCommitmentRef, ticket_id);
 
 /// Ticket dispatch admitted from one principal to another project's explicit agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -653,19 +624,19 @@ pub struct CloseTurnRequestBody<'a> {
 
 /// Compact hot-port request (`8B <= 64B`) entering `S4_TASK_CLOSE_TURN`.
 #[derive(Debug, Clone)]
-pub struct CloseTurnRequest<'a>(pub Box<CloseTurnRequestBody<'a>>);
+pub struct CloseTurnRequest<'a>(Box<CloseTurnRequestBody<'a>>);
 
 impl<'a> CloseTurnRequest<'a> {
     pub fn new(body: CloseTurnRequestBody<'a>) -> Self {
         Self(Box::new(body))
     }
-}
 
-impl<'a> std::ops::Deref for CloseTurnRequest<'a> {
-    type Target = CloseTurnRequestBody<'a>;
-
-    fn deref(&self) -> &Self::Target {
+    pub fn body(&self) -> &CloseTurnRequestBody<'a> {
         &self.0
+    }
+
+    pub fn into_body(self) -> Box<CloseTurnRequestBody<'a>> {
+        self.0
     }
 }
 
