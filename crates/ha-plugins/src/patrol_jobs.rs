@@ -572,9 +572,22 @@ impl DefaultPatrolPlugin {
 
         let mut local_overload = false;
         let mut alerts: Vec<String> = Vec::new();
-        if metrics.cpu_usage_pct >= 92.0 {
+        let cpu_pressure = ha_runtime::system_metrics::cpu_pressure_pct(
+            metrics.cpu_usage_pct,
+            metrics.load_avg_1m,
+            metrics.cpu_cores,
+        );
+        if cpu_pressure >= 92.0 {
             local_overload = true;
-            alerts.push(format!("本机 CPU 占用过高 ({:.1}%)", metrics.cpu_usage_pct));
+            let load_note = metrics
+                .load_avg_1m
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|load| format!("，load1m {load:.2} / {} 核", metrics.cpu_cores.max(1)))
+                .unwrap_or_default();
+            alerts.push(format!(
+                "本机 CPU 压力过高（压力 {:.1}%，占用 {:.1}%{}）",
+                cpu_pressure, metrics.cpu_usage_pct, load_note
+            ));
         }
         if metrics.memory_used_pct >= 92.0 {
             local_overload = true;
@@ -604,8 +617,11 @@ impl DefaultPatrolPlugin {
             format!("主机与多节点资源巡检异常：{}", alerts.join("；"))
         } else {
             format!(
-                "主机与多节点资源正常（CPU {:.1}%，内存 {:.1}%，磁盘 {:.1}%，对等节点 {}/{} 在线）",
+                "主机与多节点资源正常（CPU 压力 {:.1}% / 占用 {:.1}% / {:.2}load@{}核，内存 {:.1}%，磁盘 {:.1}%，对等节点 {}/{} 在线）",
+                cpu_pressure,
                 metrics.cpu_usage_pct,
+                metrics.load_avg_1m.unwrap_or(0.0),
+                metrics.cpu_cores.max(1),
                 metrics.memory_used_pct,
                 metrics.disk.used_pct,
                 total_peers.saturating_sub(offline_peers.len()),
@@ -619,6 +635,9 @@ impl DefaultPatrolPlugin {
             "alerts": alerts,
             "nodeId": local_node_id,
             "cpuUsagePct": metrics.cpu_usage_pct,
+            "cpuCores": metrics.cpu_cores,
+            "cpuLoadAvg1m": metrics.load_avg_1m,
+            "cpuPressurePct": cpu_pressure,
             "memoryUsedPct": metrics.memory_used_pct,
             "diskUsedPct": metrics.disk.used_pct,
             "peerCount": total_peers,

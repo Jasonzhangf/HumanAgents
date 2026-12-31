@@ -31,6 +31,31 @@ pub(crate) fn power_mode_path(data_root: &Path) -> PathBuf {
     data_root.join("power-mode.json")
 }
 
+/// Multi-core-normalized CPU pressure percentage (100% = one runnable thread per logical core).
+///
+/// A fixed whole-machine utilization percentage is not comparable across hosts with
+/// different core counts: 46% average usage with load-1m 48 on 32 cores is 150% per-core
+/// pressure, while 80% on 2 cores is only 1.6 runnable threads. Combine normalized
+/// utilization with the 1-minute load average per logical core so power throttling and
+/// cluster overload alerts adapt to multi-core hosts.
+pub fn cpu_pressure_pct(cpu_usage_pct: f64, load_avg_1m: Option<f64>, cpu_cores: usize) -> f64 {
+    let load_pct = load_avg_1m
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|load| (load / cpu_cores.max(1) as f64) * 100.0)
+        .unwrap_or(0.0);
+    cpu_usage_pct.max(load_pct)
+}
+
+/// Clones metrics with `cpu_usage_pct` replaced by the multi-core pressure so the
+/// chip-owned throttle policy compares core-normalized pressure against the soft limit.
+fn throttle_metrics_view(metrics: Option<&SystemMetricsSnapshot>) -> Option<SystemMetricsSnapshot> {
+    metrics.map(|m| {
+        let mut view = m.clone();
+        view.cpu_usage_pct = cpu_pressure_pct(m.cpu_usage_pct, m.load_avg_1m, m.cpu_cores);
+        view
+    })
+}
+
 pub(crate) struct InitialPowerModeOverrides {
     pub default_enabled: bool,
     pub ultra_low_power: bool,
@@ -526,7 +551,7 @@ impl KernelRuntime {
         evaluate_power_throttle(
             &st.power_mode,
             self.config.max_concurrent_tasks,
-            st.latest_system_metrics.as_ref(),
+            throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
         )
     }
 
@@ -557,7 +582,7 @@ impl KernelRuntime {
                 let prev_throttled = evaluate_power_throttle(
                     &st.power_mode,
                     self.config.max_concurrent_tasks,
-                    st.latest_system_metrics.as_ref(),
+                    throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
                 )
                 .pause_new_tasks;
                 st.latest_system_metrics = Some(snap.clone());
@@ -568,7 +593,7 @@ impl KernelRuntime {
                 let now_throttled = evaluate_power_throttle(
                     &st.power_mode,
                     self.config.max_concurrent_tasks,
-                    st.latest_system_metrics.as_ref(),
+                    throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
                 )
                 .pause_new_tasks;
                 prev_throttled && !now_throttled
@@ -603,7 +628,7 @@ impl KernelRuntime {
             let th = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                st.latest_system_metrics.as_ref(),
+                throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
             );
             (st.cluster.local_node_id.clone(), st.power_mode.clone(), th)
         };
@@ -703,7 +728,7 @@ impl KernelRuntime {
             let throttle = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                Some(&metrics),
+                throttle_metrics_view(Some(&metrics)).as_ref(),
             );
             (
                 st.cluster.local_node_id.clone(),
@@ -740,7 +765,7 @@ impl KernelRuntime {
             evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                st.latest_system_metrics.as_ref(),
+                throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
             )
         };
         self.broadcast_update(
@@ -921,5 +946,26 @@ impl KernelRuntime {
                 tokio::time::sleep(interval).await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_pressure_normalizes_load_by_logical_cores() {
+        // 32-core host: 45.9% average CPU usage with load 48 = 150% per-core pressure.
+        assert!((cpu_pressure_pct(45.9, Some(48.0), 32) - 150.0).abs() < 1e-6);
+        // Same utilization with low load is judged by usage, not load.
+        assert!((cpu_pressure_pct(45.9, Some(8.0), 32) - 45.9).abs() < 1e-6);
+        // Same load means less pressure on hosts with more cores.
+        assert!((cpu_pressure_pct(10.0, Some(6.4), 8) - 80.0).abs() < 1e-6);
+        assert!((cpu_pressure_pct(10.0, Some(6.4), 16) - 40.0).abs() < 1e-6);
+        // Missing / invalid load falls back to normalized usage.
+        assert_eq!(cpu_pressure_pct(73.0, None, 32), 73.0);
+        assert_eq!(cpu_pressure_pct(73.0, Some(f64::NAN), 32), 73.0);
+        // Zero core count is guarded against division by zero.
+        assert_eq!(cpu_pressure_pct(0.0, Some(0.0), 0), 0.0);
     }
 }
