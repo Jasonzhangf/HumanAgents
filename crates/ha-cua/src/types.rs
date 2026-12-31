@@ -247,13 +247,7 @@ pub enum ConsentMode {
 
 impl ConsentMode {
     pub fn from_env_str(raw: Option<&str>) -> Result<Self, CuaError> {
-        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            None | Some("") | Some("allow") => Ok(Self::Allow),
-            Some("strict") => Ok(Self::Strict),
-            Some(other) => Err(CuaError::invalid(format!(
-                "Invalid HA_CUA_CONSENT value `{other}`; expected `allow` or `strict`"
-            ))),
-        }
+        crate::tables::lookup_consent_mode(raw)
     }
 }
 

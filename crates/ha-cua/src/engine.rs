@@ -4,8 +4,9 @@ use crate::geometry::{validate_observed_size, validate_window_bounds, window_poi
 use crate::grants::AppGrantStore;
 use crate::platform::{AxQueryOptions, CaptureOptions, ClickOptions, DragOptions, PlatformBackend};
 use crate::tables::{
-    evaluate_admission, lookup_key, lookup_modifier, lookup_op_spec, render_help_reference,
-    step_held_fsm, AdmissionFacts, HeldFsmOp, HeldFsmState, CUA_OP_SPEC_TABLE,
+    evaluate_admission, lookup_input_state_down, lookup_key, lookup_modifier, lookup_mouse_button,
+    lookup_op_spec, render_help_reference, step_held_fsm, AdmissionFacts, CuaOpKind, HeldFsmOp,
+    HeldFsmState, CUA_OP_SPEC_TABLE,
 };
 use crate::types::{
     AppGrantState, AppIdentity, AppInfo, BatchOutput, BatchStepResult, Capabilities, CuaConfig,
@@ -99,10 +100,10 @@ impl<B: PlatformBackend> CuaEngine<B> {
             self.verify_binding_alive(handle)?;
         }
 
-        match spec.wire {
-            "help" => Ok(OpOutput::json(render_help_reference())),
-            "capabilities" => Ok(OpOutput::json(serde_json::to_value(self.capabilities()).map_err(ser_err)?)),
-            "list_apps" => {
+        match spec.kind {
+            CuaOpKind::Help => Ok(OpOutput::json(render_help_reference())),
+            CuaOpKind::Capabilities => Ok(OpOutput::json(serde_json::to_value(self.capabilities()).map_err(ser_err)?)),
+            CuaOpKind::ListApps => {
                 let include_bg = opt_bool(&req.params, "includeBackground").unwrap_or(false);
                 let apps: Vec<AppInfo> = self
                     .backend
@@ -112,55 +113,55 @@ impl<B: PlatformBackend> CuaEngine<B> {
                     .collect();
                 Ok(OpOutput::json(serde_json::to_value(apps).map_err(ser_err)?))
             }
-            "find_apps" => {
+            CuaOpKind::FindApps => {
                 let query = req_str(&req.params, "query")?;
                 let max = opt_usize(&req.params, "maxAppMatches").unwrap_or(self.config.max_app_matches);
                 let found = self.backend.find_installed_apps(&query, max.clamp(1, 200))?;
                 Ok(OpOutput::json(serde_json::to_value(found).map_err(ser_err)?))
             }
-            "get_app" => self.op_get_app(&req.params),
-            "launch_app" => self.op_launch_app(&req.params),
-            "activate" => {
+            CuaOpKind::GetApp => self.op_get_app(&req.params),
+            CuaOpKind::LaunchApp => self.op_launch_app(&req.params),
+            CuaOpKind::Activate => {
                 let handle = req_handle(app_handle_opt)?;
                 let pid = self.binding_pid(&handle)?;
                 self.backend.activate_app(pid)?;
                 Ok(OpOutput::json(json!({ "ok": true, "appHandle": handle, "pid": pid })))
             }
-            "show" => {
+            CuaOpKind::Show => {
                 let handle = req_handle(app_handle_opt)?;
                 let pid = self.binding_pid(&handle)?;
                 let window_id = opt_u32(&req.params, "windowId");
                 let shown = self.backend.show_window(pid, window_id)?;
                 Ok(OpOutput::json(json!({ "ok": true, "appHandle": handle, "windowId": shown })))
             }
-            "list_windows" => {
+            CuaOpKind::ListWindows => {
                 let handle = req_handle(app_handle_opt)?;
                 let pid = self.binding_pid(&handle)?;
                 let on_screen_only = opt_bool(&req.params, "onScreenOnly").unwrap_or(false);
                 let wins = self.backend.list_windows(pid, on_screen_only)?;
                 Ok(OpOutput::json(serde_json::to_value(wins).map_err(ser_err)?))
             }
-            "ax_tree" => self.op_ax_tree(&req_handle(app_handle_opt)?, &req.params),
-            "list_actions" => {
+            CuaOpKind::AxTree => self.op_ax_tree(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::ListActions => {
                 let handle = req_handle(app_handle_opt)?;
                 let el_id = req_str(&req.params, "elementId")?;
                 let actions = self.backend.ax_list_actions(&handle, &el_id)?;
                 Ok(OpOutput::json(json!({ "elementId": el_id, "actions": actions })))
             }
-            "perform_action" => {
+            CuaOpKind::PerformAction => {
                 let handle = req_handle(app_handle_opt)?;
                 let el_id = req_str(&req.params, "elementId")?;
                 let action = req_str(&req.params, "action")?;
                 self.backend.ax_perform_action(&handle, &el_id, &action)?;
                 Ok(OpOutput::json(json!({ "ok": true, "action": action })))
             }
-            "invoke" => {
+            CuaOpKind::Invoke => {
                 let handle = req_handle(app_handle_opt)?;
                 let el_id = req_str(&req.params, "elementId")?;
                 let action = self.backend.ax_invoke_default(&handle, &el_id)?;
                 Ok(OpOutput::json(json!({ "ok": true, "action": action })))
             }
-            "set_value" => {
+            CuaOpKind::SetValue => {
                 let handle = req_handle(app_handle_opt)?;
                 let el_id = req_str(&req.params, "elementId")?;
                 let val = req
@@ -170,7 +171,7 @@ impl<B: PlatformBackend> CuaEngine<B> {
                 self.backend.ax_set_value(&handle, &el_id, val)?;
                 Ok(OpOutput::json(json!({ "ok": true })))
             }
-            "select_text" => {
+            CuaOpKind::SelectText => {
                 let handle = req_handle(app_handle_opt)?;
                 let el_id = req_str(&req.params, "elementId")?;
                 let text = opt_str(&req.params, "text");
@@ -180,12 +181,12 @@ impl<B: PlatformBackend> CuaEngine<B> {
                     .ax_select_text(&handle, &el_id, text.as_deref(), start, length)?;
                 Ok(OpOutput::json(json!({ "ok": true })))
             }
-            "click" => self.op_click(&req_handle(app_handle_opt)?, &req.params),
-            "mouse_move" => self.op_mouse_move(&req_handle(app_handle_opt)?, &req.params),
-            "toggle_mouse" => self.op_toggle_mouse(&req_handle(app_handle_opt)?, &req.params),
-            "scroll" => self.op_scroll(&req_handle(app_handle_opt)?, &req.params),
-            "drag" => self.op_drag(&req_handle(app_handle_opt)?, &req.params),
-            "type_text" => {
+            CuaOpKind::Click => self.op_click(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::MouseMove => self.op_mouse_move(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::ToggleMouse => self.op_toggle_mouse(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::Scroll => self.op_scroll(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::Drag => self.op_drag(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::TypeText => {
                 let handle = req_handle(app_handle_opt)?;
                 let pid = self.binding_pid(&handle)?;
                 let text = req_str_allow_ws(&req.params, "text")?;
@@ -193,24 +194,24 @@ impl<B: PlatformBackend> CuaEngine<B> {
                 self.backend.type_text(pid, &text, use_sys)?;
                 Ok(OpOutput::json(json!({ "ok": true, "chars": text.chars().count() })))
             }
-            "press_key" => self.op_press_key(&req_handle(app_handle_opt)?, &req.params),
-            "send_key_event" => self.op_send_key_event(&req_handle(app_handle_opt)?, &req.params),
-            "paste" => {
+            CuaOpKind::PressKey => self.op_press_key(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::SendKeyEvent => self.op_send_key_event(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::Paste => {
                 let handle = req_handle(app_handle_opt)?;
                 let pid = self.binding_pid(&handle)?;
                 let text = req_str_allow_ws(&req.params, "text")?;
                 self.backend.paste_text(pid, &text, &self.config)?;
                 Ok(OpOutput::json(json!({ "ok": true, "bytes": text.len() })))
             }
-            "screenshot" => self.op_screenshot(&req_handle(app_handle_opt)?, &req.params),
-            "held_inputs" => Ok(OpOutput::json(serde_json::to_value(&self.held_inputs).map_err(ser_err)?)),
-            "release_held" => {
+            CuaOpKind::Screenshot => self.op_screenshot(&req_handle(app_handle_opt)?, &req.params),
+            CuaOpKind::HeldInputs => Ok(OpOutput::json(serde_json::to_value(&self.held_inputs).map_err(ser_err)?)),
+            CuaOpKind::ReleaseHeld => {
                 let count = self.release_all_held();
                 Ok(OpOutput::json(json!({ "ok": true, "released": count })))
             }
-            "grant_app" => self.op_set_grant(&req.params, AppGrantState::Allowed),
-            "revoke_app" => self.op_set_grant(&req.params, AppGrantState::Denied),
-            "list_grants" => {
+            CuaOpKind::GrantApp => self.op_set_grant(&req.params, AppGrantState::Allowed),
+            CuaOpKind::RevokeApp => self.op_set_grant(&req.params, AppGrantState::Denied),
+            CuaOpKind::ListGrants => {
                 let list: Vec<Value> = self
                     .grants
                     .list()
@@ -219,10 +220,6 @@ impl<B: PlatformBackend> CuaEngine<B> {
                     .collect();
                 Ok(OpOutput::json(json!({ "grants": list })))
             }
-            other => Err(CuaError::new(
-                CuaErrorCode::UnknownOp,
-                format!("Unhandled op `{other}`"),
-            )),
         }
     }
 
@@ -872,24 +869,11 @@ fn req_f64(params: &Value, key: &str) -> Result<f64, CuaError> {
 }
 
 fn parse_button(raw: Option<&str>) -> Result<MouseButton, CuaError> {
-    match raw.unwrap_or("left").to_ascii_lowercase().as_str() {
-        "left" => Ok(MouseButton::Left),
-        "right" => Ok(MouseButton::Right),
-        "middle" => Ok(MouseButton::Middle),
-        other => Err(CuaError::invalid(format!(
-            "Invalid mouse button `{other}`; expected left, right, or middle"
-        ))),
-    }
+    lookup_mouse_button(raw)
 }
 
 fn parse_state_down(raw: &str) -> Result<bool, CuaError> {
-    match raw.to_ascii_lowercase().as_str() {
-        "down" => Ok(true),
-        "up" => Ok(false),
-        other => Err(CuaError::invalid(format!(
-            "Invalid input state `{other}`; expected down or up"
-        ))),
-    }
+    lookup_input_state_down(raw)
 }
 
 fn parse_modifiers(params: &Value) -> Result<u64, CuaError> {

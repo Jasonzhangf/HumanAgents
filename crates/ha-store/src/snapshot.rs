@@ -20,6 +20,18 @@ fn on_some<T>(value: Option<T>, f: impl FnOnce(T)) {
     mux::mux_opt_lazy(value, f, || ());
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnedMapJournalKind {
+    Checkpoint,
+    ReviewReceipt,
+}
+
+// @table:protocols id=ha_store.owned_map_journal_kind object=OwnedMapJournalKind module=snapshot direction=inbound protocol=owned-map-journal-kind
+const OWNED_MAP_JOURNAL_KIND_TABLE: &[(&str, OwnedMapJournalKind)] = &[
+    ("checkpoint", OwnedMapJournalKind::Checkpoint),
+    ("review.receipt", OwnedMapJournalKind::ReviewReceipt),
+];
+
 /// Applies the shared journal-status decision table to the snapshot.
 /// The target status always comes from `ha_types::TASK_JOURNAL_STATUS_TABLE`.
 fn apply_journal_status(s: &mut TaskSnapshot, facts: TaskJournalStatusFacts) -> bool {
@@ -333,7 +345,12 @@ impl TaskSnapshotAcc {
     }
 
     fn apply_entry_owned(&mut self, mut entry: JournalEntry) {
-        let map_kind = matches!(entry.kind.as_str(), "checkpoint" | "review.receipt");
+        let owned_kind = appsdk_table_engine::find_rule(OWNED_MAP_JOURNAL_KIND_TABLE, |r| {
+            r.0 == entry.kind.as_str()
+        })
+        .expect("OWNED_MAP_JOURNAL_KIND_TABLE must be conflict-free")
+        .map(|r| r.1);
+        let map_kind = owned_kind.is_some();
         when(map_kind, || {
             let d = &entry.data;
             self.apply_common_meta(
@@ -344,7 +361,7 @@ impl TaskSnapshotAcc {
                 d.get("wakeOnBoard").and_then(Value::as_str),
             );
             let data = std::mem::take(&mut entry.data);
-            let is_checkpoint = entry.kind == "checkpoint";
+            let is_checkpoint = owned_kind == Some(OwnedMapJournalKind::Checkpoint);
             let checkpoint_data = data.clone();
             when(is_checkpoint, || {
                 reduce_checkpoint_from_map(self, &entry.ts, checkpoint_data)
@@ -812,10 +829,9 @@ fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         acc.snap.current_owner = Some(to.clone());
         when(to != "user", || {
             when(
-                matches!(
-                    str_field(d, "stage").as_deref(),
-                    Some("executing" | "dispatching")
-                ),
+                str_field(d, "stage")
+                    .and_then(|raw| parse_stage(&raw))
+                    .is_some_and(|st| st == TaskStage::Executing || st == TaskStage::Dispatching),
                 || acc.snap.agent_key = Some(to.clone()),
             );
             acc.participant_map
@@ -1073,8 +1089,9 @@ fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid)
     });
     let decision = str_field(d, "decision").unwrap_or_default();
-    let rejected = matches!(decision.as_str(), "rejected" | "reject");
-    let approved = matches!(decision.as_str(), "approved" | "approve");
+    let resolution = ApprovalResolution::parse_wire(&decision);
+    let rejected = resolution == Some(ApprovalResolution::Rejected);
+    let approved = resolution == Some(ApprovalResolution::Approved);
     when(rejected, || {
         apply_journal_status(
             s,
@@ -1220,10 +1237,9 @@ fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                 .unwrap_or(false);
             is_steer
                 || is_answer
-                || matches!(
-                    str_field(&entry.data, "source").as_deref(),
-                    Some("user" | "human" | "steer" | "answer" | "chat_reuse")
-                )
+                || str_field(&entry.data, "source")
+                    .as_deref()
+                    .is_some_and(ha_types::is_human_origin_input_source)
         });
     let wait_action = evaluate_reduce_input_wait(ReduceInputWaitFacts {
         is_human,
@@ -1903,10 +1919,7 @@ fn record_changed_file_path(list: &mut Vec<String>, raw_path: &str) {
 fn reduce_tool_call(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let name = d.get("name").and_then(Value::as_str).unwrap_or("");
-    let shell_call = matches!(
-        name,
-        "exec_command" | "run_command" | "shell" | "remote.exec" | "bash"
-    );
+    let shell_call = ha_types::is_shell_verification_tool_wire(name);
     let Some(()) = shell_call.then_some(()) else {
         return;
     };
@@ -1967,12 +1980,7 @@ fn reduce_tool_result(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             record_changed_file_path(&mut acc.snap.changed_files, p);
         });
     });
-    let edited = has_file_changes
-        || (ok
-            && matches!(
-                name,
-                "edit_file" | "write_file" | "file.write" | "file.edit" | "apply_patch"
-            ));
+    let edited = has_file_changes || (ok && ha_types::is_file_mutation_tool_wire(name));
     when(edited, || acc.snap.latest_verification = None);
     on_some(d.get("callId").and_then(Value::as_str), |call_id| {
         on_some(acc.pending_verification_cmds.remove(call_id), |cmd| {

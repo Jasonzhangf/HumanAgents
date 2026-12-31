@@ -3,20 +3,7 @@ use std::fs;
 use std::path::Path;
 
 /// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-plugins`.
-const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
-    "bin/ha-plugin-agy.rs::AgySidecarHandler::handle",
-    "bin/ha-plugin-pi.rs::PiSidecarHandler::handle",
-    "bin/ha-plugin-qqbot.rs::QqbotSidecarHandler::handle",
-    "hot_override.rs::DefaultHotOverridePlugin::dry_run_report_json",
-    "patrol_jobs.rs::DefaultPatrolPlugin::finish_patrol_trigger_after_optional_script",
-    "patrol_jobs.rs::DefaultPatrolPlugin::project_patrol_jobs_for_overview",
-    "pi_backend/checkpoint_rpc.rs::KernelRuntime::handle_pi_ctrl_http",
-    "pi_backend/checkpoint_rpc.rs::KernelRuntime::handle_pi_step_end",
-    "pi_backend/checkpoint_rpc.rs::read_http_post_json",
-    "pi_backend/cli_args.rs::probe_pi_model",
-    "pi_backend/controller_ext.rs::is_pi_builtin_superseded_tool",
-    "sidecar_server.rs::SidecarConfig::is_rehearsal_mode",
-];
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];
 
 fn main() {
     println!("cargo:rerun-if-changed=src");

@@ -1,6 +1,6 @@
 //! Declarative rule tables evaluated solely by `appsdk_table_engine`.
 
-use crate::types::{AppGrantState, ConsentMode, CuaError, CuaErrorCode};
+use crate::types::{AppGrantState, ConsentMode, CuaError, CuaErrorCode, MouseButton};
 use appsdk_table_engine::Mode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,8 +12,43 @@ pub enum PermReq {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CuaOpKind {
+    Help,
+    Capabilities,
+    ListApps,
+    FindApps,
+    GetApp,
+    LaunchApp,
+    Activate,
+    Show,
+    ListWindows,
+    AxTree,
+    ListActions,
+    PerformAction,
+    Invoke,
+    SetValue,
+    SelectText,
+    Click,
+    MouseMove,
+    ToggleMouse,
+    Scroll,
+    Drag,
+    TypeText,
+    PressKey,
+    SendKeyEvent,
+    Paste,
+    Screenshot,
+    HeldInputs,
+    ReleaseHeld,
+    GrantApp,
+    RevokeApp,
+    ListGrants,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CuaOpSpec {
     pub wire: &'static str,
+    pub kind: CuaOpKind,
     pub perm: PermReq,
     pub needs_unlocked: bool,
     pub needs_app_handle: bool,
@@ -22,10 +57,11 @@ pub struct CuaOpSpec {
     pub params_hint: &'static str,
 }
 
-// @table:protocols object=CuaOperation module=ha_cua_tables protocol=cua_operation dir=dispatch
+// @table:protocols id=ha_cua.op_spec object=CuaOperation module=ha_cua_tables direction=inbound protocol=cua_operation dir=dispatch
 pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     CuaOpSpec {
         wire: "help",
+        kind: CuaOpKind::Help,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -35,6 +71,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "capabilities",
+        kind: CuaOpKind::Capabilities,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -44,6 +81,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "list_apps",
+        kind: CuaOpKind::ListApps,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -53,6 +91,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "find_apps",
+        kind: CuaOpKind::FindApps,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -62,6 +101,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "get_app",
+        kind: CuaOpKind::GetApp,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -71,6 +111,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "launch_app",
+        kind: CuaOpKind::LaunchApp,
         perm: PermReq::None,
         needs_unlocked: true,
         needs_app_handle: false,
@@ -80,6 +121,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "activate",
+        kind: CuaOpKind::Activate,
         perm: PermReq::None,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -89,6 +131,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "show",
+        kind: CuaOpKind::Show,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -98,6 +141,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "list_windows",
+        kind: CuaOpKind::ListWindows,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: true,
@@ -107,6 +151,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "ax_tree",
+        kind: CuaOpKind::AxTree,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -116,6 +161,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "list_actions",
+        kind: CuaOpKind::ListActions,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -125,6 +171,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "perform_action",
+        kind: CuaOpKind::PerformAction,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -134,6 +181,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "invoke",
+        kind: CuaOpKind::Invoke,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -143,6 +191,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "set_value",
+        kind: CuaOpKind::SetValue,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -152,6 +201,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "select_text",
+        kind: CuaOpKind::SelectText,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -161,6 +211,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "click",
+        kind: CuaOpKind::Click,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -170,6 +221,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "mouse_move",
+        kind: CuaOpKind::MouseMove,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -179,6 +231,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "toggle_mouse",
+        kind: CuaOpKind::ToggleMouse,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -188,6 +241,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "scroll",
+        kind: CuaOpKind::Scroll,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -197,6 +251,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "drag",
+        kind: CuaOpKind::Drag,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -206,6 +261,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "type_text",
+        kind: CuaOpKind::TypeText,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -215,6 +271,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "press_key",
+        kind: CuaOpKind::PressKey,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -224,6 +281,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "send_key_event",
+        kind: CuaOpKind::SendKeyEvent,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -233,6 +291,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "paste",
+        kind: CuaOpKind::Paste,
         perm: PermReq::Accessibility,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -242,6 +301,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "screenshot",
+        kind: CuaOpKind::Screenshot,
         perm: PermReq::Both,
         needs_unlocked: true,
         needs_app_handle: true,
@@ -251,6 +311,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "held_inputs",
+        kind: CuaOpKind::HeldInputs,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -260,6 +321,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "release_held",
+        kind: CuaOpKind::ReleaseHeld,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -269,6 +331,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "grant_app",
+        kind: CuaOpKind::GrantApp,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -278,6 +341,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "revoke_app",
+        kind: CuaOpKind::RevokeApp,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -287,6 +351,7 @@ pub const CUA_OP_SPEC_TABLE: &[CuaOpSpec] = &[
     },
     CuaOpSpec {
         wire: "list_grants",
+        kind: CuaOpKind::ListGrants,
         perm: PermReq::None,
         needs_unlocked: false,
         needs_app_handle: false,
@@ -468,7 +533,7 @@ pub struct ModifierSpec {
     pub canonical: &'static str,
 }
 
-// @table:protocols object=MacModifier module=ha_cua_tables protocol=mac_modifier dir=alias
+// @table:protocols id=ha_cua.mac_modifier object=MacModifier module=ha_cua_tables direction=inbound protocol=mac_modifier dir=alias
 pub const CUA_MODIFIER_TABLE: &[ModifierSpec] = &[
     ModifierSpec { wire: "command", flag_mask: 0x0010_0000, keycode: 55, canonical: "command" },
     ModifierSpec { wire: "cmd", flag_mask: 0x0010_0000, keycode: 55, canonical: "command" },
@@ -500,7 +565,7 @@ pub struct KeySpec {
     pub modifier_flag: u64,
 }
 
-// @table:protocols object=MacKeyCode module=ha_cua_tables protocol=mac_keycode dir=keymap
+// @table:protocols id=ha_cua.mac_keycode object=MacKeyCode module=ha_cua_tables direction=inbound protocol=mac_keycode dir=keymap
 pub const CUA_KEY_CODE_TABLE: &[KeySpec] = &[
     KeySpec { wire: "a", keycode: 0, implicit_shift: false, modifier_flag: 0 },
     KeySpec { wire: "s", keycode: 1, implicit_shift: false, modifier_flag: 0 },
@@ -676,4 +741,162 @@ pub fn step_held_fsm(from: HeldFsmState, op: HeldFsmOp) -> Result<HeldFsmState, 
             format!("Held-input FSM table error: {code}"),
         )),
     }
+}
+
+// @table:protocols id=ha_cua.consent_mode_wire object=ConsentMode module=ha_cua_tables direction=inbound protocol=cua-consent-mode-wire
+pub const CUA_CONSENT_MODE_WIRE_TABLE: &[(&'static str, ConsentMode)] = &[
+    ("", ConsentMode::Allow),
+    ("allow", ConsentMode::Allow),
+    ("strict", ConsentMode::Strict),
+];
+
+pub fn lookup_consent_mode(raw: Option<&str>) -> Result<ConsentMode, CuaError> {
+    let Some(s) = raw else {
+        return Ok(ConsentMode::Allow);
+    };
+    let normalized = s.trim().to_ascii_lowercase();
+    match appsdk_table_engine::find_rule(CUA_CONSENT_MODE_WIRE_TABLE, |r| r.0 == normalized) {
+        Ok(Some(row)) => Ok(row.1),
+        Ok(None) => Err(CuaError::invalid(format!(
+            "Invalid HA_CUA_CONSENT value `{normalized}`; expected `allow` or `strict`"
+        ))),
+        Err(code) => Err(CuaError::new(
+            CuaErrorCode::InternalError,
+            format!("Consent mode table error: {code}"),
+        )),
+    }
+}
+
+// @table:protocols id=ha_cua.mouse_button_wire object=MouseButton module=ha_cua_tables direction=inbound protocol=cua-mouse-button-wire
+pub const CUA_MOUSE_BUTTON_WIRE_TABLE: &[(&'static str, MouseButton)] = &[
+    ("left", MouseButton::Left),
+    ("right", MouseButton::Right),
+    ("middle", MouseButton::Middle),
+];
+
+pub fn lookup_mouse_button(raw: Option<&str>) -> Result<MouseButton, CuaError> {
+    let Some(s) = raw else {
+        return Ok(MouseButton::Left);
+    };
+    let normalized = s.trim().to_ascii_lowercase();
+    match appsdk_table_engine::find_rule(CUA_MOUSE_BUTTON_WIRE_TABLE, |r| r.0 == normalized) {
+        Ok(Some(row)) => Ok(row.1),
+        Ok(None) => Err(CuaError::invalid(format!(
+            "Invalid mouse button `{normalized}`; expected left, right, or middle"
+        ))),
+        Err(code) => Err(CuaError::new(
+            CuaErrorCode::InternalError,
+            format!("Mouse button table error: {code}"),
+        )),
+    }
+}
+
+// @table:protocols id=ha_cua.input_state_wire object=CuaInputState module=ha_cua_tables direction=inbound protocol=cua-input-state-wire
+pub const CUA_INPUT_STATE_WIRE_TABLE: &[(&'static str, bool)] = &[
+    ("down", true),
+    ("up", false),
+];
+
+pub fn lookup_input_state_down(raw: &str) -> Result<bool, CuaError> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match appsdk_table_engine::find_rule(CUA_INPUT_STATE_WIRE_TABLE, |r| r.0 == normalized) {
+        Ok(Some(row)) => Ok(row.1),
+        Ok(None) => Err(CuaError::invalid(format!(
+            "Invalid input state `{normalized}`; expected down or up"
+        ))),
+        Err(code) => Err(CuaError::new(
+            CuaErrorCode::InternalError,
+            format!("Input state table error: {code}"),
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CuaCliSubcommand {
+    Help,
+    Mcp,
+    Capabilities,
+    Op,
+}
+
+// @table:protocols id=ha_cua.cli_subcommand_wire object=CuaCliSubcommand module=ha_cua_tables direction=inbound protocol=cua-cli-subcommand-wire
+pub const CUA_CLI_SUBCOMMAND_WIRE_TABLE: &[(&'static str, CuaCliSubcommand)] = &[
+    ("--help", CuaCliSubcommand::Help),
+    ("-h", CuaCliSubcommand::Help),
+    ("help", CuaCliSubcommand::Help),
+    ("mcp", CuaCliSubcommand::Mcp),
+    ("capabilities", CuaCliSubcommand::Capabilities),
+    ("op", CuaCliSubcommand::Op),
+];
+
+pub fn lookup_cli_subcommand(raw: Option<&str>) -> Option<CuaCliSubcommand> {
+    let Some(s) = raw else {
+        return Some(CuaCliSubcommand::Mcp);
+    };
+    appsdk_table_engine::find_rule(CUA_CLI_SUBCOMMAND_WIRE_TABLE, |r| r.0 == s)
+        .ok()
+        .flatten()
+        .map(|r| r.1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CuaMcpToolKind {
+    Op,
+    Batch,
+    Reset,
+}
+
+// @table:protocols id=ha_cua.mcp_tool_wire object=CuaMcpToolKind module=ha_cua_tables direction=inbound protocol=cua-mcp-tool-wire
+pub const CUA_MCP_TOOL_WIRE_TABLE: &[(&'static str, CuaMcpToolKind)] = &[
+    ("cua_op", CuaMcpToolKind::Op),
+    ("cua_batch", CuaMcpToolKind::Batch),
+    ("cua_reset", CuaMcpToolKind::Reset),
+];
+
+pub fn lookup_mcp_tool(name: &str) -> Option<CuaMcpToolKind> {
+    appsdk_table_engine::find_rule(CUA_MCP_TOOL_WIRE_TABLE, |r| r.0 == name)
+        .ok()
+        .flatten()
+        .map(|r| r.1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CuaMcpMethodKind {
+    Initialize,
+    Ping,
+    ToolsList,
+    ToolsCall,
+}
+
+// @table:protocols id=ha_cua.mcp_method_wire object=CuaMcpMethodKind module=ha_cua_tables direction=inbound protocol=cua-mcp-method-wire
+pub const CUA_MCP_METHOD_WIRE_TABLE: &[(&'static str, CuaMcpMethodKind)] = &[
+    ("initialize", CuaMcpMethodKind::Initialize),
+    ("ping", CuaMcpMethodKind::Ping),
+    ("tools/list", CuaMcpMethodKind::ToolsList),
+    ("tools/call", CuaMcpMethodKind::ToolsCall),
+];
+
+pub fn lookup_mcp_method(method: &str) -> Option<CuaMcpMethodKind> {
+    appsdk_table_engine::find_rule(CUA_MCP_METHOD_WIRE_TABLE, |r| r.0 == method)
+        .ok()
+        .flatten()
+        .map(|r| r.1)
+}
+
+// @table:protocols id=ha_cua.capture_error_wire object=CuaCaptureErrorWire module=ha_cua_tables direction=inbound protocol=cua-capture-error-wire
+pub const CUA_CAPTURE_ERROR_WIRE_TABLE: &[(&'static str, CuaErrorCode)] = &[
+    ("PERMISSION_DENIED", CuaErrorCode::PermissionDenied),
+    ("WINDOW_UNAVAILABLE", CuaErrorCode::WindowUnavailable),
+    ("WINDOW_CHANGED", CuaErrorCode::WindowChanged),
+    ("CAPTURE_TIMEOUT", CuaErrorCode::CaptureTimeout),
+    ("CAPTURE_TOO_LARGE", CuaErrorCode::CaptureTooLarge),
+    ("INVALID_ARGUMENT", CuaErrorCode::InvalidArgument),
+];
+
+pub fn lookup_capture_error_code(wire: &str) -> CuaErrorCode {
+    appsdk_table_engine::find_rule(CUA_CAPTURE_ERROR_WIRE_TABLE, |r| r.0 == wire)
+        .ok()
+        .flatten()
+        .map(|r| r.1)
+        .unwrap_or(CuaErrorCode::InternalError)
 }

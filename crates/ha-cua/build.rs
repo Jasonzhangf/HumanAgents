@@ -4,16 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-cua`.
-const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
-    "engine.rs::CuaEngine::execute_op",
-    "engine.rs::parse_button",
-    "engine.rs::parse_state_down",
-    "main.rs::run",
-    "mcp.rs::handle_tool_call",
-    "mcp.rs::run_stdio_server",
-    "platform/macos.rs::MacosBackend::capture_window_png",
-    "types.rs::ConsentMode::from_env_str",
-];
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];
 
 fn main() {
     println!("cargo:rerun-if-changed=src");

@@ -1278,6 +1278,65 @@ pub fn normalize_review_path(path: &str) -> String {
     pipeline_runtime::operators::parse_gate::normalize_rel_path(path)
 }
 
+// @table:protocols id=ha_types.human_origin_input_source_wire object=HumanOriginInputSource direction=inbound protocol=human-origin-input-source-wire
+pub const HUMAN_ORIGIN_INPUT_SOURCE_WIRE_TABLE: &[(&str, bool)] = &[
+    ("user", true),
+    ("human", true),
+    ("steer", true),
+    ("answer", true),
+    ("chat_reuse", true),
+];
+
+/// Returns `true` when a journal `task.input` `source` wire label represents direct human origin.
+pub fn is_human_origin_input_source(raw: &str) -> bool {
+    crate::table_match::find_alias_exact(
+        HUMAN_ORIGIN_INPUT_SOURCE_WIRE_TABLE,
+        raw,
+        "HUMAN_ORIGIN_INPUT_SOURCE_WIRE_TABLE must have unique wire keys",
+    )
+    .unwrap_or(false)
+}
+
+// @table:protocols id=ha_types.shell_verification_tool_wire object=ShellVerificationToolWire direction=inbound protocol=shell-verification-tool-wire
+pub const SHELL_VERIFICATION_TOOL_WIRE_TABLE: &[(&str, bool)] = &[
+    ("exec_command", true),
+    ("run_command", true),
+    ("shell", true),
+    ("remote.exec", true),
+    ("bash", true),
+];
+
+/// Returns `true` when a persisted `tool.call` name corresponds to a shell command carrier
+/// eligible for mechanical verification command tracking.
+pub fn is_shell_verification_tool_wire(name: &str) -> bool {
+    crate::table_match::find_alias_exact(
+        SHELL_VERIFICATION_TOOL_WIRE_TABLE,
+        name,
+        "SHELL_VERIFICATION_TOOL_WIRE_TABLE must have unique wire keys",
+    )
+    .unwrap_or(false)
+}
+
+// @table:protocols id=ha_types.file_mutation_tool_wire object=FileMutationToolWire direction=inbound protocol=file-mutation-tool-wire
+pub const FILE_MUTATION_TOOL_WIRE_TABLE: &[(&str, bool)] = &[
+    ("edit_file", true),
+    ("write_file", true),
+    ("file.write", true),
+    ("file.edit", true),
+    ("apply_patch", true),
+];
+
+/// Returns `true` when a persisted `tool.result` tool name mutates workspace files and must
+/// invalidate stale mechanical verification markers.
+pub fn is_file_mutation_tool_wire(name: &str) -> bool {
+    crate::table_match::find_alias_exact(
+        FILE_MUTATION_TOOL_WIRE_TABLE,
+        name,
+        "FILE_MUTATION_TOOL_WIRE_TABLE must have unique wire keys",
+    )
+    .unwrap_or(false)
+}
+
 /// Shared predicate identifying compile/test/verify commands across `ha-store` and `ha-operators`.
 pub fn command_looks_like_verification(cmd: &str) -> bool {
     let lower = cmd.to_ascii_lowercase();

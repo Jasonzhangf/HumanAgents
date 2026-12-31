@@ -7,18 +7,7 @@ use std::fs;
 use std::path::Path;
 
 /// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-store`.
-const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
-    "journal.rs::JsonlStore::append_unlocked",
-    "journal.rs::JsonlStore::count_consecutive_task_crash_strikes",
-    "journal.rs::JsonlStore::fold_input_scan_line",
-    "journal.rs::JsonlStore::has_task_quarantine",
-    "snapshot.rs::TaskSnapshotAcc::apply_entry_owned",
-    "snapshot.rs::reduce_approval_resolved",
-    "snapshot.rs::reduce_handoff",
-    "snapshot.rs::reduce_input",
-    "snapshot.rs::reduce_tool_call",
-    "snapshot.rs::reduce_tool_result",
-];
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];
 
 fn main() {
     println!("cargo:rerun-if-changed=src");

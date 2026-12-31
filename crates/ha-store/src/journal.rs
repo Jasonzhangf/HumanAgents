@@ -9,6 +9,53 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+// @table:decisions id=ha_store.wal_fsync_required_kind object=WalFsyncRequiredKind module=journal
+const WAL_FSYNC_REQUIRED_KIND_TABLE: &[(&str, bool)] = &[
+    ("checkpoint", true),
+    (crate::checkpoint::PROMPT_PRESENTED, true),
+    ("task.closed", true),
+    ("task.handoff", true),
+    ("task.created", true),
+    ("task.approval_resolved", true),
+    ("task.started", true),
+    ("task.quarantined", true),
+    ("task.failed", true),
+    ("task.input", true),
+    ("task.reopened", true),
+    ("task.goal_amended", true),
+    ("tool.side_effect_committed", true),
+];
+
+fn journal_kind_requires_fsync(kind: &str) -> bool {
+    appsdk_table_engine::find_rule(WAL_FSYNC_REQUIRED_KIND_TABLE, |r| r.0 == kind)
+        .expect("WAL_FSYNC_REQUIRED_KIND_TABLE must have unique keys")
+        .is_some_and(|r| r.1)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputScanEventKind {
+    Started,
+    InboxPresented,
+    TaskInput,
+    StallSelfWake,
+    ProviderEscalation,
+}
+
+// @table:protocols id=ha_store.wal_input_scan_kind object=JournalInputScanKind module=journal direction=inbound protocol=wal-input-scan-kind
+const WAL_INPUT_SCAN_KIND_TABLE: &[(&str, InputScanEventKind)] = &[
+    ("task.started", InputScanEventKind::Started),
+    ("task.inbox_presented", InputScanEventKind::InboxPresented),
+    ("task.input", InputScanEventKind::TaskInput),
+    ("task.stall_self_wake", InputScanEventKind::StallSelfWake),
+    ("provider.escalation", InputScanEventKind::ProviderEscalation),
+];
+
+fn lookup_input_scan_event_kind(kind: &str) -> Option<InputScanEventKind> {
+    appsdk_table_engine::find_rule(WAL_INPUT_SCAN_KIND_TABLE, |r| r.0 == kind)
+        .expect("WAL_INPUT_SCAN_KIND_TABLE must have unique keys")
+        .map(|r| r.1)
+}
+
 /// Borrowed only inside with_task_journal. All writes share the same task
 /// lock, including a lease CAS followed by the start receipt.
 struct LockedTaskJournal<'a> {
@@ -390,22 +437,7 @@ impl JsonlStore {
         let line = serde_json::to_string(&entry)?;
         let mut file = OpenOptions::new().create(true).append(true).open(file_path)?;
         writeln!(file, "{line}")?;
-        if matches!(
-            kind_str.as_str(),
-            "checkpoint"
-                | crate::checkpoint::PROMPT_PRESENTED
-                | "task.closed"
-                | "task.handoff"
-                | "task.created"
-                | "task.approval_resolved"
-                | "task.started"
-                | "task.quarantined"
-                | "task.failed"
-                | "task.input"
-                | "task.reopened"
-                | "task.goal_amended"
-                | "tool.side_effect_committed"
-        ) {
+        if journal_kind_requires_fsync(&kind_str) {
             file.sync_data()?;
         }
         self.insert_seq_cache(file_path, next_seq);
@@ -1087,18 +1119,18 @@ impl JsonlStore {
 
         let light: LightKindSeq<'_> = serde_json::from_str(trimmed)?;
         let index = scan.total_entries;
-        match light.kind.as_ref() {
-            "task.started" => {
+        match lookup_input_scan_event_kind(light.kind.as_ref()) {
+            Some(InputScanEventKind::Started) => {
                 scan.last_started_seq = light.seq;
             }
-            "task.inbox_presented" => {
+            Some(InputScanEventKind::InboxPresented) => {
                 let parsed: TypedEntry<InboxPresentedData> = serde_json::from_str(trimmed)?;
                 // Mirror ha_types::{committed_input_seq, committed_notice_seq}: latest receipt
                 // overwrites unconditionally (missing or non-u64 resets to 0).
                 scan.presented_live_seq = parsed.data.task_input_seq.unwrap_or(0);
                 scan.presented_notice_seq = parsed.data.notice_seq.unwrap_or(0);
             }
-            "task.input" => {
+            Some(InputScanEventKind::TaskInput) => {
                 let parsed: TypedEntry<TaskInputData> = serde_json::from_str(trimmed)?;
                 scan.inbound.push(crate::InboundJournalFact {
                     index,
@@ -1110,7 +1142,7 @@ impl JsonlStore {
                     is_answer: parsed.data.is_answer == Some(true),
                 });
             }
-            "task.stall_self_wake" => {
+            Some(InputScanEventKind::StallSelfWake) => {
                 scan.inbound.push(crate::InboundJournalFact {
                     index,
                     seq: light.seq,
@@ -1121,7 +1153,7 @@ impl JsonlStore {
                     is_answer: false,
                 });
             }
-            "provider.escalation" => {
+            Some(InputScanEventKind::ProviderEscalation) => {
                 scan.inbound.push(crate::InboundJournalFact {
                     index,
                     seq: light.seq,
@@ -1132,7 +1164,7 @@ impl JsonlStore {
                     is_answer: false,
                 });
             }
-            _ => {}
+            None => {}
         }
         scan.total_entries = index.saturating_add(1);
         Ok(())

@@ -1,7 +1,8 @@
 pub use ha_operators::pi_cli_op::{
     build_pi_checkpoint_rpc_args, build_pi_native_turn_args, build_pi_prompt_payload,
-    build_pi_single_turn_args, map_pi_tool_for_sandbox_guard, normalize_pi_usage,
-    parse_pi_endpoint_marker, PiCheckpointRpcArgsInput, PiPromptPayloadInput,
+    build_pi_single_turn_args, is_pi_failed_stop_reason, map_pi_tool_for_sandbox_guard,
+    normalize_pi_usage, parse_pi_endpoint_marker, parse_pi_probe_event_kind,
+    PiCheckpointRpcArgsInput, PiProbeEventKind, PiPromptPayloadInput,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -218,12 +219,12 @@ pub async fn probe_pi_model(model: &str, effort: Option<&str>) -> Result<(String
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
-        match v.get("type").and_then(Value::as_str) {
-            Some("message_end") => {
+        match v.get("type").and_then(Value::as_str).and_then(parse_pi_probe_event_kind) {
+            Some(PiProbeEventKind::MessageEnd) => {
                 if let Some(msg) = v.get("message") {
                     if msg.get("role").and_then(Value::as_str) == Some("assistant") {
                         let stop = msg.get("stopReason").and_then(Value::as_str).unwrap_or("");
-                        if stop == "error" || stop == "aborted" {
+                        if is_pi_failed_stop_reason(stop) {
                             err_detail = msg
                                 .get("errorMessage")
                                 .and_then(Value::as_str)
@@ -238,7 +239,7 @@ pub async fn probe_pi_model(model: &str, effort: Option<&str>) -> Result<(String
                     }
                 }
             }
-            Some("agent_settled") => {
+            Some(PiProbeEventKind::AgentSettled) => {
                 let aborted = v.get("aborted").and_then(Value::as_bool).unwrap_or(false);
                 if aborted && err_detail.is_none() {
                     err_detail = Some("pi 探针被中止".to_string());
@@ -246,7 +247,7 @@ pub async fn probe_pi_model(model: &str, effort: Option<&str>) -> Result<(String
                     settled_ok = true;
                 }
             }
-            _ => {}
+            None => {}
         }
     }
 

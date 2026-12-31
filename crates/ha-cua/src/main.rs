@@ -1,3 +1,4 @@
+use ha_cua::tables::{lookup_cli_subcommand, CuaCliSubcommand};
 use ha_cua::{default_backend, ConsentMode, CuaConfig, CuaEngine, OpRequest};
 use serde_json::json;
 use std::env;
@@ -20,8 +21,15 @@ fn print_usage() {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    let sub = args.first().map(String::as_str).unwrap_or("mcp");
-    if sub == "--help" || sub == "-h" || sub == "help" {
+    let raw_sub = args.first().map(String::as_str);
+    let Some(cmd) = lookup_cli_subcommand(raw_sub) else {
+        print_usage();
+        return Err(format!(
+            "Unknown subcommand `{}`",
+            raw_sub.unwrap_or_default()
+        ));
+    };
+    if cmd == CuaCliSubcommand::Help {
         print_usage();
         return Ok(());
     }
@@ -29,9 +37,12 @@ fn run() -> Result<(), String> {
     let cfg = build_config()?;
     let mut engine = CuaEngine::new(default_backend(), cfg).map_err(|e| e.to_string())?;
 
-    match sub {
-        "mcp" => ha_cua::mcp::run_stdio_server(&mut engine).map_err(|e| format!("MCP I/O error: {e}")),
-        "capabilities" => {
+    match cmd {
+        CuaCliSubcommand::Help => Ok(()),
+        CuaCliSubcommand::Mcp => {
+            ha_cua::mcp::run_stdio_server(&mut engine).map_err(|e| format!("MCP I/O error: {e}"))
+        }
+        CuaCliSubcommand::Capabilities => {
             let out = engine
                 .execute_op(OpRequest {
                     op: "capabilities".to_string(),
@@ -42,19 +53,16 @@ fn run() -> Result<(), String> {
             println!("{text}");
             Ok(())
         }
-        "op" => {
+        CuaCliSubcommand::Op => {
             let raw = args
                 .get(1)
                 .ok_or_else(|| "ha-cua op requires a JSON argument".to_string())?;
-            let req: OpRequest = serde_json::from_str(raw).map_err(|e| format!("Invalid op JSON: {e}"))?;
+            let req: OpRequest =
+                serde_json::from_str(raw).map_err(|e| format!("Invalid op JSON: {e}"))?;
             let out = engine.execute_op(req).map_err(|e| e.to_string())?;
             let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
             println!("{text}");
             Ok(())
-        }
-        other => {
-            print_usage();
-            Err(format!("Unknown subcommand `{other}`"))
         }
     }
 }

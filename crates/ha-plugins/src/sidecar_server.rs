@@ -80,10 +80,7 @@ impl SidecarConfig {
 
     /// Returns `true` when running inside an isolated rehearsal mode (`loopback_mock` or `dry_run_sink`).
     pub fn is_rehearsal_mode(&self) -> bool {
-        matches!(
-            self.rehearsal_mode.as_str(),
-            "loopback_mock" | "dry_run_sink"
-        )
+        ha_types::is_sidecar_rehearsal_mode(&self.rehearsal_mode)
     }
 }
 
