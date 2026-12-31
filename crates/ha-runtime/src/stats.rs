@@ -174,6 +174,7 @@ impl KernelRuntime {
             if let Some(entry) = stats_map.get_mut(task_id) {
                 entry.last_request_input_tokens = compacted_tokens as u64;
                 entry.last_request_cached_input_tokens = 0;
+                entry.last_request_output_tokens = 0;
                 updated = true;
             }
         }

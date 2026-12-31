@@ -235,7 +235,8 @@ pub fn format_checkpoints_for_three_tier_audit(checkpoints: &[CheckpointData]) -
 }
 
 /// Live-turn compaction summary instruction keeping `effective_root_goal` (Root Goal + folded patches)
-/// explicitly anchored while sending ALL active-spine checkpoints in full for 3-tier audit & backfill.
+/// explicitly anchored and generating 3 tiers ONLY for the current new checkpoint (never rewriting
+/// or dumping historical checkpoints during daily compaction).
 pub fn build_live_turn_compaction_instruction_with_root_goal(
     effective_root_goal: &str,
     latest_user_directive: &str,
@@ -246,20 +247,14 @@ pub fn build_live_turn_compaction_instruction_with_root_goal(
         latest_user_directive,
         completed_checkpoints,
     );
-    let full_checkpoint_audit = format_checkpoints_for_three_tier_audit(completed_checkpoints);
-    let incomplete_count =
-        crate::checkpoint_op::collect_incomplete_three_tier_checkpoints(completed_checkpoints)
-            .len();
     format!(
-        "正在执行轮内压缩（Live-Turn Compaction）。只总结本次提供的前段记录，合并上一份仍有效的交接。后续原始轮次由系统另行接回，不要推测其内容。不得调用工具，请严格输出唯一一个合法 JSON 对象（不要输出 JSON 以外的解释文字）。\n\n{goal_anchor_section}\n\n## 历史已完成任务摘要（已收口背景，不重复执行）\n{completed_brief}\n\n## 现有 Checkpoint 完整清单与三段式核查（共 {} 个，待补齐 {incomplete_count} 个）\n{full_checkpoint_audit}\n\n## 三段式结构生成与历史补齐要求\n- 本次新建 Checkpoint 必须同时产出 3 段分离内容：\n  1. `title`（第 1 段 · 最小概要，<=50 字，用于多次深度折叠后的语义锚点）；\n  2. `summary`（第 2 段 · 折叠概要，150–500 字自洽摘要，保留结论、关键文件/符号、问题定位与下一步，不含累计文件索引大表）；\n  3. `detail`（第 3 段 · 完整原文，包含已核验事实、产物、文件路径、错误修复/纠偏、关键约束与未完成事项；先对齐最近一次局部纠偏/追问，再完整列出原始主干总目标尚未完成的全部剩余主线事项与紧接着要执行的单步动作；严禁只保留局部小调整而丢弃原始大目标）。\n- 对上方清单中每个 `threeTierStatus=\"incomplete\"` 的历史 Checkpoint，请根据其完整原文在 `checkpointBackfills` 中一次性补齐全部 3 段（`title`、`summary`、`detail`），严禁丢弃原有事实或原文证据。\n\n请严格只输出以下结构的单个 JSON 对象：\n{{\n  \"title\": \"<=50字最小概要\",\n  \"summary\": \"150-500字折叠概要（自洽可读，不含累计文件索引）\",\n  \"conclusion\": \"与 summary 一致或略短的事实核定结论\",\n  \"detail\": \"完整原文（八节语义内容：目标锚点、已核验事实与实测证据、重要成果与产物、文件与代码查询历史、错误修复与用户纠偏、未完成事项与下一步、关键约束与决策）\",\n  \"verifiedFacts\": [\"精确文件路径:行号、关键符号、命令与实测输出\"],\n  \"artifacts\": [\"仍有效的代码改动、提交/PR、构建或验证产物\"],\n  \"nextGoal\": \"紧接着要执行的单步动作与剩余主线\",\n  \"errorsAndCorrections\": [\"遇到的报错、失败分支及已采取或需规避的方案\"],\n  \"criticalContext\": [\"重要架构约束、已确认决策、待澄清问题\"],\n  \"checkpointBackfills\": [\n    {{ \"checkpointId\": \"ckpt-...\", \"title\": \"<=50字最小概要\", \"summary\": \"150-500字折叠概要\", \"detail\": \"完整原文（保留原有全部事实与证据）\" }}\n  ]\n}}",
-        crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(completed_checkpoints, None)
-            .active_spine
-            .len()
+        "正在执行轮内压缩（Live-Turn Compaction）。只总结本次提供的前段记录，合并上一份仍有效的交接。后续原始轮次由系统另行接回，不要推测其内容。不得调用工具，请严格输出唯一一个合法 JSON 对象（不要输出 JSON 以外的解释文字）。\n\n{goal_anchor_section}\n\n## 历史已完成任务摘要（已收口背景，不重复执行）\n{completed_brief}\n\n## 当前 Checkpoint 三段式生成要求（只生成本次这一条，不重写历史 Checkpoint）\n- 本次新建 Checkpoint 必须同时产出 3 段分离内容：\n  1. `title`（第 1 段 · 最小概要，<=50 字，用于多次深度折叠后的语义锚点）；\n  2. `summary`（第 2 段 · 折叠概要，150–500 字自洽摘要，保留结论、关键文件/符号、问题定位与下一步，不含累计文件索引大表）；\n  3. `detail`（第 3 段 · 完整原文，包含已核验事实、产物、文件路径、错误修复/纠偏、关键约束与未完成事项；先对齐最近一次局部纠偏/追问，再完整列出原始主干总目标尚未完成的全部剩余主线事项与紧接着要执行的单步动作；严禁只保留局部小调整而丢弃原始大目标）。\n\n请严格只输出以下结构的单个 JSON 对象：\n{{\n  \"title\": \"<=50字最小概要\",\n  \"summary\": \"150-500字折叠概要（自洽可读，不含累计文件索引）\",\n  \"conclusion\": \"与 summary 一致或略短的事实核定结论\",\n  \"detail\": \"完整原文（八节语义内容：目标锚点、已核验事实与实测证据、重要成果与产物、文件与代码查询历史、错误修复与用户纠偏、未完成事项与下一步、关键约束与决策）\",\n  \"verifiedFacts\": [\"精确文件路径:行号、关键符号、命令与实测输出\"],\n  \"artifacts\": [\"仍有效的代码改动、提交/PR、构建或验证产物\"],\n  \"nextGoal\": \"紧接着要执行的单步动作与剩余主线\",\n  \"errorsAndCorrections\": [\"遇到的报错、失败分支及已采取或需规避的方案\"],\n  \"criticalContext\": [\"重要架构约束、已确认决策、待澄清问题\"]\n}}"
     )
 }
 
 /// Atomic milestone `checkpoint.save` instruction asking the model for ONE structured JSON object
-/// containing the new 3-tier checkpoint AND batch backfills for any incomplete existing checkpoints.
+/// containing ONLY the current checkpoint's 3 tiers (historical backfill runs out-of-band via
+/// the dedicated online-interactive batch backfill endpoint).
 pub fn build_atomic_checkpoint_save_instruction(
     effective_root_goal: &str,
     latest_user_directive: &str,
@@ -273,10 +268,6 @@ pub fn build_atomic_checkpoint_save_instruction(
         latest_user_directive,
         completed_checkpoints,
     );
-    let full_checkpoint_audit = format_checkpoints_for_three_tier_audit(completed_checkpoints);
-    let incomplete_count =
-        crate::checkpoint_op::collect_incomplete_three_tier_checkpoints(completed_checkpoints)
-            .len();
     let mut hints = Vec::new();
     if let Some(r) = reason_hint.map(str::trim).filter(|s| !s.is_empty()) {
         hints.push(format!("- 保存原因/阶段里程碑：{r}"));
@@ -293,10 +284,7 @@ pub fn build_atomic_checkpoint_save_instruction(
         format!("\n## 调用方补充线索\n{}\n", hints.join("\n"))
     };
     format!(
-        "正在执行原子里程碑存档压缩（Atomic checkpoint.save）。请把当前已完成阶段（或已定位的阶段问题/阻塞）浓缩成唯一一个合法 JSON 对象，并同时检查现有 Checkpoint 清单、为所有 `threeTierStatus=\"incomplete\"` 的历史 Checkpoint 一次性补齐三段式结构；必须重写、合并去重 verifiedFacts 并裁剪已过时/被取代的旧 artifacts（不要机械照抄历史条目）。严禁调用任何工具，严禁输出 JSON 以外的解释文字。\n\n{goal_anchor_section}{hint_block}\n## 历史已完成任务摘要（不重复执行）\n{completed_brief}\n\n## 现有 Checkpoint 完整清单与三段式核查（共 {} 个，待补齐 {incomplete_count} 个）\n{full_checkpoint_audit}\n\n请严格只输出以下结构的单个 JSON 对象：\n{{\n  \"title\": \"<=50字最小概要\",\n  \"summary\": \"150-500字折叠概要（自洽可读，不含累计文件索引大表）\",\n  \"conclusion\": \"本阶段/里程碑事实核定结论与产出\",\n  \"detail\": \"完整原文（保留全部核验事实、关键证据、问题定位、错误纠偏与未完主线）\",\n  \"verifiedFacts\": [\"去重后的精确文件路径:行号、关键符号、命令与实测结果（<=12条）\"],\n  \"artifacts\": [\"仅保留当前仍有效的代码改动、提交/PR、构建或验证产物（删除过时/被取代项）\"],\n  \"nextGoal\": \"紧接着要推进的下一步具体动作（未完原始主干总目标严禁丢失）\",\n  \"errorsAndCorrections\": [\"遇到的报错、失败分支及用户纠偏\"],\n  \"criticalContext\": [\"关键架构约束、已确认决策、待澄清项\"],\n  \"checkpointBackfills\": [\n    {{ \"checkpointId\": \"ckpt-...\", \"title\": \"<=50字最小概要\", \"summary\": \"150-500字折叠概要\", \"detail\": \"完整原文（保留原有全部事实与证据）\" }}\n  ]\n}}",
-        crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(completed_checkpoints, None)
-            .active_spine
-            .len()
+        "正在执行原子里程碑存档压缩（Atomic checkpoint.save）。请只把当前这一条 Checkpoint（当前已完成阶段或已定位的阶段问题/阻塞）浓缩成唯一一个合法 JSON 对象并生成三段式结构；不要重写或补齐历史 Checkpoint。必须重写、合并去重 verifiedFacts 并裁剪已过时/被取代的旧 artifacts（不要机械照抄历史条目）。严禁调用任何工具，严禁输出 JSON 以外的解释文字。\n\n{goal_anchor_section}{hint_block}\n## 历史已完成任务摘要（不重复执行）\n{completed_brief}\n\n请严格只输出以下结构的单个 JSON 对象：\n{{\n  \"title\": \"<=50字最小概要\",\n  \"summary\": \"150-500字折叠概要（自洽可读，不含累计文件索引大表）\",\n  \"conclusion\": \"本阶段/里程碑事实核定结论与产出\",\n  \"detail\": \"完整原文（保留全部核验事实、关键证据、问题定位、错误纠偏与未完主线）\",\n  \"verifiedFacts\": [\"去重后的精确文件路径:行号、关键符号、命令与实测结果（<=12条）\"],\n  \"artifacts\": [\"仅保留当前仍有效的代码改动、提交/PR、构建或验证产物（删除过时/被取代项）\"],\n  \"nextGoal\": \"紧接着要推进的下一步具体动作（未完原始主干总目标严禁丢失）\",\n  \"errorsAndCorrections\": [\"遇到的报错、失败分支及用户纠偏\"],\n  \"criticalContext\": [\"关键架构约束、已确认决策、待澄清项\"]\n}}"
     )
 }
 
