@@ -16,15 +16,28 @@ pub enum ClientPlatform {
     Harmony,
 }
 
+// @table:protocols id=ha_ui.client_platform_wire object=ClientPlatform direction=inbound
+const CLIENT_PLATFORM_WIRE_TABLE: &[(&str, ClientPlatform)] = &[
+    ("web", ClientPlatform::Web),
+    ("macos", ClientPlatform::MacOs),
+    ("mac", ClientPlatform::MacOs),
+    ("ios", ClientPlatform::Ios),
+    ("iphone", ClientPlatform::Ios),
+    ("ipad", ClientPlatform::Ios),
+    ("android", ClientPlatform::Android),
+    ("harmony", ClientPlatform::Harmony),
+    ("harmonyos", ClientPlatform::Harmony),
+    ("openharmony", ClientPlatform::Harmony),
+];
+
 impl ClientPlatform {
     pub fn parse_loose(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "macos" | "mac" => Self::MacOs,
-            "ios" | "iphone" | "ipad" => Self::Ios,
-            "android" => Self::Android,
-            "harmony" | "harmonyos" | "openharmony" => Self::Harmony,
-            _ => Self::Web,
-        }
+        ha_types::table_match::find_alias_ci(
+            CLIENT_PLATFORM_WIRE_TABLE,
+            raw,
+            "CLIENT_PLATFORM_WIRE_TABLE must have unique aliases",
+        )
+        .unwrap_or(Self::Web)
     }
 }
 
@@ -346,5 +359,40 @@ mod tests {
         let web = ClientBootstrap::default();
         assert!(!is_remote_ui_only_client(&web));
         assert!(!supports_client_app_ota(&web));
+    }
+}
+
+
+#[cfg(test)]
+mod client_platform_wire_table_tests {
+    use super::*;
+
+    #[test]
+    fn client_platform_wire_table_roundtrips_aliases() {
+        let cases = [
+            ("web", ClientPlatform::Web),
+            ("macos", ClientPlatform::MacOs),
+            ("mac", ClientPlatform::MacOs),
+            ("ios", ClientPlatform::Ios),
+            ("iphone", ClientPlatform::Ios),
+            ("ipad", ClientPlatform::Ios),
+            ("android", ClientPlatform::Android),
+            ("harmony", ClientPlatform::Harmony),
+            ("harmonyos", ClientPlatform::Harmony),
+            ("openharmony", ClientPlatform::Harmony),
+        ];
+        assert_eq!(CLIENT_PLATFORM_WIRE_TABLE.len(), cases.len());
+        for (raw, expected) in cases {
+            assert_eq!(ClientPlatform::parse_loose(raw), expected, "{raw}");
+            assert_eq!(
+                ha_types::table_match::find_alias_ci(
+                    CLIENT_PLATFORM_WIRE_TABLE,
+                    raw,
+                    "CLIENT_PLATFORM_WIRE_TABLE must have unique aliases",
+                ),
+                Some(expected)
+            );
+        }
+        assert_eq!(ClientPlatform::parse_loose("unknown"), ClientPlatform::Web);
     }
 }
