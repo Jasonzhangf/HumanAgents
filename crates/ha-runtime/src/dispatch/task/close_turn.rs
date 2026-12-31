@@ -442,16 +442,26 @@ fn close_task(
         Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
             if let Some(policy) = close_compaction_policy {
+                let needs_async_job = policy.execution
+                    == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
+                    || (has_pending_atomic_close && (!ctx.in_live_turn_loop || tid != ctx.task_id));
+                let pre_clear_live = needs_async_job
+                    .then(|| ctx.rt.inspect_live_turn_messages(tid))
+                    .flatten();
                 if policy.clear_live_turn_context {
                     ctx.rt.clear_live_turn_context(tid);
                 }
-                if policy.execution
-                    == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
-                    || (has_pending_atomic_close && (!ctx.in_live_turn_loop || tid != ctx.task_id))
-                {
+                if needs_async_job {
+                    let trigger = if has_pending_atomic_close {
+                        ha_operators::checkpoint_op::CompactionLifecycleTrigger::PendingAtomicSave
+                    } else {
+                        ha_operators::checkpoint_op::CompactionLifecycleTrigger::TaskClose
+                    };
                     ctx.rt.spawn_turn_stop_compaction_job(
                         tid.to_string(),
                         format!("task.close:{outcome}"),
+                        trigger,
+                        pre_clear_live,
                     );
                 }
             }
@@ -828,16 +838,26 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
         }
     }
     if let Some(policy) = turn_end_compaction_policy {
+        let needs_async_job = policy.execution
+            == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
+            || (has_pending_atomic_end && !ctx.in_live_turn_loop);
+        let pre_clear_live = needs_async_job
+            .then(|| ctx.rt.inspect_live_turn_messages(ctx.task_id))
+            .flatten();
         if policy.clear_live_turn_context {
             ctx.rt.clear_live_turn_context(ctx.task_id);
         }
-        if policy.execution
-            == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
-            || (has_pending_atomic_end && !ctx.in_live_turn_loop)
-        {
+        if needs_async_job {
+            let trigger = if has_pending_atomic_end {
+                ha_operators::checkpoint_op::CompactionLifecycleTrigger::PendingAtomicSave
+            } else {
+                ha_operators::checkpoint_op::CompactionLifecycleTrigger::TurnEnd
+            };
             ctx.rt.spawn_turn_stop_compaction_job(
                 ctx.task_id.to_string(),
                 format!("turn.end:{}", admitted.outcome),
+                trigger,
+                pre_clear_live,
             );
         }
     }

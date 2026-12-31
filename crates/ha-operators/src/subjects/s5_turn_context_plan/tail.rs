@@ -454,11 +454,22 @@ fn apply_saved_handoff_tail_to_live(
 
     ctx.saved_tail.clone().into_iter().for_each(|saved| {
         layout.retained_steps = saved.retained_steps;
+        let handoff_kind = ctx
+            .prefix_plan
+            .handoff_tail_load
+            .as_ref()
+            .filter(|(ck, _)| cmp::eq(ck.checkpoint_id.as_str(), saved.checkpoint_id.as_str()))
+            .map(|(ck, _)| crate::checkpoint_op::evaluate_reopen_handoff_kind(ck.outcome.as_str()))
+            .unwrap_or(crate::checkpoint_op::ReopenHandoffKind::ActiveContinuation);
         mux::mux2_lazy(
             saved.prompt_pending,
-            (saved.checkpoint_id, saved.retained_steps, &mut layout),
-            |(checkpoint_id, retained_steps, lay)| {
-                let content = build_compaction_resume_instruction(&checkpoint_id, retained_steps);
+            (saved.checkpoint_id, saved.retained_steps, handoff_kind, &mut layout),
+            |(checkpoint_id, retained_steps, kind, lay)| {
+                let content = crate::context_op::build_compaction_resume_instruction_with_kind(
+                    &checkpoint_id,
+                    retained_steps,
+                    kind,
+                );
                 lay.resume_prompt = Some((
                     checkpoint_id,
                     ModelMessage {

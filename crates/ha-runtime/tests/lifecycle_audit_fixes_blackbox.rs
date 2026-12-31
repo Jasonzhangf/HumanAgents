@@ -498,6 +498,7 @@ fn server_calibrated_token_budget_triggers_75pct_rotation_when_local_underestima
         token_cursor: TokenCursor::default(),
         retained_steps: 0,
         resume_prompt: None,
+        boot_recovery_notice: None,
         latest_instruction: "紧凑中文指令".into(),
     };
 

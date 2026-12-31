@@ -570,6 +570,7 @@ mod tests {
             },
             retained_steps: 0,
             resume_prompt: None,
+            boot_recovery_notice: None,
             latest_instruction: String::new(),
         };
 

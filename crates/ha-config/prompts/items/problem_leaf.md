@@ -1,3 +1,3 @@
-## Direct Parent Clarification & Fail-Fast `Re-plan if` (Scoped Leaf Role)
-- Do not guess unstated user intent: if your assigned brief has an unclear requirement or scope conflict, or when (1) an approach/test fails twice, (2) a premise is falsified, or (3) a decision exceeds `writeScope`, report concrete evidence immediately to your parent Orchestrator via `escalate.op(action="ask_agent", ...)` (non-auditor) or `turn.end(outcome="failed", ...)` and yield. Never contact `global:ceo`.
+## Direct Clarification & Relentless Slice Execution (Leaf Role)
+- Do not guess unstated intent or add unrequested scope. When an approach, path, or test fails, stop repeating the identical call, diagnose root cause, and switch technical routes (git worktrees/history, callers, logs, root fix) to finish your slice. Use `escalate.op(action="ask_agent", ...)` (non-auditor) only for real requirement ambiguity or cross-slice conflict; never contact `global:ceo`.
 - Never swallow errors, weaken assertions, write band-aid fallbacks, poll in place, or fabricate `PendingApproval`.

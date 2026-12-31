@@ -374,7 +374,12 @@ fn compose_frozen_prefix_and_handoff(
                 .active_spine
                 .last()
                 .copied()
-                .filter(|ck| cmp::ne(ck.outcome.as_str(), "continued"))
+                .filter(|ck| {
+                    cmp::eq(
+                        crate::checkpoint_op::evaluate_reopen_handoff_kind(ck.outcome.as_str()),
+                        crate::checkpoint_op::ReopenHandoffKind::CompletedDeliveryReference,
+                    )
+                })
                 .map(|ck| {
                     crate::context_op::render_recent_session_delivery_handoff(
                         &ctx.snap.task_id,
@@ -412,6 +417,7 @@ fn compose_frozen_prefix_and_handoff(
         token_cursor: Default::default(),
         retained_steps: 0,
         resume_prompt: None,
+        boot_recovery_notice: None,
         latest_instruction: resolved.directive.clone(),
     };
     Ok(ComposedPrefixAndHandoffPort {
@@ -425,45 +431,26 @@ fn compose_frozen_prefix_and_handoff(
     })
 }
 
-const DYNAMIC_TAIL_WRAPPERS: &[&str] = &[
-    "<runtime-inputs>",
-    "<latest-user-decisions",
-    "<runtime-executor-notice",
-    "<runtime-provider-notice",
-    "<goal-patch-pointer",
-    "<manager-scope-diagnosis",
-    "<manager-delivery-rejection",
-    "<swarm-updates>",
-    "<project-swarm-concurrency",
-    "<step-clock-anchor>",
-    "<checkpoint-pointer",
-    "<current-checkpoint-handoff",
-    "<recent-session-delivery-handoff",
-    "<abandoned-branches>",
-];
-
 // Compile-time invariant: warm KV-cache prefix lock must always stop before
-// dynamic concurrency and clock wrappers.
+// dynamic concurrency and clock wrappers in the single-source protocol table.
 const _: () = {
+    let table = crate::checkpoint_op::SYNTHETIC_WRAPPER_PREFIX_TABLE;
     let mut found_concurrency = false;
     let mut found_clock = false;
     let mut i = 0;
-    while i < DYNAMIC_TAIL_WRAPPERS.len() {
-        let b = DYNAMIC_TAIL_WRAPPERS[i].as_bytes();
-        found_concurrency |= (b.len() == b"<project-swarm-concurrency".len()) & (b[1] == b'p');
-        found_clock |=
-            (b.len() == b"<step-clock-anchor>".len()) & (b[1] == b's') & (b[2] == b't');
+    while i < table.len() {
+        let b = table[i].prefix.as_bytes();
+        found_concurrency |= table[i].stops_warm_prefix_lock
+            & (b.len() == b"<project-swarm-concurrency".len())
+            & (b[1] == b'p');
+        found_clock |= table[i].stops_warm_prefix_lock
+            & (b.len() == b"<step-clock-anchor>".len())
+            & (b[1] == b's')
+            & (b[2] == b't');
         i += 1;
     }
     assert!(found_concurrency && found_clock);
 };
-
-fn is_dynamic_tail_wrapper(content: &str) -> bool {
-    appsdk_table_engine::find_rule(DYNAMIC_TAIL_WRAPPERS, |prefix| content.starts_with(*prefix))
-        .ok()
-        .flatten()
-        .is_some()
-}
 
 pub(super) fn detect_locked_base_prefix_len(
     messages: &[ModelMessage],
@@ -483,7 +470,7 @@ pub(super) fn detect_locked_base_prefix_len(
                 logic::and3(
                     cmp::eq(msg.role, MessageRole::User),
                     logic::not(in_inbox),
-                    logic::not(is_dynamic_tail_wrapper(&msg.content)),
+                    logic::not(crate::checkpoint_op::is_dynamic_tail_wrapper(&msg.content)),
                 )
             })
             .count();

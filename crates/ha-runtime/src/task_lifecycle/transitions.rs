@@ -762,6 +762,11 @@ impl KernelRuntime {
                 .rebuild_task_snapshot(tid)
                 .ok_or_else(|| KernelError::UnknownTask(tid.clone()))?;
             self.cache_task_snapshot(tid, rebuilt);
+            let needs_async_job = stop_policy.execution
+                == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync;
+            let pre_clear_live = needs_async_job
+                .then(|| self.inspect_live_turn_messages(tid))
+                .flatten();
             if stop_policy.clear_live_turn_context {
                 self.clear_live_turn_context(tid);
             } else if reason == "steered" && !close_tasks {
@@ -779,10 +784,18 @@ impl KernelRuntime {
                     self.clear_live_turn_context(tid);
                 }
             }
-            if stop_policy.execution
-                == ha_operators::checkpoint_op::TurnStopCompactionExecution::PersistPendingThenAsync
-            {
-                self.spawn_turn_stop_compaction_job(tid.clone(), reason.to_string());
+            if needs_async_job {
+                let lifecycle_trigger = if reason == "steered" {
+                    ha_operators::checkpoint_op::CompactionLifecycleTrigger::Steered
+                } else {
+                    ha_operators::checkpoint_op::CompactionLifecycleTrigger::UiStop
+                };
+                self.spawn_turn_stop_compaction_job(
+                    tid.clone(),
+                    reason.to_string(),
+                    lifecycle_trigger,
+                    pre_clear_live,
+                );
             }
             if reconcile_plan {
                 self.reconcile_plan_steps_on_terminal(tid, "stopped");

@@ -195,20 +195,20 @@ fn format_reminder(tier: RepeatReminderTier, tool_name: &str, count: u32, canoni
     mux::mux2_lazy(
         is_gentle,
         (),
-        |_| {
-            Some(
-                "你正在用完全相同的参数重复调用同一工具。请先仔细分析上一次结果并更换方法或参数（代码检索优先用 `code.op` / `read_file` 批量操作）；若当前排查路径已走入死胡同，请调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退推理主干；若在等待异步任务/CI，请用 `schedule.op(action=\"timer\", ...)` 或 `turn.end` 让出执行权。"
-                    .to_string(),
-            )
-        },
-        |_| {
-            is_detailed.then(|| {
-                let preview = preview_arguments(canonical_args, REPEAT_ARG_PREVIEW_MAX_CHARS);
-                format!(
-                    "检测到重复工具调用：\n- tool: {tool_name}\n- consecutive_calls: {count}\n- arguments: {preview}\n重复调用没有产生新进展。请停止使用完全相同的参数再次调用该工具：若当前路线已证实走不通，请调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退主干避免污染后续上下文；若证据已足够，请调 `checkpoint.op(action=\"save\", ...)` 沉淀结论或收口。"
-                )
-            })
-        },
+                |_| {
+                    Some(
+                        "你正在用完全相同的参数重复调用同一工具。请先仔细分析上一次结果并更换方法、参数或诊断路径继续推进核心目标（代码检索优先用 `code.op` / `read_file` 批量操作）；若当前假设已被证伪，可调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退推理主干后换新路线推进；若在等待异步任务/CI，请用 `schedule.op(action=\"timer\", ...)` 或 `turn.end` 让出执行权。"
+                            .to_string(),
+                    )
+                },
+                |_| {
+                    is_detailed.then(|| {
+                        let preview = preview_arguments(canonical_args, REPEAT_ARG_PREVIEW_MAX_CHARS);
+                        format!(
+                            "检测到重复工具调用：\n- tool: {tool_name}\n- consecutive_calls: {count}\n- arguments: {preview}\n完全相同的调用没有产生新进展。请停止重复相同参数并立即切换新的诊断或实现路径继续推进核心目标：若当前假设已被证伪，请调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退主干避免污染后续上下文，然后换新路线继续。"
+                        )
+                    })
+                },
     )
 }
 
@@ -289,24 +289,88 @@ pub const ROLE_STEP_REMINDER_POLICY_TABLE: &[(ha_types::ConsoleAgentRole, usize,
     (
         ha_types::ConsoleAgentRole::Explicit,
         ROLE_STEP_REMINDER_THRESHOLD,
-        "你是前台交互协调者（Explicit）：职责是快速分诊、答复用户与编排派发；多步排查、日志/源码深挖或工程修改请交给 worker（2 跳）或 implicit 后台编排，并立即 turn.end 释放前台，不要继续原地拉长执行。",
+        "你是前台交互协调者（Explicit）：请把独立的多步排查或工程修改切片并行派发给 worker（2 跳）或 implicit 后台编排，自己专注主目标闭环与协调，不要陷入未要求的旁支细节。",
     ),
     (
         ha_types::ConsoleAgentRole::Implicit,
         ROLE_STEP_REMINDER_THRESHOLD,
-        "你是后台 DAG 编排者（Implicit）：职责是拆解切片、通过 swarm.spawn 并行扇出与汇总验收；重型多步排查或编码请派发给 worker 并行推进并 turn.end 让出槽位，不要原地单线程长跑。",
+        "你是后台 DAG 编排者（Implicit）：请把独立的多步排查或编码切片通过 swarm.spawn 并行扇出推进，保持主干目标不断链，不要陷入未要求的旁支细节。",
     ),
     (
         ha_types::ConsoleAgentRole::Ceo,
         ROLE_STEP_REMINDER_THRESHOLD,
-        "你是全局治理总管（CEO）：职责是跨项目协调、路由决策与资源治理；具体项目排查或改造请通过 swarm.spawn 委托给对应项目 explicit，不要原地深挖细节。",
+        "你是全局治理总管（CEO）：请把具体项目的排查或改造切片委托给对应项目 explicit 并行推进，自己专注跨项目主目标协调，不要陷入未要求的旁支细节。",
     ),
     (
         ha_types::ConsoleAgentRole::TechMaster,
         ROLE_STEP_REMINDER_THRESHOLD,
-        "你是技术大师（TechMaster）：职责是技术诊断、方案决策与派发推进；多文件修改、编译测试或重型排查请通过 swarm.spawn(role=\"worker\") 派发与你同模型的 worker 执行并 turn.end 让出槽位，不要原地单线程长跑。",
+        "你是技术大师（TechMaster）：请把独立的多文件修改、编译测试或排查切片通过 swarm.spawn(role=\"worker\") 派发给与你同模型的 worker 并行推进，自己专注根因决策与主目标闭环，不要陷入未要求的旁支细节。",
     ),
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObstacleClass {
+    SidePolishOrUnrequestedDetail,
+    SameRouteRepeatedFailure,
+    CoreGoalTechnicalObstacle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalPersistenceAction {
+    SkipUnrequestedDetail,
+    PivotApproachKeepGoal,
+    ParallelizeAndKeepGoal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalPersistenceRole {
+    Explicit,
+    Implicit,
+    Ceo,
+    TechMaster,
+    Worker,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoalPersistencePolicyRow {
+    pub obstacle: ObstacleClass,
+    pub role: GoalPersistenceRole,
+    pub action: GoalPersistenceAction,
+    pub guidance: &'static str,
+}
+
+// @table:decisions object=GoalPersistencePolicy module=repeat_tool_guard_op
+pub const GOAL_PERSISTENCE_POLICY_TABLE: &[GoalPersistencePolicyRow] = &[
+    // SidePolishOrUnrequestedDetail: skip immediately across all roles.
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SidePolishOrUnrequestedDetail, role: GoalPersistenceRole::Explicit,   action: GoalPersistenceAction::SkipUnrequestedDetail,  guidance: "跳过未要求的防御性校验、小概率边角与旁支打磨，专注核心目标交付。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SidePolishOrUnrequestedDetail, role: GoalPersistenceRole::Implicit,   action: GoalPersistenceAction::SkipUnrequestedDetail,  guidance: "跳过未要求的防御性校验、小概率边角与旁支打磨，专注核心目标交付。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SidePolishOrUnrequestedDetail, role: GoalPersistenceRole::Ceo,        action: GoalPersistenceAction::SkipUnrequestedDetail,  guidance: "跳过未要求的防御性校验、小概率边角与旁支打磨，专注核心目标交付。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SidePolishOrUnrequestedDetail, role: GoalPersistenceRole::TechMaster, action: GoalPersistenceAction::SkipUnrequestedDetail,  guidance: "跳过未要求的防御性校验、小概率边角与旁支打磨，专注核心目标交付。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SidePolishOrUnrequestedDetail, role: GoalPersistenceRole::Worker,     action: GoalPersistenceAction::SkipUnrequestedDetail,  guidance: "跳过未要求的防御性校验、小概率边角与旁支打磨，专注核心目标交付。" },
+    // SameRouteRepeatedFailure: stop repeating identical call, pivot route while keeping core goal.
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SameRouteRepeatedFailure, role: GoalPersistenceRole::Explicit,   action: GoalPersistenceAction::PivotApproachKeepGoal, guidance: "停止重复相同失败调用，驱动后台定位根因并切换新路径继续推进核心目标。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SameRouteRepeatedFailure, role: GoalPersistenceRole::Implicit,   action: GoalPersistenceAction::PivotApproachKeepGoal, guidance: "停止重复相同失败调用，切换诊断手段、补丁策略或重派干净上下文继续推进核心目标。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SameRouteRepeatedFailure, role: GoalPersistenceRole::Ceo,        action: GoalPersistenceAction::PivotApproachKeepGoal, guidance: "停止重复相同失败调用，切换路由或委托方式继续推进核心目标。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SameRouteRepeatedFailure, role: GoalPersistenceRole::TechMaster, action: GoalPersistenceAction::PivotApproachKeepGoal, guidance: "停止重复相同失败调用，基于根因切换技术路线继续推进核心目标。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::SameRouteRepeatedFailure, role: GoalPersistenceRole::Worker,     action: GoalPersistenceAction::PivotApproachKeepGoal, guidance: "停止重复相同失败调用，核对报错并切换参数、读取来源或实现方式继续完成切片目标。" },
+    // CoreGoalTechnicalObstacle: parallelize or pivot routes; zero surrender wording.
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::CoreGoalTechnicalObstacle, role: GoalPersistenceRole::Explicit,   action: GoalPersistenceAction::ParallelizeAndKeepGoal, guidance: "保持核心主目标锚定，组织后台多路径并发排查并核验交付，不把未完成清单当作收口。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::CoreGoalTechnicalObstacle, role: GoalPersistenceRole::Implicit,   action: GoalPersistenceAction::ParallelizeAndKeepGoal, guidance: "在本地拆解根因，通过改方案、直修胶水或并行扇出多条替代技术路径攻克核心目标。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::CoreGoalTechnicalObstacle, role: GoalPersistenceRole::Ceo,        action: GoalPersistenceAction::ParallelizeAndKeepGoal, guidance: "保持全局主目标推进，协调资源与替代路径直到真实交付核验完成。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::CoreGoalTechnicalObstacle, role: GoalPersistenceRole::TechMaster, action: GoalPersistenceAction::ParallelizeAndKeepGoal, guidance: "保持核心主目标锚定，并行验证替代技术路径并在根因处修复落地。" },
+    GoalPersistencePolicyRow { obstacle: ObstacleClass::CoreGoalTechnicalObstacle, role: GoalPersistenceRole::Worker,     action: GoalPersistenceAction::PivotApproachKeepGoal,  guidance: "遇路径缺失、编译报错或测试失败时，先排查 git 工作树/历史、调用链与报错根因，切换替代技术路径继续完成当前切片。" },
+];
+
+pub fn evaluate_goal_persistence_policy(
+    obstacle: ObstacleClass,
+    role: GoalPersistenceRole,
+) -> &'static GoalPersistencePolicyRow {
+    appsdk_table_engine::find_rule(GOAL_PERSISTENCE_POLICY_TABLE, |r| {
+        r.obstacle == obstacle && r.role == role
+    })
+    .expect("GOAL_PERSISTENCE_POLICY_TABLE must stay unique")
+    .expect("total GOAL_PERSISTENCE_POLICY_TABLE")
+}
 
 const ROLE_STEP_REMINDER_EXEMPT_TOOLS: &[&str] = &[
     "turn.end",
@@ -545,12 +609,12 @@ pub fn evaluate_worker_readonly_exploration_streak_with_thresholds(
                                     next,
                                     |n| {
                                         format!(
-                                            "[探索收敛提醒 · 已连续 {n} 步纯只读且零写入] 若已定位目标文件，请立即收敛并落盘首个最小修改或产物；若确实缺少关键输入，请立即通过 turn.end(outcome=\"failed\"|\"succeeded\", deliveryOutcome=\"investigated_only\") 返回首差，避免长期占用并发槽。"
+                                            "[探索收敛提醒 · 已连续 {n} 步纯只读且零写入] 若已定位关键证据，请收敛到核心目标并进入首个最小改动或产出；若是纯只读核查任务，请聚焦直接回答核心问题，避免发散到未要求细节。"
                                         )
                                     },
                                     |n| {
                                         format!(
-                                            "[探索收敛警告 · 已连续 {n} 步纯只读且零写入] 当前切片已长时间未产生任何文件写入或结案回执，请在本轮结束前二选一：（1）立即写入首个真实改动/报告产物；（2）停止继续扫盘并明确返回阻塞首差释放槽位。"
+                                            "[探索收敛提醒 · 已连续 {n} 步纯只读且零写入] 请核对当前搜索是否仍在推进核心主目标：若已找到根因请立即切换为代码修改或产出；若当前排查路径无进展，请换一种定位手段继续推进，避免发散到未要求的低价值细节。"
                                         )
                                     },
                                 )

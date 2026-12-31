@@ -1,8 +1,150 @@
 use super::*;
 
-pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
+pub const BOOT_RECOVERY_NOTICE_PRESENTED_EVENT: &str = "boot.recovery_notice_presented";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootRecoveryResumeMode {
+    WarmLivePreserved,
+    ColdCheckpointResume,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootRecoveryNoticeRule {
+    pub has_unconsumed_startup_self_check: bool,
+    pub is_planned_restart: bool,
+    pub resume_mode: BootRecoveryResumeMode,
+    pub restart_kind_attr: &'static str,
+    pub resume_mode_attr: &'static str,
+    pub restart_label: &'static str,
+    pub resume_label: &'static str,
+}
+
+// @table:decisions object=BootRecoveryNotice module=context_op_compaction
+pub const BOOT_RECOVERY_NOTICE_TABLE: &[BootRecoveryNoticeRule] = &[
+    BootRecoveryNoticeRule {
+        has_unconsumed_startup_self_check: true,
+        is_planned_restart: true,
+        resume_mode: BootRecoveryResumeMode::WarmLivePreserved,
+        restart_kind_attr: "planned_ota",
+        resume_mode_attr: "warm_live",
+        restart_label: "计划内 OTA 重启",
+        resume_label: "保留重启前热上下文直接恢复",
+    },
+    BootRecoveryNoticeRule {
+        has_unconsumed_startup_self_check: true,
+        is_planned_restart: true,
+        resume_mode: BootRecoveryResumeMode::ColdCheckpointResume,
+        restart_kind_attr: "planned_ota",
+        resume_mode_attr: "cold_checkpoint",
+        restart_label: "计划内 OTA 重启",
+        resume_label: "已从最新 Checkpoint 与最近保留轮次恢复",
+    },
+    BootRecoveryNoticeRule {
+        has_unconsumed_startup_self_check: true,
+        is_planned_restart: false,
+        resume_mode: BootRecoveryResumeMode::WarmLivePreserved,
+        restart_kind_attr: "unexpected",
+        resume_mode_attr: "warm_live",
+        restart_label: "异常重启恢复",
+        resume_label: "保留重启前热上下文直接恢复",
+    },
+    BootRecoveryNoticeRule {
+        has_unconsumed_startup_self_check: true,
+        is_planned_restart: false,
+        resume_mode: BootRecoveryResumeMode::ColdCheckpointResume,
+        restart_kind_attr: "unexpected",
+        resume_mode_attr: "cold_checkpoint",
+        restart_label: "异常重启恢复",
+        resume_label: "已从最新 Checkpoint 与最近保留轮次恢复",
+    },
+];
+
+pub fn unconsumed_boot_recovery_check(entries: &[ha_types::JournalEntry]) -> Option<(u64, bool)> {
+    let startup_entry = entries
+        .iter()
+        .rev()
+        .find(|e| e.kind == "task.startup_self_check")?;
+    let last_presented_seq = entries
+        .iter()
+        .rev()
+        .find(|e| e.kind == BOOT_RECOVERY_NOTICE_PRESENTED_EVENT)
+        .and_then(|e| e.data.get("startupSeq").and_then(|v| v.as_u64()))
+        .unwrap_or(0);
+    if startup_entry.seq <= last_presented_seq {
+        return None;
+    }
+    let is_planned = startup_entry
+        .data
+        .get("plannedRestart")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Some((startup_entry.seq, is_planned))
+}
+
+pub fn build_boot_recovery_notice(
+    has_unconsumed_startup_self_check: bool,
+    is_planned_restart: bool,
+    resume_mode: BootRecoveryResumeMode,
+    startup_seq: u64,
+) -> Option<String> {
+    let rule = appsdk_table_engine::find_rule(BOOT_RECOVERY_NOTICE_TABLE, |r| {
+        r.has_unconsumed_startup_self_check == has_unconsumed_startup_self_check
+            && r.is_planned_restart == is_planned_restart
+            && r.resume_mode == resume_mode
+    })
+    .expect("BOOT_RECOVERY_NOTICE_TABLE must stay unique")?;
+    Some(format!(
+        "<boot-recovery-notice restartKind=\"{}\" resumeMode=\"{}\" startupSeq=\"{startup_seq}\">\n服务刚完成{}，当前任务{}。重启前尚未结束的外部托管命令可能已随旧进程退出，继续前请先核对外部命令或工作树状态，勿假定仍在后台运行。原始主干目标不变；如需按序回查重启前记录或原始工具输出，请调用 `checkpoint.op(action=\"trace\", ...)` 或 `checkpoint.op(action=\"read\", ...)`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`。\n</boot-recovery-notice>",
+        rule.restart_kind_attr,
+        rule.resume_mode_attr,
+        rule.restart_label,
+        rule.resume_label,
+    ))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CompactionResumeTemplateRow {
+    kind: crate::checkpoint_op::ReopenHandoffKind,
+    header_note: &'static str,
+}
+
+// @table:decisions object=CompactionResumeTemplate module=context_op_compaction
+const COMPACTION_RESUME_TEMPLATE_TABLE: &[CompactionResumeTemplateRow] = &[
+    CompactionResumeTemplateRow {
+        kind: crate::checkpoint_op::ReopenHandoffKind::ActiveContinuation,
+        header_note: "前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请先查看交接中的已核验事实与文件查询历史，沿交接与后续原始记录继续执行，不重复已完成的工作",
+    },
+    CompactionResumeTemplateRow {
+        kind: crate::checkpoint_op::ReopenHandoffKind::InterruptedResume,
+        header_note: "任务上次在未完成状态下暂停或中断，原始主干目标尚未完成。前段已压缩到上述 Checkpoint，中断前最近 {retained_steps} 轮记录已按原样保留。请沿原始主干目标与已核验事实继续推进，不要当作已完成忽略",
+    },
+    CompactionResumeTemplateRow {
+        kind: crate::checkpoint_op::ReopenHandoffKind::CompletedDeliveryReference,
+        header_note: "前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请先查看交接中的已核验事实与文件查询历史，沿交接与后续原始记录继续执行，不重复已完成的工作",
+    },
+];
+
+pub fn build_compaction_resume_instruction_with_kind(
+    checkpoint_id: &str,
+    retained_steps: usize,
+    kind: crate::checkpoint_op::ReopenHandoffKind,
+) -> String {
+    let row = appsdk_table_engine::find_rule(COMPACTION_RESUME_TEMPLATE_TABLE, |r| r.kind == kind)
+        .expect("COMPACTION_RESUME_TEMPLATE_TABLE must stay unique")
+        .expect("total COMPACTION_RESUME_TEMPLATE_TABLE");
+    let header = row
+        .header_note
+        .replace("{retained_steps}", &retained_steps.to_string());
     format!(
-        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请先查看交接中的已核验事实与文件查询历史，沿交接与后续原始记录继续执行，不重复已完成的工作；重新搜索或重读文件前，优先调用 `checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查流水与原始输出；查兄弟/前任任务流水直接传 `taskId=\"task-...\"` 调用 `checkpoint.op(action=\"trace\", ...)`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
+        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n{header}；重新搜索或重读文件前，优先调用 `checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查流水与原始输出；查兄弟/前任任务流水直接传 `taskId=\"task-...\"` 调用 `checkpoint.op(action=\"trace\", ...)`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
+    )
+}
+
+pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
+    build_compaction_resume_instruction_with_kind(
+        checkpoint_id,
+        retained_steps,
+        crate::checkpoint_op::ReopenHandoffKind::ActiveContinuation,
     )
 }
 

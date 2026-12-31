@@ -4,7 +4,10 @@
 
 use crate::{KernelRuntime, PendingAtomicCheckpointSave};
 use ha_operators::checkpoint_op::{
-    enrich_semantically_compacted_checkpoint, prepare_checkpoint,
+    enrich_semantically_compacted_checkpoint, evaluate_compaction_lifecycle_policy,
+    prepare_checkpoint, resolve_previous_checkpoint_id_before, slice_agent_save_retained_tail,
+    CompactionFoldBoundaryPolicy, CompactionLifecycleTrigger, CompactionTailRetention,
+    AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS, AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS,
 };
 use ha_operators::context_op::build_atomic_checkpoint_save_instruction;
 use ha_operators::wasm_chips::budget::RotationReason;
@@ -150,8 +153,10 @@ impl KernelRuntime {
     pub(crate) async fn run_semantic_compaction_for_task(
         self: &Arc<Self>,
         task_id: &str,
+        trigger: CompactionLifecycleTrigger,
         atomic_save: Option<&PendingAtomicCheckpointSave>,
         live_messages: Option<&[ModelMessage]>,
+        live_frozen_len: Option<usize>,
         turn_file_changes: &[FileChangeRecord],
         abort_rx: Option<&mut watch::Receiver<bool>>,
     ) -> Result<CheckpointData, RetryError> {
@@ -356,7 +361,7 @@ impl KernelRuntime {
             &raw_summary,
             hints,
         )?;
-        ckpt_input.outcome = preserve_outcome;
+        ckpt_input.outcome = preserve_outcome.clone();
         let mut draft = prepare_checkpoint(ckpt_input);
         let fp = base
             .workspace_cwd
@@ -391,11 +396,69 @@ impl KernelRuntime {
         {
             draft.set_title(title.chars().take(50).collect());
         }
-        let saved = draft.commit(&self.store, task_id, None).map_err(|e| RetryError {
-            code: "compaction.commit".into(),
-            message: format!("提交语义压缩 Checkpoint 失败：{e}"),
-            retryable: false,
-        })?;
+        let lifecycle = evaluate_compaction_lifecycle_policy(trigger, &preserve_outcome);
+        let mut persisted_recovery_for_cleanup: Option<serde_json::Value> = None;
+        if lifecycle.tail_retention == CompactionTailRetention::KeepRecentLiveSteps {
+            if let Some(msgs) = live_messages.filter(|m| !m.is_empty()) {
+                let inferred_frozen = live_frozen_len.unwrap_or_else(|| {
+                    msgs.iter()
+                        .position(|m| m.role == MessageRole::Assistant)
+                        .unwrap_or(0)
+                });
+                let latest_goal = msgs
+                    .iter()
+                    .rev()
+                    .find(|m| {
+                        m.role == MessageRole::User
+                            && !ha_operators::checkpoint_op::is_strip_from_retained_tail_wrapper(
+                                &m.content,
+                            )
+                    })
+                    .map(|m| m.content.as_str());
+                let retained = slice_agent_save_retained_tail(
+                    msgs,
+                    inferred_frozen.min(msgs.len()),
+                    msgs.len(),
+                    AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS,
+                    AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS,
+                    latest_goal,
+                    root_for_fold,
+                );
+                if !retained.messages.is_empty() {
+                    let recovery = self
+                        .store
+                        .persist_checkpoint_tail(task_id, retained.retained_steps, &retained.messages)
+                        .map_err(|err| RetryError {
+                            code: "compaction.tail".into(),
+                            message: format!("保存语义压缩保留轮次失败：{err}"),
+                            retryable: false,
+                        })?;
+                    draft.set_recovery_state(recovery.clone());
+                    persisted_recovery_for_cleanup = Some(recovery);
+                } else if let Some(prev_recovery) =
+                    active_ckpt.and_then(|c| c.recovery_state.clone())
+                {
+                    draft.set_recovery_state(prev_recovery);
+                }
+            } else if let Some(prev_recovery) =
+                active_ckpt.and_then(|c| c.recovery_state.clone())
+            {
+                draft.set_recovery_state(prev_recovery);
+            }
+        }
+        let saved = match draft.commit(&self.store, task_id, None) {
+            Ok(saved) => saved,
+            Err(e) => {
+                if let Some(ref recovery) = persisted_recovery_for_cleanup {
+                    let _ = self.store.discard_checkpoint_tail(task_id, recovery);
+                }
+                return Err(RetryError {
+                    code: "compaction.commit".into(),
+                    message: format!("提交语义压缩 Checkpoint 失败：{e}"),
+                    retryable: false,
+                });
+            }
+        };
         let fresh_snap = self.store.rebuild_task_snapshot(task_id).ok_or_else(|| RetryError {
             code: "compaction.snapshot".into(),
             message: format!("语义压缩提交后无法重建任务快照：{task_id}"),
@@ -403,20 +466,29 @@ impl KernelRuntime {
         })?;
         self.cache_task_snapshot(task_id, fresh_snap.clone());
         let after_tokens = (saved.summary.len() + saved.detail.len()).div_ceil(4);
-        let receipt = build_fold_commit_receipt_pure(
-            &fresh_snap,
-            fresh_snap.checkpoints.len(),
-            false,
-            before_tokens,
-            after_tokens,
-            Some(&saved.checkpoint_id),
-        );
-        self.commit_context_fold_boundary(
-            task_id,
-            fresh_snap.agent_key.as_deref(),
-            receipt,
-            Some(after_tokens),
-        )?;
+        if lifecycle.fold_boundary
+            == CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint
+        {
+            // Never fold the brand-new compacted checkpoint itself into `<historical-checkpoints-reference>`.
+            if let Some(prev_ckpt_id) =
+                resolve_previous_checkpoint_id_before(&fresh_snap.checkpoints, &saved.checkpoint_id)
+            {
+                let receipt = build_fold_commit_receipt_pure(
+                    &fresh_snap,
+                    fresh_snap.checkpoints.len(),
+                    false,
+                    before_tokens,
+                    after_tokens,
+                    Some(prev_ckpt_id),
+                );
+                self.commit_context_fold_boundary(
+                    task_id,
+                    fresh_snap.agent_key.as_deref(),
+                    receipt,
+                    Some(after_tokens),
+                )?;
+            }
+        }
         self.broadcast_update(
             "task.updated",
             json!({
@@ -432,6 +504,8 @@ impl KernelRuntime {
         self: &Arc<Self>,
         task_id: String,
         reason: String,
+        trigger: CompactionLifecycleTrigger,
+        pre_clear_live: Option<Vec<ModelMessage>>,
     ) {
         let notify = {
             let mut st = self.write_scheduler();
@@ -451,7 +525,15 @@ impl KernelRuntime {
                 notify,
             };
             if let Err(err) = rt
-                .run_semantic_compaction_for_task(&task_id, None, None, &[], None)
+                .run_semantic_compaction_for_task(
+                    &task_id,
+                    trigger,
+                    None,
+                    pre_clear_live.as_deref(),
+                    None,
+                    &[],
+                    None,
+                )
                 .await
             {
                 eprintln!(
@@ -512,9 +594,17 @@ impl KernelRuntime {
             return Ok(latest_snap);
         }
 
+        let pre_clear_live = self.inspect_live_turn_messages(task_id);
+        let trigger = if pending_atomic.is_some() {
+            CompactionLifecycleTrigger::PendingAtomicSave
+        } else {
+            CompactionLifecycleTrigger::UiStop
+        };
         self.run_semantic_compaction_for_task(
             task_id,
+            trigger,
             pending_atomic.as_ref(),
+            pre_clear_live.as_deref(),
             None,
             &[],
             Some(abort_rx),

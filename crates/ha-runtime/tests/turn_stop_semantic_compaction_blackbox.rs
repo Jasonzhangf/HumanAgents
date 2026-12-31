@@ -456,6 +456,7 @@ async fn ui_v2_stop_persists_pending_clears_live_context_compacts_async_and_reop
     drop(std::fs::remove_dir_all(&dir));
 }
 
+
 #[tokio::test]
 async fn fail_closed_pre_reopen_barrier_compacts_at_step_0_after_stop_time_failure() {
     let dir = make_temp_dir("pre-reopen-barrier");
@@ -576,6 +577,202 @@ async fn fail_closed_pre_reopen_barrier_compacts_at_step_0_after_stop_time_failu
         rt.get_task(&tid).unwrap().active_checkpoint_compaction_status,
         Some(CheckpointCompactionStatus::Compacted)
     );
+
+    srv.abort();
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[tokio::test]
+async fn unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice() {
+    use ha_types::{MessageRole, ModelMessage, ToolCall};
+
+    let dir = make_temp_dir("unified-lifecycle");
+    let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap_bg = Arc::clone(&captured);
+    let (base_url, _srv_captured, srv) = spawn_mock_server(move |_idx, body| {
+        let s = body.to_string();
+        cap_bg.lock().unwrap().push(body.clone());
+        if s.contains("Atomic checkpoint.save") {
+            return (
+                200,
+                mock_text_sse(
+                    r#"{"title":"Stopped Unified Summary","conclusion":"Halfway done, keep going","verifiedFacts":["kept-fact-0244"],"artifacts":["kept-art-0244"],"nextGoal":"Finish core objective"}"#,
+                    "resp-unified-compact",
+                ),
+            );
+        }
+        (
+            200,
+            mock_multi_tool_sse(
+                &[(
+                    "end-unified",
+                    "turn.end",
+                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "resumed ok" }),
+                )],
+                "resp-unified-reopen",
+            ),
+        )
+    })
+    .await;
+
+    let (rt, proj_id, holder) = seed_runtime(&dir, base_url);
+    let created = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Unified Lifecycle Task".into(),
+                directive: "UNIFIED-0244: finish core target without dropping context".into(),
+                project_id: Some(proj_id),
+                creator_id: Some(holder.clone()),
+                initial_owner: Some(holder.clone()),
+                agent_key: Some(holder.clone()),
+                session_id: Some("main".into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task");
+    let tid = created.snapshot.task_id;
+    seed_stale_checkpoint(&rt, &tid, "continued");
+    let prev_ckpt_id = rt
+        .store
+        .rebuild_task_snapshot(&tid)
+        .and_then(|s| s.active_checkpoint_id)
+        .expect("seeded checkpoint id");
+
+    // Seed warm LiveTurnContext containing a stacked synthetic wrapper + real live turns.
+    let live_messages = vec![
+        ModelMessage { role: MessageRole::System, content: "sys".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage { role: MessageRole::User, content: "<checkpoint-pointer active=\"stale\">stale</checkpoint-pointer>".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage { role: MessageRole::User, content: "<project-swarm-concurrency mode=\"parallel\">stale</project-swarm-concurrency>".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage {
+            role: MessageRole::Assistant,
+            content: String::new(),
+            images: vec![],
+            tool_calls: vec![ToolCall { call_id: "u-c1".into(), name: "read_file".into(), arguments: BTreeMap::new() }],
+            tool_call_id: None,
+        },
+        ModelMessage { role: MessageRole::Tool, content: "LIVE_TAIL_SENTINEL_0244".into(), images: vec![], tool_calls: vec![], tool_call_id: Some("u-c1".into()) },
+    ];
+    rt.save_live_turn_context(
+        &tid,
+        ha_runtime::LiveTurnContext::sample_for_test(&holder, 1, live_messages),
+    );
+
+    // Stop task via UI stop -> triggers async semantic compaction with pre-clear live snapshot.
+    rt.stop_task(&tid, "ui-v2-stop").await.expect("ui-v2-stop");
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if rt.get_task(&tid).unwrap().active_checkpoint_compaction_status
+            == Some(CheckpointCompactionStatus::Compacted)
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for compacted checkpoint");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let snap_after = rt.store.rebuild_task_snapshot(&tid).expect("snapshot after stop compaction");
+    let saved_ckpt_id = snap_after.active_checkpoint_id.clone().expect("active checkpoint id");
+    let saved_ckpt = snap_after
+        .checkpoints
+        .iter()
+        .find(|c| c.checkpoint_id == saved_ckpt_id)
+        .expect("saved checkpoint");
+
+    // (b) Retained tail must be persisted on stopped semantic compaction.
+    assert!(
+        saved_ckpt.recovery_state.is_some(),
+        "stopped semantic compaction must persist retained live tail recovery_state"
+    );
+
+    // (a) turn.compacted historyThroughId MUST NOT fold the brand-new checkpoint itself.
+    let entries_after_stop = rt.store.replay(&rt.store.journal_path(&tid));
+    let fold_events: Vec<_> = entries_after_stop
+        .iter()
+        .filter(|e| e.kind == "turn.compacted")
+        .collect();
+    assert!(!fold_events.is_empty(), "expected turn.compacted event for prior checkpoint");
+    let expected_prev_ckpt_id = ha_operators::checkpoint_op::resolve_previous_checkpoint_id_before(
+        &snap_after.checkpoints,
+        &saved_ckpt_id,
+    )
+    .expect("strict predecessor before compacted checkpoint")
+    .to_string();
+    assert_ne!(expected_prev_ckpt_id, saved_ckpt_id);
+    assert_ne!(expected_prev_ckpt_id, prev_ckpt_id, "stop pending checkpoint sits strictly between initial seed and compacted checkpoint");
+    for ev in fold_events {
+        let through = ev.data.get("historyThroughId").and_then(Value::as_str);
+        assert_ne!(through, Some(saved_ckpt_id.as_str()), "must never self-fold new checkpoint");
+        assert_eq!(through, Some(expected_prev_ckpt_id.as_str()), "must fold strictly before new checkpoint");
+    }
+
+    // (d) Seed an unconsumed task.startup_self_check to simulate planned OTA restart before reopen.
+    rt.store
+        .append(
+            &rt.store.journal_path(&tid),
+            "task.startup_self_check",
+            BTreeMap::from([
+                ("previousStatus".into(), json!("Running")),
+                ("currentStatus".into(), json!("Stopped")),
+                ("reason".into(), json!("planned_ota_restart")),
+                ("plannedRestart".into(), json!(true)),
+            ]),
+        )
+        .expect("startup_self_check");
+    rt.store
+        .append(
+            &rt.store.journal_path(&tid),
+            "task.input",
+            BTreeMap::from([
+                ("source".into(), json!("user")),
+                ("isHumanOrigin".into(), json!(true)),
+                ("text".into(), json!("UNIFIED-REOPEN-0244: continue")),
+            ]),
+        )
+        .expect("reopen input");
+    rt.reopen_task_by_actor(&tid, "admin").expect("reopen task");
+
+    let reopen_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+    loop {
+        if captured
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|b| b.to_string().contains("UNIFIED-REOPEN-0244"))
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < reopen_deadline, "timed out waiting for reopened turn");
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+
+    let req_str = captured
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|b| b.to_string().contains("UNIFIED-REOPEN-0244"))
+        .expect("captured reopen request")
+        .to_string();
+
+    // (c) Reopen renders <checkpoint-entry> body, retains clean live tail, uses InterruptedResume, never "无关则忽略".
+    assert!(req_str.contains(&format!("<checkpoint-entry id=\\\"{saved_ckpt_id}\\\"")) || req_str.contains(&saved_ckpt_id));
+    assert!(req_str.contains("LIVE_TAIL_SENTINEL_0244"), "retained live tail must be present");
+    assert!(!req_str.contains("<checkpoint-pointer active=\\\"stale\\\">"), "stacked wrapper must be stripped from tail");
+    assert!(req_str.contains("原始主干目标尚未完成"), "must emit InterruptedResume guidance");
+    assert!(!req_str.contains("无关则忽略"), "must never mislabel stopped task as completed delivery");
+    // (d) Boot recovery notice injected at tail once and acked in WAL.
+    assert!(req_str.contains("<boot-recovery-notice"), "must inject boot recovery notice");
+    let wait_ack = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let entries_final = rt.store.replay(&rt.store.journal_path(&tid));
+        if entries_final.iter().any(|e| e.kind == "boot.recovery_notice_presented") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < wait_ack, "expected boot.recovery_notice_presented in WAL");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 
     srv.abort();
     drop(std::fs::remove_dir_all(&dir));
