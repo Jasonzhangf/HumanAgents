@@ -45,6 +45,7 @@ pub mod patrol_op;
 pub mod patrol_pool_op;
 pub mod pi_cli_op;
 pub mod qqbot_op;
+pub mod runtime_wire_op;
 pub mod server_wire_op;
 pub mod storage_pool_op;
 pub mod subjects;

@@ -383,7 +383,7 @@ impl crate::KernelRuntime {
         self.reconcile_plan_steps_on_terminal(tid, outcome);
         self.cascade_close_reviewed_children(tid, outcome);
         self.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
-        if matches!(outcome, "failed" | "stopped") {
+        if ha_operators::runtime_wire_op::is_one_strike_revoke_outcome_wire(outcome) {
             if let Some(pid) = snap.project_id.as_deref() {
                 self.revoke_project_learned_permissions_one_strike(pid, &format!("task_closed:{outcome}"), Some(tid));
             }
@@ -527,7 +527,7 @@ fn close_task(
                 },
             );
             ctx.rt.cascade_close_reviewed_children(tid, outcome);
-            if matches!(outcome, "failed" | "stopped") {
+            if ha_operators::runtime_wire_op::is_one_strike_revoke_outcome_wire(outcome) {
                 if let Some(pid) = s.project_id.as_deref() {
                     ctx.rt.revoke_project_learned_permissions_one_strike(pid, &format!("task_close:{outcome}"), Some(tid));
                 }
@@ -1006,7 +1006,9 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .cancel_managed_exec_for_task(ctx.task_id, "任务轮次已交回/进入验收/终态，终止托管命令");
     }
     let is_rollback_route = matches!(post_plan.route, TurnEndPostCommitRoute::SkipRollback);
-    if matches!(admitted.outcome(), "failed" | "stopped") || is_rollback_route {
+    if ha_operators::runtime_wire_op::is_one_strike_revoke_outcome_wire(admitted.outcome())
+        || is_rollback_route
+    {
         if let Some(pid) = committed.project_id.as_deref() {
             let reason = if is_rollback_route {
                 "turn_end:rollback".to_string()

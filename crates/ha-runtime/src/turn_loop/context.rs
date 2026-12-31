@@ -1710,9 +1710,9 @@ impl KernelRuntime {
         let mut initial_images: Vec<ha_types::ImageAttachment> = Vec::new();
         let is_fresh_initial_turn = !resumed_live
             && snap.turn_count == 0
-            && !journal_entries
-                .iter()
-                .any(|e| matches!(e.kind.as_str(), "model.text" | "model.reasoning" | "tool.call"));
+            && !journal_entries.iter().any(|e| {
+                ha_operators::runtime_wire_op::is_turn_execution_journal_kind(e.kind.as_str())
+            });
         if is_fresh_initial_turn && !effective_snap.images.is_empty() {
             let hydrated = hydrate_image_attachments(&effective_snap.images)
                 .map_err(|err| KernelError::Invalid(err.message))?;

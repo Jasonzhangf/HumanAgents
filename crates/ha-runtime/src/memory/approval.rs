@@ -275,23 +275,24 @@ impl KernelRuntime {
             std::collections::HashMap::new();
 
         for e in &entries {
-            match e.kind.as_str() {
-                "memory.pending" => {
+            match ha_operators::runtime_wire_op::parse_pending_memory_journal_kind(e.kind.as_str())
+            {
+                Some(ha_operators::runtime_wire_op::PendingMemoryJournalKind::Pending) => {
                     if let Some(id) = e.data.get("id").and_then(Value::as_str) {
                         latest_pending_seq.insert(id.to_string(), e.seq);
                     }
                 }
-                "memory.reviewed" => {
+                Some(ha_operators::runtime_wire_op::PendingMemoryJournalKind::Reviewed) => {
                     if let Some(id) = e.data.get("id").and_then(Value::as_str) {
                         latest_reviewed_seq.insert(id.to_string(), e.seq);
                     }
                 }
-                "memory.approved" => {
+                Some(ha_operators::runtime_wire_op::PendingMemoryJournalKind::Approved) => {
                     if let Some(id) = e.data.get("id").and_then(Value::as_str) {
                         first_approved_seq.entry(id.to_string()).or_insert(e.seq);
                     }
                 }
-                "memory.removed" => {
+                Some(ha_operators::runtime_wire_op::PendingMemoryJournalKind::Removed) => {
                     if let Some(id) = e.data.get("id").and_then(Value::as_str) {
                         if e.data.get("trackReflection").and_then(Value::as_bool) == Some(true) {
                             first_tracked_removed_seq
@@ -300,30 +301,41 @@ impl KernelRuntime {
                         }
                     }
                 }
-                _ => {}
+                None => {}
             }
         }
 
         let mut kept: Vec<ha_types::JournalEntry> = Vec::with_capacity(orig_len);
         for mut e in entries {
-            let keep = match e.kind.as_str() {
-                "memory.pending" => e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    latest_pending_seq.get(id) == Some(&e.seq)
-                        && (!proj.removed_ids_set.contains(id) || unreflected_removed.contains(id))
-                }),
-                "memory.reviewed" => e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    !proj.removed_ids_set.contains(id)
-                        && latest_reviewed_seq.get(id) == Some(&e.seq)
-                }),
-                "memory.approved" => e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    !proj.removed_ids_set.contains(id)
-                        && first_approved_seq.get(id) == Some(&e.seq)
-                }),
-                "memory.removed" => e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    unreflected_removed.contains(id)
-                        && first_tracked_removed_seq.get(id) == Some(&e.seq)
-                }),
-                _ => false,
+            let keep = match ha_operators::runtime_wire_op::parse_pending_memory_journal_kind(
+                e.kind.as_str(),
+            ) {
+                Some(ha_operators::runtime_wire_op::PendingMemoryJournalKind::Pending) => {
+                    e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
+                        latest_pending_seq.get(id) == Some(&e.seq)
+                            && (!proj.removed_ids_set.contains(id)
+                                || unreflected_removed.contains(id))
+                    })
+                }
+                Some(ha_operators::runtime_wire_op::PendingMemoryJournalKind::Reviewed) => {
+                    e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
+                        !proj.removed_ids_set.contains(id)
+                            && latest_reviewed_seq.get(id) == Some(&e.seq)
+                    })
+                }
+                Some(ha_operators::runtime_wire_op::PendingMemoryJournalKind::Approved) => {
+                    e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
+                        !proj.removed_ids_set.contains(id)
+                            && first_approved_seq.get(id) == Some(&e.seq)
+                    })
+                }
+                Some(ha_operators::runtime_wire_op::PendingMemoryJournalKind::Removed) => {
+                    e.data.get("id").and_then(Value::as_str).is_some_and(|id| {
+                        unreflected_removed.contains(id)
+                            && first_tracked_removed_seq.get(id) == Some(&e.seq)
+                    })
+                }
+                None => false,
             };
             if keep {
                 e.seq = (kept.len() + 1) as u64;
@@ -1123,9 +1135,11 @@ impl KernelRuntime {
         if trimmed.is_empty() {
             return Err("user.habits_save content 不能为空".to_string());
         }
-        let next = match mode.trim() {
-            "replace" => format!("{trimmed}\n"),
-            "append" | "" => {
+        let next = match ha_operators::runtime_wire_op::parse_markdown_update_mode_wire(mode) {
+            Some(ha_operators::runtime_wire_op::MarkdownUpdateModeWire::Replace) => {
+                format!("{trimmed}\n")
+            }
+            Some(ha_operators::runtime_wire_op::MarkdownUpdateModeWire::Append) => {
                 let existing = std::fs::read_to_string(path).unwrap_or_default();
                 let clean_section = section
                     .map(str::trim)
@@ -1143,7 +1157,8 @@ impl KernelRuntime {
                     }
                 }
             }
-            other => {
+            None => {
+                let other = mode.trim();
                 return Err(format!(
                     "user.habits_save 不支持的 mode={other:?}（仅支持 append 或 replace）"
                 ));

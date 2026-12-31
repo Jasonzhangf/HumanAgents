@@ -365,8 +365,8 @@ fn handle_relay_peer_signal(
     sse_tasks: &mut HashMap<(String, String), JoinHandle<()>>,
 ) {
     let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
-    match msg_type {
-        "ha-ping" => {
+    match ha_operators::runtime_wire_op::parse_zterm_relay_peer_signal_kind(msg_type) {
+        Some(ha_operators::runtime_wire_op::ZTermRelayPeerSignalKind::HaPing) => {
             let reply = json!({
                 "type": "relay-signal",
                 "peerId": peer_id,
@@ -380,7 +380,7 @@ fn handle_relay_peer_signal(
                 eprintln!("[ha-runtime][zterm-relay] enqueue ha-pong failed: {err}");
             }
         }
-        "ha-http-req" => {
+        Some(ha_operators::runtime_wire_op::ZTermRelayPeerSignalKind::HaHttpReq) => {
             let request_id = msg
                 .get("requestId")
                 .and_then(Value::as_str)
@@ -481,7 +481,7 @@ fn handle_relay_peer_signal(
                 }
             });
         }
-        "ha-sse-sub" => {
+        Some(ha_operators::runtime_wire_op::ZTermRelayPeerSignalKind::HaSseSub) => {
             let stream_id = msg
                 .get("streamId")
                 .and_then(Value::as_str)
@@ -511,7 +511,7 @@ fn handle_relay_peer_signal(
             });
             sse_tasks.insert(key, handle);
         }
-        _ => {}
+        None => {}
     }
 }
 

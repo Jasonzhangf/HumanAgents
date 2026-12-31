@@ -63,18 +63,7 @@ fn strip_code_spans_for_mentions(text: &str) -> String {
 }
 
 fn is_valid_board_mention_token(token: &str) -> bool {
-    if matches!(
-        token,
-        "all"
-            | "leader"
-            | "lead"
-            | "coordinator"
-            | "implicit"
-            | "worker"
-            | "reviewer"
-            | "auditor"
-            | "tech_master"
-    ) {
+    if ha_operators::runtime_wire_op::is_swarm_board_role_mention_token(token) {
         return true;
     }
     if token.starts_with("task-") && token.len() > 5 {
@@ -168,7 +157,11 @@ pub(crate) fn assign_swarm_member_aliases(
     let lead_total = members
         .iter()
         .filter(|m| {
-            m.task_id != root_task_id && matches!(role_tag_for_member(m, root_task_id), "lead" | "leader")
+            m.task_id != root_task_id
+                && ha_operators::runtime_wire_op::is_swarm_lead_role_tag(role_tag_for_member(
+                    m,
+                    root_task_id,
+                ))
         })
         .count();
     let reviewer_total = members
@@ -189,8 +182,10 @@ pub(crate) fn assign_swarm_member_aliases(
             map.insert(m.task_id.clone(), "leader".to_string());
             continue;
         }
-        let alias = match role_tag_for_member(m, root_task_id) {
-            "lead" | "leader" => {
+        let alias = match ha_operators::runtime_wire_op::classify_swarm_member_alias_bucket(
+            role_tag_for_member(m, root_task_id),
+        ) {
+            ha_operators::runtime_wire_op::SwarmMemberAliasBucket::Lead => {
                 lead_idx += 1;
                 if lead_total <= 1 {
                     "lead".to_string()
@@ -198,7 +193,7 @@ pub(crate) fn assign_swarm_member_aliases(
                     format!("lead{lead_idx}")
                 }
             }
-            "reviewer" => {
+            ha_operators::runtime_wire_op::SwarmMemberAliasBucket::Reviewer => {
                 reviewer_idx += 1;
                 if reviewer_total <= 1 {
                     "reviewer".to_string()
@@ -206,7 +201,7 @@ pub(crate) fn assign_swarm_member_aliases(
                     format!("reviewer{reviewer_idx}")
                 }
             }
-            "auditor" => {
+            ha_operators::runtime_wire_op::SwarmMemberAliasBucket::Auditor => {
                 auditor_idx += 1;
                 if auditor_total <= 1 {
                     "auditor".to_string()
@@ -214,7 +209,7 @@ pub(crate) fn assign_swarm_member_aliases(
                     format!("auditor{auditor_idx}")
                 }
             }
-            _ => {
+            ha_operators::runtime_wire_op::SwarmMemberAliasBucket::Worker => {
                 worker_idx += 1;
                 format!("w{worker_idx}")
             }
@@ -243,7 +238,7 @@ fn task_matches_mention_list(
             || alias_opt.is_some_and(|a| m.eq_ignore_ascii_case(a))
             || m == role_tag
             || (is_leader_like
-                && matches!(m.as_str(), "leader" | "lead" | "coordinator" | "implicit"))
+                && ha_operators::runtime_wire_op::is_swarm_board_leader_like_mention(m.as_str()))
             || (!agent_low.is_empty() && m == &agent_low)
     })
 }

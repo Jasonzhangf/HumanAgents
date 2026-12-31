@@ -113,7 +113,11 @@ fn op_task_manager_decision(ctx: &KernelToolCtx<'_>, accept: bool) -> Result<Str
                 .unwrap_or_else(|| version.saturating_add(1));
             let no_recovery_attempt_recorded = !entries[decision_idx + 1..]
                 .iter()
-                .any(|e| matches!(e.kind.as_str(), "task.queued" | "task.started"));
+                .any(|e| {
+                    ha_operators::runtime_wire_op::is_task_recovery_attempt_journal_kind(
+                        e.kind.as_str(),
+                    )
+                });
             fresh.status == ha_types::TaskStatus::Queued
                 && fresh.delivery_version == expected_next_version
                 && fresh
@@ -309,16 +313,7 @@ pub(super) fn op_task_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         .read_task_journal_tail(tid, 40)
         .into_iter()
         .filter(|e| {
-            matches!(
-                e.kind.as_str(),
-                "tool.call"
-                    | "tool.result"
-                    | "model.text"
-                    | "task.error"
-                    | "task.blocked"
-                    | "approval.requested"
-                    | "checkpoint.saved"
-            )
+            ha_operators::runtime_wire_op::is_task_inspect_step_journal_kind(e.kind.as_str())
         })
         .rev()
         .take(8)

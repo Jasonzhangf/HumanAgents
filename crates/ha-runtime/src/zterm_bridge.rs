@@ -39,13 +39,8 @@ pub struct RelayHttpTunnelResponse {
 
 fn is_binary_relay_content_type(content_type: &str) -> bool {
     let ct = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    matches!(
-        ct.as_str(),
-        "application/octet-stream"
-            | "application/wasm"
-            | "application/vnd.android.package-archive"
-            | "application/pdf"
-    ) || ct.starts_with("image/")
+    ha_operators::runtime_wire_op::is_exact_binary_relay_content_type(ct.as_str())
+        || ct.starts_with("image/")
         || ct.starts_with("video/")
         || ct.starts_with("audio/")
 }
@@ -1137,9 +1132,8 @@ impl KernelRuntime {
                             if let Ok(rec) = serde_json::from_str::<ZTermInboundRecord>(&joined) {
                                 rt_arc.handle_zterm_inbound_record(&zt, rec).await;
                             }
-                        } else if matches!(
+                        } else if ha_operators::runtime_wire_op::is_zterm_file_hub_sse_event(
                             event_name.as_str(),
-                            "file_hub_item" | "file_hub_item_removed"
                         ) && !data_lines.is_empty()
                         {
                             let joined = data_lines.join("\n");
@@ -1327,16 +1321,7 @@ impl KernelRuntime {
             if lower == "range" {
                 has_range_header = true;
             }
-            if matches!(
-                lower.as_str(),
-                "content-type"
-                    | "accept"
-                    | "authorization"
-                    | "x-ha-node-id"
-                    | "x-ha-principal"
-                    | "range"
-                    | "if-none-match"
-            ) {
+            if ha_operators::runtime_wire_op::is_zterm_tunnel_forwarded_header(lower.as_str()) {
                 builder = builder.header(k.as_str(), v.as_str());
             }
         }

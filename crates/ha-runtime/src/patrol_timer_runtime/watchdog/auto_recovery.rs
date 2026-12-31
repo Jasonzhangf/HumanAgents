@@ -95,21 +95,23 @@ impl KernelRuntime {
         let mut last_wave_ts: Option<i64> = None;
         let mut latest_err_seq: u64 = 0;
         for entry in &entries {
-            match entry.kind.as_str() {
-                "model.text" | "model.reasoning" | "tool.call" => {
+            match ha_operators::runtime_wire_op::classify_auto_recovery_wave_journal_kind(
+                entry.kind.as_str(),
+            ) {
+                Some(ha_operators::runtime_wire_op::AutoRecoveryWaveJournalKind::HealthyStep) => {
                     waves = 0;
                     last_wave_ts = None;
                 }
-                "task.error" | "task.failed" => {
+                Some(ha_operators::runtime_wire_op::AutoRecoveryWaveJournalKind::TaskError) => {
                     latest_err_seq = entry.seq;
                 }
-                "task.input" => {
+                Some(ha_operators::runtime_wire_op::AutoRecoveryWaveJournalKind::TaskInput) => {
                     if entry.data.get("source").and_then(Value::as_str) == Some("auto_recovery") {
                         waves = waves.saturating_add(1);
                         last_wave_ts = parse_rfc3339_epoch_secs(&entry.ts);
                     }
                 }
-                _ => {}
+                None => {}
             }
         }
         (waves, last_wave_ts, latest_err_seq)
@@ -894,15 +896,17 @@ impl KernelRuntime {
         let mut retries: u32 = 0;
         let mut last_healthy_seq: u64 = 0;
         for entry in &entries {
-            match entry.kind.as_str() {
-                "model.text" | "model.reasoning" | "tool.call" | "tool.result" => {
+            match ha_operators::runtime_wire_op::classify_trailing_retry_journal_kind(
+                entry.kind.as_str(),
+            ) {
+                Some(ha_operators::runtime_wire_op::TrailingRetryJournalKind::HealthyProgress) => {
                     retries = 0;
                     last_healthy_seq = entry.seq;
                 }
-                "task.retry" => {
+                Some(ha_operators::runtime_wire_op::TrailingRetryJournalKind::TaskRetry) => {
                     retries = retries.saturating_add(1);
                 }
-                _ => {}
+                None => {}
             }
         }
         let hint = entries.last().map(|e| format!("{} seq={}", e.kind, e.seq));

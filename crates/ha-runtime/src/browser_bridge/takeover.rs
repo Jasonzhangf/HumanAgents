@@ -129,44 +129,52 @@ impl KernelRuntime {
             };
         }
         let cdp_port = rec.cdp_port.unwrap_or(9222);
-        let input_res = if rec.backend == "ego-browser" {
-            run_ego_browser_input(&rec.space_name, &req.event).await
-        } else if rec.backend == "android-webview" {
-            use ha_operators::browser_bridge_op::BrowserHumanInputEvent as Ev;
-            let payload_opt = match &req.event {
-                Ev::Click { x, y, .. } => Some(json!({ "action": "click", "x": x, "y": y })),
-                Ev::Move { .. } => None,
-                Ev::Wheel { delta_x, delta_y, .. } => Some(json!({ "action": "scroll", "deltaX": delta_x, "deltaY": delta_y })),
-                Ev::InsertText { text } => Some(json!({ "action": "type", "text": text })),
-                Ev::Key { text: Some(text), .. } => Some(json!({ "action": "type", "text": text })),
-                Ev::Key { key, .. } => Some(json!({ "action": "press_key", "key": key })),
-                Ev::Navigate { url } => Some(json!({ "action": "navigate", "url": url })),
-                Ev::Back => Some(json!({ "action": "back" })),
-                Ev::Forward => Some(json!({ "action": "forward" })),
-                Ev::Reload => Some(json!({ "action": "reload" })),
-            };
-            if let Some(payload) = payload_opt {
-                let (st, val) = self.android_browser_op(&payload).await;
-                if (200..300).contains(&st) && val.get("ok").and_then(Value::as_bool) != Some(false) {
-                    Ok(())
-                } else {
-                    Err(val
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("android webview input failed")
-                        .to_string())
-                }
-            } else {
-                Ok(())
+        let input_res = match ha_operators::runtime_wire_op::classify_local_browser_backend(
+            &rec.backend,
+        ) {
+            ha_operators::runtime_wire_op::LocalBrowserBackendKind::EgoBrowser => {
+                run_ego_browser_input(&rec.space_name, &req.event).await
             }
-        } else {
-            chrome_cdp_dispatch_input_op(
-                &self.client,
-                cdp_port,
-                rec.cdp_target_id.as_deref(),
-                &req.event,
-            )
-            .await
+            ha_operators::runtime_wire_op::LocalBrowserBackendKind::AndroidWebview => {
+                use ha_operators::browser_bridge_op::BrowserHumanInputEvent as Ev;
+                let payload_opt = match &req.event {
+                    Ev::Click { x, y, .. } => Some(json!({ "action": "click", "x": x, "y": y })),
+                    Ev::Move { .. } => None,
+                    Ev::Wheel { delta_x, delta_y, .. } => Some(json!({ "action": "scroll", "deltaX": delta_x, "deltaY": delta_y })),
+                    Ev::InsertText { text } => Some(json!({ "action": "type", "text": text })),
+                    Ev::Key { text: Some(text), .. } => Some(json!({ "action": "type", "text": text })),
+                    Ev::Key { key, .. } => Some(json!({ "action": "press_key", "key": key })),
+                    Ev::Navigate { url } => Some(json!({ "action": "navigate", "url": url })),
+                    Ev::Back => Some(json!({ "action": "back" })),
+                    Ev::Forward => Some(json!({ "action": "forward" })),
+                    Ev::Reload => Some(json!({ "action": "reload" })),
+                };
+                if let Some(payload) = payload_opt {
+                    let (st, val) = self.android_browser_op(&payload).await;
+                    if (200..300).contains(&st)
+                        && val.get("ok").and_then(Value::as_bool) != Some(false)
+                    {
+                        Ok(())
+                    } else {
+                        Err(val
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("android webview input failed")
+                            .to_string())
+                    }
+                } else {
+                    Ok(())
+                }
+            }
+            ha_operators::runtime_wire_op::LocalBrowserBackendKind::ChromeCdp => {
+                chrome_cdp_dispatch_input_op(
+                    &self.client,
+                    cdp_port,
+                    rec.cdp_target_id.as_deref(),
+                    &req.event,
+                )
+                .await
+            }
         };
         match input_res {
             Ok(()) => BrowserHumanInputResponse {
@@ -387,30 +395,38 @@ impl KernelRuntime {
                 cdp_port: session_snap.cdp_port,
                 requester_device_id: session_snap.requester_device_id.clone(),
             };
-            let fresh_res = if session_snap.backend == "ego-browser" {
-                run_ego_browser_op(&session_snap.space_name, &snap_req, None).await
-            } else if session_snap.backend == "android-webview" {
-                let (st, val) = self
-                    .android_browser_op(&json!({ "action": "get_readable" }))
-                    .await;
-                if (200..300).contains(&st) && val.get("ok").and_then(Value::as_bool) != Some(false) {
-                    Ok(val)
-                } else {
-                    Err(val
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("android webview snapshot failed")
-                        .to_string())
+            let fresh_res = match ha_operators::runtime_wire_op::classify_local_browser_backend(
+                &session_snap.backend,
+            ) {
+                ha_operators::runtime_wire_op::LocalBrowserBackendKind::EgoBrowser => {
+                    run_ego_browser_op(&session_snap.space_name, &snap_req, None).await
                 }
-            } else {
-                run_chrome_cdp_op(
-                    &self.client,
-                    session_snap.cdp_port.unwrap_or(9222),
-                    session_snap.cdp_target_id.as_deref(),
-                    &snap_req,
-                    None,
-                )
-                .await
+                ha_operators::runtime_wire_op::LocalBrowserBackendKind::AndroidWebview => {
+                    let (st, val) = self
+                        .android_browser_op(&json!({ "action": "get_readable" }))
+                        .await;
+                    if (200..300).contains(&st)
+                        && val.get("ok").and_then(Value::as_bool) != Some(false)
+                    {
+                        Ok(val)
+                    } else {
+                        Err(val
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("android webview snapshot failed")
+                            .to_string())
+                    }
+                }
+                ha_operators::runtime_wire_op::LocalBrowserBackendKind::ChromeCdp => {
+                    run_chrome_cdp_op(
+                        &self.client,
+                        session_snap.cdp_port.unwrap_or(9222),
+                        session_snap.cdp_target_id.as_deref(),
+                        &snap_req,
+                        None,
+                    )
+                    .await
+                }
             };
             if let Ok(val) = fresh_res {
                 if let Some(u) = val.get("url").and_then(|v| v.as_str()) {

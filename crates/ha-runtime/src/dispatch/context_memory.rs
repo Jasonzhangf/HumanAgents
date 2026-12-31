@@ -187,7 +187,9 @@ pub(super) fn op_inbox_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 
     let include_done = ctx.args.bool_or("includeDone", false)
         || !ids.is_empty()
-        || matches!(status_filter.as_deref(), Some("done" | "all"));
+        || ha_operators::runtime_wire_op::inbox_status_filter_includes_done(
+            status_filter.as_deref(),
+        );
 
     let mut items = ctx.rt.list_inbox_items(Some(ctx.holder), category, include_done);
     let missing_ids: Vec<String> = if !ids.is_empty() {
@@ -203,12 +205,14 @@ pub(super) fn op_inbox_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     };
 
     if let Some(st_f) = status_filter.as_deref() {
-        items.retain(|it| match st_f {
-            "queued" => it.status == ha_types::InboxItemStatus::Queued,
-            "claimed" => it.status == ha_types::InboxItemStatus::Claimed,
-            "done" => ha_operators::fsm::is_inbox_terminal(it.status),
-            "active" => ha_operators::fsm::is_inbox_active(it.status),
-            _ => true,
+        use ha_operators::runtime_wire_op::InboxListStatusFilter;
+        let parsed_filter = ha_operators::runtime_wire_op::parse_inbox_list_status_filter(st_f);
+        items.retain(|it| match parsed_filter {
+            InboxListStatusFilter::Queued => it.status == ha_types::InboxItemStatus::Queued,
+            InboxListStatusFilter::Claimed => it.status == ha_types::InboxItemStatus::Claimed,
+            InboxListStatusFilter::Done => ha_operators::fsm::is_inbox_terminal(it.status),
+            InboxListStatusFilter::Active => ha_operators::fsm::is_inbox_active(it.status),
+            InboxListStatusFilter::All => true,
         });
     }
     if let Some(pr_f) = priority_filter.as_deref() {
@@ -1093,17 +1097,15 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         .filter(|e| {
             e.kind == "task.input"
                 && (e.data.get("isHumanOrigin").and_then(Value::as_bool) == Some(true)
-                    || matches!(
+                    || ha_operators::runtime_wire_op::is_checkpoint_human_input_source(
                         e.data.get("source").and_then(Value::as_str),
-                        Some("user" | "steer" | "user_followup")
                     ))
         })
         .count();
     let has_steering_followup_input = entries.iter().any(|e| {
         e.kind == "task.input"
-            && matches!(
+            && ha_operators::runtime_wire_op::is_checkpoint_steering_followup_source(
                 e.data.get("source").and_then(Value::as_str),
-                Some("steer" | "user_followup")
             )
     });
     let bypass_low_watermark = explicit_keep_recent_steps.is_some()
@@ -2563,17 +2565,8 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 .read_task_journal_tail(tid, 80)
                 .into_iter()
                 .filter(|e| {
-                    matches!(
+                    ha_operators::runtime_wire_op::is_swarm_read_transcript_journal_kind(
                         e.kind.as_str(),
-                        "task.input"
-                            | "model.text"
-                            | "tool.call"
-                            | "tool.result"
-                            | "checkpoint"
-                            | "checkpoint.saved"
-                            | "checkpoint.rollback"
-                            | "checkpoint.edited"
-                            | "task.blocked"
                     )
                 })
                 .collect();
@@ -2950,16 +2943,16 @@ pub(super) fn op_memory_commit_default(ctx: &KernelToolCtx<'_>) -> Result<String
 }
 
 pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let scope = match ctx.args.str_or("scope", "project_memory") {
-        "user_preference" => ha_types::MemoryTargetScope::UserPreference,
-        "global_memory" => ha_types::MemoryTargetScope::GlobalMemory,
-        "erp_skill" => {
+    let scope = match ha_operators::runtime_wire_op::parse_memory_propose_scope_wire(
+        ctx.args.str_or("scope", "project_memory"),
+    ) {
+        ha_operators::runtime_wire_op::MemoryProposeScopeWire::Target(s) => s,
+        ha_operators::runtime_wire_op::MemoryProposeScopeWire::RetiredErpSkill => {
             return Err(
                 "scope=\"erp_skill\" 已退役，请改用 hot_override 或源码 PR 演进 Skill；memory.propose_approval 仅支持 user_preference / global_memory / project_memory。"
                     .to_string(),
             );
         }
-        _ => ha_types::MemoryTargetScope::ProjectMemory,
     };
     let pid = ctx.args.str("projectId").or(ctx.snap.project_id.as_deref());
     let title = ctx.args.str_or("title", "语义与记忆待审提案");
@@ -2988,13 +2981,14 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
 }
 
 pub(super) fn op_user_habits_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    use ha_operators::runtime_wire_op::{parse_user_habits_target_wire, UserHabitsTargetKind};
     let target = ctx.args.trimmed_or("target", "user");
-    let (path, content) = match target {
-        "user" | "" => ctx.rt.read_user_habits_md(),
-        "memory" => ctx.rt.read_core_memory_md(),
-        other => {
+    let (path, content) = match parse_user_habits_target_wire(target) {
+        Some(UserHabitsTargetKind::User) => ctx.rt.read_user_habits_md(),
+        Some(UserHabitsTargetKind::Memory) => ctx.rt.read_core_memory_md(),
+        None => {
             return Err(format!(
-                "user.habits_read 不支持的 target={other:?}（仅支持 user 或 memory）"
+                "user.habits_read 不支持的 target={target:?}（仅支持 user 或 memory）"
             ));
         }
     };
@@ -3007,6 +3001,7 @@ pub(super) fn op_user_habits_read(ctx: &KernelToolCtx<'_>) -> Result<String, Str
 }
 
 pub(super) fn op_user_habits_save(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    use ha_operators::runtime_wire_op::{parse_user_habits_target_wire, UserHabitsTargetKind};
     ha_operators::fsm::evaluate_habits_save_scope_for_holder(ctx.holder)?;
     let target = ctx.args.trimmed_or("target", "user");
     let mode = ctx.args.trimmed_or("mode", "append");
@@ -3017,18 +3012,18 @@ pub(super) fn op_user_habits_save(ctx: &KernelToolCtx<'_>) -> Result<String, Str
         .args
         .trimmed("content")
         .ok_or_else(|| "user.habits_save 缺少必填参数 content".to_string())?;
-    let path = match target {
-        "user" | "" => {
+    let path = match parse_user_habits_target_wire(target) {
+        Some(UserHabitsTargetKind::User) => {
             ctx.rt
                 .update_user_habits_md_keyed(mode, section, rule_key, user_quote, content)?
         }
-        "memory" => {
+        Some(UserHabitsTargetKind::Memory) => {
             ctx.rt
                 .update_core_memory_md_keyed(mode, section, rule_key, user_quote, content)?
         }
-        other => {
+        None => {
             return Err(format!(
-                "user.habits_save 不支持的 target={other:?}（仅支持 user 或 memory）"
+                "user.habits_save 不支持的 target={target:?}（仅支持 user 或 memory）"
             ));
         }
     };
@@ -3338,9 +3333,10 @@ pub(super) fn op_charter_read(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     } else {
         "project"
     };
+    use ha_operators::runtime_wire_op::{parse_charter_read_scope_wire, CharterReadScopeWire};
     let scope = ctx.args.trimmed_or("scope", default_scope);
-    match scope {
-        "base" => {
+    match parse_charter_read_scope_wire(scope) {
+        Some(CharterReadScopeWire::Base) => {
             let (path, content) = ctx.rt.ensure_or_read_base_charter_md();
             ok_payload(json!({
                 "ok": true,
@@ -3349,7 +3345,7 @@ pub(super) fn op_charter_read(ctx: &KernelToolCtx<'_>) -> Result<String, String>
                 "content": content,
             }))
         }
-        "directory" => {
+        Some(CharterReadScopeWire::Directory) => {
             let (base_path, _) = ctx.rt.ensure_or_read_base_charter_md();
             let cards = ctx.rt.collect_all_project_charter_cards();
             ok_payload(json!({
@@ -3360,7 +3356,7 @@ pub(super) fn op_charter_read(ctx: &KernelToolCtx<'_>) -> Result<String, String>
                 "projects": cards,
             }))
         }
-        "project" | "" => {
+        Some(CharterReadScopeWire::Project) => {
             let target_pid = ctx
                 .args
                 .trimmed("projectId")
@@ -3387,9 +3383,9 @@ pub(super) fn op_charter_read(ctx: &KernelToolCtx<'_>) -> Result<String, String>
                 "body": doc.body_l2,
             }))
         }
-        other => err_outcome(
+        None => err_outcome(
             AgentErrorCode::InvalidInput,
-            &format!("charter.read 不支持的 scope `{other}`（仅支持 project / directory / base）"),
+            &format!("charter.read 不支持的 scope `{scope}`（仅支持 project / directory / base）"),
         ),
     }
 }

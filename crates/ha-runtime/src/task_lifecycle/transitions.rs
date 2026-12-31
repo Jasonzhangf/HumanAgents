@@ -32,10 +32,8 @@ pub(crate) fn task_input_fields(
     if let Some(id) = delivery_id {
         fields.insert("deliveryEventId".into(), json!(id));
     }
-    if spec.source == "steer" {
-        fields.insert("isSteer".into(), json!(true));
-    } else if spec.source == "answer" {
-        fields.insert("isAnswer".into(), json!(true));
+    if let Some(flag_key) = ha_operators::runtime_wire_op::task_input_source_flag_key(spec.source) {
+        fields.insert(flag_key.into(), json!(true));
     }
     Ok((fields, spec.mirror_to_chat))
 }

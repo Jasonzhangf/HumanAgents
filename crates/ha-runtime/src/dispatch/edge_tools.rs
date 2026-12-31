@@ -59,8 +59,8 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
         };
         let is_global_scope = scope_label == "global_cluster";
 
-        match action {
-            "status" => {
+        match parsed_action {
+            Some(ha_operators::fsm::ClusterStabilizeAction::Status) => {
                 let host = ctx.rt.latest_system_metrics();
                 let cluster = ctx.rt.cluster_status();
                 let paused: std::collections::BTreeSet<String> = ctx
@@ -94,14 +94,19 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     "workspaces": projects,
                 }))
             }
-            "pause_workspace" | "resume_workspace" => {
+            Some(
+                ha_operators::fsm::ClusterStabilizeAction::PauseWorkspace
+                | ha_operators::fsm::ClusterStabilizeAction::ResumeWorkspace,
+            ) => {
                 if target_pid.is_empty() || ha_types::is_global_project(target_pid) {
                     return err_outcome(
                         AgentErrorCode::InvalidInput,
                         "pause_workspace/resume_workspace 需要具体的业务工作区 projectId（不能是 global）。",
                     );
                 }
-                let res = if action == "pause_workspace" {
+                let res = if parsed_action
+                    == Some(ha_operators::fsm::ClusterStabilizeAction::PauseWorkspace)
+                {
                     ctx.rt.pause_project(target_pid).await
                 } else {
                     ctx.rt.resume_project(target_pid)
@@ -115,7 +120,7 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     "result": res,
                 }))
             }
-            "cleanup_runtime_temp" => {
+            Some(ha_operators::fsm::ClusterStabilizeAction::CleanupRuntimeTemp) => {
                 let min_age = ctx.args.u64_or("minAgeSecs", 1800).max(60);
                 let (removed_files, freed_bytes) =
                     ctx.rt.cleanup_expired_runtime_temp_spills(min_age);
@@ -129,7 +134,7 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     "reason": reason,
                 }))
             }
-            "set_power_mode" => {
+            Some(ha_operators::fsm::ClusterStabilizeAction::SetPowerMode) => {
                 let tier_raw = ctx.args.trimmed_or("tier", "low_power");
                 let tier = ha_operators::system_metrics_op::PowerTier::parse_wire(tier_raw)
                     .ok_or_else(|| {
@@ -171,7 +176,7 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     "reason": reason,
                 }))
             }
-            "set_node_drain" => {
+            Some(ha_operators::fsm::ClusterStabilizeAction::SetNodeDrain) => {
                 let node_id = ctx
                     .args
                     .trimmed("nodeId")
@@ -205,9 +210,9 @@ pub(super) fn op_cluster_stabilize(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     "reason": reason,
                 }))
             }
-            other => err_outcome(
+            None => err_outcome(
                 AgentErrorCode::InvalidInput,
-                &format!("未知的 cluster.stabilize action: {other}"),
+                &format!("未知的 cluster.stabilize action: {action}"),
             ),
         }
     })
@@ -742,7 +747,7 @@ pub(super) fn op_file_hub(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .args
             .trimmed("path")
             .and_then(|p| ctx.rt.resolve_doc_path_in_workspaces(p, hint_cwd));
-        let is_transfer = matches!(action, "put" | "pull");
+        let is_transfer = ha_operators::runtime_wire_op::is_file_hub_transfer_action(action);
         if is_transfer {
             let (explicit_managed, wake_policy, explicit_timeout_secs) =
                 parse_managed_tool_opts(&ctx)?;
@@ -808,7 +813,7 @@ pub(super) fn op_file_sync(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "file.sync requires `action` (publish|pull|status)",
             )
         })?;
-        let is_transfer = matches!(action, "publish" | "pull");
+        let is_transfer = ha_operators::runtime_wire_op::is_file_sync_transfer_action(action);
         if is_transfer {
             let (explicit_managed, wake_policy, explicit_timeout_secs) =
                 parse_managed_tool_opts(&ctx)?;

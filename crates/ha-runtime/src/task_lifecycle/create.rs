@@ -389,10 +389,10 @@ impl KernelRuntime {
                         inp.insert("text".into(), Value::String(note_c));
                         inp.insert("source".into(), Value::String(src_c.to_string()));
                         inp.insert("isHumanOrigin".into(), Value::Bool(is_human_c));
-                        if src_c == "steer" {
-                            inp.insert("isSteer".into(), Value::Bool(true));
-                        } else if src_c == "answer" {
-                            inp.insert("isAnswer".into(), Value::Bool(true));
+                        if let Some(flag_key) =
+                            ha_operators::runtime_wire_op::task_input_source_flag_key(src_c)
+                        {
+                            inp.insert(flag_key.into(), Value::Bool(true));
                         }
                         if let Some(raw_text) = raw_c {
                             inp.insert("rawUserText".into(), Value::String(raw_text));

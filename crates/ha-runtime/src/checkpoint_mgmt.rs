@@ -561,7 +561,7 @@ fn walk_non_git_workspace_fingerprint(
         }
         let path = entry.path();
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if matches!(name, ".git" | "node_modules" | "target" | ".next" | "dist") {
+            if ha_operators::runtime_wire_op::is_non_git_fingerprint_ignored_dir(name) {
                 continue;
             }
         }

@@ -402,8 +402,8 @@ pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
             }
         };
 
-        match action {
-            "subscribe" => {
+        match ha_operators::runtime_wire_op::parse_mcp_events_manage_action(action) {
+            Some(ha_operators::runtime_wire_op::McpEventsManageAction::Subscribe) => {
                 let Some(server) = ctx.args.trimmed("server") else {
                     return Err(err_text(
                         AgentErrorCode::InvalidInput,
@@ -474,7 +474,7 @@ pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
                 }
             }
-            "unsubscribe" => {
+            Some(ha_operators::runtime_wire_op::McpEventsManageAction::Unsubscribe) => {
                 let Some(sub_id) = ctx.args.trimmed("subscriptionId") else {
                     return Err(err_text(
                         AgentErrorCode::InvalidInput,
@@ -489,7 +489,7 @@ pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
                 }
             }
-            "pause" => {
+            Some(ha_operators::runtime_wire_op::McpEventsManageAction::Pause) => {
                 let Some(sub_id) = ctx.args.trimmed("subscriptionId") else {
                     return Err(err_text(
                         AgentErrorCode::InvalidInput,
@@ -504,7 +504,7 @@ pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
                 }
             }
-            "resume" => {
+            Some(ha_operators::runtime_wire_op::McpEventsManageAction::Resume) => {
                 let Some(sub_id) = ctx.args.trimmed("subscriptionId") else {
                     return Err(err_text(
                         AgentErrorCode::InvalidInput,
@@ -519,9 +519,9 @@ pub(super) fn op_mcp_events_manage(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                     Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
                 }
             }
-            other => Err(err_text(
+            None => Err(err_text(
                 AgentErrorCode::InvalidInput,
-                &format!("unknown mcp.events_manage action `{other}`"),
+                &format!("unknown mcp.events_manage action `{action}`"),
             )),
         }
     })

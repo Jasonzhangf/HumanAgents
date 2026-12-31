@@ -10,8 +10,10 @@
 //!   and earlier patches, emit the latest `Replace` text as `<effective-goal>`, and append
 //!   any subsequent `Append` details right after it.
 
+use crate::fsm::table_engine::{declare_ontology_transitions, TransitionRule};
 use ha_types::{normalize_goal_short_tag, GoalPatchEntry, GoalPatchMode, JournalEntry};
 use pipeline_runtime::operators::parse_gate;
+use serde::Serialize;
 use serde_json::Value;
 
 const MAX_ROOT_GOAL_PREVIEW_CHARS: usize = 360;
@@ -29,11 +31,141 @@ pub struct PortfolioGoalItem {
     pub last_patch_seq: u64,
 }
 
-fn is_terminal_portfolio_goal_status(status: &str) -> bool {
-    matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        "done" | "succeeded" | "completed" | "closed" | "cancelled" | "canceled" | "dropped"
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortfolioGoalLifecycleState {
+    Active,
+    Waiting,
+    Terminal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortfolioGoalLifecycleOp {
+    ActivateOrReopen,
+    MarkWaiting,
+    MarkTerminal,
+}
+
+// @table:transitions object=PortfolioGoal module=goal_patch_op initial=Active
+pub(crate) const PORTFOLIO_GOAL_TRANSITIONS: &[TransitionRule<
+    PortfolioGoalLifecycleState,
+    PortfolioGoalLifecycleOp,
+>] = &[
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Active,
+        PortfolioGoalLifecycleOp::ActivateOrReopen,
+        PortfolioGoalLifecycleState::Active,
+    ),
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Active,
+        PortfolioGoalLifecycleOp::MarkWaiting,
+        PortfolioGoalLifecycleState::Waiting,
+    ),
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Active,
+        PortfolioGoalLifecycleOp::MarkTerminal,
+        PortfolioGoalLifecycleState::Terminal,
+    ),
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Waiting,
+        PortfolioGoalLifecycleOp::ActivateOrReopen,
+        PortfolioGoalLifecycleState::Active,
+    ),
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Waiting,
+        PortfolioGoalLifecycleOp::MarkWaiting,
+        PortfolioGoalLifecycleState::Waiting,
+    ),
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Waiting,
+        PortfolioGoalLifecycleOp::MarkTerminal,
+        PortfolioGoalLifecycleState::Terminal,
+    ),
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Terminal,
+        PortfolioGoalLifecycleOp::ActivateOrReopen,
+        PortfolioGoalLifecycleState::Active,
+    ),
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Terminal,
+        PortfolioGoalLifecycleOp::MarkWaiting,
+        PortfolioGoalLifecycleState::Waiting,
+    ),
+    TransitionRule::new(
+        PortfolioGoalLifecycleState::Terminal,
+        PortfolioGoalLifecycleOp::MarkTerminal,
+        PortfolioGoalLifecycleState::Terminal,
+    ),
+];
+
+declare_ontology_transitions!(
+    pub(crate) fn portfolio_goal_transitions(
+        "Task",
+        PORTFOLIO_GOAL_TRANSITIONS: TransitionRule<PortfolioGoalLifecycleState, PortfolioGoalLifecycleOp>
     )
+);
+
+// @table:protocols id=ha_operators.portfolio_goal_terminal_status object=PortfolioGoalTerminalStatus module=goal_patch_op direction=inbound protocol=portfolio-goal-terminal-status
+pub const PORTFOLIO_GOAL_TERMINAL_STATUS_WIRE_TABLE: &[(&str, bool)] = &[
+    ("done", true),
+    ("succeeded", true),
+    ("completed", true),
+    ("closed", true),
+    ("cancelled", true),
+    ("canceled", true),
+    ("dropped", true),
+];
+
+fn is_terminal_portfolio_goal_status(status: &str) -> bool {
+    let trimmed = status.trim();
+    appsdk_table_engine::find_rule(PORTFOLIO_GOAL_TERMINAL_STATUS_WIRE_TABLE, |r| {
+        r.0.eq_ignore_ascii_case(trimmed)
+    })
+    .expect("PORTFOLIO_GOAL_TERMINAL_STATUS_WIRE_TABLE must have unique keys")
+    .is_some_and(|r| r.1)
+}
+
+fn classify_portfolio_goal_state(status: &str) -> PortfolioGoalLifecycleState {
+    if is_terminal_portfolio_goal_status(status) {
+        PortfolioGoalLifecycleState::Terminal
+    } else if status.trim().eq_ignore_ascii_case("waiting") {
+        PortfolioGoalLifecycleState::Waiting
+    } else {
+        PortfolioGoalLifecycleState::Active
+    }
+}
+
+fn apply_portfolio_goal_patch_status(
+    current_status: &str,
+    explicit_next: Option<String>,
+    mode: GoalPatchMode,
+) -> String {
+    let cur = classify_portfolio_goal_state(current_status);
+    if let Some(st) = explicit_next {
+        if st.eq_ignore_ascii_case("reopened") {
+            portfolio_goal_transitions()
+                .transition(cur, PortfolioGoalLifecycleOp::ActivateOrReopen, &())
+                .expect("PORTFOLIO_GOAL_TRANSITIONS covers all state-op pairs");
+            return "active".to_string();
+        }
+        let op = match classify_portfolio_goal_state(&st) {
+            PortfolioGoalLifecycleState::Terminal => PortfolioGoalLifecycleOp::MarkTerminal,
+            PortfolioGoalLifecycleState::Waiting => PortfolioGoalLifecycleOp::MarkWaiting,
+            PortfolioGoalLifecycleState::Active => PortfolioGoalLifecycleOp::ActivateOrReopen,
+        };
+        portfolio_goal_transitions()
+            .transition(cur, op, &())
+            .expect("PORTFOLIO_GOAL_TRANSITIONS covers all state-op pairs");
+        return st;
+    }
+    if cur == PortfolioGoalLifecycleState::Terminal && mode == GoalPatchMode::Append {
+        portfolio_goal_transitions()
+            .transition(cur, PortfolioGoalLifecycleOp::ActivateOrReopen, &())
+            .expect("PORTFOLIO_GOAL_TRANSITIONS covers all state-op pairs");
+        return "active".to_string();
+    }
+    current_status.to_string()
 }
 
 /// Folds multi-goal portfolio state from ordered patches up to `through_seq` (or all patches when `None`).
@@ -80,17 +212,11 @@ pub fn fold_portfolio_goals(
                     .find(|it| it.goal_id.eq_ignore_ascii_case(&goal_id))
                 {
                     existing.last_patch_seq = p.patch_seq;
-                    if let Some(st) = next_status {
-                        existing.status = if st.eq_ignore_ascii_case("reopened") {
-                            "active".to_string()
-                        } else {
-                            st
-                        };
-                    } else if is_terminal_portfolio_goal_status(&existing.status)
-                        && p.mode == GoalPatchMode::Append
-                    {
-                        existing.status = "active".to_string();
-                    }
+                    existing.status = apply_portfolio_goal_patch_status(
+                        &existing.status,
+                        next_status,
+                        p.mode,
+                    );
                     for lid in &p.linked_task_ids {
                         let clean = lid.trim();
                         if !clean.is_empty() && !existing.linked_task_ids.iter().any(|x| x == clean) {

@@ -101,35 +101,42 @@ impl KernelRuntime {
 
         let quality = req.quality.unwrap_or(65);
         let cdp_port = rec.cdp_port.unwrap_or(9222);
-        let frame_res = if rec.backend == "ego-browser" {
-            run_ego_browser_frame(&rec.space_name, quality).await
-        } else if rec.backend == "android-webview" {
-            let (st, val) = self
-                .android_browser_op(&json!({ "action": "screenshot", "quality": quality }))
-                .await;
-            if (200..300).contains(&st) && val.get("ok").and_then(Value::as_bool) != Some(false) {
-                Ok(json!({
-                    "url": val.get("url").cloned().unwrap_or(Value::Null),
-                    "title": val.get("title").cloned().unwrap_or(Value::Null),
-                    "width": val.get("width").cloned().unwrap_or_else(|| json!(720)),
-                    "height": val.get("height").cloned().unwrap_or_else(|| json!(1280)),
-                    "dataBase64": val.get("screenshotJpegBase64").or_else(|| val.get("dataBase64")).cloned().unwrap_or(Value::Null),
-                }))
-            } else {
-                Err(val
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("android webview frame capture failed")
-                    .to_string())
+        let frame_res = match ha_operators::runtime_wire_op::classify_local_browser_backend(
+            &rec.backend,
+        ) {
+            ha_operators::runtime_wire_op::LocalBrowserBackendKind::EgoBrowser => {
+                run_ego_browser_frame(&rec.space_name, quality).await
             }
-        } else {
-            chrome_cdp_capture_frame_op(
-                &self.client,
-                cdp_port,
-                rec.cdp_target_id.as_deref(),
-                quality,
-            )
-            .await
+            ha_operators::runtime_wire_op::LocalBrowserBackendKind::AndroidWebview => {
+                let (st, val) = self
+                    .android_browser_op(&json!({ "action": "screenshot", "quality": quality }))
+                    .await;
+                if (200..300).contains(&st) && val.get("ok").and_then(Value::as_bool) != Some(false)
+                {
+                    Ok(json!({
+                        "url": val.get("url").cloned().unwrap_or(Value::Null),
+                        "title": val.get("title").cloned().unwrap_or(Value::Null),
+                        "width": val.get("width").cloned().unwrap_or_else(|| json!(720)),
+                        "height": val.get("height").cloned().unwrap_or_else(|| json!(1280)),
+                        "dataBase64": val.get("screenshotJpegBase64").or_else(|| val.get("dataBase64")).cloned().unwrap_or(Value::Null),
+                    }))
+                } else {
+                    Err(val
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("android webview frame capture failed")
+                        .to_string())
+                }
+            }
+            ha_operators::runtime_wire_op::LocalBrowserBackendKind::ChromeCdp => {
+                chrome_cdp_capture_frame_op(
+                    &self.client,
+                    cdp_port,
+                    rec.cdp_target_id.as_deref(),
+                    quality,
+                )
+                .await
+            }
         };
         match frame_res {
             Ok(val) => {
