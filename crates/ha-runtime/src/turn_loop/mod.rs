@@ -388,13 +388,11 @@ impl KernelRuntime {
         epoch: u64,
         mut abort_rx: watch::Receiver<bool>,
     ) {
-        let carried_atomic_save = {
+        {
             let mut st = self.write_scheduler();
             st.pending_context_resets.remove(task_id);
-            let carried = st.pending_atomic_checkpoint_saves.remove(task_id);
             st.checkpoint_loads_by_task.remove(task_id);
-            carried
-        };
+        }
         let (snap, holder) = match self.admit_turn(task_id, epoch, &abort_rx) {
             Ok(Some(started)) => started,
             Ok(None) => return,
@@ -442,7 +440,6 @@ impl KernelRuntime {
                 &snap,
                 &holder,
                 &ws_root,
-                carried_atomic_save,
                 &mut abort_rx,
             )
             .await
@@ -458,6 +455,63 @@ impl KernelRuntime {
 mod storm_tests {
     use super::*;
     use ha_operators::task_ops::TaskCreateInput;
+
+    #[tokio::test]
+    async fn carried_save_survives_aborted_admission_and_failed_barrier_until_matching_publish() {
+        let tmp = tempfile::tempdir_in(ha_types::test_tmp_root()).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("WS", tmp.path().to_str().unwrap(), None, None);
+        let proj = rt.create_project(&ws.id, "Carry").unwrap();
+        let owner = ha_types::agent_key_for_project(&proj.id, ConsoleAgentRole::Explicit);
+        let snap = rt.create_task(
+            TaskCreateInput {
+                title: "Carry test".into(),
+                directive: "Preserve pending save on failed reopen".into(),
+                project_id: Some(proj.id),
+                creator_id: Some("user".into()),
+                initial_owner: Some(owner.clone()),
+                agent_key: Some(owner),
+                ..Default::default()
+            },
+            false,
+            crate::CreateTrustLevel::Internal,
+        ).unwrap().snapshot;
+        // Simulate a turn whose WAL snapshot is no longer available on refresh.
+        let mut snap = TaskSnapshot::clone(&snap);
+        snap.task_id = "task-aborted".into();
+        let tid = snap.task_id.as_str();
+        let stage = || {
+            let request = Arc::new(crate::PendingAtomicCheckpointSave::default());
+            rt.write_scheduler().pending_atomic_checkpoint_saves.insert(tid.into(), request.clone());
+            request
+        };
+        let first = stage();
+        let (_tx, rx) = watch::channel(true);
+        rt.run_task_with_abort_inner(tid, 0, rx).await;
+        assert!(rt.has_pending_atomic_checkpoint_save(tid));
+        rt.write_scheduler().pending_compaction_notifies.insert(tid.into(), Arc::new(tokio::sync::Notify::new()));
+        let (_tx, mut rx) = watch::channel(true);
+        let error = rt.ensure_pre_reopen_compaction_barrier(tid, &snap, &mut rx)
+            .await.unwrap_err();
+        assert_eq!(error.code, "compaction.aborted");
+        assert!(rt.has_pending_atomic_checkpoint_save(tid));
+        rt.write_scheduler().pending_compaction_notifies.remove(tid);
+        let (_tx, mut rx) = watch::channel(false);
+        let error = rt.ensure_pre_reopen_compaction_barrier(tid, &snap, &mut rx)
+            .await.unwrap_err();
+        assert_eq!(error.code, "compaction.snapshot");
+        assert!(Arc::ptr_eq(&first, &rt.peek_pending_atomic_checkpoint_save(tid).unwrap()));
+        let replacement = stage();
+        rt.ack_pending_atomic_checkpoint_save(tid, &first);
+        assert!(rt.has_pending_atomic_checkpoint_save(tid));
+        rt.ack_pending_atomic_checkpoint_save(tid, &replacement);
+        assert!(!rt.has_pending_atomic_checkpoint_save(tid));
+    }
 
     #[tokio::test]
     async fn admission_error_storm_throttles_applies_backoff_and_trips_circuit_breaker() {

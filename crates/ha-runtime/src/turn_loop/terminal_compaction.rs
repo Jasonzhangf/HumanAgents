@@ -29,6 +29,33 @@ const PRE_REOPEN_AWAIT_TIMEOUT_SECS: u64 = 50;
 const MAX_TRANSCRIPT_CHARS: usize = 24_000;
 const MAX_JOURNAL_ENTRIES_SCAN: usize = 160;
 
+#[cfg(test)]
+mod semantic_output_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_compaction_rejects_plaintext_and_broken_json_before_draft_fallback() {
+        for invalid in ["plain answer", r#"{"title":"truncated""#, "{}"] {
+            let err = semantic_summary(invalid).unwrap_err();
+            assert_eq!(err.code, "compaction.invalid_summary");
+            assert!(err.retryable);
+        }
+        let fresh = r#"{"conclusion":"current","verifiedFacts":["fresh"],"artifacts":["current.md"]}"#;
+        assert_eq!(semantic_summary(fresh).unwrap(), fresh);
+    }
+
+}
+
+fn semantic_summary(raw: &str) -> Result<&str, RetryError> {
+    ha_operators::checkpoint_op::parse_structured_checkpoint_summary(raw)
+        .map(|_| raw)
+        .ok_or_else(|| RetryError {
+            code: "compaction.invalid_summary".into(),
+            message: "语义压缩输出不是合法 JSON 摘要".into(),
+            retryable: true,
+        })
+}
+
 fn active_checkpoint_of(snap: &TaskSnapshot) -> Option<&CheckpointData> {
     snap.active_checkpoint_id
         .as_deref()
@@ -336,6 +363,7 @@ impl KernelRuntime {
             }
             out_text
         };
+        let raw_summary = semantic_summary(&raw_summary)?.to_string();
 
         let ctx_tunables = self.bedrock_tunables().context;
         let context_policy = turn_context_policy_from_tunables(&ctx_tunables);
@@ -435,15 +463,7 @@ impl KernelRuntime {
                         })?;
                     draft.set_recovery_state(recovery.clone());
                     persisted_recovery_for_cleanup = Some(recovery);
-                } else if let Some(prev_recovery) =
-                    active_ckpt.and_then(|c| c.recovery_state.clone())
-                {
-                    draft.set_recovery_state(prev_recovery);
                 }
-            } else if let Some(prev_recovery) =
-                active_ckpt.and_then(|c| c.recovery_state.clone())
-            {
-                draft.set_recovery_state(prev_recovery);
             }
         }
         let saved = match draft.commit(&self.store, task_id, None) {
@@ -528,11 +548,12 @@ impl KernelRuntime {
                 task_id: task_id.clone(),
                 notify,
             };
-            if let Err(err) = rt
+            let pending_atomic = rt.peek_pending_atomic_checkpoint_save(&task_id);
+            match rt
                 .run_semantic_compaction_for_task(
                     &task_id,
                     trigger,
-                    None,
+                    pending_atomic.as_deref(),
                     pre_clear_live.as_deref(),
                     None,
                     &[],
@@ -540,10 +561,17 @@ impl KernelRuntime {
                 )
                 .await
             {
-                eprintln!(
-                    "[turn_stop_compaction] async semantic compaction failed for {task_id} ({reason}): {} — active checkpoint remains Pending for pre-reopen barrier",
-                    err.message
-                );
+                Ok(_) => {
+                    if let Some(saved) = pending_atomic {
+                        rt.ack_pending_atomic_checkpoint_save(&task_id, &saved);
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[turn_stop_compaction] async semantic compaction failed for {task_id} ({reason}): {} — active checkpoint remains Pending for pre-reopen barrier",
+                        err.message
+                    );
+                }
             }
         });
     }
@@ -555,35 +583,36 @@ impl KernelRuntime {
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
-        pending_atomic: Option<PendingAtomicCheckpointSave>,
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Result<TaskSnapshot, RetryError> {
-        let is_pending = pending_atomic.is_some()
-            || active_checkpoint_of(snap)
-                .is_some_and(|c| c.compaction_status == CheckpointCompactionStatus::Pending);
-        if !is_pending {
-            return Ok(snap.clone());
-        }
-
-        let inflight_notify = self
+        // Subscribe under the scheduler lock: notify_waiters does not store a permit.
+        let inflight = self
             .read_scheduler()
             .pending_compaction_notifies
             .get(task_id)
-            .cloned();
-        if let Some(notify) = inflight_notify {
+            .map(|n| Arc::clone(n).notified_owned());
+        let is_pending = self.has_pending_atomic_checkpoint_save(task_id)
+            || active_checkpoint_of(snap)
+                .is_some_and(|c| c.compaction_status == CheckpointCompactionStatus::Pending);
+        if inflight.is_none() && !is_pending {
+            return Ok(snap.clone());
+        }
+        if let Some(done) = inflight {
             let wait_dur = std::time::Duration::from_secs(PRE_REOPEN_AWAIT_TIMEOUT_SECS);
             tokio::select! {
                 biased;
-                _ = abort_rx.changed() => {
-                    if *abort_rx.borrow() {
-                        return Err(RetryError {
-                            code: "compaction.aborted".into(),
-                            message: "等待语义压缩期间任务已中止".into(),
-                            retryable: true,
-                        });
-                    }
+                _ = abort_rx.wait_for(|aborted| *aborted) => {
+                    return Err(RetryError {
+                        code: "compaction.aborted".into(),
+                        message: "等待语义压缩期间任务已中止".into(),
+                        retryable: true,
+                    });
                 }
-                _ = tokio::time::timeout(wait_dur, notify.notified()) => {}
+                result = tokio::time::timeout(wait_dur, done) => result.map_err(|_| RetryError {
+                    code: "compaction.inflight".into(),
+                    message: "上一轮语义压缩尚未完成".into(),
+                    retryable: true,
+                })?,
             }
         }
 
@@ -591,6 +620,7 @@ impl KernelRuntime {
             .store
             .rebuild_task_snapshot(task_id)
             .unwrap_or_else(|| snap.clone());
+        let pending_atomic = self.peek_pending_atomic_checkpoint_save(task_id);
         let still_pending = active_checkpoint_of(&latest_snap)
             .is_some_and(|c| c.compaction_status == CheckpointCompactionStatus::Pending);
         if pending_atomic.is_none() && !still_pending {
@@ -607,7 +637,7 @@ impl KernelRuntime {
         self.run_semantic_compaction_for_task(
             task_id,
             trigger,
-            pending_atomic.as_ref(),
+            pending_atomic.as_deref(),
             pre_clear_live.as_deref(),
             None,
             &[],
@@ -619,6 +649,10 @@ impl KernelRuntime {
             message: format!("预重开压缩后无法重建快照：{task_id}"),
             retryable: false,
         })?;
+        if let Some(saved) = pending_atomic {
+            self.ack_pending_atomic_checkpoint_save(task_id, &saved);
+        }
+        self.clear_live_turn_context(task_id);
         Ok(refreshed)
     }
 }

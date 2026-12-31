@@ -1,0 +1,76 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix241gate-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0241",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".agents/skills/verify-humanagent/SKILL.md",
+    ".agents/skills/verify-humanagent/scripts/terminal-compaction.py",
+    ".appsdk/chip-change-receipt-0241.json",
+    "crates/ha-operators/src/checkpoint_op.rs",
+    "crates/ha-operators/tests/turn_stop_compaction_whitebox.rs",
+    "crates/ha-runtime/src/checkpoint_mgmt.rs",
+    "crates/ha-runtime/src/dispatch/context_memory.rs",
+    "crates/ha-runtime/src/dispatch/task/close_turn.rs",
+    "crates/ha-runtime/src/lib.rs",
+    "crates/ha-runtime/src/turn_loop/mod.rs",
+    "crates/ha-runtime/src/turn_loop/stream/http_sse.rs",
+    "crates/ha-runtime/src/turn_loop/stream/mod.rs",
+    "crates/ha-runtime/src/turn_loop/terminal_compaction.rs",
+    "crates/ha-runtime/tests/turn_stop_semantic_compaction_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test turn_stop_compaction_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "st pending_terminal_commit_cannot_be_reused_or_edited_away ... FAILED\ntest retained_tail_pairs_work_without_replaying_checkpoint_arguments_or_results ... FAILED\ntest commit_with_outcomes_promotes_closed_pending_checkpoint_to_compacted ... ok\n\nfailures:\n\n---- pending_terminal_commit_cannot_be_reused_or_edited_away stdout ----\n\nthread 'pending_terminal_commit_cannot_be_reused_or_edited_away' (286485256) panicked at crates/ha-operators/tests/turn_stop_compaction_whitebox.rs:272:9:\nassertion `left == right` failed\n  left: Compacted\n right: Pending\n\n---- retained_tail_pairs_work_without_replaying_checkpoint_arguments_or_results stdout ----\n\nthread 'retained_tail_pairs_work_without_replaying_checkpoint_arguments_or_results' (286485257) panicked at crates/ha-operators/tests/turn_stop_compaction_whitebox.rs:591:5:\nassertion `left == right` failed\n  left: 5\n right: 2\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    pending_terminal_commit_cannot_be_reused_or_edited_away\n    retained_tail_pairs_work_without_replaying_checkpoint_arguments_or_results\n\ntest result: FAILED. 7 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "egatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4m 41s\n     Running tests/turn_stop_compaction_whitebox.rs (/Volumes/extension/tmp/humanagent/target-land-0241/debug/deps/turn_stop_compaction_whitebox-92b9a2f6171af328)\nerror: test failed, to rerun pass `-p ha-operators --test turn_stop_compaction_whitebox`\n",
+    "ran_at": "2026-12-31T04:56:16Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test turn_stop_semantic_compaction_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 5 tests\ntest same_turn_checkpoint_save_and_task_close_never_drops_semantic_compaction ... ok\ntest fail_closed_pre_reopen_barrier_compacts_at_step_0_after_stop_time_failure ... ok\ntest unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice ... FAILED\ntest ui_v2_stop_persists_pending_clears_live_context_compacts_async_and_reopens_cleanly ... ok\ntest same_turn_save_close_identical_summaries_still_promotes_pending ... ok\n\nfailures:\n\n---- unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice stdout ----\n\nthread 'unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice' (286648104) panicked at crates/ha-runtime/tests/turn_stop_semantic_compaction_blackbox.rs:776:5:\nreopened request replayed obsolete checkpoint call or receipt\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice\n\ntest result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.05s\n\n",
+    "stderr_tail": "ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, panic_msg: &str) {\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6m 01s\n     Running tests/turn_stop_semantic_compaction_blackbox.rs (/Volumes/extension/tmp/humanagent/target-land-0241/debug/deps/turn_stop_semantic_compaction_blackbox-fe6195846f549d32)\nerror: test failed, to rerun pass `-p ha-runtime --test turn_stop_semantic_compaction_blackbox`\n",
+    "ran_at": "2026-12-31T05:02:21Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test turn_stop_compaction_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 9 tests\ntest turn_stop_compaction_policy_table_is_total_and_disjoint ... ok\ntest synthetic_wrapper_prefix_table_strips_stacked_wrappers_from_retained_tail ... ok\ntest retained_tail_pairs_work_without_replaying_checkpoint_arguments_or_results ... ok\ntest boot_recovery_notice_and_interrupted_resume_tables_behave_once_per_restart ... ok\ntest checkpoint_compaction_lifecycle_table_is_total_and_prevents_self_fold ... ok\ntest goal_persistence_policy_and_runtime_nudges_contain_zero_surrender_guidance ... ok\ntest semantic_compaction_floor_prevents_stale_artifact_resurrection ... ok\ntest commit_with_outcomes_promotes_closed_pending_checkpoint_to_compacted ... ok\ntest pending_terminal_commit_cannot_be_reused_or_edited_away ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "ancePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 08s\n     Running tests/turn_stop_compaction_whitebox.rs (/Volumes/extension/tmp/humanagent/target-land-0241/debug/deps/turn_stop_compaction_whitebox-92b9a2f6171af328)\n",
+    "ran_at": "2026-12-31T06:19:18Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test turn_stop_semantic_compaction_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 5 tests\ntest unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice ... ok\ntest ui_v2_stop_persists_pending_clears_live_context_compacts_async_and_reopens_cleanly ... ok\ntest same_turn_save_close_identical_summaries_still_promotes_pending ... ok\ntest same_turn_checkpoint_save_and_task_close_never_drops_semantic_compaction ... ok\ntest fail_closed_pre_reopen_barrier_compacts_at_step_0_after_stop_time_failure ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.77s\n\n",
+    "stderr_tail": "  |\n1816 | fn insert_markdown_into_section(existing: &str, section: &str, entry: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, panic_msg: &str) {\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 48s\n     Running tests/turn_stop_semantic_compaction_blackbox.rs (/Volumes/extension/tmp/humanagent/target-land-0241/debug/deps/turn_stop_semantic_compaction_blackbox-fe6195846f549d32)\n",
+    "ran_at": "2026-12-31T06:21:14Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T06:21:35Z",
+  "bug_bound_at": "2026-12-31T05:05:41Z",
+  "verified_at": "2026-12-31T06:21:35Z"
+}

@@ -315,11 +315,10 @@ impl KernelRuntime {
         snap: &TaskSnapshot,
         holder: &String,
         ws_root: &PathBuf,
-        carried_atomic_save: Option<crate::PendingAtomicCheckpointSave>,
         abort_rx: &mut watch::Receiver<bool>,
     ) -> Option<crate::LiveTurnContext> {
         let effective_snap = match self
-            .ensure_pre_reopen_compaction_barrier(task_id, snap, carried_atomic_save, abort_rx)
+            .ensure_pre_reopen_compaction_barrier(task_id, snap, abort_rx)
             .await
         {
             Ok(s) => s,

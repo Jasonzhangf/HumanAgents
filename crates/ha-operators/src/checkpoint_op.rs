@@ -292,6 +292,43 @@ pub fn evaluate_turn_stop_compaction_policy(
     .expect("total TURN_STOP_COMPACTION_POLICY_TABLE")
 }
 
+impl TurnStopCompactionPolicyRow {
+    /// Only the target's own live stream can await the synchronous save.
+    pub fn execution_for_owner(self, owns_stream: bool) -> TurnStopCompactionExecution {
+        use TurnStopCompactionExecution::*;
+        // @table:decisions object=TurnStopExecutionOwner module=checkpoint_op
+        const OWNER_TABLE: &[(TurnStopCompactionExecution, bool, TurnStopCompactionExecution)] = &[
+            (SyncBeforeFinalize, true, SyncBeforeFinalize),
+            (SyncBeforeFinalize, false, PersistPendingThenAsync),
+            (PersistPendingThenAsync, true, PersistPendingThenAsync),
+            (PersistPendingThenAsync, false, PersistPendingThenAsync),
+            (SkipPreserveLiveBelowWatermark, true, SkipPreserveLiveBelowWatermark),
+            (SkipPreserveLiveBelowWatermark, false, SkipPreserveLiveBelowWatermark),
+        ];
+        appsdk_table_engine::find_rule(OWNER_TABLE, |r| (r.0, r.1) == (self.execution, owns_stream))
+            .expect("unique execution owner")
+            .expect("total execution owner table")
+            .2
+    }
+
+    pub fn lifecycle_trigger(self) -> CompactionLifecycleTrigger {
+        use CompactionLifecycleTrigger as Lifecycle;
+        use TurnStopTrigger as Stop;
+        // @table:decisions object=TurnStopLifecycleTrigger module=checkpoint_op
+        const TRIGGER_TABLE: &[(Stop, Lifecycle)] = &[
+            (Stop::PendingAtomicSave, Lifecycle::PendingAtomicSave),
+            (Stop::TaskClose, Lifecycle::TaskClose),
+            (Stop::TurnEnd, Lifecycle::TurnEnd),
+            (Stop::UiStop, Lifecycle::UiStop),
+            (Stop::Steered, Lifecycle::Steered),
+        ];
+        appsdk_table_engine::find_rule(TRIGGER_TABLE, |r| r.0 == self.trigger)
+            .expect("unique lifecycle trigger")
+            .expect("total lifecycle trigger table")
+            .1
+    }
+}
+
 /// Determines whether stopping a turn requires semantic compaction to avoid carrying forward
 /// stale pre-compaction artifacts or uncompacted tool spans.
 /// Returns `false` when a fresh `Compacted` checkpoint sits at the tip of the active spine
@@ -1687,6 +1724,21 @@ pub struct RetainedSaveTail {
     pub goal_anchor_preserved: bool,
 }
 
+/// Remove checkpoint control calls and their matching results as one unit.
+/// Keep normal work from a mixed assistant step paired with its own results.
+fn strip_retained_checkpoint_control(assistant: &mut ModelMessage, results: &mut Vec<ModelMessage>) -> bool {
+    const CHECKPOINT_CONTROL_NAMES: &[&str] = &["checkpoint.op", "checkpoint__op"];
+    let before = assistant.tool_calls.len();
+    assistant.tool_calls.retain(|tc| {
+        let control = CHECKPOINT_CONTROL_NAMES.contains(&tc.name.as_str());
+        if control {
+            results.retain(|res| res.tool_call_id.as_deref() != Some(tc.call_id.as_str()));
+        }
+        !control
+    });
+    before == 0 || !assistant.tool_calls.is_empty() || !assistant.content.trim().is_empty()
+}
+
 fn assistant_tool_calls_fully_paired(msg: &ModelMessage, tool_results: &[ModelMessage]) -> bool {
     if msg.tool_calls.is_empty() {
         return true;
@@ -1752,14 +1804,16 @@ pub fn slice_agent_save_retained_tail(
                 let mut group = vec![live[i].clone()];
                 i += 1;
                 if i < live.len() && live[i].role == MessageRole::Assistant {
-                    let assistant = live[i].clone();
+                    let mut assistant = live[i].clone();
                     i += 1;
                     let mut tool_results = Vec::new();
                     while i < live.len() && live[i].role == MessageRole::Tool {
                         tool_results.push(live[i].clone());
                         i += 1;
                     }
-                    if assistant_tool_calls_fully_paired(&assistant, &tool_results) {
+                    if strip_retained_checkpoint_control(&mut assistant, &mut tool_results)
+                        && assistant_tool_calls_fully_paired(&assistant, &tool_results)
+                    {
                         group.push(assistant);
                         group.extend(tool_results);
                     }
@@ -1767,14 +1821,16 @@ pub fn slice_agent_save_retained_tail(
                 groups.push(group);
             }
             MessageRole::Assistant => {
-                let assistant = live[i].clone();
+                let mut assistant = live[i].clone();
                 i += 1;
                 let mut tool_results = Vec::new();
                 while i < live.len() && live[i].role == MessageRole::Tool {
                     tool_results.push(live[i].clone());
                     i += 1;
                 }
-                if assistant_tool_calls_fully_paired(&assistant, &tool_results) {
+                if strip_retained_checkpoint_control(&mut assistant, &mut tool_results)
+                    && assistant_tool_calls_fully_paired(&assistant, &tool_results)
+                {
                     let mut group = Vec::with_capacity(1 + tool_results.len());
                     group.push(assistant);
                     group.extend(tool_results);
@@ -2609,7 +2665,7 @@ fn commit_with_outcomes(
         #[derive(Clone, Copy)]
         enum Action { Reuse, Edit, Reject, Append }
         struct Facts {
-            promoting_to_compacted: bool,
+            append_lifecycle: bool,
             closed: bool,
             terminal: Option<&'static str>,
             existing: bool,
@@ -2618,11 +2674,12 @@ fn commit_with_outcomes(
         }
         type CommitGuard = fn(&Facts, &str) -> bool;
         let existing = current_terminal_checkpoint(snap, &input.outcome);
-        let promoting_to_compacted = input.compaction_status
-            == ha_types::CheckpointCompactionStatus::Compacted
-            && existing.is_some_and(|c| {
-                c.compaction_status != ha_types::CheckpointCompactionStatus::Compacted
-            });
+        // A new pending boundary must survive summary dedup, as must its promotion.
+        use ha_types::CheckpointCompactionStatus::{Pending, Compacted};
+        let append_lifecycle = existing.is_some_and(|c| {
+            input.compaction_status == Pending
+                || (input.compaction_status == Compacted && c.compaction_status != Compacted)
+        });
         let has_new_tags_to_merge = !input.tags.is_empty()
             && existing.is_some_and(|ex| {
                 input
@@ -2632,7 +2689,7 @@ fn commit_with_outcomes(
                     .any(|nt| !ex.tags.iter().any(|et| et.eq_ignore_ascii_case(&nt)))
             });
         const COMMIT: &[(CommitGuard, Action)] = &[
-            (|f, _| f.promoting_to_compacted, Action::Append),
+            (|f, _| f.append_lifecycle, Action::Append),
             (|f, _| f.existing && f.closed, Action::Reuse),
             (|f, _| f.existing && f.same_summary, Action::Reuse),
             (|f, _| f.existing, Action::Edit),
@@ -2641,7 +2698,7 @@ fn commit_with_outcomes(
             (|_, _| true, Action::Append),
         ];
         let facts = Facts {
-            promoting_to_compacted,
+            append_lifecycle,
             closed: snap.stage == Some(TaskStage::Closed),
             terminal: classify_task_status(snap.status).terminal_outcome_str,
             existing: existing.is_some(),

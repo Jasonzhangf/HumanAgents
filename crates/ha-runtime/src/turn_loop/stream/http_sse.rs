@@ -102,7 +102,7 @@ impl KernelRuntime {
         };
         let mut prompt: Option<TransientPrompt> = initial_prompt;
         let mut pending_rotation: Option<super::super::context::PendingCheckpointRotation> = None;
-        let mut active_atomic_save: Option<crate::PendingAtomicCheckpointSave> = None;
+        let mut active_atomic_save: Option<Arc<crate::PendingAtomicCheckpointSave>> = None;
         let role_can_chat = ha_operators::fsm::lookup_role_policy_for_key(
             holder,
             snap.policy_subagent_role(),
@@ -940,7 +940,7 @@ impl KernelRuntime {
             &mut bool,
         ),
         (active_atomic_save, force_rotate_next_step, unanswered_human_steps): (
-            &mut Option<crate::PendingAtomicCheckpointSave>,
+            &mut Option<Arc<crate::PendingAtomicCheckpointSave>>,
             &mut bool,
             &mut Option<u8>,
         ),
@@ -1274,16 +1274,19 @@ impl KernelRuntime {
                     if self.take_pending_context_reset(task_id).is_some() {
                         self.clear_live_turn_context(task_id);
                     }
-                    if let Some(atomic_save) = self.take_pending_atomic_checkpoint_save(task_id) {
-                        let _policy = ha_operators::checkpoint_op::evaluate_turn_stop_compaction_policy(
-                            ha_operators::checkpoint_op::TurnStopTrigger::PendingAtomicSave,
-                            true,
-                            true,
-                        );
-                        if let Err(err) = self
+                    use ha_operators::checkpoint_op::{
+                        evaluate_turn_stop_compaction_policy, TurnStopCompactionExecution, TurnStopTrigger,
+                    };
+                    let policy = evaluate_turn_stop_compaction_policy(
+                        TurnStopTrigger::PendingAtomicSave, true, true,
+                    );
+                    if let Some(atomic_save) = self.peek_pending_atomic_checkpoint_save(task_id)
+                        .filter(|_| policy.execution_for_owner(true) == TurnStopCompactionExecution::SyncBeforeFinalize)
+                    {
+                        match self
                             .run_semantic_compaction_for_task(
                                 task_id,
-                                ha_operators::checkpoint_op::CompactionLifecycleTrigger::PendingAtomicSave,
+                                policy.lifecycle_trigger(),
                                 Some(&atomic_save),
                                 Some(messages),
                                 Some(layout.frozen_len),
@@ -1292,15 +1295,16 @@ impl KernelRuntime {
                             )
                             .await
                         {
-                            eprintln!(
+                            Ok(_) => self.ack_pending_atomic_checkpoint_save(task_id, &atomic_save),
+                            Err(err) => eprintln!(
                                 "[turn_stop_compaction] same-turn flush failed for {task_id}: {} — active checkpoint remains Pending for pre-reopen barrier",
                                 err.message
-                            );
+                            ),
                         }
                     }
                     ControlFlow::Break(())
                 } else {
-                    if let Some(atomic_save) = self.take_pending_atomic_checkpoint_save(task_id) {
+                    if let Some(atomic_save) = self.peek_pending_atomic_checkpoint_save(task_id) {
                         *active_atomic_save = Some(atomic_save);
                         *force_rotate_next_step = true;
                     } else if let Some(reset) = self.take_pending_context_reset(task_id) {
@@ -1378,7 +1382,7 @@ impl KernelRuntime {
             &mut Option<super::super::context::PendingCheckpointRotation>,
             &mut bool,
         ),
-        active_atomic_save: &mut Option<crate::PendingAtomicCheckpointSave>,
+        active_atomic_save: &mut Option<Arc<crate::PendingAtomicCheckpointSave>>,
         text: &str,
     ) -> Result<ControlFlow<()>, String> {
         turn.tried_provider_count = tried_providers.len();
@@ -1488,7 +1492,7 @@ impl KernelRuntime {
                         rot,
                         summary_text: text,
                         prompt: prompt.as_ref(),
-                        atomic_save: active_atomic_save.as_ref(),
+                        atomic_save: active_atomic_save.as_deref(),
                     },
                 ) {
                     Ok(outcome) => {
@@ -1498,7 +1502,9 @@ impl KernelRuntime {
                             RotationResult::Published(new_messages, new_layout) => {
                                 *messages = new_messages;
                                 *layout = new_layout;
-                                *active_atomic_save = None;
+                                if let Some(saved) = active_atomic_save.take() {
+                                    self.ack_pending_atomic_checkpoint_save(task_id, &saved);
+                                }
                                 *compaction_pressure_state = ha_operators::fsm::update_compaction_pressure_state(
                                     *compaction_pressure_state,
                                     ha_operators::fsm::CompactionPressureEvent::Succeeded,

@@ -1146,7 +1146,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         let title_hint = ctx.args.trimmed("title").map(ToString::to_string);
         ctx.rt.write_scheduler().pending_atomic_checkpoint_saves.insert(
             ctx.task_id.to_string(),
-            crate::PendingAtomicCheckpointSave {
+            std::sync::Arc::new(crate::PendingAtomicCheckpointSave {
                 reason,
                 title_hint,
                 goal_id: explicit_goal_id.map(ToString::to_string),
@@ -1154,7 +1154,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 next_goal_hint: next_goal,
                 hint_facts,
                 hint_artifacts: artifacts,
-            },
+            }),
         );
         return Ok(serde_json::to_string(&json!({
             "ok": true,

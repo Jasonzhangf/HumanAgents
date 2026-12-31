@@ -194,7 +194,16 @@ fn seed_stale_checkpoint(rt: &KernelRuntime, tid: &str, outcome: &str) {
 
 #[tokio::test]
 async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compaction() {
-    let dir = make_temp_dir("same-turn-save-close");
+    check_same_turn_save_close("Stopped after saving milestone", "same-turn-save-close").await;
+}
+
+#[tokio::test]
+async fn same_turn_save_close_identical_summaries_still_promotes_pending() {
+    check_same_turn_save_close("Semantic compaction flushed before close", "same-summary-close").await;
+}
+
+async fn check_same_turn_save_close(summary: &'static str, tag: &str) {
+    let dir = make_temp_dir(tag);
     let step = Arc::new(AtomicUsize::new(0));
     let (base_url, _captured, srv) = spawn_mock_server(move |_idx, body| {
         let s = body.to_string();
@@ -232,6 +241,7 @@ async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compactio
                                 "action": "save",
                                 "reason": "compact before stopping",
                                 "title": "Pre-stop compaction",
+                                "conclusion": summary,
                                 "compact": true
                             }),
                         ),
@@ -240,7 +250,7 @@ async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compactio
                             "task.close",
                             json!({
                                 "outcome": "stopped",
-                                "summary": "Stopped after saving milestone",
+                                "summary": summary,
                                 "stopReason": "cancelled",
                                 "nextStep": "resume from compacted checkpoint",
                                 "userReply": "Stopped cleanly after saving compacted checkpoint"
@@ -317,6 +327,10 @@ async fn same_turn_checkpoint_save_and_task_close_never_drops_semantic_compactio
         .iter()
         .find(|c| Some(c.checkpoint_id.as_str()) == final_snap.active_checkpoint_id.as_deref())
         .expect("active checkpoint");
+    let pending = final_snap.checkpoints.iter().find(|c| {
+        c.compaction_status == CheckpointCompactionStatus::Pending && c.summary == summary
+    }).expect("close must persist Pending before semantic commit");
+    assert_ne!(pending.checkpoint_id, active.checkpoint_id);
     assert_eq!(active.kind, CheckpointKind::AgentSave);
     assert_eq!(active.compaction_status, CheckpointCompactionStatus::Compacted);
     let comp = active.compressed.as_ref().expect("compressed checkpoint");
@@ -649,9 +663,10 @@ async fn unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice
             role: MessageRole::Assistant,
             content: String::new(),
             images: vec![],
-            tool_calls: vec![ToolCall { call_id: "u-c1".into(), name: "read_file".into(), arguments: BTreeMap::new() }],
+            tool_calls: vec![ToolCall { call_id: "u-old".into(), name: "checkpoint.op".into(), arguments: BTreeMap::from([("action".into(), json!("save")), ("artifacts".into(), json!(["OBSOLETE_SAVE_0241"]))]) }, ToolCall { call_id: "u-c1".into(), name: "read_file".into(), arguments: BTreeMap::new() }],
             tool_call_id: None,
         },
+        ModelMessage { role: MessageRole::Tool, content: "OBSOLETE_RECEIPT_0241".into(), images: vec![], tool_calls: vec![], tool_call_id: Some("u-old".into()) },
         ModelMessage { role: MessageRole::Tool, content: "LIVE_TAIL_SENTINEL_0244".into(), images: vec![], tool_calls: vec![], tool_call_id: Some("u-c1".into()) },
     ];
     rt.save_live_turn_context(
@@ -758,6 +773,7 @@ async fn unified_lifecycle_prevents_self_fold_retains_tail_and_emits_boot_notice
 
     // (c) Reopen renders <checkpoint-entry> body, retains clean live tail, uses InterruptedResume, never "无关则忽略".
     assert!(req_str.contains(&format!("<checkpoint-entry id=\\\"{saved_ckpt_id}\\\"")) || req_str.contains(&saved_ckpt_id));
+    assert!(!req_str.contains("OBSOLETE_SAVE_0241") && !req_str.contains("OBSOLETE_RECEIPT_0241"), "reopened request replayed obsolete checkpoint call or receipt");
     assert!(req_str.contains("LIVE_TAIL_SENTINEL_0244"), "retained live tail must be present");
     assert!(!req_str.contains("<checkpoint-pointer active=\\\"stale\\\">"), "stacked wrapper must be stripped from tail");
     assert!(req_str.contains("原始主干目标尚未完成"), "must emit InterruptedResume guidance");
