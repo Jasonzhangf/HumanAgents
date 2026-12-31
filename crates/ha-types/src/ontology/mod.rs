@@ -44,9 +44,15 @@ fn non_empty(raw: &str, what: &str) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 /// Non-empty, trimmed project identifier.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub struct ProjectScopeId(String);
+
+impl Serialize for ProjectScopeId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
 
 impl ProjectScopeId {
     pub fn parse(raw: &str) -> Result<Self, String> {
@@ -595,6 +601,15 @@ pub enum CloseStopReason {
     Cancelled,
 }
 
+// @table:protocols object=CloseStopReason module=ha_types
+pub const CLOSE_STOP_REASON_WIRE_TABLE: &[(&'static str, CloseStopReason)] = &[
+    ("completed", CloseStopReason::Completed),
+    ("blocked", CloseStopReason::Blocked),
+    ("failed", CloseStopReason::Failed),
+    ("cancelled", CloseStopReason::Cancelled),
+    ("canceled", CloseStopReason::Cancelled),
+];
+
 impl CloseStopReason {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -606,13 +621,12 @@ impl CloseStopReason {
     }
 
     pub fn parse_str(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "completed" => Some(Self::Completed),
-            "blocked" => Some(Self::Blocked),
-            "failed" => Some(Self::Failed),
-            "cancelled" | "canceled" => Some(Self::Cancelled),
-            _ => None,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(CLOSE_STOP_REASON_WIRE_TABLE, |&(wire, _)| {
+            wire.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("CLOSE_STOP_REASON_WIRE_TABLE must be conflict-free")
+        .map(|&(_, reason)| reason)
     }
 }
 
