@@ -254,7 +254,7 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
         search_call_entry.seq, search_res_entry.seq
     )));
     assert!(ckpt1.detail.contains(&format!(
-        "checkpoint.op(action=\"trace\", checkpointId=\"{ckpt1_id}\", keyword=\"<关键词>\")"
+        "checkpoint.read(checkpointId=\"{ckpt1_id}\", includeTrace=true, keyword=\"<关键词>\")"
     )));
 
     // Context rebuild exposes structured handoff + checkpoint-first lookup reminder.

@@ -85,13 +85,18 @@ fn wave2_batch3_kernel_runtime_session_and_memory_flows_are_table_mediated() {
     assert!(active_arr.is_empty());
 
     // 2. Pending memory proposal + settlement + journal compaction + markdown update modes
+    let ws_dir = tmp.path().join("alpha-ws");
+    std::fs::create_dir_all(&ws_dir).expect("create workspace dir");
+    let ws = rt.create_workspace_with_machine("Alpha", ws_dir.to_str().expect("ws path"), None, None);
+    let proj_id = ws.projects[0].id.clone();
     let proposed = rt.propose_memory_for_approval(
         MemoryTargetScope::ProjectMemory,
-        Some("proj-alpha"),
+        Some(&proj_id),
         None,
         "Wave2 Batch3 Rule",
         "Always route protocol wire strings through @table:protocols.",
-    );
+    )
+    .expect("propose memory for approval");
     assert!(rt.resolve_pending_memory(&proposed.id, true));
     let (expired, _pruned) = rt.expire_and_compact_pending_memories(chrono::Utc::now());
     assert_eq!(expired, 0);
