@@ -4,8 +4,11 @@
 //! Missing binary or a version other than `2.0.0-single-table` is Fail-Closed: no built-in fallback.
 
 use serde_json::{json, Map, Value};
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Only this nn-code binary version is accepted; anything else is Fail-Closed.
 pub const EXPECTED_NN_CODE_VERSION: &str = "2.0.0-single-table";
@@ -32,6 +35,15 @@ const COPIED_ENVELOPE_KEYS: &[&str] = &[
     "resolvedAnchor",
     "terminalReason",
     "diagnosticHint",
+    "filesOnly",
+    "count",
+    "counts",
+    "multiline",
+    "fileCount",
+    "coverageComplete",
+    "macroContexts",
+    "stepsExecuted",
+    "compact",
     "provenanceCommand",
     "unverifiedCandidates",
     "unverifiedTruncated",
@@ -44,6 +56,82 @@ const COPIED_ENVELOPE_KEYS: &[&str] = &[
     "looseCount",
     "skippedExtensions",
 ];
+
+/// Native typed-envelope subcommands: their payload and unknown fields are preserved verbatim.
+const NATIVE_ENVELOPE_COMMANDS: &[&str] = &[
+    "files",
+    "slice",
+    "git",
+    "struct",
+    "batch",
+    "diff-impact",
+    "locate-read",
+    "trace",
+];
+
+const TRACE_RECEIPT_LIMIT: usize = 1024;
+// Same lifecycle as the native adapter. Historical or evicted IDs are not authorized.
+// Only completion of a non-trace S5 execution can write here, never a lookup or request.
+static TRACE_RECEIPTS: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
+
+pub(super) struct AdmittedTrace<'a> {
+    repo: &'a str,
+    id: Option<&'a str>,
+}
+
+impl<'a> AdmittedTrace<'a> {
+    pub(super) fn preflight(args: &'a [String], repo: Option<&'a str>) -> Result<Option<Self>, String> {
+        if args.first().map(String::as_str) != Some("trace") {
+            return Ok(None);
+        }
+        let repo = repo.ok_or("code.trace ownership requires S5 admission")?;
+        let fields: Vec<_> = args.iter().map(String::as_str).collect();
+        let id = match fields.as_slice() {
+            ["trace", "--last", "--repo", planned, "--caller", NN_CODE_CALLER, "--compact"]
+                if *planned == repo => None,
+            ["trace", "--run-id", id, "--repo", planned, "--caller", NN_CODE_CALLER, "--compact"]
+                if *planned == repo && !id.trim().is_empty() && !id.starts_with('-') => {
+                    let receipts = TRACE_RECEIPTS.lock().map_err(|_| "code.trace ownership receipts unavailable")?;
+                    receipts.iter().any(|(stored_id, stored_repo)| stored_id == id && stored_repo == repo)
+                        .then_some(()).ok_or("code.trace ownership not proven for this runId/repository/caller")?;
+                    Some(*id)
+                }
+            _ => return Err("code.trace ownership mismatch: invalid selector scope".into()),
+        };
+        Ok(Some(Self { repo, id }))
+    }
+
+    fn verify(&self, rc: i32, value: &Value) -> Result<(), &'static str> {
+        let id = native_run_id(value).ok_or("code.trace not found: no authenticated native runId")?;
+        let caller = value.pointer("/telemetry/callerApp").and_then(Value::as_str);
+        let repo_matches = value.get("repo").is_none_or(|repo| repo.as_str() == Some(self.repo));
+        let id_matches = self.id.is_none_or(|requested| requested == id);
+        if rc != 0 || caller != Some(NN_CODE_CALLER) || !repo_matches || !id_matches {
+            return Err("code.trace ownership mismatch in native response");
+        }
+        Ok(())
+    }
+}
+
+fn native_run_id(value: &Value) -> Option<&str> {
+    value.get("runId").and_then(Value::as_str).filter(|id| !id.trim().is_empty())
+}
+
+fn record_trace_receipt(repo: &str, value: &Value) -> Result<(), &'static str> {
+    let Some(id) = native_run_id(value) else { return Ok(()); };
+    // The admitted invocation supplies --repo and the fixed NN_CALLER. When native
+    // also reports either attribution field, a contradictory response is not a receipt.
+    if value.get("repo").is_some_and(|v| v.as_str() != Some(repo))
+        || value.pointer("/telemetry/callerApp").is_some_and(|v| v.as_str() != Some(NN_CODE_CALLER)) {
+        return Ok(());
+    }
+    let mut receipts = TRACE_RECEIPTS.lock().map_err(|_| "code.trace ownership receipts unavailable")?;
+    if receipts.len() == TRACE_RECEIPT_LIMIT {
+        receipts.pop_front();
+    }
+    receipts.push_back((id.into(), repo.into()));
+    Ok(())
+}
 
 /// Result of one `code.*` execution, carrying telemetry fields plus the tool payload.
 pub struct Outcome {
@@ -132,6 +220,31 @@ pub fn execute_with_seatbelt(
     task_id: Option<&str>,
     seatbelt_profile: Option<&str>,
 ) -> Outcome {
+    execute_with_seatbelt_input(cli_args, task_id, seatbelt_profile, None)
+}
+
+/// Same as `execute_with_seatbelt`, with an optional stdin payload (native `batch --stdin`).
+/// Generic adapter callers cannot read trace: only the S5 executor supplies an admitted repo.
+pub fn execute_with_seatbelt_input(
+    cli_args: &[String],
+    task_id: Option<&str>,
+    seatbelt_profile: Option<&str>,
+    stdin_json: Option<&str>,
+) -> Outcome {
+    match AdmittedTrace::preflight(cli_args, None) {
+        Ok(trace) => execute_native(cli_args, task_id, seatbelt_profile, stdin_json, trace, None),
+        Err(error) => Outcome::error(error),
+    }
+}
+
+pub(super) fn execute_native(
+    cli_args: &[String],
+    task_id: Option<&str>,
+    seatbelt_profile: Option<&str>,
+    stdin_json: Option<&str>,
+    trace: Option<AdmittedTrace<'_>>,
+    receipt_repo: Option<&str>,
+) -> Outcome {
     let subcmd = cli_args.first().map(String::as_str).unwrap_or("");
     if let Some(message) = ha_config::code_argument_rejection(subcmd, cli_args) {
         return Outcome {
@@ -153,7 +266,11 @@ pub fn execute_with_seatbelt(
     } else {
         Command::new(&bin)
     };
-    cmd.args(cli_args);
+    if let Some(AdmittedTrace { id: Some(id), .. }) = trace.as_ref() {
+        cmd.args(["trace", "--run-id", id, "--compact"]);
+    } else {
+        cmd.args(cli_args);
+    }
     cmd.env("NN_CALLER", NN_CODE_CALLER);
     if let Some(task) = task_id {
         cmd.env("NN_TASK_ID", task);
@@ -163,12 +280,45 @@ pub fn execute_with_seatbelt(
             cmd.env("NN_NODE_HOME", PathBuf::from(home).join(".nn-node"));
         }
     }
-    let out = match cmd.output() {
-        Ok(o) => o,
-        Err(e) => return Outcome::error(format!("nn-code {subcmd} spawn failed ({}): {e}", bin.display())),
+    let out = match stdin_json {
+        Some(payload) => {
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    return Outcome::error(format!(
+                        "nn-code {subcmd} spawn failed ({}): {e}",
+                        bin.display()
+                    ))
+                }
+            };
+            // Close the pipe at EOF and reap the child even when it refuses input.
+            let written = child.stdin.take().expect("piped stdin").write_all(payload.as_bytes());
+            match child.wait_with_output() {
+                Ok(o) => {
+                    if let Err(e) = written {
+                        return Outcome::error(format!("nn-code {subcmd} stdin write failed: {e}"));
+                    }
+                    o
+                }
+                Err(e) => {
+                    return Outcome::error(format!(
+                        "nn-code {subcmd} wait failed ({}): {e}",
+                        bin.display()
+                    ))
+                }
+            }
+        }
+        None => match cmd.output() {
+            Ok(o) => o,
+            Err(e) => return Outcome::error(format!("nn-code {subcmd} spawn failed ({}): {e}", bin.display())),
+        },
     };
     let rc = out.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    if let Some(trace) = trace {
+        return trace_response(trace, rc, &stdout);
+    }
     if stdout.trim().is_empty() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Outcome::error(format!(
@@ -177,6 +327,13 @@ pub fn execute_with_seatbelt(
         ));
     }
     let normalized = normalize(subcmd, rc, &stdout);
+    if let Some(repo) = receipt_repo.filter(|_| rc == 0 && normalized.ok && normalized.delivered) {
+        if let Ok(value) = serde_json::from_str::<Value>(&stdout) {
+            if let Err(error) = record_trace_receipt(repo, &value) {
+                return Outcome::error(error.into());
+            }
+        }
+    }
     Outcome {
         status: normalized.status,
         verified_count: normalized.verified_count,
@@ -186,6 +343,21 @@ pub fn execute_with_seatbelt(
         } else {
             Err(normalized.text)
         },
+    }
+}
+
+fn trace_response(trace: AdmittedTrace<'_>, rc: i32, stdout: &str) -> Outcome {
+    let Ok(value) = serde_json::from_str::<Value>(stdout) else {
+        return Outcome::error("code.trace ownership cannot be verified: invalid native response".into());
+    };
+    match trace.verify(rc, &value) {
+        Ok(()) => Outcome {
+            status: "achieved".into(),
+            verified_count: 0,
+            ok: true,
+            result: Ok(stdout.trim().to_string()),
+        },
+        Err(error) => Outcome::error(error.into()),
     }
 }
 
@@ -240,6 +412,9 @@ pub fn normalize(subcmd: &str, rc: i32, stdout: &str) -> Normalized {
             delivered: false,
             text: format!("nn-code {subcmd} failed with rc={rc}: {}", stdout.trim()),
         };
+    }
+    if NATIVE_ENVELOPE_COMMANDS.contains(&subcmd) {
+        return normalize_native(subcmd, rc, status, value);
     }
     if let Some(lang_results) = value.get("resultsByLanguage").and_then(Value::as_array) {
         return normalize_multi_lang(subcmd, rc, &value, lang_results);
@@ -340,6 +515,51 @@ pub fn normalize(subcmd: &str, rc: i32, stdout: &str) -> Normalized {
     }
 }
 
+/// Native typed envelopes (`files`, `slice`, `git`, `struct`, `batch`, `diff-impact`,
+/// `locate-read`, `trace`): the upstream payload is authoritative, so every typed field and
+/// unknown key is preserved verbatim; only the adapter envelope markers are added.
+fn normalize_native(subcmd: &str, rc: i32, status: String, value: Value) -> Normalized {
+    let verified_count = value
+        .get("verifiedCount")
+        .or_else(|| value.get("matchCount"))
+        .or_else(|| value.get("fileCount"))
+        .or_else(|| value.get("okCount"))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .or_else(|| {
+            value
+                .get("verifiedMatches")
+                .or_else(|| value.get("matches"))
+                .or_else(|| value.get("results"))
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+        })
+        .unwrap_or(0);
+
+    let mut root = match value {
+        Value::Object(obj) => obj,
+        _ => return Normalized {
+            status: "error".into(),
+            verified_count: 0,
+            ok: false,
+            delivered: false,
+            text: format!("nn-code {subcmd} expected a JSON object (rc={rc})"),
+        },
+    };
+    root.entry("backend".to_string()).or_insert_with(|| json!("nn-code"));
+    root.entry("subcmd".to_string()).or_insert_with(|| json!(subcmd));
+    root.entry("status".to_string()).or_insert_with(|| json!(status));
+    root.insert("rc".to_string(), json!(rc));
+
+    Normalized {
+        status: status.clone(),
+        verified_count,
+        ok: status == "achieved",
+        delivered: true,
+        text: Value::Object(root).to_string(),
+    }
+}
+
 fn normalize_multi_lang(
     subcmd: &str,
     rc: i32,
@@ -417,7 +637,7 @@ fn normalize_multi_lang(
     root.insert("rc".to_string(), json!(rc));
     root.insert("verifiedCount".to_string(), json!(total_verified));
     root.insert("totalVerified".to_string(), json!(total_verified));
-    for key in ["schema", "skippedExtensions"] {
+    for key in std::iter::once("schema").chain(COPIED_ENVELOPE_KEYS.iter().copied()) {
         if let Some(v) = value.get(key) {
             root.insert(key.to_string(), v.clone());
         }
@@ -493,4 +713,70 @@ fn normalize_hit(
         out.insert("bodySpanUnverified".to_string(), json!(true));
     }
     Ok(Value::Object(out))
+}
+
+#[cfg(test)]
+mod trace_owner_tests {
+    use super::*;
+
+    const REPO: &str = "/canonical/trace-owner";
+    const FOREIGN_REPO: &str = "/canonical/foreign-owner";
+
+    fn explicit_plan(id: &str, repo: &str, caller: &str) -> Vec<String> {
+        ["trace", "--run-id", id, "--repo", repo, "--caller", caller, "--compact"]
+            .map(String::from).into()
+    }
+
+    #[test]
+    fn trace_owner_refuses_unproven_and_cross_scope_before_native() {
+        let unproven = explicit_plan("unproven-trace-test", REPO, NN_CODE_CALLER);
+        let error = crate::code_intel::execute_with_logging_s5(
+            &unproven, None, None, None, None, None, Some(REPO),
+        ).unwrap_err();
+        assert!(error.contains("ownership not proven"), "{error}");
+        let forged_id = "forged-trace-receipt-test";
+        for forged in [
+            json!({"runId":forged_id,"repo":FOREIGN_REPO}),
+            json!({"runId":forged_id,"telemetry":{"callerApp":"foreign"}}),
+        ] {
+            record_trace_receipt(REPO, &forged).unwrap();
+        }
+        let forged = explicit_plan(forged_id, REPO, NN_CODE_CALLER);
+        assert!(AdmittedTrace::preflight(&forged, Some(REPO)).is_err());
+        let proven_id = "proven-trace-test";
+        record_trace_receipt(REPO, &json!({"runId":proven_id})).unwrap();
+        let proven = explicit_plan(proven_id, REPO, NN_CODE_CALLER);
+        assert!(AdmittedTrace::preflight(&proven, Some(REPO)).unwrap().is_some());
+        assert!(AdmittedTrace::preflight(&proven, None).is_err());
+        let foreign_repo = explicit_plan(proven_id, FOREIGN_REPO, NN_CODE_CALLER);
+        assert!(AdmittedTrace::preflight(&foreign_repo, Some(FOREIGN_REPO)).is_err());
+        let foreign_caller = explicit_plan(proven_id, REPO, "foreign");
+        assert!(AdmittedTrace::preflight(&foreign_caller, Some(REPO)).is_err());
+    }
+
+    #[test]
+    fn trace_owner_authenticates_native_reply_before_returning_genuine_payload() {
+        let id = "trace-reply-test";
+        let genuine = json!({"runId":id,"telemetry":{"callerApp":NN_CODE_CALLER},
+            "executionTrace":{"matches":["payload"]},"provenanceCommand":"native"});
+        let reply = format!("{genuine:#}");
+        for requested in [None, Some(id)] {
+            let trace = AdmittedTrace { repo: REPO, id: requested };
+            assert_eq!(trace_response(trace, 0, &reply).result.unwrap(), reply);
+            for forged in [
+                json!({"runId":"","telemetry":{"callerApp":NN_CODE_CALLER}}),
+                json!({"runId":id}),
+                json!({"runId":id,"telemetry":{"callerApp":"foreign"}}),
+                json!({"runId":id,"repo":FOREIGN_REPO,"telemetry":{"callerApp":NN_CODE_CALLER}}),
+            ] {
+                let trace = AdmittedTrace { repo: REPO, id: requested };
+                let mut forged = forged;
+                forged["executionTrace"] = json!("private-body");
+                let error = trace_response(trace, 0, &forged.to_string()).result.unwrap_err();
+                assert!(error.contains("code.trace") && !error.contains("private-body"), "{error}");
+            }
+        }
+        let mismatch = AdmittedTrace { repo: REPO, id: Some("different-id") };
+        assert!(trace_response(mismatch, 0, &reply).result.is_err());
+    }
 }

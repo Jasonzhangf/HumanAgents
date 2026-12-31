@@ -1581,13 +1581,20 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     ws_ro("code.op", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Code AST & search. Pattern defaults to literal matching; regex (|, .*, \\., ^) needs params.regex: true.",
         &[
-            req("action", StrEnum(&["query", "search", "symbols", "calls", "value_flow"]), ""),
+            req("action", StrEnum(&["query", "search", "symbols", "calls", "value_flow", "files", "slice", "git", "struct", "batch", "diff_impact", "locate_read", "trace"]), "Native CLI subcommand; batch child cmd uses hyphenated native CLI names (value-flow, diff-impact)."),
             opt("query", Str, ""),
             opt("symbol", Str, ""),
             opt("scope", Str, ""),
             opt("file", Str, ""),
             opt("limit", Num, ""),
-            opt("params", AnyObj, "search: {pattern, regex?: bool}; pattern defaults to literal matching. Regex (|, .*, \\., ^) needs regex: true."),
+            opt("filesOnly", Bool, "search: list matching file paths only."),
+            opt("count", Bool, "search: report match counts only."),
+            opt("multiline", Bool, "search: allow patterns spanning lines."),
+            opt("withTrace", Bool, "Append executionTrace and provenanceCommand to the compact answer."),
+            opt("compact", Bool, "Compact output mode (default for code.op; not combinable with batch)."),
+            opt("last", Bool, "trace: inspect the most recent run."),
+            opt("runId", Str, "trace: inspect the run with this id."),
+            opt("params", AnyObj, "search: {pattern, regex?: bool}; pattern defaults to literal matching. Regex (|, .*, \\., ^) needs regex: true. Nested params keys: files{glob,ext,depth,tree,stat,hidden,maxResults}; slice{ranges,maxTotalLines}; git{subcmd,rev,path,maxEntries}; struct{file,path,format}; diff_impact{rev,maxDepth}; locate_read{pattern|symbol,regex,word,contextLines,maxTotalLines}; batch.requests=[{id,cmd,args}] serialized to stdin JSON. Child cmd uses hyphenated native CLI names (value-flow, diff-impact); child args use CLI-style keys (range, max-total-lines, max-results). trace requires exactly one of last:true / runId; batch takes no outer compact."),
         ])
         .with_group(G::Code).expose(R::ALL),
     kr_mut("exec.op", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
@@ -2777,6 +2784,68 @@ mod routecodex_selection_tests {
                 assert!(description.contains(syntax), "missing {syntax}: {description}");
             }
         }
+    }
+
+    #[test]
+    fn p4a_code_contract_preserves_existing_actions_and_adds_canonical_actions() {
+        let row = lookup_op_contract("code.op").unwrap();
+        let action = row.params.iter().find(|p| p.name == "action").unwrap();
+        let ParamType::StrEnum(actions) = action.ty else {
+            panic!("code.op action must be a StrEnum");
+        };
+        for legacy in ["query", "search", "symbols", "calls", "value_flow"] {
+            assert!(actions.contains(&legacy), "missing legacy action {legacy}");
+        }
+        for added in [
+            "files",
+            "slice",
+            "git",
+            "struct",
+            "batch",
+            "diff_impact",
+            "locate_read",
+            "trace",
+        ] {
+            assert!(actions.contains(&added), "missing canonical action {added}");
+        }
+        assert_eq!(actions.len(), 13, "code.op must declare exactly 13 actions");
+        let mut sorted = actions.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), actions.len(), "duplicate code.op actions");
+    }
+
+    #[test]
+    fn p4a_code_contract_documents_trace_search_and_native_batch_shape() {
+        let row = lookup_op_contract("code.op").unwrap();
+        for name in ["withTrace", "compact", "last", "runId", "filesOnly", "count", "multiline"] {
+            let param = row
+                .params
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("missing code.op param {name}"));
+            assert!(matches!(param.ty, ParamType::Bool | ParamType::Int | ParamType::Str));
+        }
+        let params = row.params.iter().find(|p| p.name == "params").unwrap();
+        let desc = params.desc;
+        assert!(desc.contains("literal matching"));
+        assert!(desc.contains("regex: true"));
+        for fragment in ["requests", "id", "cmd", "args", "stdin JSON"] {
+            assert!(desc.contains(fragment), "missing batch shape fragment {fragment}: {desc}");
+        }
+        assert!(desc.contains("last:true / runId"), "missing trace exclusivity: {desc}");
+        for nested in [
+            "files{glob,ext,depth,tree,stat,hidden,maxResults}",
+            "slice{ranges,maxTotalLines}",
+            "git{subcmd,rev,path,maxEntries}",
+            "struct{file,path,format}",
+            "diff_impact{rev,maxDepth}",
+            "locate_read{pattern|symbol,regex,word,contextLines,maxTotalLines}",
+        ] {
+            assert!(desc.contains(nested), "missing nested params {nested}: {desc}");
+        }
+        assert!(desc.contains("value-flow, diff-impact"));
+        assert!(desc.contains("range, max-total-lines, max-results"));
     }
 
     #[test]

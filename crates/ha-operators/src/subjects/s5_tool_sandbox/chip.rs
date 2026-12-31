@@ -101,6 +101,7 @@ fn cleared_non_rejection_action(
     let code_intel = || {
         let BoundaryClearedTool::ExecCodeIntel {
             cli_args,
+            stdin_json,
             seatbelt_profile,
         } = cleared
         else {
@@ -108,6 +109,7 @@ fn cleared_non_rejection_action(
         };
         Some(AdmittedToolAction::ExecCodeIntel {
             cli_args: cli_args.clone(),
+            stdin_json: stdin_json.clone(),
             seatbelt_profile: seatbelt_profile.clone(),
         })
     };

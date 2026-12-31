@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 use super::*;
-use pipeline_runtime::operators::{cmp, logic};
+use crate::tool_ops::fs_sandbox::{canonicalize_or_normalize, path_starts_with_root};
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 pub(crate) fn arg_trimmed<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
     call.arguments
@@ -27,15 +28,256 @@ fn arg_is_active(call: &ToolCall, key: &str) -> bool {
         || arg_usize(call, key).is_some()
 }
 
+/// Repository-relative argument keys normalized (lowercased, no leading dashes) for boundary checks.
+fn path_keys_for_subcmd(subcmd: &str) -> Vec<&'static str> {
+    CODE_INTEL_PATH_KEY_TABLE
+        .iter()
+        .filter(|(s, _)| *s == subcmd)
+        .map(|(_, k)| *k)
+        .collect()
+}
+
+/// A repository-relative path is refused when it is absolute, contains `..`, or escapes the
+/// workspace after symlink resolution. Reads are confined to the workspace for code-intel.
+fn check_repo_relative_path(
+    workspace_root: &Path,
+    sandbox: &SandboxConfig,
+    raw: &str,
+) -> Result<(), String> {
+    let candidate = raw.trim();
+    mux::mux2_lazy(
+        candidate.is_empty() || candidate == ".",
+        candidate,
+        |_| Ok(()),
+        |candidate| {
+            mux::require(
+                !(Path::new(candidate).is_absolute() || candidate.starts_with('~')),
+                "repository-relative path required",
+            )
+            .map_err(|_| format!("code-intel path must be repository-relative: `{raw}`"))?;
+            mux::require(
+                !candidate.split('/').any(|seg| seg == ".."),
+                "path traversal rejected",
+            )
+            .map_err(|_| format!("code-intel path traversal rejected: `{raw}`"))?;
+            let joined = workspace_root.join(candidate);
+            let root_canon = canonicalize_or_normalize(workspace_root);
+            let target_canon = canonicalize_or_normalize(&joined);
+            mux::require(
+                path_starts_with_root(&target_canon, &root_canon),
+                "symlink escape rejected",
+            )
+            .map_err(|_| {
+                format!(
+                    "code-intel symlink escape rejected: `{raw}` resolves outside the workspace"
+                )
+            })?;
+            check_workspace_boundary(workspace_root, candidate, sandbox, false).map(|_| ())
+        },
+    )
+}
+
+/// Validates one flat argument map (top-level or a nested batch request `args`) for option
+/// injection and repository path escapes. `is_batch_child` also rejects boundary-override keys.
+fn validate_arg_map<'a, I>(
+    workspace_root: &Path,
+    sandbox: &SandboxConfig,
+    path_keys: &[&str],
+    entries: I,
+    is_batch_child: bool,
+) -> Result<(), String>
+where
+    I: IntoIterator<Item = (&'a String, &'a serde_json::Value)>,
+{
+    entries.into_iter().try_for_each(|(key, value)| {
+        let normalized = key.trim_start_matches('-').to_ascii_lowercase();
+        let field = normalized.as_str();
+        let permitted = !BATCH_FORBIDDEN_ARG_KEYS.contains(&field);
+        let Some(()) = permitted.then_some(()) else {
+            return Err(format!(
+                "code-intel argument `{key}` may not override repository/database/driver boundaries"
+            ));
+        };
+        let is_path = path_keys.contains(&field);
+        let check = |raw: &str| {
+            let option_value = raw.trim_start().starts_with("--");
+            let injection = option_value
+                && (is_batch_child || is_path || CODE_INTEL_OPTION_GUARD_KEYS.contains(&field));
+            let Some(()) = (!injection).then_some(()) else {
+                return Err(format!("option injection in `{key}`"));
+            };
+            let Some(()) = is_path.then_some(()) else {
+                return Ok(());
+            };
+            mux::priority_mux_lazy(
+                raw,
+                [
+                    (
+                        ["scope", "path"].contains(&field),
+                        (|raw: &str| raw.split(',').collect::<Vec<_>>()) as fn(&str) -> Vec<&str>,
+                    ),
+                    (["range", "ranges"].contains(&field), |raw: &str| {
+                        vec![raw.rsplit_once(':').map_or(raw, |(path, _)| path)]
+                    }),
+                ],
+                |raw| vec![raw],
+            )
+            .into_iter()
+            .try_for_each(|part| check_repo_relative_path(workspace_root, sandbox, part))
+        };
+        mux::mux_opt_lazy(value.as_str(), check, || {
+            mux::mux_opt_lazy(
+                value.as_array(),
+                |items| {
+                    items.iter().try_for_each(|item| {
+                        item.as_str()
+                            .ok_or_else(|| format!("invalid item in `{key}`"))
+                            .and_then(check)
+                    })
+                },
+                || {
+                    mux::select_result(
+                        !is_path && (!is_batch_child || value.is_boolean() || value.is_number()),
+                        (),
+                        format!("invalid value for `{key}`"),
+                    )
+                },
+            )
+        })
+    })
+}
+
+/// Validates a `batch` request payload: `requests=[{id, cmd, args}]` with native hyphenated
+/// child commands and CLI-style nested args (validated field-by-field, not just top-level flags).
+pub(crate) fn validate_batch_requests(
+    workspace_root: &Path,
+    sandbox: &SandboxConfig,
+    requests: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(items) = requests.as_array() else {
+        return Err("batch `requests` must be a JSON array of {id, cmd, args}".to_string());
+    };
+    items.iter().try_for_each(|item| {
+        let obj = item
+            .as_object()
+            .ok_or("batch request entries must be JSON objects")?;
+        obj.keys().try_for_each(|key| {
+            ["id", "cmd", "args"]
+                .contains(&key.as_str())
+                .then_some(())
+                .ok_or_else(|| format!("unsupported batch request field `{key}`"))
+        })?;
+        let id = obj.get("id").and_then(serde_json::Value::as_str);
+        id.filter(|id| !id.trim().is_empty())
+            .ok_or("batch child `id` must be a nonempty string")?;
+        let cmd = obj
+            .get("cmd")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let Some(()) = BATCH_CHILD_CMDS.contains(&cmd).then_some(()) else {
+            return Err(format!("unsupported batch child cmd `{cmd}`"));
+        };
+        let path_keys = path_keys_for_subcmd(cmd);
+        obj.get("args")
+            .map(|args| {
+                let args = args
+                    .as_object()
+                    .ok_or("batch child `args` must be an object")?;
+                validate_arg_map(workspace_root, sandbox, &path_keys, args, true)
+            })
+            .transpose()
+            .map(|_| ())
+    })
+}
+
+/// Validates every path-bearing and guarded argument for a code-intel call (top-level, plus
+/// nested batch requests for `batch`).
+pub(crate) fn validate_code_intel_arguments(
+    workspace_root: &Path,
+    sandbox: &SandboxConfig,
+    kind: CodeIntelToolKind,
+    call: &ToolCall,
+) -> Result<(), String> {
+    let spec = appsdk_table_engine::find_rule(CODE_INTEL_CLI_SPEC_TABLE, |s| s.kind == kind)
+        .map_err(|code| format!("CODE_INTEL_CLI_SPEC_TABLE conflict: {code}"))?
+        .ok_or_else(|| format!("CODE_INTEL_CLI_SPEC_TABLE missing spec for {kind:?}"))?;
+    let path_keys = path_keys_for_subcmd(spec.subcmd);
+    let is_batch = cmp::eq(kind, CodeIntelToolKind::Batch);
+    validate_arg_map(
+        workspace_root,
+        sandbox,
+        &path_keys,
+        call.arguments
+            .iter()
+            .filter(|(key, _)| logic::not(logic::and(is_batch, cmp::eq(key.as_str(), "requests")))),
+        false,
+    )?;
+    is_batch
+        .then(|| {
+            let requests = call
+                .arguments
+                .get("requests")
+                .ok_or("batch requires `requests`")?;
+            validate_batch_requests(workspace_root, sandbox, requests)
+        })
+        .unwrap_or(Ok(()))
+}
+
+/// Serializes `batch.requests` to the native stdin JSON array payload (`[{id, cmd, args}]`).
+pub(crate) fn build_batch_stdin_json(call: &ToolCall) -> Option<String> {
+    let requests = call.arguments.get("requests")?;
+    let items = requests.as_array()?;
+    let payload: Vec<serde_json::Value> = items
+        .iter()
+        .map(|item| {
+            let id = item.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            let cmd = item.get("cmd").cloned().unwrap_or(serde_json::Value::Null);
+            let args = item
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            serde_json::json!({"id": id, "cmd": cmd, "args": args})
+        })
+        .collect();
+    serde_json::to_string(&payload).ok()
+}
+
 pub(crate) fn build_code_intel_cli_args(
     kind: CodeIntelToolKind,
     repo: &str,
     call: &ToolCall,
 ) -> Result<Vec<String>, String> {
+    let Some(()) = (kind != CodeIntelToolKind::Trace).then_some(()) else {
+        return Err("code.trace requires typed selector admission".into());
+    };
     let spec = appsdk_table_engine::find_rule(CODE_INTEL_CLI_SPEC_TABLE, |s| s.kind == kind)
         .map_err(|code| format!("CODE_INTEL_CLI_SPEC_TABLE conflict: {code}"))?
         .ok_or_else(|| format!("CODE_INTEL_CLI_SPEC_TABLE missing spec for {kind:?}"))?;
     let mut cli_args: Vec<String> = vec![spec.subcmd.into(), "--repo".into(), repo.to_string()];
+
+    // `git` takes the allowlisted read-only verb before `--repo`.
+    let git_subcmd = (kind == CodeIntelToolKind::Git)
+        .then(|| {
+            arg_trimmed(call, "subcmd")
+                .filter(|s| GIT_READ_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(s)))
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .flatten();
+    let invalid_git_subcmd = (kind == CodeIntelToolKind::Git)
+        .then(|| {
+            git_subcmd.is_none().then(|| {
+                let raw = arg_trimmed(call, "subcmd").unwrap_or("");
+                format!(
+                    "invalid git subcmd '{raw}' (valid read-only: [{}])",
+                    GIT_READ_COMMANDS.join(", ")
+                )
+            })
+        })
+        .flatten();
+    let None = invalid_git_subcmd else {
+        return Err(invalid_git_subcmd.expect("invalid git subcmd message present"));
+    };
+    git_subcmd.map(|s| cli_args.insert(1, s));
 
     // Validate direction enum strictly per subcommand (no cross-subcommand reuse).
     let invalid_direction = arg_trimmed(call, "direction").and_then(|dir| {
@@ -63,6 +305,15 @@ pub(crate) fn build_code_intel_cli_args(
         return Err("--compact and --full are mutually exclusive".to_string());
     };
 
+    // `batch` forbids an outer `compact` flag (native stdin contract).
+    let batch_with_compact = logic::and(
+        cmp::eq(kind, CodeIntelToolKind::Batch),
+        compact_arg.is_some(),
+    );
+    let Some(()) = logic::not(batch_with_compact).then_some(()) else {
+        return Err("batch does not accept an outer --compact".to_string());
+    };
+
     spec.primary_flag.map(|(flag, keys)| {
         let val = keys.iter().find_map(|k| arg_trimmed(call, k)).unwrap_or("");
         cli_args.extend([flag.into(), val.into()]);
@@ -70,6 +321,43 @@ pub(crate) fn build_code_intel_cli_args(
     spec.str_flags.iter().for_each(|&(flag, key)| {
         arg_trimmed(call, key).map(|v| cli_args.extend([flag.into(), v.into()]));
     });
+    spec.repeatable_str_flags
+        .iter()
+        .for_each(|&(flag_kind, flag, key)| {
+            mux::mux2_lazy(
+                flag_kind == RepeatableStrFlag::Range,
+                &mut cli_args,
+                |cli_args| {
+                    // `--range` repeats per array element, with the legacy scalar alias preserved.
+                    let values: Vec<String> = call
+                        .arguments
+                        .get(key)
+                        .or_else(|| call.arguments.get("range"))
+                        .and_then(|v| v.as_array())
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|v| v.as_str())
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_else(|| {
+                            arg_trimmed(call, key)
+                                .or_else(|| arg_trimmed(call, "range"))
+                                .map(|v| vec![v.to_string()])
+                                .unwrap_or_default()
+                        });
+                    values
+                        .iter()
+                        .for_each(|v| cli_args.extend([flag.into(), v.clone()]));
+                },
+                |cli_args| {
+                    // `--scope` remains a single comma-separated value.
+                    arg_trimmed(call, key).map(|v| cli_args.extend([flag.into(), v.into()]));
+                },
+            )
+        });
     spec.bool_flags.iter().for_each(|&(flag, key)| {
         (arg_bool(call, key) == Some(true)).then(|| cli_args.push(flag.into()));
     });
@@ -79,7 +367,9 @@ pub(crate) fn build_code_intel_cli_args(
     spec.gated_num_flags
         .iter()
         .for_each(|&(flag, key, required_any)| {
-            let gate_open = required_any.iter().any(|req| arg_bool(call, req) == Some(true));
+            let gate_open = required_any
+                .iter()
+                .any(|req| arg_bool(call, req) == Some(true));
             gate_open
                 .then(|| arg_usize(call, key))
                 .flatten()
@@ -108,9 +398,79 @@ pub(crate) fn build_code_intel_cli_args(
         ),
         logic::or(full_arg == Some(true), compact_arg == Some(false)),
     );
-    let output_flag = use_full.then_some("--full").unwrap_or("--compact");
-    cli_args.push(output_flag.into());
+    // `Native` subcommands (`struct`, `batch`) take no output-mode flag at all.
+    let has_output_mode = logic::not(cmp::eq(spec.output_mode, OutputModePolicy::Native));
+    has_output_mode.then(|| {
+        let output_flag = use_full.then_some("--full").unwrap_or("--compact");
+        cli_args.push(output_flag.into());
+    });
+
+    // `--with-trace` is accepted only by the compact-default family; `batch` forbids outer compact.
+    let with_trace = logic::and(
+        arg_bool(call, "withTrace") == Some(true),
+        WITH_TRACE_OUTPUT_MODES
+            .iter()
+            .any(|m| cmp::eq(spec.output_mode, *m)),
+    );
+    with_trace.then(|| cli_args.push("--with-trace".into()));
+
+    // `batch` reads requests from stdin: emit `--stdin` and no outer output-mode flag.
+    let batch_stdin = cmp::eq(kind, CodeIntelToolKind::Batch);
+    batch_stdin.then(|| cli_args.push("--stdin".into()));
+
     Ok(cli_args)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TraceSelector<'a> {
+    run_id: Option<&'a str>,
+}
+
+impl<'a> TraceSelector<'a> {
+    fn plan_args(self, repo: &str) -> Vec<String> {
+        use crate::code_intel::nncode::NN_CODE_CALLER;
+        let mut args = vec!["trace".to_string()];
+        args.extend(mux::mux_opt_lazy(
+            self.run_id,
+            |id| vec!["--run-id".to_string(), id.to_string()],
+            || vec!["--last".to_string()],
+        ));
+        // Internal plan retains ownership scope until the adapter proves the explicit run ID.
+        args.extend(["--repo", repo, "--caller", NN_CODE_CALLER, "--compact"].map(String::from));
+        args
+    }
+
+    fn parse(call: &'a ToolCall) -> Result<Self, String> {
+        let caller_supplied = call
+            .arguments
+            .keys()
+            .any(|key| key.trim_start_matches('-').eq_ignore_ascii_case("caller"));
+        (!caller_supplied)
+            .then_some(())
+            .ok_or("code.trace caller is fixed to humanagent")?;
+        let invalid = || {
+            "code.trace requires exactly one selector: last=true or a nonempty runId".to_string()
+        };
+        let last = call
+            .arguments
+            .get("last")
+            .map(|v| v.as_bool().ok_or_else(invalid))
+            .transpose()?;
+        let run_id = call
+            .arguments
+            .get("runId")
+            .map(|v| {
+                v.as_str()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(invalid)
+            })
+            .transpose()?;
+        mux::select_result(
+            (last == Some(true) && run_id.is_none()) || (last != Some(true) && run_id.is_some()),
+            Self { run_id },
+            invalid(),
+        )
+    }
 }
 
 /// Chip 1: classifies tool wire name via `TOOL_SURFACE_ROUTE_TABLE` and validates required arguments.
@@ -135,9 +495,46 @@ pub(crate) fn classify_tool_surface(
                             format!("unknown tool surface: {name}"),
                         )));
                     };
-                    let cli_args =
-                        build_code_intel_cli_args(kind, &ctx.canonical_workspace_repo, &ctx.call)?;
-                    return Ok(ClassifiedToolSurface::CodeIntel { cli_args });
+                    let trace = cmp::eq(kind, CodeIntelToolKind::Trace).then(|| {
+                        validate_code_intel_arguments(
+                            &ctx.workspace_root,
+                            &ctx.sandbox,
+                            kind,
+                            &ctx.call,
+                        )
+                        .and_then(|()| TraceSelector::parse(&ctx.call))
+                        .map(|selector| selector.plan_args(&ctx.canonical_workspace_repo))
+                        .map_err(RejectionOutcome::Fail)
+                    });
+                    let Some(trace) = trace else {
+                        validate_code_intel_arguments(
+                            &ctx.workspace_root,
+                            &ctx.sandbox,
+                            kind,
+                            &ctx.call,
+                        )
+                        .map_err(|e| format!("code-intel boundary rejected: {e}"))?;
+                        let cli_args = build_code_intel_cli_args(
+                            kind,
+                            &ctx.canonical_workspace_repo,
+                            &ctx.call,
+                        )?;
+                        let stdin_json = cmp::eq(kind, CodeIntelToolKind::Batch)
+                            .then(|| build_batch_stdin_json(&ctx.call))
+                            .flatten();
+                        return Ok(ClassifiedToolSurface::CodeIntel {
+                            cli_args,
+                            stdin_json,
+                        });
+                    };
+                    return Ok(
+                        trace.map_or_else(ClassifiedToolSurface::Rejected, |cli_args| {
+                            ClassifiedToolSurface::CodeIntel {
+                                cli_args,
+                                stdin_json: None,
+                            }
+                        }),
+                    );
                 };
                 let Some(cmd) =
                     arg_trimmed(&ctx.call, "command").or_else(|| arg_trimmed(&ctx.call, "cmd"))
@@ -218,7 +615,11 @@ pub(crate) fn attribute_readonly_and_capability(
         let ClassifiedToolSurface::ReadFile { raw_path } = surface else {
             let ClassifiedToolSurface::WriteFile { raw_path } = surface else {
                 let ClassifiedToolSurface::EditFile { raw_path } = surface else {
-                    let ClassifiedToolSurface::CodeIntel { cli_args } = surface else {
+                    let ClassifiedToolSurface::CodeIntel {
+                        cli_args,
+                        stdin_json,
+                    } = surface
+                    else {
                         let ClassifiedToolSurface::ExecShell {
                             command,
                             timeout_ms,
@@ -261,7 +662,10 @@ pub(crate) fn attribute_readonly_and_capability(
                             pending_path_rejection,
                         });
                     };
-                    return Ok(CapabilityAttributedTool::CodeIntel { cli_args });
+                    return Ok(CapabilityAttributedTool::CodeIntel {
+                        cli_args,
+                        stdin_json,
+                    });
                 };
                 return Ok(CapabilityAttributedTool::EditFile { raw_path });
             };
@@ -292,14 +696,215 @@ mod tests {
 
     fn run_plan(call: ToolCall) -> AdmittedToolExecution {
         let ctx = ToolSandboxContext::from_runtime_with_canonical_repo(
-            Path::new("/tmp/repo"),
-            "/tmp/repo".to_string(),
+            Path::new("/Volumes/extension/tmp/humanagent"),
+            "/Volumes/extension/tmp/humanagent".to_string(),
             &SandboxConfig::default(),
             None,
             &call,
         );
         let exec = s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index: 0 });
         exec.expect("s5_tool_sandbox_plan should succeed")
+    }
+
+    #[test]
+    fn trace_selector_admits_only_scoped_last_or_internal_exact_id() {
+        for (selector, expected) in [
+            (
+                ("last", json!(true)),
+                vec![
+                    "trace",
+                    "--last",
+                    "--repo",
+                    "/Volumes/extension/tmp/humanagent",
+                    "--caller",
+                    "humanagent",
+                    "--compact",
+                ],
+            ),
+            (
+                ("runId", json!("request-1")),
+                vec![
+                    "trace",
+                    "--run-id",
+                    "request-1",
+                    "--repo",
+                    "/Volumes/extension/tmp/humanagent",
+                    "--caller",
+                    "humanagent",
+                    "--compact",
+                ],
+            ),
+        ] {
+            let call = make_code_call("code.trace", &[selector]);
+            let AdmittedToolExecution::Execute {
+                action: AdmittedToolAction::ExecCodeIntel { cli_args, .. },
+                ..
+            } = run_plan(call)
+            else {
+                panic!("valid trace selector must reach the sandboxed adapter");
+            };
+            assert_eq!(cli_args, expected);
+        }
+        for args in [
+            vec![],
+            vec![("last", json!(false))],
+            vec![("last", json!("true"))],
+            vec![("runId", json!(" "))],
+            vec![("last", json!(true)), ("runId", json!("request-1"))],
+            vec![("last", json!(true)), ("repo", json!("/foreign"))],
+            vec![("last", json!(true)), ("caller", json!("foreign"))],
+        ] {
+            let AdmittedToolExecution::ImmediateResult(result) =
+                run_plan(make_code_call("code.trace", &args))
+            else {
+                panic!("invalid or substituted trace selector reached the execution boundary");
+            };
+            assert!(!result.ok);
+        }
+    }
+
+    #[test]
+    fn batch_admits_request_objects_as_native_stdin() {
+        let requests = json!([{"id":"one","cmd":"search","args":{"pattern":"needle","scope":"."}}]);
+        let call = make_code_call("code.batch", &[("requests", requests.clone())]);
+        let AdmittedToolExecution::Execute {
+            action:
+                AdmittedToolAction::ExecCodeIntel {
+                    cli_args,
+                    stdin_json: Some(stdin),
+                    ..
+                },
+            ..
+        } = run_plan(call)
+        else {
+            panic!("valid batch request must reach the sandboxed adapter");
+        };
+        assert_eq!(
+            cli_args,
+            [
+                "batch",
+                "--repo",
+                "/Volumes/extension/tmp/humanagent",
+                "--stdin"
+            ]
+        );
+        assert_eq!(serde_json::from_str::<Value>(&stdin).unwrap(), requests);
+    }
+
+    #[test]
+    fn only_exact_batch_requests_uses_the_object_array_parser() {
+        let root = Path::new("/Volumes/extension/tmp/humanagent");
+        let sandbox = SandboxConfig::default();
+        let items = json!([{"id":"one","cmd":"search"}]);
+        for (kind, name, key) in [
+            (CodeIntelToolKind::Batch, "code.batch", "--requests"),
+            (CodeIntelToolKind::Batch, "code.batch", "Requests"),
+            (CodeIntelToolKind::Search, "code.search", "requests"),
+        ] {
+            let call = make_code_call(name, &[(key, items.clone())]);
+            assert_eq!(
+                validate_code_intel_arguments(root, &sandbox, kind, &call),
+                Err(format!("invalid item in `{key}`"))
+            );
+        }
+    }
+
+    #[test]
+    fn argument_value_routes_preserve_top_level_and_batch_contracts() {
+        let root = Path::new("/Volumes/extension/tmp/humanagent");
+        let sandbox = SandboxConfig::default();
+        for (key, value, batch, allowed) in [
+            ("scope", json!("."), false, true),
+            ("scope", json!(".,../outside"), false, false),
+            ("scope", json!("/outside"), false, false),
+            ("scope", json!("~/outside"), false, false),
+            ("scope", json!("--repo"), false, false),
+            ("scope", json!(true), false, false),
+            (
+                "ranges",
+                json!(["src/lib.rs:1-2", "../outside:3-4"]),
+                false,
+                false,
+            ),
+            (
+                "ranges",
+                json!(["src/lib.rs:1-2", "src/main.rs:3-4"]),
+                true,
+                true,
+            ),
+            ("pattern", json!("--repo"), false, true),
+            ("pattern", json!("--repo"), true, false),
+            ("regex", json!(true), true, true),
+            ("maxResults", json!(2), true, true),
+            ("unknown", json!(null), false, true),
+            ("unknown", json!({}), false, true),
+            ("unknown", json!(null), true, false),
+            ("unknown", json!({}), true, false),
+            ("unknown", json!([true]), false, false),
+            ("--repo", json!("."), false, false),
+        ] {
+            let call = make_code_call("code.search", &[(key, value)]);
+            assert_eq!(
+                validate_arg_map(root, &sandbox, &["scope", "ranges"], &call.arguments, batch)
+                    .is_ok(),
+                allowed,
+                "key={key} batch={batch} args={:?}",
+                call.arguments,
+            );
+        }
+    }
+
+    #[test]
+    fn git_read_verb_precedes_repo_flag() {
+        let call = make_code_call("code.git", &[("subcmd", json!("STATUS"))]);
+        let argv = build_code_intel_cli_args(CodeIntelToolKind::Git, "/repo", &call).unwrap();
+        assert_eq!(&argv[..4], ["git", "status", "--repo", "/repo"]);
+    }
+
+    #[test]
+    fn batch_rejects_nested_boundary_overrides_and_invalid_fields() {
+        let root = Path::new("/Volumes/extension/tmp/humanagent");
+        let sandbox = SandboxConfig::default();
+        for args in [
+            json!({"repo":"."}),
+            json!({"--db-path":"scratch.db"}),
+            json!({"external-driver":"driver"}),
+            json!({"scope":".,../outside"}),
+            json!({"scope":{"path":"."}}),
+            json!({"pattern":"--repo"}),
+            json!({"requests":[{"id":"two","cmd":"search"}]}),
+            json!(["--repo", "."]),
+        ] {
+            let requests = json!([{"id":"one","cmd":"search","args":args}]);
+            let reason = validate_batch_requests(root, &sandbox, &requests).unwrap_err();
+            let call = make_code_call("code.batch", &[("requests", requests)]);
+            assert_eq!(
+                validate_code_intel_arguments(root, &sandbox, CodeIntelToolKind::Batch, &call),
+                Err(reason)
+            );
+        }
+    }
+
+    #[test]
+    fn slice_emits_one_range_flag_per_flat_ranges_item() {
+        let call = make_code_call(
+            "code.slice",
+            &[("ranges", json!(["src/lib.rs:1-2", "src/lib.rs:5-6"]))],
+        );
+        let argv = build_code_intel_cli_args(CodeIntelToolKind::Slice, "/repo", &call).unwrap();
+        assert_eq!(
+            argv,
+            [
+                "slice",
+                "--repo",
+                "/repo",
+                "--range",
+                "src/lib.rs:1-2",
+                "--range",
+                "src/lib.rs:5-6",
+                "--compact"
+            ]
+        );
     }
 
     #[test]
@@ -514,7 +1119,8 @@ mod tests {
             "code.search",
             &[("pattern", json!("foo")), ("full", json!(true))],
         );
-        let argv = build_code_intel_cli_args(CodeIntelToolKind::Search, "/repo", &full_only).unwrap();
+        let argv =
+            build_code_intel_cli_args(CodeIntelToolKind::Search, "/repo", &full_only).unwrap();
         assert!(argv.contains(&"--full".to_string()));
         assert!(!argv.contains(&"--compact".to_string()));
 

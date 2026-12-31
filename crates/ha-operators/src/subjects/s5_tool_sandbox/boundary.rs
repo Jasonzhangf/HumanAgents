@@ -11,7 +11,11 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
     let sandbox_mode_policy = crate::fsm::lookup_sandbox_mode_policy(ctx.sandbox.mode);
     'out: {
         let CapabilityAttributedTool::Rejected(rej) = attributed else {
-            let CapabilityAttributedTool::CodeIntel { cli_args } = attributed else {
+            let CapabilityAttributedTool::CodeIntel {
+                cli_args,
+                stdin_json,
+            } = attributed
+            else {
                 let CapabilityAttributedTool::ReadFile { raw_path } = attributed else {
                     let CapabilityAttributedTool::WriteFile { raw_path } = attributed else {
                         let CapabilityAttributedTool::EditFile { raw_path } = attributed else {
@@ -234,23 +238,6 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
                 };
                 break 'out Ok(BoundaryClearedTool::ReadFile { resolved_path });
             };
-            let path_check = cli_args.windows(2).try_for_each(|pair| {
-                let is_path_flag = logic::or(
-                    cmp::eq(pair[0].as_str(), "--scope"),
-                    cmp::eq(pair[0].as_str(), "--anchor-file"),
-                );
-                let Some(()) = is_path_flag.then_some(()) else {
-                    return Ok(());
-                };
-                check_workspace_boundary(&ctx.workspace_root, &pair[1], &ctx.sandbox, false)
-                    .map(|_| ())
-            });
-            let Ok(()) = path_check else {
-                let Err(e) = path_check else {
-                    return Err("code-intel path boundary result missing".into());
-                };
-                break 'out Ok(BoundaryClearedTool::Rejected(RejectionOutcome::Denied(e)));
-            };
             let nn_node_access = evaluate_code_intel_sandbox_path_access(".nn-node")?;
             let seatbelt_needed = logic::and(
                 sandbox_mode_policy.enforce_workspace_path_and_seatbelt,
@@ -273,6 +260,7 @@ pub(crate) fn enforce_workspace_and_safety_boundary(
             };
             break 'out Ok(BoundaryClearedTool::ExecCodeIntel {
                 cli_args,
+                stdin_json,
                 seatbelt_profile,
             });
         };
