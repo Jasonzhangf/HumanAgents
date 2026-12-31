@@ -350,15 +350,6 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
     })
 }
 
-// @table:protocols object=AgyPlanStepStatusMap module=stream_fold_op protocol=agy_update_steps dir=in
-pub const AGY_PLAN_STEP_STATUS_TABLE: &[(&str, PlanStepStatus)] = &[
-    ("pending", PlanStepStatus::Pending),
-    ("in_progress", PlanStepStatus::InProgress),
-    ("done", PlanStepStatus::Done),
-    ("skipped", PlanStepStatus::Skipped),
-    ("failed", PlanStepStatus::Failed),
-];
-
 /// Parses AGY native `update_steps` tool parameters into HumanAgent `PlanStep` items.
 pub fn extract_agy_plan_steps(tool_name: &str, parameters: &Value) -> Option<Vec<PlanStep>> {
     if tool_name.trim() != "update_steps" {
@@ -377,9 +368,7 @@ pub fn extract_agy_plan_steps(tool_name: &str, parameters: &Value) -> Option<Vec
             .unwrap_or("pending")
             .trim()
             .to_ascii_lowercase();
-        let status = lut::lookup_value(AGY_PLAN_STEP_STATUS_TABLE, &status_raw.as_str())
-            .expect("unique table rule")
-            .unwrap_or(PlanStepStatus::Pending);
+        let status = PlanStepStatus::parse_loose(&status_raw).unwrap_or(PlanStepStatus::Pending);
         out.push(PlanStep {
             id: format!("step-{}", idx + 1),
             title: title.to_string(),

@@ -13,21 +13,7 @@ pub(crate) fn str_or<'a>(v: &'a Value, k1: &str, k2: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn plan_step_status_str(status: ha_types::PlanStepStatus) -> &'static str {
-    appsdk_table_engine::find_rule(
-        &[
-            (ha_types::PlanStepStatus::Pending, "pending"),
-            (ha_types::PlanStepStatus::InProgress, "in_progress"),
-            (ha_types::PlanStepStatus::Done, "done"),
-            (ha_types::PlanStepStatus::Edited, "edited"),
-            (ha_types::PlanStepStatus::Removed, "removed"),
-            (ha_types::PlanStepStatus::Failed, "failed"),
-            (ha_types::PlanStepStatus::Skipped, "skipped"),
-        ],
-        |(k, _)| *k == status,
-    )
-    .expect("unique plan step status label")
-    .map(|(_, v)| *v)
-    .unwrap_or("pending")
+    status.wire_label()
 }
 
 pub(crate) fn parse_plan_steps_value(v: &Value) -> Vec<ha_types::PlanStep> {
