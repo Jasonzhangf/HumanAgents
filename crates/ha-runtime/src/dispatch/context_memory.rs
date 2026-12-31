@@ -1161,6 +1161,8 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
                 next_goal_hint: next_goal,
                 hint_facts,
                 hint_artifacts: artifacts,
+                defer_on_steering: true,
+                from_goal_update: false,
             },
         );
         return Ok(serde_json::to_string(&json!({

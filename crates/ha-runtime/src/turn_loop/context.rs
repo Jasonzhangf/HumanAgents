@@ -2089,10 +2089,42 @@ impl KernelRuntime {
         Ok((assembled.messages, assembled.layout, initial_prompt))
     }
 
+    pub(crate) fn has_unseen_human_steering_after(
+        &self,
+        task_id: &str,
+        input_scan_seq: u64,
+        inbox_task_input_seq: u64,
+    ) -> bool {
+        let path = self.store.journal_path(task_id);
+        let mut entries = self.store.replay_tail(&path, 64, 64 * 1024);
+        if entries.first().is_none_or(|e| e.seq > input_scan_seq + 1) {
+            entries = self.store.replay(&path);
+        }
+        let slice = &entries[entries.partition_point(|e| e.seq <= input_scan_seq)..];
+        slice.iter().any(|entry| {
+            if entry.seq <= inbox_task_input_seq || entry.kind != "task.input" {
+                return false;
+            }
+            match task_input_spec(entry) {
+                Ok(spec) => spec.is_human_origin && spec.can_trigger_goal_update,
+                Err(_) => false,
+            }
+        })
+    }
+
     pub(crate) fn preload_pending_swarm_inputs(
         &self,
         task_id: &str,
         layout: &TurnLayout,
+    ) -> Result<(Vec<PreloadedSwarmInputEntry>, Option<u64>), ha_types::KernelError> {
+        self.preload_pending_swarm_inputs_with_options(task_id, layout, false)
+    }
+
+    pub(crate) fn preload_pending_swarm_inputs_with_options(
+        &self,
+        task_id: &str,
+        layout: &TurnLayout,
+        include_human_steering: bool,
     ) -> Result<(Vec<PreloadedSwarmInputEntry>, Option<u64>), ha_types::KernelError> {
         let path = self.store.journal_path(task_id);
         let mut entries = self.store.replay_tail(&path, 64, 64 * 1024);
@@ -2109,7 +2141,9 @@ impl KernelRuntime {
                 continue;
             }
             let spec = task_input_spec(entry)?;
-            if !spec.live_delivery {
+            if !spec.live_delivery
+                && !(include_human_steering && spec.is_human_origin && spec.can_trigger_goal_update)
+            {
                 continue;
             }
             let text_fn = || {
@@ -2484,6 +2518,31 @@ impl KernelRuntime {
         atomic_save_prompt: Option<&str>,
         server_calibrated_extra_tokens: usize,
     ) -> Result<(StepBudgetPlan, bool), RetryError> {
+        self.prepare_step_context_budget_calibrated_with_steering(
+            task_id,
+            snap,
+            layout,
+            request,
+            prompt,
+            budget_request,
+            atomic_save_prompt,
+            server_calibrated_extra_tokens,
+            false,
+        )
+    }
+
+    pub(crate) fn prepare_step_context_budget_calibrated_with_steering(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        layout: &mut TurnLayout,
+        request: &mut ModelRequest,
+        prompt: Option<&ModelMessage>,
+        budget_request: StepContextBudgetRequest,
+        atomic_save_prompt: Option<&str>,
+        server_calibrated_extra_tokens: usize,
+        include_human_steering: bool,
+    ) -> Result<(StepBudgetPlan, bool), RetryError> {
         let ctx_tunables = self.bedrock_tunables().context;
         let context_policy = turn_context_policy_from_tunables(&ctx_tunables);
         let budget = Budget::new_with_tunables(
@@ -2494,7 +2553,7 @@ impl KernelRuntime {
             &ctx_tunables,
         );
         let (preloaded_inputs, tail_last_seq) = self
-            .preload_pending_swarm_inputs(task_id, layout)
+            .preload_pending_swarm_inputs_with_options(task_id, layout, include_human_steering)
             .map_err(|err| context_error("context.input_source", err.to_string()))?;
         let saw_human_input = preloaded_inputs.iter().any(|e| e.is_human_origin);
 
@@ -4225,6 +4284,196 @@ mod checkpoint_version_transition_tests {
         );
         assert!(fresh_joined.contains("prototypes/edge-nav/index.html"));
         assert!(fresh_joined.contains("[task=task-child-9 seq=8->9] read_file docs/nav.md"));
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn live_goal_update_arms_coalescing_save_defers_on_steering_and_replaces_placeholder() {
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "ctx-goal-coalesce-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let holder = "proj-gc:explicit".to_string();
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: ha_types::PENDING_REQUIREMENT_TITLE.into(),
+                    directive: "完成第十二题猫咪穿火圈动画并交付".into(),
+                    project_id: Some("proj-gc".into()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(holder.clone()),
+                    agent_key: Some(holder.clone()),
+                    session_id: Some("main".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create task");
+        let tid = created.snapshot.task_id;
+        let jp = rt.store.journal_path(&tid);
+        rt.store
+            .append(&jp, "task.started", BTreeMap::from([("holder".into(), json!(holder))]))
+            .expect("start");
+
+        // 1. Placeholder title must NOT pollute initial goal:A text.
+        let snap = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        assert_eq!(snap.goal_patches.len(), 1);
+        assert!(
+            !snap.goal_patches[0].text.contains(ha_types::PENDING_REQUIREMENT_TITLE),
+            "goal:A must seed from directive instead of placeholder: {:?}",
+            snap.goal_patches[0].text
+        );
+        assert!(snap.goal_patches[0].text.contains("第十二题"));
+
+        // 2. Legacy placeholder in goal:A must be replaced cleanly when linking dispatched subtask.
+        rt.store
+            .append(
+                &jp,
+                "task.goal_amended",
+                BTreeMap::from([
+                    ("patchSeq".into(), json!(2u64)),
+                    ("goalId".into(), json!("goal:A")),
+                    ("goalStatus".into(), json!("active")),
+                    ("mode".into(), json!("replace")),
+                    ("text".into(), json!(ha_types::PENDING_REQUIREMENT_TITLE)),
+                ]),
+            )
+            .expect("inject legacy placeholder");
+        let snap_legacy = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        rt.write_scheduler()
+            .tasks
+            .insert(tid.clone(), Arc::new(snap_legacy));
+        let (_gid, _tags) = rt
+            .auto_register_dispatched_task_goal_tag(
+                &tid,
+                Some("goal:A"),
+                &["cat-fire-hoops".to_string()],
+                "原创猫咪穿火圈动画与离线验收",
+                &["task-sub-1".to_string()],
+                false,
+            )
+            .await;
+        let snap_linked = rt.store.rebuild_task_snapshot(&tid).unwrap();
+        let last_patch = snap_linked.goal_patches.last().expect("patch after link");
+        assert!(
+            !last_patch.text.contains(ha_types::PENDING_REQUIREMENT_TITLE),
+            "ticket_bug must not re-save placeholder title: {}",
+            last_patch.text
+        );
+        assert!(last_patch.text.contains("原创猫咪穿火圈动画与离线验收"));
+        assert!(last_patch.text.contains("[tags: cat-fire-hoops]"));
+
+        // 3. Live update_goal arms coalescing save; second update coalesces; explicit save wins.
+        let mk_update = |cid: &str, goal_id: &str, text: &str| ha_types::ToolCall {
+            call_id: cid.into(),
+            name: "task.update_goal".into(),
+            arguments: BTreeMap::from([
+                ("goalId".into(), json!(goal_id)),
+                ("mode".into(), json!("append")),
+                ("goalStatus".into(), json!("active")),
+                ("goal".into(), json!(text)),
+            ]),
+        };
+        let res1 = rt
+            .handle_kernel_tool_in_live_turn(
+                &tid,
+                &snap_linked,
+                &holder,
+                &mk_update("ug-1", "goal:A", "First update"),
+                &[],
+                None,
+            )
+            .await
+            .expect("ug-1");
+        assert!(res1.ok && res1.output.contains("\"atomicCompactionScheduled\":true"));
+        let res2 = rt
+            .handle_kernel_tool_in_live_turn(
+                &tid,
+                &snap_linked,
+                &holder,
+                &mk_update("ug-2", "goal:B", "Second update"),
+                &[],
+                None,
+            )
+            .await
+            .expect("ug-2");
+        assert!(res2.ok);
+        {
+            let st = rt.read_scheduler();
+            let pending = st
+                .pending_atomic_checkpoint_saves
+                .get(&tid)
+                .expect("pending atomic save");
+            assert!(pending.defer_on_steering);
+            assert!(pending.from_goal_update);
+            assert_eq!(pending.goal_id.as_deref(), Some("goal:B"));
+            assert_eq!(pending.next_goal_hint.as_deref(), Some("Second update"));
+        }
+        // Explicit checkpoint.save overwrites from_goal_update placeholder, and a later update_goal preserves it.
+        rt.write_scheduler().pending_atomic_checkpoint_saves.insert(
+            tid.clone(),
+            crate::PendingAtomicCheckpointSave {
+                reason: Some("explicit save".into()),
+                title_hint: Some("Explicit title".into()),
+                goal_id: Some("goal:A".into()),
+                tags: vec!["explicit".into()],
+                next_goal_hint: Some("Explicit next".into()),
+                hint_facts: vec!["fact-1".into()],
+                hint_artifacts: vec![],
+                defer_on_steering: true,
+                from_goal_update: false,
+            },
+        );
+        let res3 = rt
+            .handle_kernel_tool_in_live_turn(
+                &tid,
+                &snap_linked,
+                &holder,
+                &mk_update("ug-3", "goal:C", "Third update"),
+                &[],
+                None,
+            )
+            .await
+            .expect("ug-3");
+        assert!(res3.ok);
+        {
+            let st = rt.read_scheduler();
+            let pending = st
+                .pending_atomic_checkpoint_saves
+                .get(&tid)
+                .expect("explicit save preserved");
+            assert!(!pending.from_goal_update);
+            assert!(pending.defer_on_steering);
+            assert_eq!(pending.title_hint.as_deref(), Some("Explicit title"));
+            assert_eq!(pending.reason.as_deref(), Some("explicit save"));
+        }
+
+        // 4. has_unseen_human_steering_after detects new human steering after scan seq only.
+        let before_seq = rt.store.replay(&jp).last().map(|e| e.seq).unwrap_or(0);
+        assert!(!rt.has_unseen_human_steering_after(&tid, before_seq, 0));
+        rt.store
+            .append(
+                &jp,
+                "task.input",
+                BTreeMap::from([
+                    ("source".into(), json!("steer")),
+                    ("isSteer".into(), json!(true)),
+                    ("text".into(), json!("再补充一个验收条件")),
+                ]),
+            )
+            .expect("append steering");
+        assert!(rt.has_unseen_human_steering_after(&tid, before_seq, 0));
+        let after_seq = rt.store.replay(&jp).last().map(|e| e.seq).unwrap_or(0);
+        assert!(!rt.has_unseen_human_steering_after(&tid, after_seq, 0));
+
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
 }

@@ -216,6 +216,8 @@ pub struct PendingAtomicCheckpointSave {
     pub next_goal_hint: Option<String>,
     pub hint_facts: Vec<String>,
     pub hint_artifacts: Vec<String>,
+    pub defer_on_steering: bool,
+    pub from_goal_update: bool,
 }
 
 /// L1 Bounded Context: Runtime configuration, policy overrides, power/system metrics,

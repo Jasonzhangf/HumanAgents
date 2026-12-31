@@ -741,16 +741,41 @@ impl KernelRuntime {
                                 Some(snap.task_id.as_str()),
                             );
                             let patch_seq = snap.active_goal_patch_seq.saturating_add(1);
+                            let initial_goal_text = {
+                                let trimmed_title = snap.title.trim();
+                                let title_is_placeholder = trimmed_title.is_empty()
+                                    || trimmed_title == ha_types::PENDING_REQUIREMENT_TITLE;
+                                if title_is_placeholder {
+                                    let directive_line: String = snap
+                                        .directive
+                                        .split_whitespace()
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                        .chars()
+                                        .take(120)
+                                        .collect();
+                                    if directive_line.is_empty() {
+                                        snap.title.clone()
+                                    } else {
+                                        directive_line
+                                    }
+                                } else {
+                                    snap.title.clone()
+                                }
+                            };
                             let entry = crate::session_task_tags::append_task_goal_tag_patch(
                                 &self.store,
                                 &snap.task_id,
                                 &tag,
-                                &snap.title,
+                                &initial_goal_text,
                                 patch_seq,
                             )?;
-                            let tag_title = snap.title.clone();
                             crate::session_task_tags::apply_goal_patch_to_snapshot(
-                                &mut snap, &entry, &tag, &tag_title, patch_seq,
+                                &mut snap,
+                                &entry,
+                                &tag,
+                                &initial_goal_text,
+                                patch_seq,
                             );
                         }
                     }
