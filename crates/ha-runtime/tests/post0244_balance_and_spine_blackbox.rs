@@ -383,7 +383,7 @@ async fn topic_switch_chained_checkpoint_save_then_append_only_update_goal_prese
     assert_eq!(
         post_batch2_msgs[..5],
         post_batch1_msgs[..5],
-        "Batch 2 post-checkpoint task.update_goal MUST keep [System, Persona, Memory, Ckpt#1, Ckpt#2] prefix 100% byte-identical"
+        "Batch 2 post-checkpoint task.update_goal MUST keep [System, Persona, Memory, Ckpt#2, Directive] prefix 100% byte-identical"
     );
     assert!(
         post_batch2_msgs
@@ -393,25 +393,59 @@ async fn topic_switch_chained_checkpoint_save_then_append_only_update_goal_prese
     );
 
     let prefix_after_chain = assemble_prefix_messages(&rt, &tid, holder, ConsoleAgentRole::Explicit);
+    // Compaction-floor contract (BUG-proj-787818a8-0241): save-1 and save-2 are both
+    // Compacted (DirectSaveAndReset stamps every non-live-turn save), so the active spine
+    // floor selects only the latest Compacted checkpoint. The superseded Ckpt#1 body must
+    // NOT be replayed; [System, Persona, Memory] and the post-checkpoint directive stay.
     assert_eq!(
         prefix_after_chain.len(),
-        6,
-        "expected [System, Persona, Memory, Ckpt#1, Ckpt#2, Post-Ckpt Directive]"
+        5,
+        "expected [System, Persona, Memory, Ckpt#2, Post-Ckpt Directive]"
     );
     assert_eq!(
-        prefix_after_chain[..4],
-        prefix_before_steer[..4],
-        "prior prefix [0..4] MUST stay 100% byte-identical across topic-switch save + update_goal"
+        prefix_after_chain[..3],
+        prefix_before_steer[..3],
+        "static prefix [System, Persona, Memory] MUST stay 100% byte-identical across topic-switch save + update_goal"
     );
-    assert!(prefix_after_chain[4].content.contains("<checkpoint-entry "));
-    assert!(prefix_after_chain[4].content.contains(
+    let superseded_body = &prefix_before_steer[3].content;
+    assert!(
+        superseded_body.contains("<checkpoint-entry ") && superseded_body.contains("token.rs handles refresh"),
+        "pre-steer prefix slot 3 must be the Ckpt#1 entry carrying its save-1 fact"
+    );
+    let active_ckpt = &prefix_after_chain[3].content;
+    assert!(active_ckpt.contains("<checkpoint-entry "));
+    let final_snap_for_title = rt.store.rebuild_task_snapshot(&tid).expect("final snap");
+    assert_eq!(
+        final_snap_for_title.checkpoints.last().map(|c| c.title.as_str()),
+        Some("OAuth progress parked before billing topic"),
+        "active Ckpt#2 must be the last checkpoint in the tree"
+    );
+    assert!(active_ckpt.contains(
         "Verified refresh_token signature in src/token.rs before switching to billing timeout"
     ));
     assert!(
-        prefix_after_chain[5].content.contains("goal:A")
-            && prefix_after_chain[5].content.contains("goal:B"),
+        active_ckpt.contains("src/token.rs refresh_token signature verified"),
+        "active Ckpt#2 verified fact must be rendered: {active_ckpt}"
+    );
+    assert!(
+        active_ckpt.contains("Triage billing timeout while keeping goal:A parked"),
+        "active Ckpt#2 nextGoal must be rendered: {active_ckpt}"
+    );
+    assert!(
+        !active_ckpt.contains("OAuth phase 1") && !active_ckpt.contains("token.rs handles refresh"),
+        "superseded Ckpt#1 body/facts MUST NOT be replayed into live context: {active_ckpt}"
+    );
+    for m in &prefix_after_chain {
+        assert!(
+            !m.content.contains("OAuth phase 1") && !m.content.contains("token.rs handles refresh"),
+            "superseded Ckpt#1 body must be absent from every rebuilt prefix message"
+        );
+    }
+    assert!(
+        prefix_after_chain[4].content.contains("goal:A")
+            && prefix_after_chain[4].content.contains("goal:B"),
         "post-checkpoint directive block must retain goal:A and append goal:B: {}",
-        prefix_after_chain[5].content
+        prefix_after_chain[4].content
     );
     let final_snap = rt.store.rebuild_task_snapshot(&tid).expect("final snap");
     assert_eq!(

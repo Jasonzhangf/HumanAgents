@@ -67,6 +67,24 @@ fn semantic_compaction_floor_prevents_stale_artifact_resurrection() {
     );
     let spine = [&old_stale, &compacted, &post_terminal];
 
+    // The complete replayed message chain must obey the same floor as the active handoff,
+    // including when a previously committed budget fold covers superseded checkpoints.
+    let checkpoints = [old_stale.clone(), compacted.clone(), post_terminal.clone()];
+    for boundary in [0, 1, 2] {
+        let messages = ha_operators::context_op::render_append_only_checkpoint_messages(
+            &checkpoints,
+            Some(&post_terminal.checkpoint_id),
+            boundary,
+            &[],
+            &ha_operators::context_op::layers::HISTORY,
+        );
+        let input = messages.iter().map(|m| m.content.as_str()).collect::<String>();
+        assert!(!input.contains("stale fact") && !input.contains("8174233e-stale"),
+            "superseded checkpoint body replayed with fold boundary {boundary}: {input}");
+        assert!(input.contains("ckpt-compacted-boundary"));
+        assert!(input.contains("post turn note"));
+    }
+
     let (facts, artifacts) = merge_checkpoint_facts_and_artifacts_from_spine(&spine, &[], &[]);
     assert!(
         !artifacts.iter().any(|a| a.contains("8174233e-stale")),

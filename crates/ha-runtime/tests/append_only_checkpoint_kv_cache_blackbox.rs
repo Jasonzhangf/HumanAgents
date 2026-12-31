@@ -1,7 +1,9 @@
 //! Blackbox RED/GREEN regression suite for BUG-proj-787818a8-0243:
-//! End-to-end `KernelRuntime` compaction rewrite preserves byte-identical prefix
-//! `[System, Persona?, Memory?, Ckpt#1..#(K-1)]` across repeated `checkpoint.save` +
-//! `update_goal` calls, places updated `Directive` after the checkpoint chain, and keeps
+//! End-to-end `KernelRuntime` compaction rewrite keeps the static prefix
+//! `[System, Persona?, Memory?]` byte-identical across repeated `checkpoint.save` +
+//! `update_goal` calls, renders only the active semantically-compacted
+//! `<checkpoint-entry>` (BUG-proj-787818a8-0241 spine floor: superseded bodies stay in the
+//! WAL/tree but never replay), places the updated `Directive` after it, and keeps
 //! worker/lead cross-turn warm resume on `Resume::Continue`.
 
 use std::collections::BTreeMap;
@@ -71,7 +73,8 @@ async fn repeated_checkpoint_saves_and_goal_updates_keep_prior_chain_byte_identi
         .expect("task.started");
 
     let mut prev_msgs: Option<Vec<ModelMessage>> = None;
-    let mut prev_ckpt_end: Option<usize> = None;
+    let mut prev_ckpt_body: Option<String> = None;
+    let mut static_prefix_len: Option<usize> = None;
 
     for round in 1..=4usize {
         if round == 2 || round == 4 {
@@ -154,12 +157,39 @@ async fn repeated_checkpoint_saves_and_goal_updates_keep_prior_chain_byte_identi
                     .then_some(i)
             })
             .collect();
+        // BUG-proj-787818a8-0241 contract: every `checkpoint.op save` on this non-live-turn
+        // path is stamped `Compacted` (crates/ha-runtime/src/dispatch/context_memory.rs:1373,
+        // crates/ha-operators/src/checkpoint_op.rs:452-460 -> DirectSaveAndReset). The renderer
+        // therefore applies the semantic compaction spine floor
+        // (crates/ha-operators/src/checkpoint_op.rs:368-377, history.rs:409-416): superseded
+        // bodies stay in the WAL/tree but must never be replayed, so exactly the active
+        // `<checkpoint-entry>` renders at a stable slot.
         assert_eq!(
             ckpt_positions.len(),
-            round,
-            "expected {round} immutable <checkpoint-entry> messages, got {ckpt_positions:?}"
+            1,
+            "round {round} must render exactly the active compacted <checkpoint-entry>, got {ckpt_positions:?}"
         );
-        let ckpt_end = *ckpt_positions.last().unwrap() + 1;
+        let ckpt_end = ckpt_positions[0] + 1;
+        let rendered_ckpt = &rebuilt_msgs[ckpt_positions[0]].content;
+        assert!(
+            rendered_ckpt.contains(&ckpt_id),
+            "round {round} must render the active checkpoint {ckpt_id}, got: {rendered_ckpt}"
+        );
+        assert!(
+            rendered_ckpt.contains(&format!("ROUND-{round}-VERIFIED-FACT")),
+            "round {round} checkpoint body must carry its own verified facts, got: {rendered_ckpt}"
+        );
+        if let Some(superseded) = prev_ckpt_body.as_ref() {
+            assert!(
+                !rebuilt_msgs.iter().any(|m| &m.content == superseded),
+                "round {round} must not replay the superseded checkpoint body"
+            );
+        }
+        let prefix_len = *static_prefix_len.get_or_insert(ckpt_positions[0]);
+        assert_eq!(
+            ckpt_positions[0], prefix_len,
+            "round {round} checkpoint slot must stay stable for KV-cache prefix reuse"
+        );
         let directive_idx = layout.frozen_len - 1;
         assert!(
             rebuilt_msgs[directive_idx].content.contains("BASE-DIRECTIVE-V0"),
@@ -183,11 +213,11 @@ async fn repeated_checkpoint_saves_and_goal_updates_keep_prior_chain_byte_identi
         }
         assert_eq!(layout.frozen_len, directive_idx + 1);
 
-        if let (Some(prev), Some(prev_end)) = (prev_msgs.as_ref(), prev_ckpt_end) {
+        if let Some(prev) = prev_msgs.as_ref() {
             assert_eq!(
-                rebuilt_msgs[..prev_end],
-                prev[..prev_end],
-                "prefix [0..{prev_end}] must stay 100% byte-identical after round {round} checkpoint save"
+                rebuilt_msgs[..prefix_len],
+                prev[..prefix_len],
+                "static prefix [0..{prefix_len}] must stay 100% byte-identical after round {round} checkpoint save"
             );
         }
 
@@ -210,8 +240,8 @@ async fn repeated_checkpoint_saves_and_goal_updates_keep_prior_chain_byte_identi
             .expect("read handled");
         assert!(read_res.ok && read_res.output.contains(&format!("ROUND-{round}-VERIFIED-FACT")));
 
+        prev_ckpt_body = Some(rebuilt_msgs[ckpt_positions[0]].content.clone());
         prev_msgs = Some(rebuilt_msgs);
-        prev_ckpt_end = Some(ckpt_end);
     }
 
     drop(std::fs::remove_dir_all(&dir));
