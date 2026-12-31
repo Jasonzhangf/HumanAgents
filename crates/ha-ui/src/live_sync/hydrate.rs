@@ -799,6 +799,7 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
         store.provider_model.turbo_enabled = mode.eq_ignore_ascii_case("turbo");
     });
     on_some(rt.global_paused, |paused| { store.remote_flags.global_paused = paused; });
+    on_some(rt.restarting_freeze, |frozen| { store.remote_flags.restarting_freeze = frozen; });
 
     let def_prov = rt.default_provider.unwrap_or_default();
     let def_model = rt.default_model.unwrap_or_default();

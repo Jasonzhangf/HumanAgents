@@ -6,6 +6,12 @@ enum DaemonRules {
     static let defaultLocalEndpoint = "http://127.0.0.1:10086"
     static let bundledHelperRelativePath = "Contents/Helpers/humanagent-rs"
     static let bundledUIRelativePath = "Contents/Resources/ui"
+    /// `~/.humanagent/releases/current` is a symlink pointing directly to the active `humanagent-rs` binary
+    /// (on some setups a release directory containing `humanagent-rs` may also exist).
+    static let currentReleaseRelativePath = "releases/current"
+    static let currentReleaseNestedBinaryRelativePath = "releases/current/humanagent-rs"
+    static let launchAgentPlistRelativePath = "Library/LaunchAgents/ai.humanagent.daemon.plist"
+    static let launchAgentLabel = "ai.humanagent.daemon"
 
     static func isLocalLoopbackEndpoint(_ endpoint: String) -> Bool {
         guard let url = URL(string: endpoint), let host = url.host?.lowercased() else { return false }
@@ -23,6 +29,37 @@ enum DaemonRules {
 
     static func bundledUIResourceURL(bundleURL: URL) -> URL {
         bundleURL.appendingPathComponent(bundledUIRelativePath)
+    }
+
+    static func currentReleaseBinaryURL(dataRoot: URL) -> URL {
+        dataRoot.appendingPathComponent(currentReleaseRelativePath)
+    }
+
+    static func launchAgentPlistURL(homeURL: URL) -> URL {
+        homeURL.appendingPathComponent(launchAgentPlistRelativePath)
+    }
+
+    /// Prefer the latest OTA release binary (`~/.humanagent/releases/current`, which symlinks
+    /// directly to the active `humanagent-rs` binary) when executable so standalone launches never
+    /// regress to a stale bundled helper.
+    static func preferredDaemonBinaryURL(
+        dataRoot: URL,
+        bundleURL: URL,
+        fileManager: FileManager = .default
+    ) -> URL {
+        let direct = currentReleaseBinaryURL(dataRoot: dataRoot).resolvingSymlinksInPath()
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: direct.path, isDirectory: &isDir), !isDir.boolValue,
+           fileManager.isExecutableFile(atPath: direct.path) {
+            return direct
+        }
+        let nested = dataRoot.appendingPathComponent(currentReleaseNestedBinaryRelativePath).resolvingSymlinksInPath()
+        isDir = false
+        if fileManager.fileExists(atPath: nested.path, isDirectory: &isDir), !isDir.boolValue,
+           fileManager.isExecutableFile(atPath: nested.path) {
+            return nested
+        }
+        return bundledHelperURL(bundleURL: bundleURL)
     }
 }
 
@@ -53,6 +90,8 @@ final class DaemonManager {
     var onUnexpectedExit: (() -> Void)?
 
     private let fileManager = FileManager.default
+    private let homeURL: URL
+    private let bundleURL: URL
     private let dataRoot: URL
     private let uiRoot: URL
     private let localEndpoint: String
@@ -70,6 +109,8 @@ final class DaemonManager {
          homeURL: URL = FileManager.default.homeDirectoryForCurrentUser,
          localEndpoint: String = DaemonRules.defaultLocalEndpoint) {
         let dataRoot = homeURL.appendingPathComponent(".humanagent", isDirectory: true)
+        self.homeURL = homeURL
+        self.bundleURL = bundleURL
         self.dataRoot = dataRoot
         self.uiRoot = dataRoot.appendingPathComponent("ui", isDirectory: true)
         self.localEndpoint = localEndpoint
@@ -121,12 +162,31 @@ final class DaemonManager {
 
     // MARK: - Launch
 
-    /// Probe first, then spawn the bundled helper only when the local port has no healthy daemon.
+    /// Probe first, wait for any live `runtime.lock` holder (such as launchd boot recovery),
+    /// kickstart the LaunchAgent if installed, and spawn a preferred local binary only as last resort.
     func ensureLocalDaemon(completion: @escaping (DaemonEnsureResult) -> Void) {
         workQueue.async { [weak self] in
             guard let self else { return }
             if Self.probeHealth(endpoint: self.localEndpoint) {
                 DispatchQueue.main.async { completion(.reused) }
+                return
+            }
+            if self.waitForExistingLockHolder(timeout: 25) {
+                DispatchQueue.main.async { completion(.reused) }
+                return
+            }
+            let plistURL = DaemonRules.launchAgentPlistURL(homeURL: self.homeURL)
+            if self.fileManager.fileExists(atPath: plistURL.path) {
+                self.kickstartLaunchAgent()
+                if self.waitForHealthOrLiveLock(timeout: 15) {
+                    DispatchQueue.main.async { completion(.reused) }
+                    return
+                }
+            }
+            if let pid = self.readRuntimeLockPid(), Self.isProcessAlive(pid: pid) {
+                DispatchQueue.main.async {
+                    completion(.failed("已有守护进程 (PID \(pid)) 持有 runtime.lock，但未在等待窗口内通过健康检查"))
+                }
                 return
             }
             do {
@@ -151,6 +211,50 @@ final class DaemonManager {
         }
     }
 
+    private func waitForExistingLockHolder(timeout: TimeInterval) -> Bool {
+        guard let pid = readRuntimeLockPid(), Self.isProcessAlive(pid: pid) else {
+            return false
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if Self.probeHealth(endpoint: localEndpoint, timeout: 0.5) {
+                return true
+            }
+            if !Self.isProcessAlive(pid: pid) {
+                return false
+            }
+            usleep(300_000)
+        }
+        return Self.probeHealth(endpoint: localEndpoint, timeout: 0.5)
+    }
+
+    private func waitForHealthOrLiveLock(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if Self.probeHealth(endpoint: localEndpoint, timeout: 0.5) {
+                return true
+            }
+            usleep(300_000)
+        }
+        return Self.probeHealth(endpoint: localEndpoint, timeout: 0.5)
+    }
+
+    private func kickstartLaunchAgent() {
+        let target = "gui/\(getuid())/\(DaemonRules.launchAgentLabel)"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        proc.arguments = ["kickstart", target]
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            NSLog("[HumanAgentMac] launchctl kickstart \(target) failed: \(error.localizedDescription)")
+        }
+    }
+
     private func spawnDaemon() throws -> Int32 {
         stateLock.lock()
         if let existing = process, existing.isRunning {
@@ -160,8 +264,13 @@ final class DaemonManager {
         }
         stateLock.unlock()
 
-        guard fileManager.isExecutableFile(atPath: bundledHelperURL.path) else {
-            throw SpawnError(message: "应用内置的 humanagent-rs 不可执行：\(bundledHelperURL.path)")
+        let helperURL = DaemonRules.preferredDaemonBinaryURL(
+            dataRoot: dataRoot,
+            bundleURL: bundleURL,
+            fileManager: fileManager
+        )
+        guard fileManager.isExecutableFile(atPath: helperURL.path) else {
+            throw SpawnError(message: "可用的 humanagent-rs 不可执行：\(helperURL.path)")
         }
         try prepareDirectoriesAndSeedUI()
 
@@ -175,7 +284,7 @@ final class DaemonManager {
         }
 
         let proc = Process()
-        proc.executableURL = bundledHelperURL
+        proc.executableURL = helperURL
         proc.arguments = DaemonRules.serveArguments(dataRoot: dataRoot.path, uiRoot: uiRoot.path, port: port)
         proc.currentDirectoryURL = dataRoot
         var env: [String: String] = [

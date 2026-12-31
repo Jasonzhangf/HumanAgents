@@ -2557,6 +2557,9 @@ pub fn ingest_sse_event(
             tail_ok && (kind == "daemon.update_ready" || kind.starts_with("ota.")),
             || push_get_effect(store, "ota_status", "api/daemon/update/status"),
         );
+        when(tail_ok && kind == "daemon.restarting", || {
+            store.remote_flags.restarting_freeze = true;
+        });
         when(
             tail_ok
                 && kind == "swarm.board_message"

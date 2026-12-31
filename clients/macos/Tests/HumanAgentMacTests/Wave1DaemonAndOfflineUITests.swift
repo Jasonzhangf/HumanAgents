@@ -29,6 +29,59 @@ final class DaemonRulesTests: XCTestCase {
             DaemonRules.bundledUIResourceURL(bundleURL: bundle).path,
             "/Applications/HumanAgent.app/Contents/Resources/ui"
         )
+        let home = URL(fileURLWithPath: "/Users/a")
+        XCTAssertEqual(
+            DaemonRules.launchAgentPlistURL(homeURL: home).path,
+            "/Users/a/Library/LaunchAgents/ai.humanagent.daemon.plist"
+        )
+    }
+
+    func testPreferredDaemonBinaryPrefersExecutableCurrentReleaseSymlink() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("ha-daemon-bin-test-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+
+        let dataRoot = root.appendingPathComponent(".humanagent")
+        let bundleURL = root.appendingPathComponent("HumanAgent.app")
+        let releaseDir = dataRoot.appendingPathComponent("releases/rel-v2")
+        let currentDir = dataRoot.appendingPathComponent("releases/current")
+        let helperURL = DaemonRules.bundledHelperURL(bundleURL: bundleURL)
+
+        try fm.createDirectory(at: releaseDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: helperURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let releaseBin = releaseDir.appendingPathComponent("humanagent-rs")
+        try Data("#!/bin/sh\n".utf8).write(to: releaseBin)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: releaseBin.path)
+        // Production layout: releases/current symlinks directly to the humanagent-rs binary file.
+        try fm.createSymbolicLink(at: currentDir, withDestinationURL: releaseBin)
+
+        // Non-executable current release falls back to bundled helper.
+        XCTAssertEqual(
+            DaemonRules.preferredDaemonBinaryURL(dataRoot: dataRoot, bundleURL: bundleURL, fileManager: fm).path,
+            helperURL.path
+        )
+
+        // Executable current release symlink target is preferred over bundled helper.
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: releaseBin.path)
+        XCTAssertEqual(
+            DaemonRules.preferredDaemonBinaryURL(dataRoot: dataRoot, bundleURL: bundleURL, fileManager: fm).path,
+            releaseBin.resolvingSymlinksInPath().path
+        )
+
+        // Missing current release falls back to bundled helper.
+        try fm.removeItem(at: currentDir)
+        XCTAssertEqual(
+            DaemonRules.preferredDaemonBinaryURL(dataRoot: dataRoot, bundleURL: bundleURL, fileManager: fm).path,
+            helperURL.path
+        )
+
+        // Directory symlink fallback (releases/current -> rel-v2/) also resolves nested binary.
+        try fm.createSymbolicLink(at: currentDir, withDestinationURL: releaseDir)
+        XCTAssertEqual(
+            DaemonRules.preferredDaemonBinaryURL(dataRoot: dataRoot, bundleURL: bundleURL, fileManager: fm).path,
+            releaseBin.resolvingSymlinksInPath().path
+        )
     }
 }
 

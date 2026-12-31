@@ -1416,6 +1416,7 @@ impl KernelRuntime {
             "providers": providers,
             "startupGate": self.get_startup_inference_gate(),
             "pauseState": self.get_inference_pause_state(),
+            "restartingFreeze": self.is_restarting_freeze(),
             "topology": self.get_runtime_topology(),
             "patrolJobs": self.project_patrol_jobs_for_overview(None),
             "pendingTimers": self

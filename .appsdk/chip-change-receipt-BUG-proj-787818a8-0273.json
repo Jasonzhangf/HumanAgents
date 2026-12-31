@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-ota-freeze-handover-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0273",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/ota_op.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/store.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "python3 -c \"import subprocess,sys; ota=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:crates/ha-operators/src/ota_op.rs\\\"],text=True); chip=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:crates/ha-ui/src/chips/borderless_stream_chip.rs\\\"],text=True); miss=[k for k,ok in [(\\\"MACOS_SELF_RESTART_POLICY_TABLE\\\",\\\"MACOS_SELF_RESTART_POLICY_TABLE\\\" in ota),(\\\"ha-restarting-freeze-banner\\\",\\\"ha-restarting-freeze-banner\\\" in chip)] if not ok]; print(\\\"missing:\\\", miss); sys.exit(1 if miss else 0)\"",
+    "exit_code": 1,
+    "stdout_tail": "missing: ['MACOS_SELF_RESTART_POLICY_TABLE', 'ha-restarting-freeze-banner']\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:22:30Z"
+  },
+  "blackbox_repro": {
+    "cmd": "python3 -c \"import subprocess,sys; si=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:crates/ha-server/src/daemon/service_install.rs\\\"],text=True); pr=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:crates/ha-runtime/src/projection.rs\\\"],text=True); sy=subprocess.check_output([\\\"git\\\",\\\"show\\\",\\\"origin/main:crates/ha-server/src/routes/system.rs\\\"],text=True); miss=[k for k,ok in [(\\\"resolve_macos_self_restart_plan\\\",\\\"resolve_macos_self_restart_plan\\\" in si),(\\\"projection.restartingFreeze\\\",\\\"restartingFreeze\\\" in pr),(\\\"health.restartingFreeze\\\",\\\"restartingFreeze\\\" in sy)] if not ok]; print(\\\"missing:\\\", miss); sys.exit(1 if miss else 0)\"",
+    "exit_code": 1,
+    "stdout_tail": "missing: ['resolve_macos_self_restart_plan', 'projection.restartingFreeze', 'health.restartingFreeze']\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:22:31Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ota-freeze-handover cargo test -p ha-operators --lib ota_op && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ota-freeze-handover cargo test -p ha-ui --lib restarting_freeze_banner",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest ota_op::tests::control_plane_snapshot_list_excludes_task_wals ... ok\ntest ota_op::tests::macos_self_restart_policy_always_exits_and_hands_over_when_plist_exists ... ok\ntest ota_op::tests::lkg_backup_entry_serde_is_backward_compatible ... ok\ntest ota_op::tests::post_upgrade_watchdog_table_decisions ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 193 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest chips::borderless_stream_chip::tests::restarting_freeze_banner_and_pulse_dot_reflect_remote_flag ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 181 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "  |\n    |     field in this variant\n    |\n    = note: `AskOptionWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n163 -     Other(Value),\n163 +     Other(()),\n    |\n\nwarning: field `0` is never read\n   --> crates/ha-ui/src/live_sync/wire_dto.rs:356:11\n    |\n356 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `ProviderModelWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n356 -     Other(Value),\n356 +     Other(()),\n    |\n\nwarning: `ha-ui` (lib test) generated 10 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-ota-freeze-handover/debug/deps/ha_ui-3b0c697332769a04)\n",
+    "ran_at": "2026-12-31T06:22:31Z"
+  },
+  "blackbox_green": {
+    "cmd": "python3 -c \"import json,pathlib,subprocess,sys; d=json.loads(subprocess.check_output([\\\"python3\\\",\\\"scripts/tools/chip-netlist.py\\\",\\\"build\\\",\\\"--root\\\",\\\".\\\"],text=True)); t=set(d[\\\"file_index\\\"][\\\"crates/ha-operators/src/ota_op.rs\\\"][\\\"tables\\\"]); assert \\\"decisions:MacOsSelfRestartPlan\\\" in t, t; si=pathlib.Path(\\\"crates/ha-server/src/daemon/service_install.rs\\\").read_text(); pr=pathlib.Path(\\\"crates/ha-runtime/src/projection.rs\\\").read_text(); sy=pathlib.Path(\\\"crates/ha-server/src/routes/system.rs\\\").read_text(); assert \\\"resolve_macos_self_restart_plan\\\" in si and \\\"restartingFreeze\\\" in pr and \\\"restartingFreeze\\\" in sy; print(\\\"ok: table+wiring verified\\\")\"",
+    "exit_code": 0,
+    "stdout_tail": "ok: table+wiring verified\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:22:37Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T06:22:42Z",
+  "bug_bound_at": "2026-12-31T06:22:31Z",
+  "verified_at": "2026-12-31T06:22:42Z"
+}

@@ -41,6 +41,7 @@ pub async fn health(State(st): State<AppState>) -> Json<Value> {
             "role": cluster.role,
             "leaseEpoch": cluster.lease_epoch,
             "activeCeoNodeId": cluster.active_ceo_node_id,
+            "restartingFreeze": rt.is_restarting_freeze(),
         })
     })
     .await

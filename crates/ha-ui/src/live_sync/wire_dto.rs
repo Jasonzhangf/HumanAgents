@@ -1284,6 +1284,8 @@ struct RuntimeTasksWire {
     mode: Option<Value>,
     #[serde(alias = "pause_state", deserialize_with = "wire_pause_state")]
     pause_state: Option<bool>,
+    #[serde(alias = "restarting_freeze", deserialize_with = "wire_bool")]
+    restarting_freeze: Option<bool>,
     #[serde(alias = "default_provider", deserialize_with = "wire_string")]
     default_provider: Option<String>,
     #[serde(alias = "default_model", deserialize_with = "wire_string")]
@@ -1310,6 +1312,7 @@ pub(crate) struct RuntimeTasksHydration {
     pub(crate) busy_input_mode: Option<String>,
     pub(crate) sandbox_mode: Option<String>,
     pub(crate) global_paused: Option<bool>,
+    pub(crate) restarting_freeze: Option<bool>,
     pub(crate) default_provider: Option<String>,
     pub(crate) default_model: Option<String>,
     pub(crate) providers: Option<Vec<Value>>,
@@ -1349,6 +1352,7 @@ pub(crate) fn parse_runtime_tasks_hydration(val: &Value) -> RuntimeTasksHydratio
         busy_input_mode: wire.busy_input_mode,
         sandbox_mode,
         global_paused: wire.pause_state,
+        restarting_freeze: wire.restarting_freeze,
         default_provider: wire.default_provider,
         default_model: wire.default_model,
         providers: wire.providers,
@@ -2506,6 +2510,7 @@ mod tests {
             "busyInputMode": "queue",
             "sandboxMode": "turbo",
             "pauseState": {"globalPaused": true},
+            "restartingFreeze": true,
             "defaultProvider": "rcc",
             "defaultModel": "gpt-5.4",
             "providers": [{"id": "rcc", "models": ["gpt-5.4"]}],
@@ -2526,6 +2531,9 @@ mod tests {
         assert_eq!(rt.busy_input_mode.as_deref(), Some("queue"));
         assert_eq!(rt.sandbox_mode.as_deref(), Some("turbo"));
         assert_eq!(rt.global_paused, Some(true));
+        assert_eq!(rt.restarting_freeze, Some(true));
+        let not_frozen = parse_runtime_tasks_hydration(&json!({"restartingFreeze": false}));
+        assert_eq!(not_frozen.restarting_freeze, Some(false));
         assert_eq!(rt.default_provider.as_deref(), Some("rcc"));
         assert_eq!(rt.task_items.as_ref().unwrap().len(), 1);
         assert!(rt.is_active_slice);
