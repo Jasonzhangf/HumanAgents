@@ -35,6 +35,14 @@ pub const SYNTHETIC_WRAPPER_PREFIX_TABLE: &[SyntheticWrapperPrefixRow] = &[
     SyntheticWrapperPrefixRow { prefix: "<abandoned-branches>", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
     SyntheticWrapperPrefixRow { prefix: "<checkpoint-resume", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
     SyntheticWrapperPrefixRow { prefix: "<boot-recovery-notice", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
+    SyntheticWrapperPrefixRow { prefix: "<checkpoint-pacing-hint", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
+    SyntheticWrapperPrefixRow { prefix: "<inflight-project-tasks", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
+    SyntheticWrapperPrefixRow { prefix: "<goal-update-check>", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
+    SyntheticWrapperPrefixRow { prefix: "<session-task-tags>", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
+    SyntheticWrapperPrefixRow { prefix: "<workspace-orientation", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
+    SyntheticWrapperPrefixRow { prefix: "<swarm-board-delta", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
+    SyntheticWrapperPrefixRow { prefix: "<global-ceo-situation-digest>", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
+    SyntheticWrapperPrefixRow { prefix: "<charter-exploration-nudge", stops_warm_prefix_lock: true, strip_from_retained_tail: true },
 ];
 
 pub fn lookup_synthetic_wrapper_prefix(content: &str) -> Option<&'static SyntheticWrapperPrefixRow> {
@@ -2429,9 +2437,11 @@ pub fn enrich_checkpoint_with_subtree_evidence(
         entries,
         kind,
         workspace_fingerprint,
-        extra_file_changes,
-        extra_changed_paths,
-        extra_lookups,
+        SubtreeCheckpointEvidence {
+            extra_file_changes,
+            extra_changed_paths,
+            extra_lookups,
+        },
         false,
     );
 }
@@ -2451,26 +2461,34 @@ pub fn enrich_semantically_compacted_checkpoint(
         entries,
         kind,
         workspace_fingerprint,
-        &[],
-        &[],
-        &[],
+        SubtreeCheckpointEvidence {
+            extra_file_changes: &[],
+            extra_changed_paths: &[],
+            extra_lookups: &[],
+        },
         true,
     );
     prepared.set_compaction_status(ha_types::CheckpointCompactionStatus::Compacted);
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SubtreeCheckpointEvidence<'a> {
+    extra_file_changes: &'a [ha_types::FileChangeRecord],
+    extra_changed_paths: &'a [String],
+    extra_lookups: &'a [String],
+}
+
 fn enrich_checkpoint_inner(
     prepared: &mut PreparedCheckpoint,
     snap: &TaskSnapshot,
     entries: &[ha_types::JournalEntry],
     kind: ha_types::CheckpointKind,
     workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
-    extra_file_changes: &[ha_types::FileChangeRecord],
-    extra_changed_paths: &[String],
-    extra_lookups: &[String],
+    subtree: SubtreeCheckpointEvidence<'_>,
     replace_spine_semantics: bool,
 ) {
+    let extra_file_changes = subtree.extra_file_changes;
+    let extra_changed_paths = subtree.extra_changed_paths;
+    let extra_lookups = subtree.extra_lookups;
     let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
         &snap.checkpoints,
         snap.active_checkpoint_id.as_deref(),

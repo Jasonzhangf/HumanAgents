@@ -189,38 +189,45 @@ fn preview_arguments(canonical: &str, max_chars: usize) -> String {
     )
 }
 
-fn format_reminder(tier: RepeatReminderTier, tool_name: &str, count: u32, canonical_args: &str) -> Option<String> {
+fn format_reminder_for_role(
+    tier: RepeatReminderTier,
+    tool_name: &str,
+    count: u32,
+    canonical_args: &str,
+    role: GoalPersistenceRole,
+) -> Option<String> {
     let is_gentle = cmp::eq(tier, RepeatReminderTier::Gentle);
     let is_detailed = cmp::eq(tier, RepeatReminderTier::Detailed);
+    let persistence = evaluate_goal_persistence_policy(ObstacleClass::SameRouteRepeatedFailure, role).guidance;
     mux::mux2_lazy(
         is_gentle,
         (),
-                |_| {
-                    Some(
-                        "你正在用完全相同的参数重复调用同一工具。请先仔细分析上一次结果并更换方法、参数或诊断路径继续推进核心目标（代码检索优先用 `code.op` / `read_file` 批量操作）；若当前假设已被证伪，可调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退推理主干后换新路线推进；若在等待异步任务/CI，请用 `schedule.op(action=\"timer\", ...)` 或 `turn.end` 让出执行权。"
-                            .to_string(),
-                    )
-                },
-                |_| {
-                    is_detailed.then(|| {
-                        let preview = preview_arguments(canonical_args, REPEAT_ARG_PREVIEW_MAX_CHARS);
-                        format!(
-                            "检测到重复工具调用：\n- tool: {tool_name}\n- consecutive_calls: {count}\n- arguments: {preview}\n完全相同的调用没有产生新进展。请停止重复相同参数并立即切换新的诊断或实现路径继续推进核心目标：若当前假设已被证伪，请调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退主干避免污染后续上下文，然后换新路线继续。"
-                        )
-                    })
-                },
+        |_| {
+            Some(format!(
+                "你正在用完全相同的参数重复调用同一工具。{persistence}（代码检索优先用 `code.op` / `read_file` 批量操作；最多尝试 2~3 条真正不同的技术路径，切勿在同一死路上反复空转；若当前假设已被证伪，可调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退推理主干后换新路线推进；若在等待异步任务/CI，请用 `schedule.op(action=\"timer\", ...)` 或 `turn.end` 让出执行权。）"
+            ))
+        },
+        |_| {
+            is_detailed.then(|| {
+                let preview = preview_arguments(canonical_args, REPEAT_ARG_PREVIEW_MAX_CHARS);
+                format!(
+                    "检测到重复工具调用：\n- tool: {tool_name}\n- consecutive_calls: {count}\n- arguments: {preview}\n完全相同的调用没有产生新进展。{persistence}请限制在 2~3 条不同技术路径内定位根因：若当前假设已被证伪，请调 `checkpoint.op(action=\"load\", checkpointId=..., reason=..., lessonLearned=...)` 回退主干避免污染后续上下文；仅当命中真实外部/权限/需求边界时，才携带已核验事实向上请求介入。"
+                )
+            })
+        },
     )
 }
 
-/// Evaluates one completed tool call against the per-turn/agent repeat chain using explicit
-/// gentle and detailed thresholds. Returns a non-blocking advisory reminder when a threshold hits.
-pub fn evaluate_repeat_tool_call_with_thresholds(
+/// Evaluates one completed tool call against the per-turn/agent repeat chain for a specific
+/// `GoalPersistenceRole` using explicit gentle and detailed thresholds.
+pub fn evaluate_repeat_tool_call_for_role_with_thresholds(
     chain: &mut RepeatToolChain,
     tool_name: &str,
     canonical_args: &str,
     call_ok: bool,
     gentle_threshold: u32,
     detailed_threshold: u32,
+    role: GoalPersistenceRole,
 ) -> Option<String> {
     let normalized = tool_name.trim();
     let key = format!("{normalized}\0{canonical_args}");
@@ -248,7 +255,7 @@ pub fn evaluate_repeat_tool_call_with_thresholds(
                     let next_count = mux::mux2(is_increment, c.count.saturating_add(1), 1);
                     c.last_key = Some(key);
                     c.count = next_count;
-                    format_reminder(
+                    format_reminder_for_role(
                         lookup_reminder_tier_with_thresholds(
                             next_count,
                             gentle_threshold,
@@ -257,10 +264,32 @@ pub fn evaluate_repeat_tool_call_with_thresholds(
                         normalized,
                         next_count,
                         canonical_args,
+                        role,
                     )
                 },
             )
         },
+    )
+}
+
+/// Evaluates one completed tool call against the per-turn/agent repeat chain using explicit
+/// gentle and detailed thresholds (defaults to `GoalPersistenceRole::Worker`).
+pub fn evaluate_repeat_tool_call_with_thresholds(
+    chain: &mut RepeatToolChain,
+    tool_name: &str,
+    canonical_args: &str,
+    call_ok: bool,
+    gentle_threshold: u32,
+    detailed_threshold: u32,
+) -> Option<String> {
+    evaluate_repeat_tool_call_for_role_with_thresholds(
+        chain,
+        tool_name,
+        canonical_args,
+        call_ok,
+        gentle_threshold,
+        detailed_threshold,
+        GoalPersistenceRole::Worker,
     )
 }
 
@@ -361,6 +390,36 @@ pub const GOAL_PERSISTENCE_POLICY_TABLE: &[GoalPersistencePolicyRow] = &[
     GoalPersistencePolicyRow { obstacle: ObstacleClass::CoreGoalTechnicalObstacle, role: GoalPersistenceRole::Worker,     action: GoalPersistenceAction::PivotApproachKeepGoal,  guidance: "遇路径缺失、编译报错或测试失败时，先排查 git 工作树/历史、调用链与报错根因，切换替代技术路径继续完成当前切片。" },
 ];
 
+// @table:decisions object=GoalPersistenceRoleMap module=repeat_tool_guard_op
+pub const GOAL_PERSISTENCE_ROLE_MAP_TABLE: &[(
+    Option<ha_types::SubagentRole>,
+    Option<ha_types::ConsoleAgentRole>,
+    GoalPersistenceRole,
+)] = &[
+    (Some(ha_types::SubagentRole::TechMaster), None, GoalPersistenceRole::TechMaster),
+    (Some(ha_types::SubagentRole::Worker), None, GoalPersistenceRole::Worker),
+    (Some(ha_types::SubagentRole::Reviewer), None, GoalPersistenceRole::Worker),
+    (Some(ha_types::SubagentRole::Auditor), None, GoalPersistenceRole::Worker),
+    (None, Some(ha_types::ConsoleAgentRole::Explicit), GoalPersistenceRole::Explicit),
+    (None, Some(ha_types::ConsoleAgentRole::Ceo), GoalPersistenceRole::Ceo),
+    (None, Some(ha_types::ConsoleAgentRole::TechMaster), GoalPersistenceRole::TechMaster),
+    (None, Some(ha_types::ConsoleAgentRole::Implicit), GoalPersistenceRole::Implicit),
+];
+
+pub fn resolve_goal_persistence_role(
+    role: ha_types::ConsoleAgentRole,
+    subagent_role: Option<ha_types::SubagentRole>,
+) -> GoalPersistenceRole {
+    appsdk_table_engine::find_rule(GOAL_PERSISTENCE_ROLE_MAP_TABLE, |(sub_rule, console_rule, _)| {
+        let sub_ok = sub_rule.map_or(true, |sr| subagent_role == Some(sr));
+        let console_ok = console_rule.map_or(true, |cr| subagent_role.is_none() && cmp::eq(role, cr));
+        logic::and(sub_ok, console_ok)
+    })
+    .ok()
+    .flatten()
+    .map_or(GoalPersistenceRole::Worker, |(_, _, mapped)| *mapped)
+}
+
 pub fn evaluate_goal_persistence_policy(
     obstacle: ObstacleClass,
     role: GoalPersistenceRole,
@@ -397,10 +456,14 @@ pub fn evaluate_role_step_responsibility_reminder_with_threshold(
     turn_steps_used: usize,
     threshold: usize,
 ) -> Option<String> {
-    let is_interactive_tech_master = matches!(
-        role,
-        ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-    ) && subagent_role == Some(ha_types::SubagentRole::TechMaster);
+    let is_explicit_or_ceo = logic::or(
+        cmp::eq(role, ha_types::ConsoleAgentRole::Explicit),
+        cmp::eq(role, ha_types::ConsoleAgentRole::Ceo),
+    );
+    let is_interactive_tech_master = logic::and(
+        is_explicit_or_ceo,
+        subagent_role == Some(ha_types::SubagentRole::TechMaster),
+    );
     let eligible = (subagent_role.is_none() || is_interactive_tech_master)
         && !is_design_agent
         && !ROLE_STEP_REMINDER_EXEMPT_TOOLS.contains(&operation);
@@ -913,6 +976,20 @@ pub fn evaluate_unsaved_progress_pacing_hint(
                 .flatten()
         },
     )
+}
+
+/// Formats a KV-cache-safe dynamic tail `<checkpoint-pacing-hint>` when a human steering/follow-up
+/// arrives after `>= 2` unsaved tool steps since the last checkpoint.
+pub fn format_steering_unsaved_progress_pacing_hint(
+    unsaved_steps: usize,
+    can_proactive_save: bool,
+) -> Option<String> {
+    let should_emit = logic::and(can_proactive_save, cmp::ge(unsaved_steps, 2));
+    should_emit.then(|| {
+        format!(
+            "<checkpoint-pacing-hint trigger=\"user_steering\" steps=\"{unsaved_steps}\">\n检测到用户新增输入/Steering，且距上次 Checkpoint 已执行 {unsaved_steps} 步未落盘。请先对照 `<task-portfolio-ledger>` 判定本次输入是更新既有 `goal:X` 还是新增 `goal:Y`：若涉及话题切换或阶段进度已落定，请先调用 `checkpoint.op(action=\"save\", title=\"...\", conclusion=\"...\", verifiedFacts=[...], nextGoal=\"...\", goalId=\"goal:...\")` 保存进度，随后在 Checkpoint 之后调用 append-only `task.op(action=\"update_goal\", goalId=\"goal:...\", mode=\"append\", goalStatus=\"active\", goal=\"...\")` 更新任务账本并继续执行（全程保持历史前缀 KV Cache 100% 命中）。\n</checkpoint-pacing-hint>"
+        )
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

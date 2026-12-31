@@ -163,6 +163,44 @@ const FALSE_BOOL_TOKENS: &[(&str, ())] = &[
 
 pub const PRE_CLOSE_NUDGE_MESSAGE: &str = "Quick closeout check before finishing this succeeded turn (you ran write/exec/external tools): 1) goalsDone — are all requested goals complete? 2) verified — were changes/outputs verified (or true if N/A)? 3) resourcesCleaned — were temp files, background processes, worktrees, or ad-hoc resources created in this turn cleaned up (or true if none)? If anything remains, finish or clean it now; otherwise re-call `turn.end` / `task.close` with `closeoutChecklist: {\"goalsDone\": true, \"verified\": true, \"resourcesCleaned\": true}` (optional `learned` and `note` are also persisted to the checkpoint).";
 
+pub const WRITE_THEN_VERIFY_MESSAGE: &str = "Write-Then-Verify check before closing `outcome=\"succeeded\"`: you modified workspace files without a post-write verification step (or marked `closeoutChecklist.verified` / `goalsDone` false). Run 1 direct verification command/read against the Done Condition first, then re-call `turn.end` / `task.close` with `closeoutChecklist: {\"goalsDone\": true, \"verified\": true, \"resourcesCleaned\": true}` (or state an explicit verification exemption in `note`; a subsequent retry in this epoch will not deadlock).";
+
+const CONFIRMED_FILE_WRITE_TOOLS: &[(&str, ())] = &[
+    ("write_file", ()),
+    ("edit_file", ()),
+    ("file.write", ()),
+    ("file.edit", ()),
+    ("fs.multi_edit", ()),
+    ("fs.regex_replace", ()),
+];
+
+const VERIFICATION_TOOLS: &[(&str, ())] = &[
+    ("exec_command", ()),
+    ("exec.run", ()),
+    ("exec.op", ()),
+    ("remote.exec", ()),
+    ("read_file", ()),
+    ("file.read", ()),
+    ("fs.read_batch", ()),
+    ("browser.op", ()),
+    ("read_image", ()),
+    ("task.accept", ()),
+    ("review.write_report", ()),
+];
+
+const VERIFICATION_EXEMPTION_NOTE_KEYWORDS: &[&str] = &[
+    "n/a",
+    "doc-only",
+    "docs-only",
+    "comment-only",
+    "unverifiable",
+    "verified externally",
+    "no build",
+    "无需编译",
+    "纯文档",
+    "已人工核验",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackedResourceKind {
     BrowserOpSession,
@@ -1197,6 +1235,9 @@ pub struct PreCloseChecklistGateInput {
     pub role_is_daemon_exempt: bool,
     pub delivery_outcome_exempt: bool,
     pub had_side_effect_tools: bool,
+    pub has_unverified_file_write: bool,
+    pub checklist_explicitly_unverified: bool,
+    pub verification_exemption_noted: bool,
     pub has_open_browser: bool,
     pub has_open_worktree: bool,
     pub has_soft_unverifiable_resources: bool,
@@ -1209,12 +1250,14 @@ pub struct PreCloseChecklistGateInput {
 pub enum PreCloseChecklistDecision {
     Allow,
     NudgeOnce { message: String },
+    RequireVerificationOnce { message: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GateAction {
     Allow,
     NudgeOnce,
+    RequireVerificationOnce,
 }
 
 struct PreCloseGateRow {
@@ -1260,6 +1303,14 @@ const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
         action: GateAction::Allow,
     },
     PreCloseGateRow {
+        id: "require_verification_after_file_write_once",
+        matches: |i| {
+            (i.has_unverified_file_write || i.checklist_explicitly_unverified)
+                && !i.verification_exemption_noted
+        },
+        action: GateAction::RequireVerificationOnce,
+    },
+    PreCloseGateRow {
         id: "allow_no_side_effect_tools",
         matches: |i| !i.had_side_effect_tools && !i.has_soft_unverifiable_resources,
         action: GateAction::Allow,
@@ -1276,8 +1327,8 @@ const PRE_CLOSE_CHECKLIST_GATE_TABLE: &[PreCloseGateRow] = &[
     },
 ];
 
-/// Evaluates whether the current closeout call should proceed immediately or emit
-/// a single gentle reminder to confirm `closeoutChecklist` / open resources.
+/// Evaluates whether the current closeout call should proceed immediately, emit
+/// a single gentle reminder, or require 1 post-write verification step.
 pub fn evaluate_pre_close_checklist_gate(
     input: &PreCloseChecklistGateInput,
 ) -> PreCloseChecklistDecision {
@@ -1296,6 +1347,9 @@ pub fn evaluate_pre_close_checklist_gate(
         GateAction::Allow => PreCloseChecklistDecision::Allow,
         GateAction::NudgeOnce => PreCloseChecklistDecision::NudgeOnce {
             message: PRE_CLOSE_NUDGE_MESSAGE.to_string(),
+        },
+        GateAction::RequireVerificationOnce => PreCloseChecklistDecision::RequireVerificationOnce {
+            message: WRITE_THEN_VERIFY_MESSAGE.to_string(),
         },
     }
 }
@@ -1510,6 +1564,145 @@ pub fn has_side_effect_tool_since_last_checkpoint(
         })
 }
 
+pub fn note_acknowledges_verification_exemption(note: Option<&str>) -> bool {
+    let Some(raw) = note else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    VERIFICATION_EXEMPTION_NOTE_KEYWORDS
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
+fn extract_call_write_paths(arguments: Option<&Value>) -> Vec<String> {
+    let Some(args) = arguments else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for key in ["path", "file_path", "filePath", "target_file", "targetFile"] {
+        if let Some(p) = args.get(key).and_then(Value::as_str).map(str::trim) {
+            if !p.is_empty() {
+                out.push(p.to_string());
+            }
+        }
+    }
+    if let Some(arr) = args.get("edits").or_else(|| args.get("files")).and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item
+                .get("path")
+                .or_else(|| item.get("file_path"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+            {
+                if !p.is_empty() {
+                    out.push(p.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_confirmed_non_scratch_file_write_call(name: &str, arguments: Option<&Value>) -> bool {
+    let is_write_tool = if contains_key(CONFIRMED_FILE_WRITE_TOOLS, &name).unwrap_or(false) {
+        true
+    } else if name == "fs.op" {
+        arguments
+            .and_then(|v| v.get("action"))
+            .and_then(Value::as_str)
+            .is_some_and(|act| {
+                matches!(
+                    act.trim().to_ascii_lowercase().as_str(),
+                    "write" | "edit" | "multi_edit" | "regex_replace"
+                )
+            })
+    } else {
+        false
+    };
+    if !is_write_tool {
+        return false;
+    }
+    let paths = extract_call_write_paths(arguments);
+    paths.is_empty() || paths.iter().any(|p| !path_matches_soft_temp(p))
+}
+
+fn is_verification_tool_call(name: &str, arguments: Option<&Value>) -> bool {
+    if contains_key(VERIFICATION_TOOLS, &name).unwrap_or(false) || name.starts_with("code.") {
+        return true;
+    }
+    if name == "fs.op" {
+        return arguments
+            .and_then(|v| v.get("action"))
+            .and_then(Value::as_str)
+            .is_some_and(|act| {
+                matches!(
+                    act.trim().to_ascii_lowercase().as_str(),
+                    "read" | "read_batch" | "stat" | "list"
+                )
+            });
+    }
+    false
+}
+
+/// Detects whether any confirmed non-scratch file mutation (`tool.result(ok=true)` or live
+/// `turn_file_changes`) occurred after the latest checkpoint WITHOUT a subsequent
+/// verification/inspection `tool.result(ok=true)`.
+pub fn has_unverified_file_write_since_last_checkpoint(
+    entries: &[JournalEntry],
+    turn_file_changes_nonempty: bool,
+) -> bool {
+    let start_idx = entries
+        .iter()
+        .rposition(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
+        .map_or(0, |idx| idx.saturating_add(1));
+    let slice = &entries[start_idx..];
+    let mut calls_by_id: BTreeMap<&str, (&str, Option<&Value>)> = BTreeMap::new();
+    for entry in slice {
+        if entry.kind == "tool.call" {
+            if let (Some(cid), Some(name)) = (
+                entry.data.get("callId").and_then(Value::as_str),
+                entry.data.get("name").and_then(Value::as_str),
+            ) {
+                calls_by_id.insert(cid, (name, entry.data.get("arguments")));
+            }
+        }
+    }
+    let mut latest_confirmed_write_seq: Option<u64> = turn_file_changes_nonempty.then_some(1);
+    let mut latest_confirmed_verify_seq: Option<u64> = None;
+    for entry in slice {
+        if entry.kind != "tool.result" {
+            continue;
+        }
+        if entry.data.get("ok").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let call_meta = entry
+            .data
+            .get("callId")
+            .and_then(Value::as_str)
+            .and_then(|cid| calls_by_id.get(cid).copied());
+        let name = call_meta
+            .map(|(n, _)| n)
+            .or_else(|| entry.data.get("name").and_then(Value::as_str))
+            .unwrap_or("");
+        let args = call_meta.and_then(|(_, a)| a);
+        if is_confirmed_non_scratch_file_write_call(name, args) {
+            latest_confirmed_write_seq = Some(
+                latest_confirmed_write_seq.map_or(entry.seq, |prev| prev.max(entry.seq)),
+            );
+        } else if is_verification_tool_call(name, args) {
+            latest_confirmed_verify_seq = Some(
+                latest_confirmed_verify_seq.map_or(entry.seq, |prev| prev.max(entry.seq)),
+            );
+        }
+    }
+    match (latest_confirmed_write_seq, latest_confirmed_verify_seq) {
+        (Some(w_seq), Some(v_seq)) => w_seq > v_seq,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 /// True if the task journal already recorded a pre-closeout reminder for `owner_epoch`.
 pub fn already_prompted_for_epoch(entries: &[JournalEntry], owner_epoch: u64) -> bool {
     entries.iter().any(|e| {
@@ -1544,6 +1737,9 @@ mod tests {
             role_is_daemon_exempt: false,
             delivery_outcome_exempt: false,
             had_side_effect_tools: true,
+            has_unverified_file_write: false,
+            checklist_explicitly_unverified: false,
+            verification_exemption_noted: false,
             has_open_browser: false,
             has_open_worktree: false,
             has_soft_unverifiable_resources: false,

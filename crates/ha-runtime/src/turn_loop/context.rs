@@ -1823,6 +1823,39 @@ impl KernelRuntime {
                 }
             }
 
+            if has_human_followup_input {
+                let last_ckpt_seq = scoped_journal
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind == "checkpoint" || e.kind == "checkpoint.branched")
+                    .map_or(0, |e| e.seq);
+                let unsaved_steps = scoped_journal
+                    .iter()
+                    .filter(|e| e.seq > last_ckpt_seq && e.kind == "tool.call")
+                    .count();
+                let can_proactive_save = self
+                    .turn_tool_policy(role, Some(snap))
+                    .allowed_names
+                    .contains(&"checkpoint.save");
+                let already_hinted = assembled.messages.iter().rev().any(|m| {
+                    m.role == MessageRole::User && m.content.contains("<checkpoint-pacing-hint")
+                });
+                if !already_hinted {
+                    if let Some(hint) =
+                        ha_operators::fsm::repeat_tool_guard_op::format_steering_unsaved_progress_pacing_hint(
+                            unsaved_steps,
+                            can_proactive_save,
+                        )
+                    {
+                        append_dynamic_tail_digest(
+                            &mut assembled.messages,
+                            assembled.layout.frozen_len,
+                            hint,
+                        );
+                    }
+                }
+            }
+
             if main_directive_projection.directive_override.is_some()
                 && !active_round_root_goal.is_empty()
                 && (!snap.checkpoints.is_empty() || is_latest_answer)
@@ -2610,6 +2643,7 @@ impl KernelRuntime {
             .map_err(|err| context_error("context.checkpoint", format!("保存保留轮次失败：{err}")))?;
         draft.set_recovery_state(recovery.clone());
         let saved_ckpt_id = draft.data().checkpoint_id.clone();
+        let saved_ckpt_outcome = draft.data().outcome.clone();
         if let Err(err) = draft.commit(&self.store, task_id, None) {
             self.store.discard_checkpoint_tail(task_id, &recovery).map_err(|cleanup| {
                 context_error("context.checkpoint", format!("写入 Checkpoint 失败：{err}，清理保留轮次失败：{cleanup}"))
@@ -2623,19 +2657,39 @@ impl KernelRuntime {
             .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
         self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(fresh_snap.clone()));
         budget.require_final(after)?;
-        self.commit_context_fold_boundary(
-            task_id,
-            Some(holder),
-            build_fold_commit_receipt_pure(
-                &fresh_snap,
-                next_layout.history_boundary,
-                next_layout.has_handoff,
-                rot.before,
-                after,
-                rot.through.as_deref(),
-            ),
-            Some(after),
-        )?;
+        let lifecycle = ha_operators::checkpoint_op::evaluate_compaction_lifecycle_policy(
+            if is_atomic_save {
+                ha_operators::checkpoint_op::CompactionLifecycleTrigger::AgentSave
+            } else {
+                ha_operators::checkpoint_op::CompactionLifecycleTrigger::AutoRotation
+            },
+            &saved_ckpt_outcome,
+        );
+        if lifecycle.fold_boundary
+            == ha_operators::checkpoint_op::CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint
+            || rot.through.is_some()
+        {
+            self.commit_context_fold_boundary(
+                task_id,
+                Some(holder),
+                build_fold_commit_receipt_pure(
+                    &fresh_snap,
+                    next_layout.history_boundary,
+                    next_layout.has_handoff,
+                    rot.before,
+                    after,
+                    rot.through.as_deref(),
+                ),
+                Some(after),
+            )?;
+        } else {
+            self.clear_live_turn_context(task_id);
+            self.update_task_live_context_after_compaction(task_id, after);
+            self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Task(task_id));
+            if !holder.trim().is_empty() {
+                self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Agent(holder.trim()));
+            }
+        }
         if is_atomic_save {
             self.broadcast_update(
                 "task.updated",

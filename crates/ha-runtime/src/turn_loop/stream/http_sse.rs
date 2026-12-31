@@ -1269,7 +1269,11 @@ impl KernelRuntime {
                 *readonly_exploration_state = batch_outcome.state.readonly_exploration_state;
                 *unsaved_progress_state = batch_outcome.state.unsaved_progress_state;
                 *resource_ledger = batch_outcome.state.resource_ledger;
+                layout.seen_goal_patch_seq = batch_outcome.state.seen_goal_patch_seq;
                 if batch_outcome.turn_ended {
+                    if self.take_pending_context_reset(task_id).is_some() {
+                        self.clear_live_turn_context(task_id);
+                    }
                     if let Some(atomic_save) = self.take_pending_atomic_checkpoint_save(task_id) {
                         let _policy = ha_operators::checkpoint_op::evaluate_turn_stop_compaction_policy(
                             ha_operators::checkpoint_op::TurnStopTrigger::PendingAtomicSave,

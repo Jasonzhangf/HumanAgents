@@ -5,8 +5,9 @@ use ha_operators::{
         already_prompted_for_epoch, append_open_resources_handoff_note,
         derive_task_resource_ledger, evaluate_pre_close_checklist_gate, extract_closeout_metadata,
         format_closeout_resource_reminder, has_side_effect_tool_since_last_checkpoint,
-        is_delivery_outcome_exempt, is_role_daemon_exempt, is_role_exempt,
-        merge_child_resource_ledger, note_acknowledges_resource_state,
+        has_unverified_file_write_since_last_checkpoint, is_delivery_outcome_exempt,
+        is_role_daemon_exempt, is_role_exempt, merge_child_resource_ledger,
+        note_acknowledges_resource_state, note_acknowledges_verification_exemption,
         PreCloseChecklistDecision, PreCloseChecklistGateInput, PRE_CLOSE_PROMPTED_EVENT_KIND,
     },
     fsm::AgentErrorCode,
@@ -100,6 +101,24 @@ fn maybe_nudge_pre_close_checklist(
     }
     let already_prompted_this_epoch = already_prompted_for_epoch(&entries, ctx.snap.owner_epoch);
     let retention_noted = note_acknowledges_resource_state(closeout.note.as_deref());
+    let non_scratch_turn_changes = ctx
+        .turn_file_changes
+        .iter()
+        .any(|fc| {
+            let lower = fc.path.to_ascii_lowercase();
+            ![".live-qa/", ".ha-tmp/", "/tmp/", "scratch/", ".bak"]
+                .iter()
+                .any(|m| lower.contains(m))
+        });
+    let has_unverified_file_write =
+        has_unverified_file_write_since_last_checkpoint(&entries, non_scratch_turn_changes);
+    let checklist_explicitly_unverified = outcome_is_succeeded
+        && closeout
+            .closeout_checklist
+            .as_ref()
+            .is_some_and(|c| !c.verified || !c.goals_done);
+    let verification_exemption_noted =
+        note_acknowledges_verification_exemption(closeout.note.as_deref());
     let decision = evaluate_pre_close_checklist_gate(&PreCloseChecklistGateInput {
         is_synthetic_delegated_close: is_synthetic,
         is_terminal_closeout,
@@ -108,6 +127,9 @@ fn maybe_nudge_pre_close_checklist(
         role_is_daemon_exempt,
         delivery_outcome_exempt,
         had_side_effect_tools,
+        has_unverified_file_write,
+        checklist_explicitly_unverified,
+        verification_exemption_noted,
         has_open_browser: ledger.has_open_browser(),
         has_open_worktree: !ledger.open_worktrees.is_empty(),
         has_soft_unverifiable_resources: ledger.has_soft_unverifiable(),
@@ -148,6 +170,24 @@ fn maybe_nudge_pre_close_checklist(
             };
             closeout.note = append_open_resources_handoff_note(Some(merged), &ledger);
             Ok(())
+        }
+        PreCloseChecklistDecision::RequireVerificationOnce { message } => {
+            let ev_data = std::collections::BTreeMap::from([
+                ("ownerEpoch".into(), serde_json::json!(ctx.snap.owner_epoch)),
+                ("tool".into(), serde_json::json!(tool_name)),
+                ("reason".into(), serde_json::json!("write_then_verify")),
+            ]);
+            if let Err(err) = ctx.rt.store.append(
+                &ctx.rt.store.journal_path(ctx.task_id),
+                PRE_CLOSE_PROMPTED_EVENT_KIND,
+                ev_data,
+            ) {
+                eprintln!(
+                    "warn: failed to persist {PRE_CLOSE_PROMPTED_EVENT_KIND} for {}: {err}",
+                    ctx.task_id
+                );
+            }
+            Err(err_text(AgentErrorCode::InvalidInput, &message))
         }
     }
 }

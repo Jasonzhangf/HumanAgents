@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/post0244-balance-spine-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0245",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/checkpoint_op.rs",
+    "crates/ha-operators/src/closeout_checklist_op.rs",
+    "crates/ha-operators/src/fsm/repeat_tool_guard_op.rs",
+    "crates/ha-operators/src/goal_patch_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "if [ -d /Users/fanzhang/.rustup ]; then export RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo PATH=\"/Users/fanzhang/.cargo/bin:$PATH\"; fi; CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-/Volumes/extension/tmp/humanagent/target}\" cargo test -p ha-operators --test post0244_balance_and_spine_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "crates/ha-operators/tests/post0244_balance_and_spine_whitebox.rs:74:5:\ngoal-update-check must guide multi-tag attribution against <task-portfolio-ledger>: <goal-update-check>\nRoot trajectory\n【Steering 比对与汇报后推进铁律】收到用户输入/Steering 后必须按以下三步处理：\n1. 先对比：将当前用户输入与上方【主条款（Root Goal）+ 已生效条款 + 历次 Steering】逐项比对，判断是否冲突以及变更幅度。\n2. 无重大方向变更（默认直行并主动汇报方向）：若与总目标不冲突且无明显歧义，严禁改写主条款（确需持久化局部条款时仅用 `task.op(action=\"update_goal\", mode=\"append\", goal=\"...\")`），直接执行并在本轮回复中清晰报告调整后的执行方向与执行内容；用户不阻止即继续推进并回归完成主条款，若用户介入阻止再按反馈调整。若局部微调存在理解歧义，先用 `ask.user` 与用户确认要做成什么样子再执行。\n3. 重大方向变更（必须二次确认）：仅当确认用户要求推翻/大幅转向主条款时，必须先用 `ask.user` 向用户二次确认；获得明确确认后才允许传 `task.op(action=\"update_goal\", mode=\"replace\", confirmFullGoalPivot=true, goal=\"...\", title=\"...\")` 改写主条款（未传 `confirmFullGoalPivot=true` 时内核自动降级为 `append` 以保护主条款）。\n</goal-update-check>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    goal_update_check_enforces_multi_tag_judgment_and_chained_save_then_append_update\n    repeat_tool_reminder_wires_goal_persistence_policy_guidance\n    unscoped_replace_never_wipes_active_tagged_portfolio_goals\n\ntest result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "hildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s\n     Running tests/post0244_balance_and_spine_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/post0244_balance_and_spine_whitebox-318d20b9a530ba32)\nerror: test failed, to rerun pass `-p ha-operators --test post0244_balance_and_spine_whitebox`\n",
+    "ran_at": "2026-12-31T02:00:09Z"
+  },
+  "blackbox_repro": {
+    "cmd": "if [ -d /Users/fanzhang/.rustup ]; then export RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo PATH=\"/Users/fanzhang/.cargo/bin:$PATH\"; fi; CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-/Volumes/extension/tmp/humanagent/target}\" cargo test -p ha-runtime --test post0244_balance_and_spine_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "running 2 tests\ntest closeout_catches_blind_verified_true_after_unverified_file_write_and_passes_after_verify ... FAILED\ntest topic_switch_chained_checkpoint_save_then_append_only_update_goal_preserves_kv_prefix_and_portfolio ... ok\n\nfailures:\n\n---- closeout_catches_blind_verified_true_after_unverified_file_write_and_passes_after_verify stdout ----\n\nthread 'closeout_catches_blind_verified_true_after_unverified_file_write_and_passes_after_verify' (282158084) panicked at crates/ha-runtime/tests/post0244_balance_and_spine_blackbox.rs:157:5:\nblind `verified: true` after unverified `edit_file` must trigger 1-shot Write-Then-Verify check, got: {\"committed\":true,\"deliveryEventId\":\"ckpt-1cc6f354-62c4-464a-85c0-e3917eb89122\",\"deliveryVersion\":0,\"idleYielded\":false,\"outcome\":\"succeeded\",\"peerHandoff\":null,\"returnedToCreator\":\"proj-wtv:explicit\",\"reviewCircuitBreakerEscalated\":false,\"standbyWaitingChildren\":false}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    closeout_catches_blind_verified_true_after_unverified_file_write_and_passes_after_verify\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s\n\n",
+    "stderr_tail": " --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, panic_msg: &str) {\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/post0244-balance-spine-20261230/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.65s\n     Running tests/post0244_balance_and_spine_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/post0244_balance_and_spine_blackbox-f0a97ff449258e3a)\nerror: test failed, to rerun pass `-p ha-runtime --test post0244_balance_and_spine_blackbox`\n",
+    "ran_at": "2026-12-31T02:00:14Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test post0244_balance_and_spine_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest goal_update_check_enforces_multi_tag_judgment_and_chained_save_then_append_update ... ok\ntest repeat_tool_reminder_wires_goal_persistence_policy_guidance ... ok\ntest unscoped_replace_never_wipes_active_tagged_portfolio_goals ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "cePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 49s\n     Running tests/post0244_balance_and_spine_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/post0244_balance_and_spine_whitebox-1b4f769ae4eb2e20)\n",
+    "ran_at": "2026-12-31T04:18:51Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test post0244_balance_and_spine_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest closeout_catches_blind_verified_true_after_unverified_file_write_and_passes_after_verify ... ok\ntest topic_switch_chained_checkpoint_save_then_append_only_update_goal_preserves_kv_prefix_and_portfolio ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s\n\n",
+    "stderr_tail": "val.rs:1816:4\n     |\n1816 | fn insert_markdown_into_section(existing: &str, section: &str, entry: &str) -> String {\n     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `isolate_task_panic_failure` is never used\n   --> crates/ha-runtime/src/turn_loop/mod.rs:290:19\n    |\n 37 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n290 |     pub(crate) fn isolate_task_panic_failure(&self, task_id: &str, panic_msg: &str) {\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: method `assemble_static_prompt_for_role_cached` is never used\n   --> crates/ha-runtime/src/turn_loop/context.rs:924:19\n    |\n746 | impl KernelRuntime {\n    | ------------------ method in this implementation\n...\n924 |     pub(crate) fn assemble_static_prompt_for_role_cached(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 8 warnings (run `cargo fix --lib -p ha-runtime` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s\n     Running tests/post0244_balance_and_spine_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/post0244_balance_and_spine_blackbox-065ec96111f6c5f5)\n",
+    "ran_at": "2026-12-31T04:18:53Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T04:18:57Z",
+  "bug_bound_at": "2026-12-31T02:00:14Z",
+  "verified_at": "2026-12-31T04:18:57Z"
+}
