@@ -925,16 +925,23 @@ fn detect_startup_power_tier(args: &[String]) -> ha_operators::system_metrics_op
                 if let Some((k, v)) = trimmed.split_once('=') {
                     let key = k.trim();
                     let val = v.trim().trim_matches('"').trim_matches('\'');
-                    if (key == "ultra_low_power" || key == "ultraLowPower") && val == "true" {
-                        return PowerTier::UltraLowPower;
-                    }
-                    if key == "tier" {
-                        if let Some(t) = PowerTier::parse_wire(val) {
-                            return t;
+                    match ha_operators::server_wire_op::parse_startup_power_config_key(key) {
+                        Some(ha_operators::server_wire_op::StartupPowerConfigKeyKind::UltraLowPowerFlag)
+                            if val == "true" =>
+                        {
+                            return PowerTier::UltraLowPower;
                         }
-                    }
-                    if (key == "low_power" || key == "lowPower") && val == "true" {
-                        return PowerTier::LowPower;
+                        Some(ha_operators::server_wire_op::StartupPowerConfigKeyKind::TierValue) => {
+                            if let Some(t) = PowerTier::parse_wire(val) {
+                                return t;
+                            }
+                        }
+                        Some(ha_operators::server_wire_op::StartupPowerConfigKeyKind::LowPowerFlag)
+                            if val == "true" =>
+                        {
+                            return PowerTier::LowPower;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -962,8 +969,9 @@ async fn run_guardian_cli(args: &[String]) {
         .unwrap_or(10_088);
 
     let ultra_low_power = !args.iter().any(|a| a == "--normal-power");
-    match sub {
-        "seal-bedrock" => {
+    use ha_operators::server_wire_op::{parse_guardian_cli_subcommand, GuardianCliSubcommand};
+    match parse_guardian_cli_subcommand(sub) {
+        Some(GuardianCliSubcommand::SealBedrock) => {
             if !args.iter().any(|a| a == "--confirm") {
                 eprintln!("guardian seal-bedrock requires explicit --confirm flag");
                 std::process::exit(1);
@@ -997,7 +1005,7 @@ async fn run_guardian_cli(args: &[String]) {
                 "guardian seal-bedrock error",
             );
         }
-        "status" => {
+        Some(GuardianCliSubcommand::Status) => {
             let url = read_arg(args, "--url")
                 .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
             print_json_or_exit(
@@ -1005,7 +1013,7 @@ async fn run_guardian_cli(args: &[String]) {
                 "guardian status error",
             );
         }
-        "render-systemd" => {
+        Some(GuardianCliSubcommand::RenderSystemd) => {
             print!(
                 "{}",
                 ha_server::guardian::render_guardian_systemd_unit(
@@ -1016,7 +1024,7 @@ async fn run_guardian_cli(args: &[String]) {
                 )
             );
         }
-        "render-openwrt" => {
+        Some(GuardianCliSubcommand::RenderOpenwrt) => {
             print!(
                 "{}",
                 ha_server::guardian::render_guardian_openwrt_init_script(
@@ -1027,7 +1035,7 @@ async fn run_guardian_cli(args: &[String]) {
                 )
             );
         }
-        "render-launchd" => {
+        Some(GuardianCliSubcommand::RenderLaunchd) => {
             let bin = read_arg(args, "--binary")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| ha_server::guardian::audit::bedrock_binary_path(&data_root));
@@ -1042,7 +1050,7 @@ async fn run_guardian_cli(args: &[String]) {
                 )
             );
         }
-        "install" => {
+        Some(GuardianCliSubcommand::Install) => {
             print_json_or_exit(
                 ha_server::guardian::install_guardian_service(
                     &data_root,
@@ -1053,7 +1061,7 @@ async fn run_guardian_cli(args: &[String]) {
                 "guardian install error",
             );
         }
-        "run" => {
+        Some(GuardianCliSubcommand::Run) => {
             let cfg = ha_server::guardian::supervisor::GuardianConfig {
                 host: read_arg(args, "--host").unwrap_or_else(|| "0.0.0.0".to_string()),
                 port,
@@ -1080,8 +1088,8 @@ async fn run_guardian_cli(args: &[String]) {
                 std::process::exit(1);
             }
         }
-        other => {
-            eprintln!("unknown guardian subcommand: {other} (expected run|seal-bedrock|status|install|render-systemd|render-openwrt|render-launchd)");
+        None => {
+            eprintln!("unknown guardian subcommand: {sub} (expected run|seal-bedrock|status|install|render-systemd|render-openwrt|render-launchd)");
             std::process::exit(1);
         }
     }

@@ -409,19 +409,19 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
 
     let mut tcc_already = false;
     if cfg!(target_os = "macos") {
-        match spec.tcc_request {
-            "accessibility" => {
+        match ha_operators::server_wire_op::parse_macos_tcc_request_kind(spec.tcc_request) {
+            Some(ha_operators::server_wire_op::MacosTccRequestKind::Accessibility) => {
                 tcc_already = crate::macos_tcc::request_accessibility();
             }
-            "screen_recording" => {
+            Some(ha_operators::server_wire_op::MacosTccRequestKind::ScreenRecording) => {
                 tcc_already = crate::macos_tcc::request_screen_recording();
             }
-            "automation" => {
+            Some(ha_operators::server_wire_op::MacosTccRequestKind::Automation) => {
                 std::thread::spawn(|| {
                     let _ignored = crate::macos_tcc::request_automation();
                 });
             }
-            _ => {}
+            None => {}
         }
         let should_open_settings = !spec.settings_url.is_empty()
             && (spec.open_settings_always

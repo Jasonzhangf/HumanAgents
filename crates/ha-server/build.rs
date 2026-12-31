@@ -30,27 +30,7 @@ const FORBIDDEN_SILENT_CALLS: &[&str] = &[
 ];
 
 /// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-server`.
-const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
-    "cli_client.rs::bug_create_handler",
-    "cli_client.rs::build_bug_update_fields",
-    "cli_client.rs::collect_bug_dispatch_ids",
-    "cli_client.rs::extract_external_projects",
-    "cli_client.rs::resolve_project_target",
-    "daemon/lkg_rollback.rs::run_daemon_subcommand",
-    "daemon/ota_upgrade.rs::ensure_node_identity",
-    "daemon/ota_upgrade.rs::loopback_http_get_json",
-    "daemon/service_install.rs::activate_daemon_permission",
-    "guardian/audit.rs::read_ceo_url_from_config",
-    "guardian/supervisor.rs::GuardianState::rollback_active",
-    "main.rs::detect_startup_power_tier",
-    "main.rs::run_guardian_cli",
-    "node_proxy/sse_proxy.rs::proxy_to_node",
-    "routes/query_table.rs::infer_file_mime_type",
-    "routes/resource_op.rs::op_plugin_rehearse",
-    "routes/tasks.rs::is_closed_ticket_json",
-    "routes/ui.rs::resolve_ui_static_path",
-    "ui_bundle.rs::validate_bundle_asset_rel",
-];
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];
 
 fn main() {
     println!("cargo:rerun-if-changed=src");

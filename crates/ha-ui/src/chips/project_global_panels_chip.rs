@@ -1414,7 +1414,7 @@ fn render_comm_board(
         .filter(|e| {
             comm_filter != "coord"
                 || e.text.contains('@')
-                || matches!(e.kind.as_str(), "blocker" | "handoff" | "question" | "brief")
+                || crate::wire_tables::is_coord_swarm_board_note_kind(e.kind.as_str())
         })
         .filter(|e| !focus_selected || sel_node.is_none() || is_related(e, sel_node))
         .collect();

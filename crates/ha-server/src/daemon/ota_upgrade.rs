@@ -80,12 +80,17 @@ fn loopback_http_get_json(port: u16, path: &str, connect_timeout: std::time::Dur
     let mut content_length: Option<usize> = None;
     for line in head.lines().skip(1) {
         if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
-            if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
-                is_chunked = true;
-            } else if key == "content-length" {
-                content_length = val.parse::<usize>().ok();
+            match ha_operators::server_wire_op::parse_loopback_http_header(k) {
+                Some(ha_operators::server_wire_op::LoopbackHttpHeaderKind::TransferEncoding)
+                    if val.to_ascii_lowercase().contains("chunked") =>
+                {
+                    is_chunked = true;
+                }
+                Some(ha_operators::server_wire_op::LoopbackHttpHeaderKind::ContentLength) => {
+                    content_length = val.parse::<usize>().ok();
+                }
+                _ => {}
             }
         }
     }
@@ -1621,9 +1626,8 @@ pub fn ensure_node_identity(
 
     let account_id = z_acct.or_else(|| existing.as_ref().and_then(|e| e.account_id.clone()));
     let role = role_override
-        .map(str::trim)
-        .filter(|s| matches!(*s, "active_ceo" | "node_master" | "local_president"))
-        .map(|s| if s == "local_president" { "node_master".to_string() } else { s.to_string() })
+        .and_then(ha_operators::server_wire_op::normalize_node_role_override_wire)
+        .map(ToString::to_string)
         .or_else(|| existing.as_ref().map(|e| e.role.clone()))
         .unwrap_or_else(|| "node_master".to_string());
     let lease_epoch = existing.as_ref().map(|e| e.lease_epoch.max(1)).unwrap_or(1);

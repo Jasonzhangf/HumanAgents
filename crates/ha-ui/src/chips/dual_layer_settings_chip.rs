@@ -1872,11 +1872,11 @@ fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
                 let dot = mux::priority_mux(
                     [
                         (
-                            matches!(f.status.as_str(), "active" | "Active"),
+                            crate::wire_tables::is_plugin_fiber_active_status(f.status.as_str()),
                             DotSemantic::Normal,
                         ),
                         (
-                            matches!(f.status.as_str(), "failed" | "Failed"),
+                            crate::wire_tables::is_plugin_fiber_failed_status(f.status.as_str()),
                             DotSemantic::Abnormal,
                         ),
                     ],
@@ -3787,18 +3787,12 @@ fn render_settings_subpage(store: &UiV2AppStore) -> String {
     let is_harmony = store.bootstrap.platform == ClientPlatform::Harmony;
     let raw_tab = store.drawer.settings_server_tab.as_str();
     let requested = mux::mux2(raw_tab.is_empty(), "providers", raw_tab);
+    let is_android_only_tab = crate::wire_tables::is_android_local_only_settings_tab(requested);
     let is_blocked_for_remote = is_remote_only
-        && (matches!(
-            requested,
-            "sandbox" | "storage" | "vscreen" | "mobile" | "background"
-        ) || (is_harmony && requested == "ota"));
+        && (is_android_only_tab || (is_harmony && requested == "ota"));
     let android_surface =
         is_storage_bridge_client(&store.bootstrap) || is_android_local_host_mode(&store.bootstrap);
-    let is_blocked_for_desktop = !android_surface
-        && matches!(
-            requested,
-            "sandbox" | "storage" | "vscreen" | "mobile" | "background"
-        );
+    let is_blocked_for_desktop = !android_surface && is_android_only_tab;
     let is_blocked = is_blocked_for_remote || is_blocked_for_desktop;
     let sub = mux::mux2(is_blocked, "nodes", requested);
     let page_title = mux::mux2(

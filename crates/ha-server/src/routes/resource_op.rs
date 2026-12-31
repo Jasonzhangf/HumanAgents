@@ -1775,8 +1775,8 @@ fn op_plugin_rehearse((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                 "plugin.rehearse requires non-empty `pluginId` and `version`".into(),
             ));
         }
-        match action.as_str() {
-            "begin" => {
+        match ha_operators::server_wire_op::parse_plugin_rehearse_action(action.as_str()) {
+            Some(ha_operators::server_wire_op::PluginRehearseAction::Begin) => {
                 let smoke = opt_str(&body, "smokeDirective").map(ToString::to_string);
                 let spawn_subagent = body
                     .get("spawnSubagent")
@@ -1799,7 +1799,7 @@ fn op_plugin_rehearse((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                     Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
                 }
             }
-            "complete" => {
+            Some(ha_operators::server_wire_op::PluginRehearseAction::Complete) => {
                 let e2e_task_id = opt_str(&body, "e2eTaskId").map(ToString::to_string);
                 let summary = opt_str(&body, "summary").unwrap_or("").to_string();
                 match st
@@ -1821,8 +1821,8 @@ fn op_plugin_rehearse((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                     Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
                 }
             }
-            other => super::json_ok_or_bad_request::<String>(Err(format!(
-                "unsupported plugin.rehearse action: '{other}'"
+            None => super::json_ok_or_bad_request::<String>(Err(format!(
+                "unsupported plugin.rehearse action: '{action}'"
             ))),
         }
     })

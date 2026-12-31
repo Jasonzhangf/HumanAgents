@@ -349,12 +349,9 @@ pub fn on_task_op_dispatched(store: &mut UiV2AppStore, task_id: &str, op: &str) 
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     let accept_close = op == "accept_close";
     let stop = op == "stop";
-    let simple = matches!(
-        op,
-        "resume" | "reopen" | "archive" | "unarchive" | "remove" | "audit" | "approval_audit"
-    );
+    let simple = crate::wire_tables::is_simple_passthrough_task_op(op);
     let inspect_stall = op == "inspect_stall";
-    let approve_or_reject = matches!(op, "approve" | "reject");
+    let approve_or_reject = crate::wire_tables::is_approval_decision_task_op(op);
     when(accept_close, || {
         push_op_json(
             store,
@@ -993,9 +990,7 @@ pub fn ingest_http_response(
                 .clone()
                 .unwrap_or_else(|| format!("操作失败 (HTTP {status_code})"));
         });
-        when(
-            matches!(tag, "op:android_browser.search" | "op:android_browser.op"),
-            || {
+        when(crate::wire_tables::is_android_browser_op_tag(tag), || {
                 store.mobile_exec.browser_last_msg = detail
                     .clone()
                     .unwrap_or_else(|| format!("浏览器操作失败 (HTTP {status_code})"));
@@ -1179,17 +1174,7 @@ pub fn ingest_http_response(
     when(tag == "nodes" || tag == "nodes_metrics", || {
         hydrate_nodes_and_metrics(store, &val)
     });
-    when(
-        matches!(
-            tag,
-            "op:cluster.designate_ceo"
-                | "op:node.update_override"
-                | "op:node.register_manual"
-                | "op:node.archive"
-                | "op:storage.set_default"
-                | "op:storage.probe_node"
-        ),
-        || {
+    when(crate::wire_tables::is_node_or_storage_mutation_op_tag(tag), || {
             let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
             when(tag == "op:node.register_manual", || {
                 store.manual_node_form_open = false;
@@ -1233,13 +1218,9 @@ pub fn ingest_http_response(
             push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
         },
     );
-    when(
-        matches!(
-            tag,
-            "state_snapshot" | "runtime_status" | "snapshot" | "tasks"
-        ),
-        || hydrate_runtime_and_tasks(store, &val),
-    );
+    when(crate::wire_tables::is_runtime_tasks_hydration_tag(tag), || {
+        hydrate_runtime_and_tasks(store, &val)
+    });
     when(tag == "approvals", || hydrate_approvals_inbox(store, &val));
     when(tag == "bugs", || hydrate_bugs_ledger(store, &val));
     when(tag == "memory", || hydrate_pending_memories(store, &val));
@@ -1328,9 +1309,7 @@ pub fn ingest_http_response(
     when(tag == "vault_list", || hydrate_vault_list(store, &val));
     when(tag == "browser_nodes", || hydrate_browser_nodes(store, &val));
     when(tag == "browser_frame", || hydrate_browser_frame(store, &val));
-    when(
-        matches!(tag, "browser_op" | "browser_takeover" | "browser_input"),
-        || {
+    when(crate::wire_tables::is_browser_control_mutation_tag(tag), || {
             on_some(val.get("controlMode").and_then(Value::as_str), |cm| {
                 store.browser_state.control_mode = cm.to_string();
             });
@@ -1351,10 +1330,9 @@ pub fn ingest_http_response(
             store.remote_flags.status_notice = Some(msg.to_string());
         });
     });
-    when(
-        matches!(tag, "op:daemon.apply_update_restart" | "op:daemon.restart"),
-        || push_get_effect(store, "ota_status", "api/daemon/update/status"),
-    );
+    when(crate::wire_tables::is_daemon_restart_op_tag(tag), || {
+        push_get_effect(store, "ota_status", "api/daemon/update/status")
+    });
     when(
         tag.starts_with("op:workspace.") || tag.starts_with("op:project."),
         || push_get_effect(store, "workspaces", "api/workspaces"),
@@ -1882,7 +1860,7 @@ fn hydrate_swarm_board(store: &mut UiV2AppStore, project_id: &str, val: &Value) 
         }
     });
     for msg in &messages {
-        let is_note_or_progress = matches!(msg.kind.as_str(), "note" | "progress");
+        let is_note_or_progress = crate::wire_tables::is_swarm_board_note_or_progress_kind(msg.kind.as_str());
         when(is_note_or_progress, || {
             on_some(msg.from_task_id.as_deref(), |tid| {
                 let replace = latest_by_task
@@ -2124,7 +2102,7 @@ pub fn ingest_sse_event(
                         .unwrap_or("")
                         .to_string();
                     let terminal =
-                        matches!(stage.as_str(), "completed" | "failed" | "stopped");
+                        crate::wire_tables::is_terminal_intake_stage_wire(stage.as_str());
                     when(terminal, || {
                         store.active_intakes.retain(|i| i.request_id != req_id);
                     });
@@ -2240,10 +2218,7 @@ pub fn ingest_sse_event(
                 .as_ref()
                 .is_some_and(|p| p.agent_key == ak);
             when(
-                matches!(
-                    stage,
-                    "dispatching" | "executing" | "queued" | "completed" | "failed" | "stopped"
-                ) || pending_for_ak,
+                crate::wire_tables::is_active_or_terminal_intake_refresh_stage(stage) || pending_for_ak,
                 || {
                     let enc = urlencode_component(&ak);
                     let sid = store.active_session_id.clone();
@@ -2394,16 +2369,7 @@ pub fn ingest_sse_event(
             when(
                 inline_task_id.is_none()
                     || is_anomaly_event
-                    || matches!(
-                        kind,
-                        "task.created"
-                            | "task.started"
-                            | "task.stopped"
-                            | "task.succeeded"
-                            | "task.failed"
-                            | "task.completed"
-                            | "task.waiting"
-                    ),
+                    || crate::wire_tables::is_lifecycle_refresh_task_sse_kind(kind),
                 || {
                     push_get_effect(
                         store,
@@ -2452,16 +2418,8 @@ pub fn ingest_sse_event(
                     || matches!(
                         inline_task_status,
                         Some(TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::Waiting)
-                    ) || matches!(
-                        kind,
-                        "task.created"
-                            | "task.started"
-                            | "task.stopped"
-                            | "task.succeeded"
-                            | "task.failed"
-                            | "task.waiting"
-                            | "task.completed"
-                    ) || pending_for_ak,
+                    ) || crate::wire_tables::is_lifecycle_refresh_task_sse_kind(kind)
+                        || pending_for_ak,
                 || {
                     let sid = store.active_session_id.clone();
                     push_get_effect(
@@ -2484,7 +2442,7 @@ pub fn ingest_sse_event(
                 kind.contains("approval"),
                 has_decision_field,
                 inline_needs_human_decision,
-                matches!(kind, "task.waiting" | "task.blocked" | "task.escalation"),
+                crate::wire_tables::is_waiting_or_escalation_sse_kind(kind),
                 tid_in_local_inbox,
                 inline_task_left_waiting,
             );

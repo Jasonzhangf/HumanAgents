@@ -437,10 +437,9 @@ pub struct AgentStateQuery {
 }
 
 fn is_closed_ticket_json(v: &Value) -> bool {
-    matches!(
-        v.get("status").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()).as_deref(),
-        Some("resolved" | "rejected" | "closed")
-    )
+    v.get("status")
+        .and_then(Value::as_str)
+        .is_some_and(ha_operators::server_wire_op::is_closed_ticket_status_wire)
 }
 
 struct ComputedAgentContextBudget {

@@ -94,7 +94,7 @@ pub fn classify_endpoint_profile(normalized_url: &str) -> ConnProfileKind {
     }
     .to_ascii_lowercase();
 
-    if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+    if crate::wire_tables::is_localhost_authority_host(&host) {
         return ConnProfileKind::Localhost;
     }
     if is_tailscale_cgnat_ipv4(&host) || host.ends_with(".ts.net") {

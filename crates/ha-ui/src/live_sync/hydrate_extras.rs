@@ -686,10 +686,12 @@ fn infer_zterm_auth_mode(
     logged_in: bool,
 ) -> ZTermAuthMode {
     let mode_lc = raw_mode.unwrap_or("").trim().to_ascii_lowercase();
+    let parsed_mode = crate::wire_tables::parse_zterm_auth_mode_wire(mode_lc.as_str());
     let is_explicit_relay =
-        matches!(mode_lc.as_str(), "standalone_relay" | "standalonerelay" | "relay");
-    let is_explicit_daemon = matches!(mode_lc.as_str(), "daemon" | "local_daemon" | "localdaemon");
-    let is_explicit_out = matches!(mode_lc.as_str(), "logged_out" | "loggedout" | "none");
+        parsed_mode == Some(crate::wire_tables::ZTermAuthModeWire::StandaloneRelay);
+    let is_explicit_daemon =
+        parsed_mode == Some(crate::wire_tables::ZTermAuthModeWire::LocalDaemon);
+    let is_explicit_out = parsed_mode == Some(crate::wire_tables::ZTermAuthModeWire::LoggedOut);
     pipeline_runtime::operators::mux::mux2(
         is_explicit_out || !logged_in,
         ZTermAuthMode::LoggedOut,
@@ -992,7 +994,7 @@ pub(crate) fn hydrate_zterm_exec_result(store: &mut UiV2AppStore, val: &Value) {
 
 fn parse_mobile_security_mode(raw: &str) -> MobileDeviceSecurityMode {
     let lc = raw.trim().to_ascii_lowercase();
-    let is_spare = matches!(lc.as_str(), "spare_unattended" | "spareunattended" | "unattended");
+    let is_spare = crate::wire_tables::is_spare_unattended_security_mode_wire(lc.as_str());
     pipeline_runtime::operators::mux::mux2(
         is_spare,
         MobileDeviceSecurityMode::SpareUnattended,
@@ -1139,7 +1141,7 @@ pub(crate) fn hydrate_vscreen_op_result(store: &mut UiV2AppStore, tag: &str, val
     vs.requires_human = req_human;
     let blocked = str_or(val, "blockedReason", "reason")
         .or_else(|| {
-            matches!(decision, "deny" | "pause_hitl" | "pause_notify")
+            crate::wire_tables::is_vscreen_blocking_policy_decision(decision)
                 .then_some(decision)
         })
         .unwrap_or("")
@@ -1181,7 +1183,7 @@ pub(crate) fn hydrate_vscreen_op_result(store: &mut UiV2AppStore, tag: &str, val
         },
     );
     store.remote_flags.status_notice = Some(notice);
-    when(matches!(tag, "op:vscreen.create" | "op:vscreen.destroy") && ok, || {
+    when(crate::wire_tables::is_vscreen_lifecycle_op_tag(tag) && ok, || {
         queue_vscreen_hydration(store);
     });
 }
@@ -1248,7 +1250,7 @@ pub(crate) fn hydrate_patrol_events(store: &mut UiV2AppStore, val: &Value) {
         let src = str_or(ev, "sourceId", "kind").unwrap_or("patrol");
         let summary = str_or(ev, "summary", "title").unwrap_or("巡检事件");
         let outcome = str_or(ev, "status", "outcome").unwrap_or("ok");
-        let abnormal = matches!(outcome, "failed" | "error" | "alert" | "abnormal");
+        let abnormal = crate::wire_tables::is_abnormal_patrol_event_outcome(outcome);
         store.patrol_items.push(PatrolStatusRow {
             job_id: None,
             title: format!("[{src}] {summary}"),

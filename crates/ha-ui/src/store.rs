@@ -1375,6 +1375,353 @@ pub enum UiV2Action {
     },
 }
 
+fn act_str_field(v: &serde_json::Value, k: &str) -> String {
+    v.get(k)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn act_u32_field(v: &serde_json::Value, k: &str, def: u32) -> u32 {
+    v.get(k)
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(def)
+}
+
+fn act_i32_field(v: &serde_json::Value, k: &str) -> i32 {
+    v.get(k)
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(0)
+}
+
+fn act_bool_field(v: &serde_json::Value, k: &str, def: bool) -> bool {
+    v.get(k).and_then(serde_json::Value::as_bool).unwrap_or(def)
+}
+
+fn act_opt_trimmed_str(v: &serde_json::Value, k: &str) -> Option<String> {
+    v.get(k)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn act_lenient_u64(v: &serde_json::Value, k: &str) -> Option<u64> {
+    v.get(k)
+        .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+}
+
+// @table:protocols id=ha_ui.ui_v2_action_wire_decoder object=UiV2Action module=store direction=inbound protocol=ui-v2-action-wire
+const UI_V2_ACTION_WIRE_DECODER_TABLE: &[(&str, fn(&serde_json::Value) -> UiV2Action)] = &[
+    ("boot", |v| UiV2Action::Boot {
+        viewport_width_px: act_u32_field(v, "viewport_width_px", 392),
+    }),
+    ("resize", |v| UiV2Action::Resize {
+        viewport_width_px: act_u32_field(v, "viewport_width_px", 392),
+    }),
+    ("route", |v| UiV2Action::Route {
+        action_key: act_str_field(v, "action_key"),
+    }),
+    ("select_project", |v| UiV2Action::SelectProject {
+        project_id: act_str_field(v, "project_id"),
+    }),
+    ("select_session", |v| UiV2Action::SelectSession {
+        agent_key: act_str_field(v, "agent_key"),
+    }),
+    ("select_chat_session", |v| UiV2Action::SelectChatSession {
+        agent_key: act_str_field(v, "agent_key"),
+        session_id: act_str_field(v, "session_id"),
+    }),
+    ("create_chat_session", |v| UiV2Action::CreateChatSession {
+        agent_key: act_str_field(v, "agent_key"),
+        kind: act_str_field(v, "kind"),
+    }),
+    ("confirm_new_main_session", |v| UiV2Action::ConfirmNewMainSession {
+        agent_key: act_str_field(v, "agent_key"),
+    }),
+    ("cancel_new_session_dialog", |_| UiV2Action::CancelNewSessionDialog),
+    ("close_new_session_dialog", |_| UiV2Action::CancelNewSessionDialog),
+    ("archive_chat_session", |v| UiV2Action::ArchiveChatSession {
+        agent_key: act_str_field(v, "agent_key"),
+        session_id: act_str_field(v, "session_id"),
+    }),
+    ("delete_chat_session", |v| UiV2Action::DeleteChatSession {
+        agent_key: act_str_field(v, "agent_key"),
+        session_id: act_str_field(v, "session_id"),
+    }),
+    ("restore_chat_session", |v| UiV2Action::RestoreChatSession {
+        agent_key: act_str_field(v, "agent_key"),
+        session_id: act_str_field(v, "session_id"),
+    }),
+    ("revive_chat_session", |v| UiV2Action::ReviveChatSession {
+        agent_key: act_str_field(v, "agent_key"),
+        session_id: act_str_field(v, "session_id"),
+        confirm_transfer: act_bool_field(v, "confirm_transfer", false),
+    }),
+    ("confirm_ingress_transfer", |_| UiV2Action::ConfirmIngressTransfer),
+    ("cancel_ingress_transfer", |_| UiV2Action::CancelIngressTransfer),
+    ("set_session_filter", |v| UiV2Action::SetSessionFilter {
+        query: act_str_field(v, "query"),
+    }),
+    ("open_panel", |v| UiV2Action::OpenPanel {
+        panel_tab: act_str_field(v, "panel_tab"),
+    }),
+    ("set_session_subview", |v| UiV2Action::SetSessionSubview {
+        subview: act_str_field(v, "subview"),
+    }),
+    ("board_ui_control", |v| UiV2Action::BoardUiControl {
+        op: act_str_field(v, "op"),
+        value: act_str_field(v, "value"),
+    }),
+    ("set_stats_range", |v| UiV2Action::SetStatsRange {
+        range: act_str_field(v, "range"),
+    }),
+    ("set_stats_scope", |v| UiV2Action::SetStatsScope {
+        scope: act_str_field(v, "scope"),
+    }),
+    ("set_stats_breakdown_tab", |v| UiV2Action::SetStatsBreakdownTab {
+        tab: act_str_field(v, "tab"),
+    }),
+    ("refresh_stats", |_| UiV2Action::RefreshStats),
+    ("focus_worker", |v| UiV2Action::FocusWorker {
+        task_id: act_str_field(v, "task_id"),
+    }),
+    ("toggle_freshness", |_| UiV2Action::ToggleFreshness),
+    ("set_debug_mode", |v| UiV2Action::SetDebugMode {
+        on: act_bool_field(v, "on", false),
+    }),
+    ("select_debug_request", |v| UiV2Action::SelectDebugRequest {
+        index: act_lenient_u64(v, "req_index").unwrap_or(0) as usize,
+    }),
+    ("select_context_layer", |v| UiV2Action::SelectContextLayer {
+        order: act_lenient_u64(v, "layer_order").filter(|n| *n > 0),
+    }),
+    ("select_context_live_msg", |v| UiV2Action::SelectContextLiveMessage {
+        index: act_lenient_u64(v, "live_index").map(|n| n as usize),
+    }),
+    ("raise_system_danger", |v| UiV2Action::RaiseSystemDanger {
+        message: act_str_field(v, "message"),
+    }),
+    ("dismiss_danger", |_| UiV2Action::DismissDanger),
+    ("open_thinking_modal", |v| UiV2Action::OpenThinkingModal {
+        task_id: act_str_field(v, "task_id"),
+    }),
+    ("close_thinking_modal", |_| UiV2Action::CloseThinkingModal),
+    ("drill_task", |v| UiV2Action::DrillTask {
+        task_id: act_str_field(v, "task_id"),
+    }),
+    ("exit_drill", |_| UiV2Action::ExitDrill),
+    ("open_preview", |v| UiV2Action::OpenPreview {
+        kind: crate::wire_tables::parse_preview_drawer_kind_wire(&act_str_field(v, "kind")),
+        target: act_str_field(v, "target"),
+    }),
+    ("close_overlays", |_| UiV2Action::CloseOverlays),
+    ("toggle_drawer_fullscreen", |_| UiV2Action::ToggleDrawerFullscreen),
+    ("toggle_fold", |v| UiV2Action::ToggleFold {
+        fold_key: act_str_field(v, "fold_key"),
+    }),
+    ("toggle_triage_item", |v| UiV2Action::ToggleTriageItem {
+        domain: act_str_field(v, "domain"),
+        item_id: act_str_field(v, "item_id"),
+    }),
+    ("select_top5_bugs", |_| UiV2Action::SelectTop5Bugs),
+    ("submit_triage", |v| UiV2Action::SubmitTriage {
+        domain: act_str_field(v, "domain"),
+        approve: act_bool_field(v, "approve", true),
+        force: act_bool_field(v, "force", false),
+    }),
+    ("set_settings_layer", |v| {
+        let layer = if act_str_field(v, "layer") == "remote_server_and_providers" {
+            SettingsLayer::RemoteServerAndProviders
+        } else {
+            SettingsLayer::ClientConnectionAndAccount
+        };
+        UiV2Action::SetSettingsLayer { layer }
+    }),
+    ("set_server_settings_tab", |v| UiV2Action::SetServerSettingsTab {
+        tab: act_str_field(v, "tab"),
+    }),
+    ("pick_endpoint", |v| UiV2Action::PickEndpoint {
+        raw_endpoint: act_str_field(v, "raw_endpoint"),
+    }),
+    ("select_host", |v| UiV2Action::SelectHost {
+        host_id: act_str_field(v, "host_id"),
+    }),
+    ("toggle_token_visibility", |_| UiV2Action::ToggleTokenVisibility),
+    ("save_and_probe_endpoint", |v| UiV2Action::SaveAndProbeEndpoint {
+        raw_url: act_str_field(v, "raw_url"),
+        bearer_token: act_str_field(v, "bearer_token"),
+    }),
+    ("switch_account", |_| UiV2Action::SwitchAccount),
+    ("cycle_provider", |_| UiV2Action::CycleProvider),
+    ("cycle_model", |_| UiV2Action::CycleModel),
+    ("toggle_project_override", |_| UiV2Action::ToggleProjectOverride),
+    ("toggle_turbo", |_| UiV2Action::ToggleTurbo),
+    ("composer_input", |v| UiV2Action::ComposerInput {
+        text: act_str_field(v, "text"),
+    }),
+    ("execute_slash", |v| UiV2Action::ExecuteSlash {
+        command: act_str_field(v, "command"),
+    }),
+    ("set_target_task_ref", |v| UiV2Action::SetTargetTaskRef {
+        mode: act_str_field(v, "mode"),
+        task_id: act_str_field(v, "task_id"),
+        title: act_str_field(v, "title"),
+    }),
+    ("clear_target_task_ref", |_| UiV2Action::ClearTargetTaskRef),
+    ("attach_image", |v| UiV2Action::AttachImage {
+        media_type: act_str_field(v, "media_type"),
+        data_base64: act_str_field(v, "data_base64"),
+    }),
+    ("clear_images", |_| UiV2Action::ClearImages),
+    ("set_tech_master_mode", |v| UiV2Action::SetTechMasterMode {
+        enabled: act_bool_field(v, "enabled", false),
+    }),
+    ("apply_boot_url_route", |v| UiV2Action::ApplyBootUrlRoute {
+        project_id: act_str_field(v, "project_id"),
+        agent_key: act_str_field(v, "agent_key"),
+        session_id: act_str_field(v, "session_id"),
+        panel_tab: act_str_field(v, "panel_tab"),
+        drill_task_id: act_str_field(v, "drill_task_id"),
+    }),
+    ("submit_prompt", |v| UiV2Action::SubmitPrompt {
+        text: act_str_field(v, "text"),
+        mode: act_opt_trimmed_str(v, "mode"),
+        agent_mode: act_opt_trimmed_str(v, "agent_mode"),
+    }),
+    ("load_older_chat", |_| UiV2Action::LoadOlderChat),
+    ("merge_steer_queue", |_| UiV2Action::MergeSteerQueue),
+    ("rerun_turn", |v| UiV2Action::RerunTurn {
+        turn_id: act_str_field(v, "turn_id"),
+    }),
+    ("message_interact", |v| UiV2Action::MessageInteract {
+        event: act_str_field(v, "event"),
+        turn_id: act_str_field(v, "turn_id"),
+        text: act_str_field(v, "text"),
+    }),
+    ("resolve_ask_user", |v| UiV2Action::ResolveAskUser {
+        turn_id: act_str_field(v, "turn_id"),
+        chosen_option: act_str_field(v, "chosen_option"),
+    }),
+    ("task_op", |v| UiV2Action::TaskOp {
+        task_id: act_str_field(v, "task_id"),
+        op: act_str_field(v, "op"),
+    }),
+    ("create_workspace", |v| UiV2Action::CreateWorkspace {
+        name: act_str_field(v, "name"),
+        cwd: act_str_field(v, "cwd"),
+    }),
+    ("browse_workspace_dir", |v| UiV2Action::BrowseWorkspaceDir {
+        path: act_str_field(v, "path"),
+    }),
+    ("filter_workspace_dirs", |v| UiV2Action::FilterWorkspaceDirs {
+        query: act_str_field(v, "query"),
+    }),
+    ("update_workspace", |v| UiV2Action::UpdateWorkspace {
+        ws_id: act_str_field(v, "ws_id"),
+        name: act_str_field(v, "name"),
+        cwd: act_str_field(v, "cwd"),
+    }),
+    ("update_project", |v| UiV2Action::UpdateProject {
+        project_id: act_str_field(v, "project_id"),
+        name: act_str_field(v, "name"),
+        cwd: act_str_field(v, "cwd"),
+        max_concurrency: v
+            .get("max_concurrency")
+            .or_else(|| v.get("maxConcurrency"))
+            .and_then(|x| {
+                x.as_u64()
+                    .or_else(|| x.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .and_then(|n| u32::try_from(n).ok())
+            .map(|n| n.clamp(1, 32)),
+    }),
+    ("add_allowed_path", |v| UiV2Action::AddAllowedPath {
+        path: act_str_field(v, "path"),
+    }),
+    ("backend_op", |v| UiV2Action::BackendOp {
+        resource: act_str_field(v, "resource"),
+        target_id: act_str_field(v, "target_id"),
+        op: act_str_field(v, "op"),
+        arg1: act_str_field(v, "arg1"),
+        arg2: act_str_field(v, "arg2"),
+        arg3: act_str_field(v, "arg3"),
+    }),
+    ("refresh_live_state", |_| UiV2Action::RefreshLiveState),
+    ("toggle_global_pause", |_| UiV2Action::ToggleGlobalPause),
+    ("toggle_remote_flag", |v| UiV2Action::ToggleRemoteFlag {
+        flag: act_str_field(v, "flag"),
+    }),
+    ("toggle_voice", |_| UiV2Action::ToggleVoice),
+    ("user_scroll", |v| UiV2Action::UserScroll {
+        scroll_top: act_i32_field(v, "scroll_top"),
+        client_height: act_i32_field(v, "client_height"),
+        scroll_height: act_i32_field(v, "scroll_height"),
+    }),
+    ("jump_to_bottom", |_| UiV2Action::JumpToBottom),
+    ("ingest_http_response", |v| {
+        let status_raw = v
+            .get("status_code")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let status_code = u16::try_from(status_raw).unwrap_or(500);
+        UiV2Action::IngestHttpResponse {
+            tag: act_str_field(v, "tag"),
+            status_code,
+            content_type: act_str_field(v, "content_type"),
+            body: act_str_field(v, "body"),
+        }
+    }),
+    ("ingest_sse_event", |v| UiV2Action::IngestSseEvent {
+        event_name: act_str_field(v, "event_name"),
+        seq: v.get("seq").and_then(serde_json::Value::as_u64),
+        data_json: act_str_field(v, "data_json"),
+    }),
+    ("note_live_connection", |v| UiV2Action::NoteLiveConnection {
+        ok: act_bool_field(v, "ok", true),
+    }),
+    ("open_global_search", |v| UiV2Action::OpenGlobalSearch {
+        scope: act_opt_trimmed_str(v, "scope"),
+        project_id: v
+            .get("project_id")
+            .or_else(|| v.get("projectId"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    }),
+    ("close_global_search", |_| UiV2Action::CloseGlobalSearch),
+    ("set_global_search_query", |v| UiV2Action::SetGlobalSearchQuery {
+        query: act_str_field(v, "query"),
+    }),
+    ("set_global_search_scope", |v| UiV2Action::SetGlobalSearchScope {
+        scope: act_str_field(v, "scope"),
+    }),
+    ("set_global_search_kind", |v| UiV2Action::SetGlobalSearchKind {
+        kind: act_str_field(v, "kind"),
+    }),
+    ("toggle_global_search_body", |_| UiV2Action::ToggleGlobalSearchBody),
+    ("toggle_project_history_expand", |v| UiV2Action::ToggleProjectHistoryExpand {
+        project_id: act_str_field(v, "project_id"),
+    }),
+    ("select_search_hit", |v| UiV2Action::SelectSearchHit {
+        agent_key: act_str_field(v, "agent_key"),
+        session_id: act_str_field(v, "session_id"),
+        project_id: act_opt_trimmed_str(v, "project_id"),
+    }),
+    ("toggle_scope_menu", |_| UiV2Action::ToggleScopeMenu),
+    ("toggle_composer_plus", |_| UiV2Action::ToggleComposerPlus),
+    ("toggle_composer_effort", |_| UiV2Action::ToggleComposerEffort),
+    ("toggle_composer_mode", |_| UiV2Action::ToggleComposerMode),
+    ("close_transient_popovers", |_| UiV2Action::CloseTransientPopovers),
+    ("retry_chat_history", |_| UiV2Action::RetryChatHistory),
+    ("set_mobile_exec_tab", |v| UiV2Action::SetMobileExecTab {
+        tab: act_str_field(v, "tab"),
+    }),
+];
+
 impl UiV2Action {
     /// Decodes a `UiV2Action` from wire JSON without pulling in internally-tagged serde `Content` visitors.
     pub fn from_json_value(v: &serde_json::Value) -> Result<Self, String> {
@@ -1382,387 +1729,10 @@ impl UiV2Action {
             .get("act")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| "missing `act` string".to_string())?;
-        let str_field = |k: &str| -> String {
-            v.get(k)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        };
-        let u32_field = |k: &str, def: u32| -> u32 {
-            v.get(k)
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|n| u32::try_from(n).ok())
-                .unwrap_or(def)
-        };
-        let i32_field = |k: &str| -> i32 {
-            v.get(k)
-                .and_then(serde_json::Value::as_i64)
-                .and_then(|n| i32::try_from(n).ok())
-                .unwrap_or(0)
-        };
-        match act {
-            "boot" => Ok(Self::Boot {
-                viewport_width_px: u32_field("viewport_width_px", 392),
-            }),
-            "resize" => Ok(Self::Resize {
-                viewport_width_px: u32_field("viewport_width_px", 392),
-            }),
-            "route" => Ok(Self::Route {
-                action_key: str_field("action_key"),
-            }),
-            "select_project" => Ok(Self::SelectProject {
-                project_id: str_field("project_id"),
-            }),
-            "select_session" => Ok(Self::SelectSession {
-                agent_key: str_field("agent_key"),
-            }),
-            "select_chat_session" => Ok(Self::SelectChatSession {
-                agent_key: str_field("agent_key"),
-                session_id: str_field("session_id"),
-            }),
-            "create_chat_session" => Ok(Self::CreateChatSession {
-                agent_key: str_field("agent_key"),
-                kind: str_field("kind"),
-            }),
-            "confirm_new_main_session" => Ok(Self::ConfirmNewMainSession {
-                agent_key: str_field("agent_key"),
-            }),
-            "cancel_new_session_dialog" | "close_new_session_dialog" => Ok(Self::CancelNewSessionDialog),
-            "archive_chat_session" => Ok(Self::ArchiveChatSession {
-                agent_key: str_field("agent_key"),
-                session_id: str_field("session_id"),
-            }),
-            "delete_chat_session" => Ok(Self::DeleteChatSession {
-                agent_key: str_field("agent_key"),
-                session_id: str_field("session_id"),
-            }),
-            "restore_chat_session" => Ok(Self::RestoreChatSession {
-                agent_key: str_field("agent_key"),
-                session_id: str_field("session_id"),
-            }),
-            "revive_chat_session" => Ok(Self::ReviveChatSession {
-                agent_key: str_field("agent_key"),
-                session_id: str_field("session_id"),
-                confirm_transfer: v
-                    .get("confirm_transfer")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false),
-            }),
-            "confirm_ingress_transfer" => Ok(Self::ConfirmIngressTransfer),
-            "cancel_ingress_transfer" => Ok(Self::CancelIngressTransfer),
-            "set_session_filter" => Ok(Self::SetSessionFilter {
-                query: str_field("query"),
-            }),
-            "open_panel" => Ok(Self::OpenPanel {
-                panel_tab: str_field("panel_tab"),
-            }),
-            "set_session_subview" => Ok(Self::SetSessionSubview {
-                subview: str_field("subview"),
-            }),
-            "board_ui_control" => Ok(Self::BoardUiControl {
-                op: str_field("op"),
-                value: str_field("value"),
-            }),
-            "set_stats_range" => Ok(Self::SetStatsRange {
-                range: str_field("range"),
-            }),
-            "set_stats_scope" => Ok(Self::SetStatsScope {
-                scope: str_field("scope"),
-            }),
-            "set_stats_breakdown_tab" => Ok(Self::SetStatsBreakdownTab {
-                tab: str_field("tab"),
-            }),
-            "refresh_stats" => Ok(Self::RefreshStats),
-            "focus_worker" => Ok(Self::FocusWorker {
-                task_id: str_field("task_id"),
-            }),
-            "toggle_freshness" => Ok(Self::ToggleFreshness),
-            "set_debug_mode" => Ok(Self::SetDebugMode {
-                on: v.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false),
-            }),
-            "select_debug_request" => Ok(Self::SelectDebugRequest {
-                index: v
-                    .get("req_index")
-                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-                    .unwrap_or(0) as usize,
-            }),
-            "select_context_layer" => Ok(Self::SelectContextLayer {
-                order: v
-                    .get("layer_order")
-                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-                    .filter(|n| *n > 0),
-            }),
-            "select_context_live_msg" => Ok(Self::SelectContextLiveMessage {
-                index: v
-                    .get("live_index")
-                    .and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
-                    .map(|n| n as usize),
-            }),
-            "raise_system_danger" => Ok(Self::RaiseSystemDanger {
-                message: str_field("message"),
-            }),
-            "dismiss_danger" => Ok(Self::DismissDanger),
-            "open_thinking_modal" => Ok(Self::OpenThinkingModal {
-                task_id: str_field("task_id"),
-            }),
-            "close_thinking_modal" => Ok(Self::CloseThinkingModal),
-            "drill_task" => Ok(Self::DrillTask {
-                task_id: str_field("task_id"),
-            }),
-            "exit_drill" => Ok(Self::ExitDrill),
-            "open_preview" => {
-                let kind = match str_field("kind").as_str() {
-                    "media_preview" => DrawerKind::MediaPreview,
-                    "html_preview" => DrawerKind::HtmlPreview,
-                    "markdown_preview" => DrawerKind::MarkdownPreview,
-                    "model_picker" => DrawerKind::ModelPicker,
-                    "mcp_picker" => DrawerKind::McpPicker,
-                    "context" | "context_layers" => DrawerKind::ContextLayers,
-                    "paths_modal" | "allowed_paths" => DrawerKind::AllowedPaths,
-                    "approvals" | "ceo_pulse_approvals" => DrawerKind::CeoPulseApprovals,
-                    "global_workers" | "workers_distribution" => DrawerKind::GlobalWorkers,
-                    "mobile_exec" => DrawerKind::MobileExec,
-                    _ => DrawerKind::ChangesDiff,
-                };
-                Ok(Self::OpenPreview {
-                    kind,
-                    target: str_field("target"),
-                })
-            }
-            "close_overlays" => Ok(Self::CloseOverlays),
-            "toggle_drawer_fullscreen" => Ok(Self::ToggleDrawerFullscreen),
-            "toggle_fold" => Ok(Self::ToggleFold {
-                fold_key: str_field("fold_key"),
-            }),
-            "toggle_triage_item" => Ok(Self::ToggleTriageItem {
-                domain: str_field("domain"),
-                item_id: str_field("item_id"),
-            }),
-            "select_top5_bugs" => Ok(Self::SelectTop5Bugs),
-            "submit_triage" => Ok(Self::SubmitTriage {
-                domain: str_field("domain"),
-                approve: v
-                    .get("approve")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true),
-                force: v
-                    .get("force")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false),
-            }),
-            "set_settings_layer" => {
-                let layer = if str_field("layer") == "remote_server_and_providers" {
-                    SettingsLayer::RemoteServerAndProviders
-                } else {
-                    SettingsLayer::ClientConnectionAndAccount
-                };
-                Ok(Self::SetSettingsLayer { layer })
-            }
-            "set_server_settings_tab" => Ok(Self::SetServerSettingsTab {
-                tab: str_field("tab"),
-            }),
-            "pick_endpoint" => Ok(Self::PickEndpoint {
-                raw_endpoint: str_field("raw_endpoint"),
-            }),
-            "select_host" => Ok(Self::SelectHost {
-                host_id: str_field("host_id"),
-            }),
-            "toggle_token_visibility" => Ok(Self::ToggleTokenVisibility),
-            "save_and_probe_endpoint" => Ok(Self::SaveAndProbeEndpoint {
-                raw_url: str_field("raw_url"),
-                bearer_token: str_field("bearer_token"),
-            }),
-            "switch_account" => Ok(Self::SwitchAccount),
-            "cycle_provider" => Ok(Self::CycleProvider),
-            "cycle_model" => Ok(Self::CycleModel),
-            "toggle_project_override" => Ok(Self::ToggleProjectOverride),
-            "toggle_turbo" => Ok(Self::ToggleTurbo),
-            "composer_input" => Ok(Self::ComposerInput {
-                text: str_field("text"),
-            }),
-            "execute_slash" => Ok(Self::ExecuteSlash {
-                command: str_field("command"),
-            }),
-            "set_target_task_ref" => Ok(Self::SetTargetTaskRef {
-                mode: str_field("mode"),
-                task_id: str_field("task_id"),
-                title: str_field("title"),
-            }),
-            "clear_target_task_ref" => Ok(Self::ClearTargetTaskRef),
-            "attach_image" => Ok(Self::AttachImage {
-                media_type: str_field("media_type"),
-                data_base64: str_field("data_base64"),
-            }),
-            "clear_images" => Ok(Self::ClearImages),
-            "set_tech_master_mode" => Ok(Self::SetTechMasterMode {
-                enabled: v
-                    .get("enabled")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false),
-            }),
-            "apply_boot_url_route" => Ok(Self::ApplyBootUrlRoute {
-                project_id: str_field("project_id"),
-                agent_key: str_field("agent_key"),
-                session_id: str_field("session_id"),
-                panel_tab: str_field("panel_tab"),
-                drill_task_id: str_field("drill_task_id"),
-            }),
-            "submit_prompt" => Ok(Self::SubmitPrompt {
-                text: str_field("text"),
-                mode: v
-                    .get("mode")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-                agent_mode: v
-                    .get("agent_mode")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-            }),
-            "load_older_chat" => Ok(Self::LoadOlderChat),
-            "merge_steer_queue" => Ok(Self::MergeSteerQueue),
-            "rerun_turn" => Ok(Self::RerunTurn {
-                turn_id: str_field("turn_id"),
-            }),
-            "message_interact" => Ok(Self::MessageInteract {
-                event: str_field("event"),
-                turn_id: str_field("turn_id"),
-                text: str_field("text"),
-            }),
-            "resolve_ask_user" => Ok(Self::ResolveAskUser {
-                turn_id: str_field("turn_id"),
-                chosen_option: str_field("chosen_option"),
-            }),
-            "task_op" => Ok(Self::TaskOp {
-                task_id: str_field("task_id"),
-                op: str_field("op"),
-            }),
-            "create_workspace" => Ok(Self::CreateWorkspace {
-                name: str_field("name"),
-                cwd: str_field("cwd"),
-            }),
-            "browse_workspace_dir" => Ok(Self::BrowseWorkspaceDir {
-                path: str_field("path"),
-            }),
-            "filter_workspace_dirs" => Ok(Self::FilterWorkspaceDirs {
-                query: str_field("query"),
-            }),
-            "update_workspace" => Ok(Self::UpdateWorkspace {
-                ws_id: str_field("ws_id"),
-                name: str_field("name"),
-                cwd: str_field("cwd"),
-            }),
-            "update_project" => Ok(Self::UpdateProject {
-                project_id: str_field("project_id"),
-                name: str_field("name"),
-                cwd: str_field("cwd"),
-                max_concurrency: v
-                    .get("max_concurrency")
-                    .or_else(|| v.get("maxConcurrency"))
-                    .and_then(|x| {
-                        x.as_u64()
-                            .or_else(|| x.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-                    })
-                    .and_then(|n| u32::try_from(n).ok())
-                    .map(|n| n.clamp(1, 32)),
-            }),
-            "add_allowed_path" => Ok(Self::AddAllowedPath {
-                path: str_field("path"),
-            }),
-            "backend_op" => Ok(Self::BackendOp {
-                resource: str_field("resource"),
-                target_id: str_field("target_id"),
-                op: str_field("op"),
-                arg1: str_field("arg1"),
-                arg2: str_field("arg2"),
-                arg3: str_field("arg3"),
-            }),
-            "refresh_live_state" => Ok(Self::RefreshLiveState),
-            "toggle_global_pause" => Ok(Self::ToggleGlobalPause),
-            "toggle_remote_flag" => Ok(Self::ToggleRemoteFlag {
-                flag: str_field("flag"),
-            }),
-            "toggle_voice" => Ok(Self::ToggleVoice),
-            "user_scroll" => Ok(Self::UserScroll {
-                scroll_top: i32_field("scroll_top"),
-                client_height: i32_field("client_height"),
-                scroll_height: i32_field("scroll_height"),
-            }),
-            "jump_to_bottom" => Ok(Self::JumpToBottom),
-            "ingest_http_response" => {
-                let status_raw = v
-                    .get("status_code")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                let status_code = u16::try_from(status_raw).unwrap_or(500);
-                Ok(Self::IngestHttpResponse {
-                    tag: str_field("tag"),
-                    status_code,
-                    content_type: str_field("content_type"),
-                    body: str_field("body"),
-                })
-            }
-            "ingest_sse_event" => Ok(Self::IngestSseEvent {
-                event_name: str_field("event_name"),
-                seq: v.get("seq").and_then(serde_json::Value::as_u64),
-                data_json: str_field("data_json"),
-            }),
-            "note_live_connection" => Ok(Self::NoteLiveConnection {
-                ok: v.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(true),
-            }),
-            "open_global_search" => Ok(Self::OpenGlobalSearch {
-                scope: v
-                    .get("scope")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-                project_id: v
-                    .get("project_id")
-                    .or_else(|| v.get("projectId"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-            }),
-            "close_global_search" => Ok(Self::CloseGlobalSearch),
-            "set_global_search_query" => Ok(Self::SetGlobalSearchQuery {
-                query: str_field("query"),
-            }),
-            "set_global_search_scope" => Ok(Self::SetGlobalSearchScope {
-                scope: str_field("scope"),
-            }),
-            "set_global_search_kind" => Ok(Self::SetGlobalSearchKind {
-                kind: str_field("kind"),
-            }),
-            "toggle_global_search_body" => Ok(Self::ToggleGlobalSearchBody),
-            "toggle_project_history_expand" => Ok(Self::ToggleProjectHistoryExpand {
-                project_id: str_field("project_id"),
-            }),
-            "select_search_hit" => Ok(Self::SelectSearchHit {
-                agent_key: str_field("agent_key"),
-                session_id: str_field("session_id"),
-                project_id: v
-                    .get("project_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-            }),
-            "toggle_scope_menu" => Ok(Self::ToggleScopeMenu),
-            "toggle_composer_plus" => Ok(Self::ToggleComposerPlus),
-            "toggle_composer_effort" => Ok(Self::ToggleComposerEffort),
-            "toggle_composer_mode" => Ok(Self::ToggleComposerMode),
-            "close_transient_popovers" => Ok(Self::CloseTransientPopovers),
-            "retry_chat_history" => Ok(Self::RetryChatHistory),
-            "set_mobile_exec_tab" => Ok(Self::SetMobileExecTab {
-                tab: str_field("tab"),
-            }),
-            other => Err(format!("未知 UI V2 动作 `{other}`")),
-        }
+        appsdk_table_engine::find_rule(UI_V2_ACTION_WIRE_DECODER_TABLE, |r| r.0 == act)
+            .expect("UI_V2_ACTION_WIRE_DECODER_TABLE unique")
+            .map(|(_, decode)| decode(v))
+            .ok_or_else(|| format!("未知 UI V2 动作 `{act}`"))
     }
 }
 
@@ -2893,7 +2863,7 @@ impl UiV2AppStore {
             || self
                 .provider_ui_open_cell
                 .as_ref()
-                .is_some_and(|(kind, _)| matches!(kind.as_str(), "model" | "fallback"))
+                .is_some_and(|(kind, _)| crate::wire_tables::is_provider_model_or_fallback_cell_kind(kind))
     }
 
     /// Synchronizes `provider_model.{active_provider, active_model, quota_*, project_override_enabled}`
@@ -3959,7 +3929,7 @@ impl UiV2AppStore {
 
     pub fn is_multi_session_agent_key(&self, agent_key: &str) -> bool {
         let role_seg = agent_key.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
-        matches!(role_seg.as_str(), "explicit" | "interaction" | "tech_master")
+        crate::wire_tables::is_multi_session_role_segment_wire(&role_seg)
     }
 
     pub fn default_session_id_for_agent(&self, _agent_key: &str) -> String {
@@ -4850,35 +4820,37 @@ impl UiV2AppStore {
                 self.session_filter_query = query;
             }
             UiV2Action::OpenPanel { panel_tab } => {
+                use crate::wire_tables::{
+                    classify_open_panel_route, normalize_open_panel_tab_wire, OpenPanelRouteKind,
+                };
                 self.close_transient_popovers();
                 let key = panel_tab.trim().to_ascii_lowercase();
-                let norm = match key.as_str() {
-                    "" | "session" | "chat" => "session".to_string(),
-                    "dashboard" | "global_dashboard" => "board".to_string(),
-                    "usage" => "stats".to_string(),
-                    "remote_monitor" | "nodes" => "nodes".to_string(),
-                    other => other.to_string(),
-                };
-                if norm == "session" {
-                    if self.scene == PrimaryScene::ImplicitReadonlyDrill
-                        || self.active_drill_task_id.is_some()
-                    {
-                        self.active_drill_task_id = None;
-                        self.scene = if self.active_agent_key == self.ceo_agent_key {
-                            PrimaryScene::CeoOriginHome
-                        } else {
-                            PrimaryScene::ProjectExplicitSession
-                        };
+                let norm = normalize_open_panel_tab_wire(&key)
+                    .unwrap_or(key.as_str())
+                    .to_string();
+                match classify_open_panel_route(&norm) {
+                    OpenPanelRouteKind::Session => {
+                        if self.scene == PrimaryScene::ImplicitReadonlyDrill
+                            || self.active_drill_task_id.is_some()
+                        {
+                            self.active_drill_task_id = None;
+                            self.scene = if self.active_agent_key == self.ceo_agent_key {
+                                PrimaryScene::CeoOriginHome
+                            } else {
+                                PrimaryScene::ProjectExplicitSession
+                            };
+                        }
+                        self.active_center_tab = "session".to_string();
+                        self.session_subview = "interactive".to_string();
+                        self.active_worker_focus.clear();
+                        self.collapse_live_folds();
+                        self.drawer.close_overlays();
                     }
-                    self.active_center_tab = "session".to_string();
-                    self.session_subview = "interactive".to_string();
-                    self.active_worker_focus.clear();
-                    self.collapse_live_folds();
-                    self.drawer.close_overlays();
-                } else if norm == "approvals" {
-                    self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
-                    live_sync::on_panel_opened(self, "inbox");
-                } else {
+                    OpenPanelRouteKind::Approvals => {
+                        self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
+                        live_sync::on_panel_opened(self, "inbox");
+                    }
+                    OpenPanelRouteKind::DrawerPanel => {
                     if self.scene == PrimaryScene::ImplicitReadonlyDrill
                         || self.active_drill_task_id.is_some()
                     {
@@ -4901,18 +4873,14 @@ impl UiV2AppStore {
                             self.stats_scope = "all".to_string();
                         }
                     }
-                    live_sync::on_panel_opened(self, &norm);
+                        live_sync::on_panel_opened(self, &norm);
+                    }
                 }
                 self.ui_state_user_navigated = true;
                 live_sync::on_ui_state_changed(self);
             }
             UiV2Action::SetStatsRange { range } => {
-                let norm = match range.trim().to_ascii_lowercase().as_str() {
-                    "last_week" | "7d" => "last_week",
-                    "cycle" | "30d" => "cycle",
-                    "history" | "all" => "history",
-                    _ => "today",
-                };
+                let norm = crate::wire_tables::normalize_usage_stats_range_wire(&range);
                 self.stats_range = norm.to_string();
                 self.stats_loading = true;
                 live_sync::queue_usage_stats_refresh(self);
@@ -4930,13 +4898,7 @@ impl UiV2AppStore {
                 live_sync::queue_usage_stats_refresh(self);
             }
             UiV2Action::SetStatsBreakdownTab { tab } => {
-                let norm = match tab.trim().to_ascii_lowercase().as_str() {
-                    "project" => "project",
-                    "role" => "role",
-                    "task" => "task",
-                    "anomaly" => "anomaly",
-                    _ => "model",
-                };
+                let norm = crate::wire_tables::normalize_stats_breakdown_tab_wire(&tab);
                 self.stats_breakdown_tab = norm.to_string();
             }
             UiV2Action::RefreshStats => {
@@ -4944,24 +4906,25 @@ impl UiV2AppStore {
                 live_sync::queue_usage_stats_refresh(self);
             }
             UiV2Action::SetSessionSubview { subview } => {
+                use crate::wire_tables::{parse_session_subview_wire, SessionSubviewWire};
                 self.close_transient_popovers();
-                let clean = subview.trim();
-                self.session_subview = match clean {
-                    "orchestrator" => "orchestrator".to_string(),
-                    "workers" => "workers".to_string(),
-                    "board" => {
+                self.session_subview = match parse_session_subview_wire(&subview) {
+                    SessionSubviewWire::Orchestrator => "orchestrator".to_string(),
+                    SessionSubviewWire::Workers => "workers".to_string(),
+                    SessionSubviewWire::Board => {
                         live_sync::queue_project_swarm_board(self);
                         "board".to_string()
                     }
-                    _ => "interactive".to_string(),
+                    SessionSubviewWire::Interactive => "interactive".to_string(),
                 };
                 self.active_worker_focus.clear();
             }
             UiV2Action::BoardUiControl { op, value } => {
+                use crate::wire_tables::{parse_board_ui_control_op, BoardUiControlOp};
                 self.close_transient_popovers();
                 let clean_val = value.trim();
-                match op.trim() {
-                    "open_root" if !clean_val.is_empty() => {
+                match parse_board_ui_control_op(&op) {
+                    Some(BoardUiControlOp::OpenRoot) if !clean_val.is_empty() => {
                         self.board_selected_root_task_id = Some(clean_val.to_string());
                         self.board_selected_node_id = None;
                         self.board_comm_filter = "all".to_string();
@@ -4974,7 +4937,7 @@ impl UiV2AppStore {
                         self.drawer.drawer_kind = DrawerKind::ProjectOrGlobalPanel;
                         live_sync::queue_swarm_board_for_root_task(self, clean_val);
                     }
-                    "open_root_embedded" if !clean_val.is_empty() => {
+                    Some(BoardUiControlOp::OpenRootEmbedded) if !clean_val.is_empty() => {
                         self.board_selected_root_task_id = Some(clean_val.to_string());
                         self.board_selected_node_id = None;
                         self.board_comm_filter = "all".to_string();
@@ -4984,14 +4947,14 @@ impl UiV2AppStore {
                         self.folds.close("board_comm_expanded");
                         live_sync::queue_swarm_board_for_root_task(self, clean_val);
                     }
-                    "back" => {
+                    Some(BoardUiControlOp::Back) => {
                         self.board_selected_root_task_id = None;
                         self.board_selected_node_id = None;
                         self.folds.close("board_only_selected_card");
                         self.folds.close("board_comm_focus_selected");
                         live_sync::queue_project_swarm_board(self);
                     }
-                    "select_node" => {
+                    Some(BoardUiControlOp::SelectNode) => {
                         if clean_val.is_empty()
                             || self.board_selected_node_id.as_deref() == Some(clean_val)
                         {
@@ -5002,16 +4965,16 @@ impl UiV2AppStore {
                             self.board_selected_node_id = Some(clean_val.to_string());
                         }
                     }
-                    "jump_node" if !clean_val.is_empty() => {
+                    Some(BoardUiControlOp::JumpNode) if !clean_val.is_empty() => {
                         self.board_selected_node_id = Some(clean_val.to_string());
                         self.folds.close("board_only_selected_card");
                     }
-                    "clear_node" => {
+                    Some(BoardUiControlOp::ClearNode) => {
                         self.board_selected_node_id = None;
                         self.folds.close("board_only_selected_card");
                         self.folds.close("board_comm_focus_selected");
                     }
-                    "set_project" => {
+                    Some(BoardUiControlOp::SetProject) => {
                         self.board_project_filter = if clean_val == "all" {
                             String::new()
                         } else {
@@ -5020,7 +4983,7 @@ impl UiV2AppStore {
                         self.board_selected_root_task_id = None;
                         self.board_selected_node_id = None;
                     }
-                    "set_comm_filter" => {
+                    Some(BoardUiControlOp::SetCommFilter) => {
                         self.board_comm_filter = if clean_val == "coord" {
                             "coord".to_string()
                         } else {
@@ -5165,18 +5128,21 @@ impl UiV2AppStore {
                     live_sync::on_ui_state_changed(self);
                 }
             }
-            UiV2Action::ToggleTriageItem { domain, item_id } => match domain.as_str() {
-                "approvals" => {
-                    self.approval_selection.toggle(&item_id);
+            UiV2Action::ToggleTriageItem { domain, item_id } => {
+                use crate::wire_tables::{parse_triage_domain_wire, TriageDomainWire};
+                match parse_triage_domain_wire(&domain) {
+                    Some(TriageDomainWire::Approvals) => {
+                        self.approval_selection.toggle(&item_id);
+                    }
+                    Some(TriageDomainWire::Bugs) => {
+                        self.bug_selection.toggle(&item_id);
+                    }
+                    Some(TriageDomainWire::Memory) => {
+                        self.memory_selection.toggle(&item_id);
+                    }
+                    None => return Err(format!("未知批量勾选域 `{domain}`")),
                 }
-                "bugs" => {
-                    self.bug_selection.toggle(&item_id);
-                }
-                "memory" => {
-                    self.memory_selection.toggle(&item_id);
-                }
-                _ => return Err(format!("未知批量勾选域 `{domain}`")),
-            },
+            }
             UiV2Action::SelectTop5Bugs => {
                 let candidates: Vec<PrioritizedCandidate> = self
                     .bugs
@@ -5189,8 +5155,10 @@ impl UiV2AppStore {
                     .collect();
                 self.bug_selection.select_top_n(&candidates, 5);
             }
-            UiV2Action::SubmitTriage { domain, approve, force } => match domain.as_str() {
-                "approvals" => {
+            UiV2Action::SubmitTriage { domain, approve, force } => {
+                use crate::wire_tables::{parse_triage_domain_wire, TriageDomainWire};
+                match parse_triage_domain_wire(&domain) {
+                Some(TriageDomainWire::Approvals) => {
                     let allowed_ids: std::collections::BTreeSet<String> = self
                         .active_scene_approvals()
                         .into_iter()
@@ -5223,7 +5191,7 @@ impl UiV2AppStore {
                         picked.len()
                     ));
                 }
-                "bugs" => {
+                Some(TriageDomainWire::Bugs) => {
                     let picked = self.bug_selection.selected_ids();
                     if picked.is_empty() {
                         self.remote_flags.status_notice =
@@ -5238,7 +5206,7 @@ impl UiV2AppStore {
                         });
                     }
                 }
-                "memory" => {
+                Some(TriageDomainWire::Memory) => {
                     let picked = self.memory_selection.selected_ids();
                     live_sync::on_triage_submitted(self, "memory", &picked, approve, force);
                     self.memory_candidates.retain(|m| !picked.contains(&m.id));
@@ -5249,8 +5217,9 @@ impl UiV2AppStore {
                         picked.len()
                     ));
                 }
-                _ => return Err(format!("未知批量提交域 `{domain}`")),
-            },
+                None => return Err(format!("未知批量提交域 `{domain}`")),
+                }
+            }
             UiV2Action::SetSettingsLayer { layer } => {
                 self.close_transient_popovers();
                 self.drawer.open_settings(layer);
@@ -5365,13 +5334,9 @@ impl UiV2AppStore {
                     );
                     live_sync::sync_provider_persist_plan(self, outcome.persist);
                 } else {
-                    let next = match self.provider_model.active_provider.as_str() {
-                        "Codex OAuth" => ("AGY Antigravity", "claude-opus-4-6", "MAX · 周剩 91%"),
-                        "AGY Antigravity" => {
-                            ("Pi Local oMLX", "qwen3-coder-next", "本地 M3 Ultra · 免配额")
-                        }
-                        _ => ("Codex OAuth", "gpt-5.3-codex", "PLUS · 周剩 82%"),
-                    };
+                    let next = crate::wire_tables::cycle_demo_provider_preset(
+                        &self.provider_model.active_provider,
+                    );
                     self.provider_model.active_provider = next.0.to_string();
                     self.provider_model.active_model = next.1.to_string();
                     self.provider_model.quota_summary = next.2.to_string();
@@ -5403,11 +5368,10 @@ impl UiV2AppStore {
                     live_sync::sync_provider_persist_plan(self, outcome.persist);
                 } else {
                     self.provider_model.active_model =
-                        match self.provider_model.active_model.as_str() {
-                            "gpt-5.3-codex" => "gpt-5.4-pro".to_string(),
-                            "gpt-5.4-pro" => "claude-opus-4-6".to_string(),
-                            _ => "gpt-5.3-codex".to_string(),
-                        };
+                        crate::wire_tables::cycle_demo_model_preset(
+                            &self.provider_model.active_model,
+                        )
+                        .to_string();
                 }
             }
             UiV2Action::ToggleProjectOverride => {
@@ -5477,8 +5441,9 @@ impl UiV2AppStore {
                     return Ok(patches);
                 }
                 self.composer_draft.clear();
-                match trimmed {
-                    "/compact" => {
+                use crate::wire_tables::{parse_composer_slash_command, ComposerSlashCommand};
+                match parse_composer_slash_command(trimmed) {
+                    Some(ComposerSlashCommand::Compact) => {
                         if self.live_sync_enabled {
                             live_sync::on_prompt_submitted(self, "/compact", None, &[], "steer", None);
                             self.remote_flags.status_notice =
@@ -5489,19 +5454,19 @@ impl UiV2AppStore {
                                 Some("已执行 /compact：历史轮次已无损压缩进 L3 Checkpoint".to_string());
                         }
                     }
-                    "/new" => {
+                    Some(ComposerSlashCommand::New) => {
                         self.new_session_dialog_open = true;
                         self.composer_plus_open = false;
                         self.composer_effort_open = false;
                         self.composer_mode_open = false;
                     }
-                    "/side" => {
+                    Some(ComposerSlashCommand::Side) => {
                         self.remote_flags.status_notice = Some(
                             "交互会话保持唯一活跃会话（main），/side 旁路子会话已停用；请直接在当前主会话继续，或用 /new 重置主会话。"
                                 .to_string(),
                         );
                     }
-                    "/clear" => {
+                    Some(ComposerSlashCommand::Clear) => {
                         self.queued_prompts.clear();
                         self.queued_prompt_items.clear();
                         self.selected_mcp_servers.clear();
@@ -5520,7 +5485,7 @@ impl UiV2AppStore {
                                 Some("已清空当前会话上下文与输入区状态".to_string());
                         }
                     }
-                    other => return Err(format!("未知 Slash 指令 `{other}`")),
+                    None => return Err(format!("未知 Slash 指令 `{trimmed}`")),
                 }
                 patches.push(DomPatch::SetInputValue {
                     selector: "#ha-composer-input".to_string(),
@@ -5874,14 +5839,7 @@ impl UiV2AppStore {
                     .or(self.selected_turn_id.as_deref())
                     .or(self.more_menu_turn_id.as_deref());
                 let same_turn = active_tid.is_some_and(|a| a == turn_id.trim());
-                let ev = match event.trim() {
-                    "select_toggle" => V2MessageTransitionEvent::SelectToggle,
-                    "enter_edit" => V2MessageTransitionEvent::EnterEdit,
-                    "cancel_edit" => V2MessageTransitionEvent::CancelEdit,
-                    "submit_edit" => V2MessageTransitionEvent::SubmitEdit,
-                    "toggle_more" => V2MessageTransitionEvent::ToggleMore,
-                    _ => V2MessageTransitionEvent::Clear,
-                };
+                let ev = crate::wire_tables::parse_message_transition_event_wire(&event);
                 if ev == V2MessageTransitionEvent::SubmitEdit {
                     let trimmed = text.trim();
                     if !trimmed.is_empty() {
@@ -5995,36 +5953,40 @@ impl UiV2AppStore {
                 }
             }
             UiV2Action::TaskOp { task_id, op } => {
-                let next_status = match op.as_str() {
-                    "accept_close" | "archive" | "unarchive" => Some(TaskStatus::Succeeded),
-                    "stop" => Some(TaskStatus::Stopped),
-                    "resume" | "reopen" | "approve" => Some(TaskStatus::Running),
-                    "reject" => Some(TaskStatus::Failed),
-                    "audit" | "approval_audit" | "inspect_stall" | "remove" => None,
-                    _ => return Err(format!("未知任务动作 `{op}`")),
+                use crate::wire_tables::{parse_ui_task_op_wire, UiTaskOpLocalEffect};
+                let Some(spec) = parse_ui_task_op_wire(&op) else {
+                    return Err(format!("未知任务动作 `{op}`"));
                 };
+                let next_status = spec.next_status;
                 live_sync::on_task_op_dispatched(self, &task_id, &op);
-                if op == "archive" {
-                    let _ = self.sse_store.set_task_archived_in_place(&task_id, true);
-                    if let Some(detail) = self.task_details.get_mut(&task_id) {
-                        detail.waiting_question = None;
+                match spec.local_effect {
+                    UiTaskOpLocalEffect::SetArchived(true) => {
+                        let _archived = self.sse_store.set_task_archived_in_place(&task_id, true);
+                        if let Some(detail) = self.task_details.get_mut(&task_id) {
+                            detail.waiting_question = None;
+                        }
+                        self.approval_items.retain(|it| it.id != task_id);
+                        self.approval_selection.remove(&task_id);
+                        self.approval_audit_advice.remove(&task_id);
+                        self.approval_multi_selected.remove(&task_id);
                     }
-                    self.approval_items.retain(|it| it.id != task_id);
-                    self.approval_selection.remove(&task_id);
-                    self.approval_audit_advice.remove(&task_id);
-                    self.approval_multi_selected.remove(&task_id);
-                } else if op == "unarchive" {
-                    let _ = self.sse_store.set_task_archived_in_place(&task_id, false);
-                } else if matches!(op.as_str(), "approve" | "reject") {
-                    self.approval_items.retain(|it| it.id != task_id);
-                    self.approval_selection.remove(&task_id);
-                    self.approval_audit_advice.remove(&task_id);
-                    self.approval_multi_selected.remove(&task_id);
-                    let _cleared = self
-                        .sse_store
-                        .clear_task_pending_decision_in_place(&task_id, next_status);
-                } else if let Some(st) = next_status {
-                    let _updated = self.sse_store.set_task_status_in_place(&task_id, st);
+                    UiTaskOpLocalEffect::SetArchived(false) => {
+                        let _archived = self.sse_store.set_task_archived_in_place(&task_id, false);
+                    }
+                    UiTaskOpLocalEffect::ClearApproval => {
+                        self.approval_items.retain(|it| it.id != task_id);
+                        self.approval_selection.remove(&task_id);
+                        self.approval_audit_advice.remove(&task_id);
+                        self.approval_multi_selected.remove(&task_id);
+                        let _cleared = self
+                            .sse_store
+                            .clear_task_pending_decision_in_place(&task_id, next_status);
+                    }
+                    UiTaskOpLocalEffect::StatusOnly => {
+                        if let Some(st) = next_status {
+                            let _updated = self.sse_store.set_task_status_in_place(&task_id, st);
+                        }
+                    }
                 }
             }
             UiV2Action::CreateWorkspace { name, cwd } => {
@@ -6153,17 +6115,18 @@ impl UiV2AppStore {
                 live_sync::on_global_pause_toggled(self);
             }
             UiV2Action::ToggleRemoteFlag { flag } => {
-                match flag.as_str() {
-                    "qq_gateway" => {
+                use crate::wire_tables::{parse_remote_flag_toggle_wire, RemoteFlagToggleWire};
+                match parse_remote_flag_toggle_wire(&flag) {
+                    Some(RemoteFlagToggleWire::QqGateway) => {
                         self.remote_flags.qq_gateway_on = !self.remote_flags.qq_gateway_on;
                     }
-                    "sandbox_fence" => {
+                    Some(RemoteFlagToggleWire::SandboxFence) => {
                         self.remote_flags.sandbox_fence_on = !self.remote_flags.sandbox_fence_on;
                     }
-                    "low_power" => {
+                    Some(RemoteFlagToggleWire::LowPower) => {
                         self.remote_flags.low_power_mode = !self.remote_flags.low_power_mode;
                     }
-                    "apply_ota" => {
+                    Some(RemoteFlagToggleWire::ApplyOta) => {
                         if self.live_sync_enabled {
                             self.remote_flags.status_notice =
                                 Some("正在向守护进程提交热更新重启请求...".to_string());
@@ -6175,7 +6138,7 @@ impl UiV2AppStore {
                                 Some("已预约空闲窗口无暴力热切换至新版本".to_string());
                         }
                     }
-                    _ => return Err(format!("未知远端开关 `{flag}`")),
+                    None => return Err(format!("未知远端开关 `{flag}`")),
                 }
                 live_sync::on_remote_flag_toggled(self, &flag);
             }
@@ -6283,11 +6246,8 @@ impl UiV2AppStore {
                 live_sync::queue_session_search(self);
             }
             UiV2Action::SetGlobalSearchKind { kind } => {
-                self.global_search_kind = match kind.trim().to_ascii_lowercase().as_str() {
-                    "active" => "active".to_string(),
-                    "history" | "archived" => "history".to_string(),
-                    _ => "all".to_string(),
-                };
+                self.global_search_kind =
+                    crate::wire_tables::normalize_global_search_kind_wire(&kind).to_string();
                 live_sync::queue_session_search(self);
             }
             UiV2Action::ToggleGlobalSearchBody => {
@@ -6359,11 +6319,8 @@ impl UiV2AppStore {
                 live_sync::queue_session_hydration(self, &ak);
             }
             UiV2Action::SetMobileExecTab { tab } => {
-                self.mobile_exec.active_tab = match tab.trim().to_ascii_lowercase().as_str() {
-                    "shell" => "shell".to_string(),
-                    "browser" => "browser".to_string(),
-                    _ => "screen".to_string(),
-                };
+                self.mobile_exec.active_tab =
+                    crate::wire_tables::normalize_mobile_exec_tab_wire(&tab).to_string();
             }
         }
         Ok(patches)

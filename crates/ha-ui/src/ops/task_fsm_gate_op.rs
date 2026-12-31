@@ -566,10 +566,7 @@ pub fn resolve_ui_http_error_disposition(
     status_code: u16,
     detail: Option<&str>,
 ) -> UiHttpErrorDisposition {
-    let is_bridge_status_tag = matches!(
-        tag,
-        "a11y_status" | "android_browser_status" | "ui_state" | "op:runtime.save_ui_state"
-    );
+    let is_bridge_status_tag = crate::wire_tables::is_ui_bridge_status_http_tag(tag);
     let is_background_poll = !(tag.starts_with("op:")
         || tag.starts_with("put:")
         || tag.starts_with("chat")
@@ -1721,12 +1718,8 @@ fn classify_global_worker_role_parts(
         "worker"
     } else if sub == Some(ha_types::SubagentRole::Reviewer) {
         "reviewer"
-    } else if ak == "global:patrol" {
-        "patrol"
-    } else if ak == "global:memory" {
-        "memory"
-    } else if ak == "global:ceo" {
-        "ceo"
+    } else if let Some(exact_role) = crate::wire_tables::lookup_global_agent_exact_role_key(ak) {
+        exact_role
     } else if ak.ends_with(":tech_master") {
         "tech_master"
     } else if ak.ends_with(":explicit") {
@@ -1918,11 +1911,11 @@ pub fn build_global_workers_distribution(
                 blocked: 0,
                 tasks: Vec::new(),
             });
-        match st_key {
-            "running" => grp.running += 1,
-            "blocked" => grp.blocked += 1,
-            "queued" => grp.queued += 1,
-            _ => grp.waiting += 1,
+        match crate::wire_tables::classify_worker_status_bucket(st_key) {
+            crate::wire_tables::WorkerStatusBucket::Running => grp.running += 1,
+            crate::wire_tables::WorkerStatusBucket::Blocked => grp.blocked += 1,
+            crate::wire_tables::WorkerStatusBucket::Queued => grp.queued += 1,
+            crate::wire_tables::WorkerStatusBucket::Waiting => grp.waiting += 1,
         }
         grp.tasks.push(item);
     };
@@ -2096,10 +2089,11 @@ pub fn build_global_workers_distribution(
             } else {
                 *project_waiting_map.entry(proj_id.clone()).or_insert(0) += 1;
             }
-            match st.status_key {
-                "blocked" => blocked_total += 1,
-                "queued" => queued_total += 1,
-                _ => waiting_total += 1,
+            match crate::wire_tables::classify_worker_status_bucket(st.status_key) {
+                crate::wire_tables::WorkerStatusBucket::Blocked => blocked_total += 1,
+                crate::wire_tables::WorkerStatusBucket::Queued => queued_total += 1,
+                crate::wire_tables::WorkerStatusBucket::Running
+                | crate::wire_tables::WorkerStatusBucket::Waiting => waiting_total += 1,
             }
             push_item(&mut pending_buckets, proj_id, proj_name, is_global, item);
         }

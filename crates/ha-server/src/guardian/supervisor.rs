@@ -1104,17 +1104,16 @@ impl GuardianState {
         let bedrock_cfg = bedrock_config_path(&self.cfg.data_root);
         let (_, _, lkg_id, lkg_path) = read_manifest_current_and_lkg(&self.cfg.data_root);
 
-        let action = match requested_target.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("bedrock") => GuardianFailureAction::FallbackToBedrock,
-            Some("lkg") => GuardianFailureAction::RollbackToLkg,
-            Some("committed") => GuardianFailureAction::RollbackToCommitted,
-            _ => evaluate_guardian_fallback_chain(
-                prob.is_some(),
-                self.committed_binary_path.as_ref().is_some_and(|p| p.exists()),
-                lkg_path.as_ref().is_some_and(|p| p.exists()),
-                bedrock_bin.exists(),
-            ),
-        };
+        let action = requested_target
+            .and_then(ha_operators::server_wire_op::parse_guardian_rollback_target)
+            .unwrap_or_else(|| {
+                evaluate_guardian_fallback_chain(
+                    prob.is_some(),
+                    self.committed_binary_path.as_ref().is_some_and(|p| p.exists()),
+                    lkg_path.as_ref().is_some_and(|p| p.exists()),
+                    bedrock_bin.exists(),
+                )
+            });
 
         let mut targets: Vec<(GuardianSlot, String, PathBuf, Option<PathBuf>)> = Vec::new();
         match action {

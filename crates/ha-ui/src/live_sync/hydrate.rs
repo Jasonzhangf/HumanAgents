@@ -91,7 +91,7 @@ pub(crate) fn hydrate_active_intakes(store: &mut UiV2AppStore, val: &Value) {
         let stage = str_or(item, "stage", "status")
             .unwrap_or("routing")
             .to_string();
-        let Some(()) = (!matches!(stage.as_str(), "completed" | "failed" | "stopped"))
+        let Some(()) = (!crate::wire_tables::is_terminal_intake_stage_wire(stage.as_str()))
             .then_some(())
         else {
             continue;

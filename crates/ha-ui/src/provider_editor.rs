@@ -1493,7 +1493,7 @@ impl ProviderWorkbenchState {
                 }
             }
             ProviderEditorFieldKey::Enabled => {
-                let next = matches!(value.trim(), "true" | "1" | "on");
+                let next = crate::wire_tables::is_truthy_toggle_wire(value);
                 if d.enabled != next {
                     d.enabled = next;
                     d.dirty = true;
