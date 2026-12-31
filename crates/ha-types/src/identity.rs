@@ -50,6 +50,23 @@ pub enum MemoryAuditTriggerMode {
     PerTask,
 }
 
+// @table:protocols id=ha_types.memory_audit_trigger_mode_wire object=MemoryAuditTriggerMode direction=inbound
+const MEMORY_AUDIT_TRIGGER_MODE_WIRE_TABLE: &[(&str, MemoryAuditTriggerMode)] = &[
+    ("daily", MemoryAuditTriggerMode::Daily),
+    ("per_task", MemoryAuditTriggerMode::PerTask),
+    ("per-task", MemoryAuditTriggerMode::PerTask),
+];
+
+impl MemoryAuditTriggerMode {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        crate::table_match::find_alias_ci(
+            MEMORY_AUDIT_TRIGGER_MODE_WIRE_TABLE,
+            raw,
+            "MEMORY_AUDIT_TRIGGER_MODE_WIRE_TABLE must have unique aliases",
+        )
+    }
+}
+
 /// Persisted user prompt waiting in an Explicit/CEO agent's composer queue.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

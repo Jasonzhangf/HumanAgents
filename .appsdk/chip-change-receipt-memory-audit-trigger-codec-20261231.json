@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/memory-audit-trigger-codec-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0277",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    "crates/ha-config/src/loader/mod.rs",
+    "crates/ha-types/src/identity.rs",
+    "crates/ha-types/tests/memory_audit_trigger_codec_whitebox.rs",
+    "tests/release/memory-audit-trigger-codec.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-types --test memory_audit_trigger_codec_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "sk));\n  |                                        ^^^^^^^^^^^ variant, associated function, or constant not found in `MemoryAuditTriggerMode`\n\nerror[E0599]: no variant, associated function, or constant named `parse_loose` found for enum `MemoryAuditTriggerMode` in the current scope\n --> crates/ha-types/tests/memory_audit_trigger_codec_whitebox.rs:8:40\n  |\n8 |     assert_eq!(MemoryAuditTriggerMode::parse_loose(\"per-task\"), Some(MemoryAuditTriggerMode::PerTask));\n  |                                        ^^^^^^^^^^^ variant, associated function, or constant not found in `MemoryAuditTriggerMode`\n\nerror[E0599]: no variant, associated function, or constant named `parse_loose` found for enum `MemoryAuditTriggerMode` in the current scope\n --> crates/ha-types/tests/memory_audit_trigger_codec_whitebox.rs:9:40\n  |\n9 |     assert_eq!(MemoryAuditTriggerMode::parse_loose(\"unknown\"), None);\n  |                                        ^^^^^^^^^^^ variant, associated function, or constant not found in `MemoryAuditTriggerMode`\n\nFor more information about this error, try `rustc --explain E0599`.\nerror: could not compile `ha-types` (test \"memory_audit_trigger_codec_whitebox\") due to 5 previous errors\n",
+    "ran_at": "2026-12-31T06:31:58Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/memory-audit-trigger-codec.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "\n        fn ticket_session_id_sanitizes_and_bounds_length() {\n            let dirty = ticket_session_id(\"proj/foo:bar baz@123\");\n            assert!(dirty.starts_with(\"tkt-\"));\n            assert!(validate_session_id(&dirty).is_ok());\n    \n            let long_id = format!(\"tkt-{}-suffix9999\", \"a\".repeat(80));\n            let bounded = ticket_session_id(&long_id);\n            assert!(bounded.starts_with(\"tkt-\"));\n            assert!(bounded.len() <= 64, \"len={}\", bounded.len());\n            assert!(bounded.ends_with(\"suffix9999\"), \"bounded={bounded}\");\n            assert!(validate_session_id(&bounded).is_ok());\n        }\n    }\n    \n    \n    \n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/memory-audit-trigger-codec-20261230/tests/release/memory-audit-trigger-codec.test.mjs:14:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 88.575917\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:31:58Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-types --test memory_audit_trigger_codec_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest memory_audit_trigger_mode_wire_table_parses_aliases_and_rejects_unknown ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s\n     Running tests/memory_audit_trigger_codec_whitebox.rs (target/debug/deps/memory_audit_trigger_codec_whitebox-cdca21aa3ad92d5f)\n",
+    "ran_at": "2026-12-31T06:32:28Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/memory-audit-trigger-codec.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: MemoryAuditTriggerMode config parsing uses shared ha-types wire table\nok 1 - MemoryAuditTriggerMode config parsing uses shared ha-types wire table\n  ---\n  duration_ms: 1.355041\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 113.196042\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:32:28Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T06:32:33Z",
+  "bug_bound_at": "2026-12-31T06:31:58Z",
+  "verified_at": "2026-12-31T06:32:33Z"
+}
