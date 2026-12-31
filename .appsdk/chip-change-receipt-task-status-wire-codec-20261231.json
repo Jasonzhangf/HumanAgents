@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/ontology-single-source-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0262",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-task-status-wire-codec-20261231.json",
+    "crates/ha-types/src/task.rs",
+    "crates/ha-types/tests/task_wire_codec_whitebox.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/live_sync/wire_dto.rs",
+    "tests/release/task-status-wire-codec.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-types --test task_wire_codec_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "e\n  --> crates/ha-types/tests/task_wire_codec_whitebox.rs:46:34\n   |\n46 |         assert_eq!(SubagentRole::parse_loose(raw), Some(role));\n   |                                  ^^^^^^^^^^^ variant, associated function, or constant not found in `SubagentRole`\n\nerror[E0599]: no variant, associated function, or constant named `parse_loose` found for enum `SubagentRole` in the current scope\n  --> crates/ha-types/tests/task_wire_codec_whitebox.rs:48:30\n   |\n48 |     assert_eq!(SubagentRole::parse_loose(\"planner\"), Some(SubagentRole::Worker));\n   |                              ^^^^^^^^^^^ variant, associated function, or constant not found in `SubagentRole`\n\nerror[E0599]: no variant, associated function, or constant named `parse_loose` found for enum `SubagentRole` in the current scope\n  --> crates/ha-types/tests/task_wire_codec_whitebox.rs:49:30\n   |\n49 |     assert_eq!(SubagentRole::parse_loose(\"ghost\"), None);\n   |                              ^^^^^^^^^^^ variant, associated function, or constant not found in `SubagentRole`\n\nFor more information about this error, try `rustc --explain E0599`.\nerror: could not compile `ha-types` (test \"task_wire_codec_whitebox\") due to 9 previous errors\n",
+    "ran_at": "2026-12-31T04:12:59Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/task-status-wire-codec.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "malize_goal_short_tag(\" GOAL:abc \"), \"goal:abc\");\n            assert_eq!(normalize_goal_short_tag(\"#goal:A\"), \"goal:A\");\n            assert_eq!(normalize_goal_short_tag(\"goal:\"), \"\");\n            assert_eq!(normalize_goal_short_tag(\"   \"), \"\");\n        }\n    \n        #[test]\n        fn every_char_boundary_prefix_is_safe() {\n            for sample in [\n                \"真机四项基本功能修复与全界面设计验收\",\n                \"本机可用性路由续办\",\n                \"沿原树完成收口\",\n                \"goal:目标🎯\",\n                \"任务🚀目标\",\n                \"汉字\",\n                \"ASCII\",\n            ] {\n                let _ = normalize_goal_short_tag(sample);\n            }\n        }\n    }\n    \n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/ontology-single-source-20261230/tests/release/task-status-wire-codec.test.mjs:15:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 160.969292\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T04:12:59Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-types --test task_wire_codec_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest task_wire_alias_tables_roundtrip_every_variant_and_reject_unknown ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/ontology-single-source-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 48s\n     Running tests/task_wire_codec_whitebox.rs (target/debug/deps/task_wire_codec_whitebox-7f218f780f774192)\n",
+    "ran_at": "2026-12-31T04:15:40Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/task-status-wire-codec.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: task wire status parsing is table-owned and never defaults unknown/missing status to Queued\nok 1 - task wire status parsing is table-owned and never defaults unknown/missing status to Queued\n  ---\n  duration_ms: 167.901042\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 265.743917\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T04:15:40Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T04:16:01Z",
+  "bug_bound_at": "2026-12-31T04:13:03Z",
+  "verified_at": "2026-12-31T04:16:01Z"
+}

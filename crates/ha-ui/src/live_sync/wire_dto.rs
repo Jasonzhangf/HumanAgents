@@ -707,13 +707,14 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         .or_else(|| clean_opt(wire.directive.clone()))
         .unwrap_or_else(|| task_id.clone());
     let directive = clean_opt(wire.directive).unwrap_or_else(|| title.clone());
-    let status_raw = clean_opt(overlay.tree_effective_status)
-        .or_else(|| clean_opt(overlay.status))
-        .or_else(|| clean_opt(wire.status));
-    let status = status_raw
-        .as_deref()
-        .map(super::hydrate::parse_task_status_str)
-        .unwrap_or(TaskStatus::Queued);
+    let status = [
+        clean_opt(overlay.tree_effective_status),
+        clean_opt(overlay.status),
+        clean_opt(wire.status),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|raw| TaskStatus::parse_loose(&raw))?;
     let pending_ask = wire.pending_ask.and_then(PendingAskWire::into_pending_ask);
     let waiting_question = clean_opt(wire.waiting_question)
         .or_else(|| pending_ask.as_ref().map(|ask| ask.question.clone()));
@@ -769,7 +770,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         owner_epoch: wire.owner_epoch.unwrap_or(1),
         stage: clean_opt(wire.stage)
             .as_deref()
-            .and_then(super::hydrate::parse_task_stage_str),
+            .and_then(ha_types::TaskStage::parse_loose),
         resume_checkpoint_id: None,
         participants: Vec::new(),
         progress_note: clean_opt(wire.progress_note),
@@ -778,7 +779,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         requires_creator_close: false,
         subagent_role: clean_opt(wire.subagent_role)
             .as_deref()
-            .and_then(super::hydrate::parse_subagent_role_str),
+            .and_then(ha_types::SubagentRole::parse_loose),
         interactive_mode: clean_opt(wire.interactive_mode)
             .as_deref()
             .and_then(ha_types::InteractiveMode::parse_loose),
@@ -2596,5 +2597,27 @@ mod tests {
         assert_eq!(flat[0].title.as_deref(), Some("确认"));
         assert!(flat[0].has_human_override);
         assert!(flat[0].options.is_empty());
+    }
+
+    #[test]
+    fn task_status_parse_rejects_missing_or_unknown_without_queued_downgrade() {
+        assert!(project_task_snapshot_value(&json!({ "task_id": "t-missing" })).is_none());
+        assert!(
+            project_task_snapshot_value(&json!({ "task_id": "t-bad", "status": "teleporting" }))
+                .is_none()
+        );
+        let alias = project_task_snapshot_value(&json!({
+            "task_id": "t-alias",
+            "status": " ReadyForReview "
+        }))
+        .expect("alias status");
+        assert_eq!(alias.status, TaskStatus::ReadyForReview);
+        let fallback = project_task_snapshot_value(&json!({
+            "task_id": "t-fallback",
+            "treeEffectiveStatus": "bogus",
+            "status": "running"
+        }))
+        .expect("valid fallback status");
+        assert_eq!(fallback.status, TaskStatus::Running);
     }
 }
