@@ -15,7 +15,7 @@
 
 use super::*;
 use ha_operators::fsm::{
-    auto_recovery_cooldown_secs, classify_error_recovery_class,
+    auto_recovery_cooldown_secs,
     evaluate_auto_recovery_admission, evaluate_manager_supervision_admission,
     evaluate_task_transition, format_child_auto_recovery_prompt,
     format_manager_supervision_prompt, format_peer_auto_recovery_prompt,
@@ -194,7 +194,7 @@ impl KernelRuntime {
             .as_ref()
             .and_then(|e| e.recovery_class)
             .or(entry_rc)
-            .unwrap_or_else(|| classify_error_recovery_class(code, message, retryable));
+            .unwrap_or_else(|| crate::review_gate::classify_turn_recovery_class(code, message, retryable));
 
         LatestTaskErrorMeta {
             err_seq,

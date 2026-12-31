@@ -127,6 +127,36 @@ pub struct ReviewReturnReportInput<'a> {
     pub reviewed_delivery_version: Option<u64>,
 }
 
+const COMPACTION_TRANSIENT_ERROR_CODES: &[(&str, bool)] = &[
+    ("compaction.model_error", true),
+    ("compaction.provider", true),
+    ("compaction.timeout", true),
+];
+
+/// Classification for failures persisted by the turn loop. Compaction transport
+/// failures and reqwest "error sending request" transport messages are transient
+/// infrastructure errors even when an older producer omitted the retryable flag.
+pub(crate) fn classify_turn_recovery_class(
+    code: &str,
+    message: &str,
+    retryable: bool,
+) -> ha_types::ErrorRecoveryClass {
+    let norm_code = code.trim().to_ascii_lowercase();
+    let norm_msg = message.to_ascii_lowercase();
+    if pipeline_runtime::operators::lut::lookup_value(
+        COMPACTION_TRANSIENT_ERROR_CODES,
+        &norm_code.as_str(),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+        || norm_msg.contains("error sending request")
+    {
+        return ha_types::ErrorRecoveryClass::RecoverableInfra;
+    }
+    ha_operators::fsm::error_fsm_op::classify_error_recovery_class(code, message, retryable)
+}
+
 impl KernelRuntime {
     pub(crate) fn ticket_delivery_outcome(
         &self,
@@ -1148,16 +1178,18 @@ impl KernelRuntime {
         message: &str,
         retryable: bool,
     ) {
-        let recovery_class = if retryable {
-            "transient"
-        } else {
-            "terminal_logic"
-        };
+        let recovery_class = classify_turn_recovery_class(code, message, retryable);
+        let retryable = retryable
+            || matches!(
+                recovery_class,
+                ha_types::ErrorRecoveryClass::RecoverableInfra
+                    | ha_types::ErrorRecoveryClass::RecoverableWithProviderSwitch
+            );
         let failure = BTreeMap::from([
             ("code".into(), json!(code)),
             ("message".into(), json!(message)),
             ("retryable".into(), json!(retryable)),
-            ("recoveryClass".into(), json!(recovery_class)),
+            ("recoveryClass".into(), json!(recovery_class.as_str())),
         ]);
         if let Err(err) =
             self.store
@@ -1844,3 +1876,26 @@ impl KernelRuntime {
 }
 
 use pipeline_runtime::operators::parse_gate;
+
+#[cfg(test)]
+mod compaction_transient_classification {
+    use super::classify_turn_recovery_class;
+    use ha_types::ErrorRecoveryClass;
+
+    #[test]
+    fn compaction_transport_errors_are_recoverable_infra() {
+        let msg = "error sending request for url (http://100.66.1.82:10000/v1/responses)";
+        assert_eq!(
+            classify_turn_recovery_class("compaction.model_error", msg, false),
+            ErrorRecoveryClass::RecoverableInfra
+        );
+        assert_eq!(
+            classify_turn_recovery_class("compaction.provider", "resolve failed", false),
+            ErrorRecoveryClass::RecoverableInfra
+        );
+        assert_eq!(
+            classify_turn_recovery_class("compaction.timeout", "语义压缩请求超时", false),
+            ErrorRecoveryClass::RecoverableInfra
+        );
+    }
+}
