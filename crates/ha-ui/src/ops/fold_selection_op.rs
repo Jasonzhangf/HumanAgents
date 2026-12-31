@@ -166,13 +166,7 @@ impl BatchSelection {
 
 /// Parses severity label (`"P0"`..`"P3"`, `"critical"`, `"high"`, etc.) to numeric priority rank `0..=4`.
 pub fn severity_priority_rank(raw: &str) -> u8 {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "p0" | "critical" | "blocker" => 0,
-        "p1" | "high" => 1,
-        "p2" | "medium" | "normal" => 2,
-        "p3" | "low" => 3,
-        _ => 4,
-    }
+    ha_types::InboxPriority::parse_loose(raw).map_or(4, |priority| priority.rank())
 }
 
 #[cfg(test)]
