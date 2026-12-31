@@ -402,6 +402,24 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
 }
 
 
+/// Formats a semantic stage-progress save reminder for the model. The runtime keeps its own
+/// automatic compaction policy internal; the model only decides when a stage conclusion or
+/// progress is worth saving.
+pub(crate) fn stage_progress_save_hint(trigger: &str) -> String {
+    format!(
+        "<checkpoint-pacing-hint trigger=\"{trigger}\">\n当前已有未保存的阶段进展。阶段结束、用户切换话题，或已有阶段性结论（成功、失败、阻塞、否证均可）时，立即调用 `checkpoint.op(action=\"save\", title=\"...\", conclusion=\"...\", verifiedFacts=[...], nextGoal=\"...\")` 保存阶段进度；记录已知事实与剩余工作后继续当前任务（非跨 Agent 交接）。\n</checkpoint-pacing-hint>"
+    )
+}
+
+pub(crate) fn replace_progress_save_hint(raw: &str) -> String {
+    let trigger = raw
+        .split("trigger=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or("progress");
+    stage_progress_save_hint(trigger)
+}
+
 impl KernelRuntime {
     fn record_tool_call(
         &self,
@@ -1369,7 +1387,7 @@ impl KernelRuntime {
             .unwrap_or(state.cached_tool_tokens)
             .max(provider_est_tokens);
             let was_save_reset = ha_operators::fsm::is_checkpoint_save_tool_call(call) && tr.ok;
-            if let Some(pacing_hint) =
+            if let Some(raw_pacing_hint) =
                 ha_operators::fsm::repeat_tool_guard_op::evaluate_unsaved_progress_pacing_hint(
                     &mut state.unsaved_progress_state,
                     ha_operators::fsm::repeat_tool_guard_op::UnsavedProgressPacingInput {
@@ -1382,7 +1400,7 @@ impl KernelRuntime {
                     },
                 )
             {
-                pacing_hint_for_batch = Some(pacing_hint);
+                pacing_hint_for_batch = Some(replace_progress_save_hint(&raw_pacing_hint));
             } else if was_save_reset {
                 pacing_hint_for_batch = None;
             }
@@ -1499,45 +1517,6 @@ impl KernelRuntime {
                     format!("{base} 在途=[{}{suffix}]", shown.join(","))
                 }
             });
-            let watermark = (self.config.context_window_tokens > 0).then(|| {
-                let tool_toks = state.cached_tool_tokens;
-                let local_est = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
-                    tool_toks,
-                    &state.messages,
-                    None,
-                )
-                .unwrap_or(tool_toks);
-                let provider_tokens = self
-                    .latest_task_usage_input_tokens(task_id, holder)
-                    .map(|v| v as usize)
-                    .unwrap_or(0);
-                ha_operators::fsm::ContextWatermarkTelemetry {
-                    estimated_tokens: local_est.max(provider_tokens),
-                    window_tokens: self.config.context_window_tokens,
-                    auto_rotate_percent: self.config.compact_threshold_percent,
-                    can_proactive_save: tool_policy.allowed_names.contains(&"checkpoint.save"),
-                }
-            });
-            let (suggest_offset_percent, urgent_offset_percent) =
-                if matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
-                    && snap.policy_subagent_role().is_none()
-                {
-                    let auto_pct = self.config.compact_threshold_percent.clamp(20, 98) as u8;
-                    let suggest_off = auto_pct.saturating_sub(35).clamp(10, 50);
-                    let urgent_off = auto_pct
-                        .saturating_sub(40)
-                        .clamp(5, suggest_off.saturating_sub(1).max(5));
-                    (suggest_off, urgent_off)
-                } else {
-                    (
-                        bedrock_tunables
-                            .context
-                            .context_watermark_suggest_offset_percent,
-                        bedrock_tunables
-                            .context
-                            .context_watermark_urgent_offset_percent,
-                    )
-                };
             let footer = ha_operators::fsm::repeat_tool_guard_op::format_tool_round_execution_footer_from_params(
                 &ha_operators::fsm::repeat_tool_guard_op::ToolRoundFooterParams {
                     slot_name: &slot_name,
@@ -1548,9 +1527,9 @@ impl KernelRuntime {
                     is_design_agent: snap.is_design_member(),
                     turn_steps_used: state.turn_tool_calls_used,
                     swarm_slot_tag: swarm_slot_tag.as_deref(),
-                    watermark,
-                    suggest_offset_percent,
-                    urgent_offset_percent,
+                    watermark: None,
+                    suggest_offset_percent: 0,
+                    urgent_offset_percent: 0,
                     role_step_reminder_threshold: bedrock_tunables
                         .turn_loop
                         .role_step_reminder_threshold,

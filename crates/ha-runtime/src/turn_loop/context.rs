@@ -1841,12 +1841,13 @@ impl KernelRuntime {
                     m.role == MessageRole::User && m.content.contains("<checkpoint-pacing-hint")
                 });
                 if !already_hinted {
-                    if let Some(hint) =
+                    if let Some(raw_hint) =
                         ha_operators::fsm::repeat_tool_guard_op::format_steering_unsaved_progress_pacing_hint(
                             unsaved_steps,
                             can_proactive_save,
                         )
                     {
+                        let hint = crate::turn_loop::tool_exec::replace_progress_save_hint(&raw_hint);
                         append_dynamic_tail_digest(
                             &mut assembled.messages,
                             assembled.layout.frozen_len,
