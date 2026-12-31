@@ -1218,8 +1218,6 @@ fn enrich_swarm_concurrency_cap_error(
     format!("{err}{guidance}")
 }
 
-const MAX_CLONED_EXECUTION_MESSAGES: usize = 24;
-
 fn extract_tech_master_breakthrough_trajectory(
     rt: &crate::KernelRuntime,
     caller_task_id: &str,
@@ -1353,6 +1351,7 @@ fn sanitize_and_bound_cloned_worker_tail(
     mut messages: Vec<ha_types::ModelMessage>,
     allowed_tool_names: &[&str],
     caller_task_id: &str,
+    max_cloned_messages: usize,
 ) -> (Vec<ha_types::ModelMessage>, usize) {
     // Drop any trailing incomplete Assistant tool_calls batch (such as the in-flight swarm.spawn round).
     loop {
@@ -1365,7 +1364,7 @@ fn sanitize_and_bound_cloned_worker_tail(
             break;
         }
     }
-    let mut start = messages.len().saturating_sub(MAX_CLONED_EXECUTION_MESSAGES);
+    let mut start = messages.len().saturating_sub(max_cloned_messages);
     while start < messages.len() && messages[start].role == ha_types::MessageRole::Tool {
         start += 1;
     }
@@ -1476,6 +1475,7 @@ fn seed_cloned_execution_context_into_worker(
         raw_exec_msgs,
         allowed_names,
         caller_task_id,
+        rt.bedrock_tunables().context.cloned_execution_messages_max,
     );
     let cloned_len = cloned_tail.len();
     let recovery = rt

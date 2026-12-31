@@ -4,10 +4,10 @@
 
 use crate::{KernelRuntime, PendingAtomicCheckpointSave};
 use ha_operators::checkpoint_op::{
-    enrich_semantically_compacted_checkpoint, evaluate_compaction_lifecycle_policy,
-    prepare_checkpoint, resolve_previous_checkpoint_id_before, slice_agent_save_retained_tail,
-    CompactionFoldBoundaryPolicy, CompactionLifecycleTrigger, CompactionTailRetention,
-    AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS, AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS,
+    enrich_semantically_compacted_checkpoint_with_tunables, evaluate_compaction_lifecycle_policy,
+    prepare_checkpoint, resolve_previous_checkpoint_id_before,
+    slice_agent_save_retained_tail_with_tunables, CompactionFoldBoundaryPolicy,
+    CompactionLifecycleTrigger, CompactionTailRetention,
 };
 use ha_operators::context_op::build_atomic_checkpoint_save_instruction;
 use ha_operators::wasm_chips::budget::RotationReason;
@@ -26,10 +26,7 @@ use tokio::sync::{watch, Notify};
 
 const SEMANTIC_COMPACTION_TIMEOUT_SECS: u64 = 180;
 const PRE_REOPEN_AWAIT_TIMEOUT_SECS: u64 = 190;
-const SEMANTIC_COMPACTION_MAX_ATTEMPTS: usize = 2;
 const SEMANTIC_COMPACTION_RETRY_BACKOFF_SECS: u64 = 2;
-const MAX_TRANSCRIPT_CHARS: usize = 24_000;
-const MAX_JOURNAL_ENTRIES_SCAN: usize = 160;
 
 #[cfg(test)]
 mod semantic_output_tests {
@@ -85,6 +82,7 @@ fn format_turn_stop_compaction_material(
     snap: &TaskSnapshot,
     entries: &[ha_types::JournalEntry],
     live_messages: Option<&[ModelMessage]>,
+    ctx_tunables: &ha_types::ContextTunables,
 ) -> String {
     let mut parts = Vec::new();
     if let Some(active) = active_checkpoint_of(snap) {
@@ -136,7 +134,9 @@ fn format_turn_stop_compaction_material(
             parts.push(format!("## 当前轮次对话片段\n{}", lines.join("\n")));
         }
     } else {
-        let tail_start = entries.len().saturating_sub(MAX_JOURNAL_ENTRIES_SCAN);
+        let tail_start = entries
+            .len()
+            .saturating_sub(ctx_tunables.compaction_journal_entries_scan_max);
         let mut lines = Vec::new();
         for e in &entries[tail_start..] {
             match ha_operators::runtime_wire_op::parse_compaction_transcript_journal_kind(
@@ -175,7 +175,7 @@ fn format_turn_stop_compaction_material(
         }
     }
 
-    clip_chars(&parts.join("\n\n"), MAX_TRANSCRIPT_CHARS)
+    clip_chars(&parts.join("\n\n"), ctx_tunables.compaction_transcript_max_chars)
 }
 
 struct CompactionJobGuard {
@@ -431,6 +431,7 @@ impl KernelRuntime {
             active_seq_for_fold,
         );
 
+        let ctx_tunables = self.bedrock_tunables().context;
         let raw_summary = if self.config.provider_mode == "fake" {
             let dedup_facts: Vec<String> = atomic_save
                 .filter(|s| !s.hint_facts.is_empty())
@@ -485,7 +486,12 @@ impl KernelRuntime {
                 "[语义压缩指令] 你是 HumanAgent 语义压缩器（复用当前会话上下文前缀以保持 KV-Cache 命中率）。请严格只输出合法 JSON 对象，严禁调用工具。\n\n",
             );
             if !kv.reused_live_messages {
-                let material = format_turn_stop_compaction_material(&base, &entries, live_messages);
+                let material = format_turn_stop_compaction_material(
+                    &base,
+                    &entries,
+                    live_messages,
+                    &ctx_tunables,
+                );
                 tail_content.push_str(&material);
                 tail_content.push_str("\n\n");
             }
@@ -501,7 +507,8 @@ impl KernelRuntime {
             let mut last_err: Option<RetryError> = None;
             let mut out_text: Option<String> = None;
             let mut abort_rx = abort_rx;
-            for attempt in 0..SEMANTIC_COMPACTION_MAX_ATTEMPTS {
+            let max_attempts = ctx_tunables.semantic_compaction_max_attempts;
+            for attempt in 0..max_attempts {
                 let primary =
                     crate::provider_router::resolve_live_task_endpoint_via_chip(self, &base).await;
                 let attempt_res = match primary {
@@ -588,7 +595,7 @@ impl KernelRuntime {
                     Err(err) => {
                         let can_retry = err.retryable
                             && err.code != "compaction.aborted"
-                            && attempt + 1 < SEMANTIC_COMPACTION_MAX_ATTEMPTS;
+                            && attempt + 1 < max_attempts;
                         last_err = Some(err);
                         if !can_retry {
                             break;
@@ -630,7 +637,6 @@ impl KernelRuntime {
         };
         let raw_summary = semantic_summary(&raw_summary)?.to_string();
 
-        let ctx_tunables = self.bedrock_tunables().context;
         let context_policy = turn_context_policy_from_tunables(&ctx_tunables);
         let summary_tokens = ha_operators::context_op::budget::estimate(&raw_summary);
         let budget_trigger = self.config.context_window_tokens.max(1);
@@ -687,12 +693,13 @@ impl KernelRuntime {
             .map(std::path::Path::new)
             .filter(|p| p.is_dir())
             .map(|p| self.capture_workspace_fingerprint(p));
-        enrich_semantically_compacted_checkpoint(
+        enrich_semantically_compacted_checkpoint_with_tunables(
             &mut draft,
             &base,
             &entries,
             CheckpointKind::AgentSave,
             fp,
+            &ctx_tunables,
         );
         if let Some(save) = atomic_save {
             let enriched_tags = ha_operators::checkpoint_op::enrich_checkpoint_tags(
@@ -731,14 +738,17 @@ impl KernelRuntime {
                             )
                     })
                     .map(|m| m.content.as_str());
-                let retained = slice_agent_save_retained_tail(
-                    msgs,
-                    inferred_frozen.min(msgs.len()),
-                    msgs.len(),
-                    AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS,
-                    AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS,
-                    latest_goal,
-                    &root_for_fold,
+                let retained = slice_agent_save_retained_tail_with_tunables(
+                    ha_operators::checkpoint_op::RetainedTailSliceSpec {
+                        messages: msgs,
+                        frozen_len: inferred_frozen.min(msgs.len()),
+                        completed_end: msgs.len(),
+                        max_steps: ctx_tunables.agent_save_keep_recent_steps,
+                        max_tail_tokens: ctx_tunables.agent_save_max_retained_tail_tokens,
+                        latest_user_goal: latest_goal,
+                        base_directive: &root_for_fold,
+                    },
+                    &ctx_tunables,
                 );
                 if !retained.messages.is_empty() {
                     let recovery = self

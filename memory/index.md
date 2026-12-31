@@ -437,6 +437,10 @@ _Empty._
 - tags: `anti-hard-intercept`, `chip-config`, `compaction`, `kv-cache`, `lossless-storage`, `multi-task`
 - details: [L3/plan-kv-multitask-lossless-chip-20261231.md](L3/plan-kv-multitask-lossless-chip-20261231.md)
 
+### Zero-handwritten-logic Phase 1+2 for reasoning, context & task dispatch
+- tags: `chip-config`, `g15-burn`, `swarm`, `tunables`, `zero-handwritten`
+- details: [L3/plan-zero-handwritten-reasoning-dispatch-20261231.md](L3/plan-zero-handwritten-reasoning-dispatch-20261231.md)
+
 ### Web search 不是 MVP 主路径
 - tags: `mvp`, `web-search`
 - details: [L3/web-search-not-mvp.md](L3/web-search-not-mvp.md)

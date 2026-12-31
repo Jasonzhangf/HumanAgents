@@ -1079,9 +1079,36 @@
         "version": 1
       },
       "version": 40
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "对于推理和上下文，任务派发，重新做一次审计，注意我们要零手写逻辑 / swarm it",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-zero-handwritten-reasoning-dispatch-20261231",
+        "requirement_id": "humanagent-zero-handwritten-reasoning-dispatch",
+        "text": "Wire all 23 ContextTunables fields, add pure chips goal_update_plan_op, shared_main_projection_op, turn_step_decision_op and TAG_MENTION_FASTPATH_TABLE, unify intake live-root collection, and burn 11 G15 allowlist entries in ha-operators/build.rs.\nappsdk-feature: {\"feature_id\":\"FEAT-zero-handwritten-reasoning-dispatch\",\"files\":[\"crates/ha-operators/src/fsm/goal_update_plan_op.rs\",\"crates/ha-operators/src/fsm/mod.rs\",\"crates/ha-operators/src/fsm/shared_main_projection_op.rs\",\"crates/ha-operators/src/fsm/turn_step_decision_op.rs\",\"crates/ha-operators/src/goal_patch_op.rs\",\"crates/ha-operators/src/task_ops.rs\"],\"acceptance_cmd\":\"cargo test -p ha-operators --lib -- --quiet\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "对于推理和上下文，任务派发，重新做一次审计，注意我们要零手写逻辑 / swarm it",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-zero-handwritten-reasoning-dispatch",
+        "status": "active",
+        "text": "Wire all 23 ContextTunables fields, add pure chips goal_update_plan_op, shared_main_projection_op, turn_step_decision_op and TAG_MENTION_FASTPATH_TABLE, unify intake live-root collection, and burn 11 G15 allowlist entries in ha-operators/build.rs.\nappsdk-feature: {\"feature_id\":\"FEAT-zero-handwritten-reasoning-dispatch\",\"files\":[\"crates/ha-operators/src/fsm/goal_update_plan_op.rs\",\"crates/ha-operators/src/fsm/mod.rs\",\"crates/ha-operators/src/fsm/shared_main_projection_op.rs\",\"crates/ha-operators/src/fsm/turn_step_decision_op.rs\",\"crates/ha-operators/src/goal_patch_op.rs\",\"crates/ha-operators/src/task_ops.rs\"],\"acceptance_cmd\":\"cargo test -p ha-operators --lib -- --quiet\"}",
+        "version": 1
+      },
+      "version": 41
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 40
+  "version": 41
 }

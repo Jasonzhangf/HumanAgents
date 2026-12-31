@@ -852,6 +852,63 @@ const DETERMINISTIC_INTAKE_FASTPATH_TABLE: &[DeterministicIntakeFastPathRule] = 
     },
 ];
 
+/// Pure verdict emitted by `TAG_MENTION_FASTPATH_TABLE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagMentionFastPathDecision {
+    NoMention,
+    AmbiguousFallbackLlm,
+    RouteTagSteer,
+    RouteTagAmend,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TagMentionFastPathRule {
+    mention_cardinality: ActiveTaskCardinality,
+    explicit_mode_is_steer: Option<bool>,
+    decision: TagMentionFastPathDecision,
+}
+
+// @table:decisions module=s6_intake_settlement object=TagMentionFastPath
+const TAG_MENTION_FASTPATH_TABLE: &[TagMentionFastPathRule] = &[
+    TagMentionFastPathRule {
+        mention_cardinality: ActiveTaskCardinality::Zero,
+        explicit_mode_is_steer: None,
+        decision: TagMentionFastPathDecision::NoMention,
+    },
+    TagMentionFastPathRule {
+        mention_cardinality: ActiveTaskCardinality::Multiple,
+        explicit_mode_is_steer: None,
+        decision: TagMentionFastPathDecision::AmbiguousFallbackLlm,
+    },
+    TagMentionFastPathRule {
+        mention_cardinality: ActiveTaskCardinality::Single,
+        explicit_mode_is_steer: Some(true),
+        decision: TagMentionFastPathDecision::RouteTagSteer,
+    },
+    TagMentionFastPathRule {
+        mention_cardinality: ActiveTaskCardinality::Single,
+        explicit_mode_is_steer: Some(false),
+        decision: TagMentionFastPathDecision::RouteTagAmend,
+    },
+];
+
+/// Evaluates whether `#tag` mentions route directly (`steer`/`amend`), defer to the LLM,
+/// or fall through to standard fast-path evaluation.
+pub fn evaluate_tag_mention_fastpath(
+    mentioned_tag_count: usize,
+    explicit_mode_is_steer: bool,
+) -> TagMentionFastPathDecision {
+    let cardinality = ActiveTaskCardinality::from_count(mentioned_tag_count);
+    appsdk_table_engine::find_rule(TAG_MENTION_FASTPATH_TABLE, |r| {
+        cmp::eq(r.mention_cardinality, cardinality)
+            && r.explicit_mode_is_steer
+                .is_none_or(|expected| cmp::eq(expected, explicit_mode_is_steer))
+    })
+    .expect("TAG_MENTION_FASTPATH_TABLE conflict")
+    .expect("TAG_MENTION_FASTPATH_TABLE missing rule")
+    .decision
+}
+
 /// Evaluates whether an inbound chat turn skips pre-turn LLM classification via the
 /// deterministic fast path or falls back to the lightweight LLM intake router.
 pub fn evaluate_deterministic_intake_fastpath(
@@ -1742,6 +1799,34 @@ mod deterministic_intake_tests {
             },
         );
         assert!(tail.content.contains("<turn-telemetry>"));
+    }
+
+    #[test]
+    fn tag_mention_fastpath_covers_all_four_outcomes_and_cardinality_buckets() {
+        assert_eq!(
+            evaluate_tag_mention_fastpath(0, false),
+            TagMentionFastPathDecision::NoMention
+        );
+        assert_eq!(
+            evaluate_tag_mention_fastpath(0, true),
+            TagMentionFastPathDecision::NoMention
+        );
+        assert_eq!(
+            evaluate_tag_mention_fastpath(1, false),
+            TagMentionFastPathDecision::RouteTagAmend
+        );
+        assert_eq!(
+            evaluate_tag_mention_fastpath(1, true),
+            TagMentionFastPathDecision::RouteTagSteer
+        );
+        assert_eq!(
+            evaluate_tag_mention_fastpath(2, false),
+            TagMentionFastPathDecision::AmbiguousFallbackLlm
+        );
+        assert_eq!(
+            evaluate_tag_mention_fastpath(5, true),
+            TagMentionFastPathDecision::AmbiguousFallbackLlm
+        );
     }
 }
 

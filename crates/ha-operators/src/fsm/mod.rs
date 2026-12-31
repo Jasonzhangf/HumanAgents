@@ -25,8 +25,11 @@ pub mod error_catalog;
 pub mod error_fsm_op;
 pub mod error_storm_op;
 pub mod execution_dag_op;
+pub mod goal_update_plan_op;
 pub mod hot_override_fsm_op;
+pub mod shared_main_projection_op;
 pub mod storage_presentation_policy_op;
+pub mod turn_step_decision_op;
 pub use error_catalog::{
     format_agent_error, lookup_agent_error, AgentErrorCategory, AgentErrorCode, AgentErrorSpec,
     AGENT_ERROR_CATALOG,
@@ -489,6 +492,21 @@ pub use storage_presentation_policy_op::{
     CHECKPOINT_SAVE_ADVISORY_MIN_DETAIL_CHARS, CHECKPOINT_SAVE_ADVISORY_MIN_TOOL_CALLS,
     CHECKPOINT_SAVE_ADVISORY_POLICY_TABLE, LOSSLESS_BLOB_SPILL_POLICY_TABLE,
     SILENT_EXEC_REMINDER_POLICY_TABLE, UNRESOLVED_APPROVAL_TURN_END_POLICY_TABLE,
+};
+pub use goal_update_plan_op::{
+    evaluate_goal_update_execution_plan, parse_goal_update_mode, GoalUpdateExecutionInput,
+    GoalUpdateExecutionOutcome, GoalUpdateExecutionPlan, GoalUpdateModeSpec,
+    GOAL_UPDATE_EXECUTION_PLAN_TABLE, GOAL_UPDATE_MODE_WIRE_TABLE,
+};
+pub use shared_main_projection_op::{
+    extract_active_goal_patches_after_last_close, project_shared_main_session_directive_pure,
+    SharedMainDirectiveProjection, SharedMainDirectiveProjectionKind,
+    SHARED_MAIN_DIRECTIVE_PROJECTION_TABLE, SHARED_MAIN_SESSION_IDLE_DIRECTIVE,
+};
+pub use turn_step_decision_op::{
+    evaluate_should_read_server_usage_tokens, evaluate_should_reset_unanswered_human_steps,
+    evaluate_turn_step_budget_outcome, TurnStepBudgetAction, TurnStepBudgetDisposition,
+    TURN_STEP_BUDGET_OUTCOME_TABLE, TURN_STEP_TWO_FLAG_AND_POLICY_TABLE,
 };
 
 pub use appsdk_table_engine::TableFsmEnabledOp as EnabledOp;

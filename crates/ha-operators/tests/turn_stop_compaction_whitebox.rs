@@ -679,7 +679,7 @@ fn derive_checkpoint_detail_enforces_char_cap_and_preserves_trace_footer() {
         MAX_CHECKPOINT_DETAIL_CHARS
     );
     assert!(detail.contains("### 回查指引"));
-    assert!(detail.contains("checkpoint.op(action=\"trace\", checkpointId=\"ckpt-budget-001\""));
+    assert!(detail.contains("checkpoint.read(checkpointId=\"ckpt-budget-001\", includeTrace=true"));
     assert!(detail.contains("seq=10..99"));
     assert!(detail.contains("详版正文已按展示预算截断"));
 }

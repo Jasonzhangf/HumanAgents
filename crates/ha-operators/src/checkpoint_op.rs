@@ -1099,12 +1099,12 @@ fn push_dedup_latest(out: &mut Vec<String>, seen_idx: &mut BTreeMap<String, usiz
     seen_idx.insert(key, idx);
 }
 
-fn finalize_lookup_cap(entries: Vec<String>) -> Vec<String> {
+fn finalize_lookup_cap_with_max(entries: Vec<String>, max_entries: usize) -> Vec<String> {
     let non_empty: Vec<String> = entries
         .into_iter()
         .filter(|s| !s.trim().is_empty())
         .collect();
-    let drop_n = non_empty.len().saturating_sub(MAX_CHECKPOINT_LOOKUP_HISTORY);
+    let drop_n = non_empty.len().saturating_sub(max_entries);
     non_empty.into_iter().skip(drop_n).collect()
 }
 
@@ -1112,6 +1112,20 @@ pub fn extract_lookup_history_from_journal(
     entries: &[ha_types::JournalEntry],
     from_seq: u64,
     to_seq: u64,
+) -> Vec<String> {
+    extract_lookup_history_from_journal_with_tunables(
+        entries,
+        from_seq,
+        to_seq,
+        &ha_types::ContextTunables::default(),
+    )
+}
+
+pub fn extract_lookup_history_from_journal_with_tunables(
+    entries: &[ha_types::JournalEntry],
+    from_seq: u64,
+    to_seq: u64,
+    tunables: &ha_types::ContextTunables,
 ) -> Vec<String> {
     let mut result_seqs: BTreeMap<String, u64> = BTreeMap::new();
     for entry in entries {
@@ -1223,13 +1237,27 @@ pub fn extract_lookup_history_from_journal(
         let line = format!("{seq_tag} {op_label} {target}");
         push_dedup_latest(&mut out, &mut seen_idx, line);
     }
-    finalize_lookup_cap(out)
+    finalize_lookup_cap_with_max(out, tunables.checkpoint_lookup_history_max)
 }
 
 pub fn merge_checkpoint_facts_and_artifacts_from_spine(
     active_spine: &[&CheckpointData],
     new_facts: &[String],
     new_artifacts: &[String],
+) -> (Vec<String>, Vec<String>) {
+    merge_checkpoint_facts_and_artifacts_from_spine_with_tunables(
+        active_spine,
+        new_facts,
+        new_artifacts,
+        &ha_types::ContextTunables::default(),
+    )
+}
+
+pub fn merge_checkpoint_facts_and_artifacts_from_spine_with_tunables(
+    active_spine: &[&CheckpointData],
+    new_facts: &[String],
+    new_artifacts: &[String],
+    tunables: &ha_types::ContextTunables,
 ) -> (Vec<String>, Vec<String>) {
     let scoped_spine = semantic_compaction_spine_floor(active_spine);
     let mut facts_out = Vec::new();
@@ -1251,7 +1279,7 @@ pub fn merge_checkpoint_facts_and_artifacts_from_spine(
         }
         seen_facts.insert(key, ());
         facts_out.push(trimmed.to_string());
-        if facts_out.len() >= MAX_CHECKPOINT_KEY_FACTS {
+        if facts_out.len() >= tunables.checkpoint_key_facts_max {
             break;
         }
     }
@@ -1275,7 +1303,7 @@ pub fn merge_checkpoint_facts_and_artifacts_from_spine(
         }
         seen_artifacts.insert(key, ());
         artifacts_out.push(trimmed.to_string());
-        if artifacts_out.len() >= MAX_CHECKPOINT_ARTIFACTS {
+        if artifacts_out.len() >= tunables.checkpoint_artifacts_max {
             break;
         }
     }
@@ -1300,6 +1328,18 @@ pub fn merge_checkpoint_lookup_history_from_spine(
     active_spine: &[&CheckpointData],
     new_lookups: &[String],
 ) -> Vec<String> {
+    merge_checkpoint_lookup_history_from_spine_with_tunables(
+        active_spine,
+        new_lookups,
+        &ha_types::ContextTunables::default(),
+    )
+}
+
+pub fn merge_checkpoint_lookup_history_from_spine_with_tunables(
+    active_spine: &[&CheckpointData],
+    new_lookups: &[String],
+    tunables: &ha_types::ContextTunables,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen_idx: BTreeMap<String, usize> = BTreeMap::new();
     for ckpt in active_spine {
@@ -1316,7 +1356,7 @@ pub fn merge_checkpoint_lookup_history_from_spine(
             push_dedup_latest(&mut out, &mut seen_idx, trimmed.to_string());
         }
     }
-    finalize_lookup_cap(out)
+    finalize_lookup_cap_with_max(out, tunables.checkpoint_lookup_history_max)
 }
 
 pub fn merge_checkpoint_lookup_history(
@@ -1367,9 +1407,33 @@ pub fn synthesize_checkpoint_state_facts_and_artifacts(
     new_artifacts: &[String],
     had_explicit_artifacts: bool,
 ) -> (Vec<String>, Vec<String>) {
+    synthesize_checkpoint_state_facts_and_artifacts_with_tunables(
+        active_spine,
+        new_facts,
+        had_explicit_facts,
+        new_artifacts,
+        had_explicit_artifacts,
+        &ha_types::ContextTunables::default(),
+    )
+}
+
+pub fn synthesize_checkpoint_state_facts_and_artifacts_with_tunables(
+    active_spine: &[&CheckpointData],
+    new_facts: &[String],
+    had_explicit_facts: bool,
+    new_artifacts: &[String],
+    had_explicit_artifacts: bool,
+    tunables: &ha_types::ContextTunables,
+) -> (Vec<String>, Vec<String>) {
     let scoped_spine = semantic_compaction_spine_floor(active_spine);
+    let facts_cap = tunables
+        .checkpoint_key_facts_max
+        .min(MAX_ACTIVE_CHECKPOINT_KEY_FACTS);
+    let artifacts_cap = tunables
+        .checkpoint_artifacts_max
+        .min(MAX_ACTIVE_CHECKPOINT_ARTIFACTS);
     let facts_out = if had_explicit_facts {
-        dedup_capped_strings(new_facts.iter().cloned(), MAX_ACTIVE_CHECKPOINT_KEY_FACTS)
+        dedup_capped_strings(new_facts.iter().cloned(), facts_cap)
     } else {
         let nearest_parent_facts = scoped_spine
             .iter()
@@ -1383,15 +1447,12 @@ pub fn synthesize_checkpoint_state_facts_and_artifacts(
                 .iter()
                 .cloned()
                 .chain(nearest_parent_facts.iter().cloned()),
-            MAX_ACTIVE_CHECKPOINT_KEY_FACTS,
+            facts_cap,
         )
     };
 
     let artifacts_out = if had_explicit_artifacts {
-        dedup_capped_strings(
-            new_artifacts.iter().cloned(),
-            MAX_ACTIVE_CHECKPOINT_ARTIFACTS,
-        )
+        dedup_capped_strings(new_artifacts.iter().cloned(), artifacts_cap)
     } else {
         let nearest_parent_artifacts = scoped_spine
             .iter()
@@ -1405,7 +1466,7 @@ pub fn synthesize_checkpoint_state_facts_and_artifacts(
                 .iter()
                 .cloned()
                 .chain(nearest_parent_artifacts.iter().cloned()),
-            MAX_ACTIVE_CHECKPOINT_ARTIFACTS,
+            artifacts_cap,
         )
     };
 
@@ -2041,6 +2102,16 @@ fn strip_retained_checkpoint_control(
     before == 0 || !assistant.tool_calls.is_empty()
 }
 
+pub struct RetainedTailSliceSpec<'a> {
+    pub messages: &'a [ModelMessage],
+    pub frozen_len: usize,
+    pub completed_end: usize,
+    pub max_steps: usize,
+    pub max_tail_tokens: usize,
+    pub latest_user_goal: Option<&'a str>,
+    pub base_directive: &'a str,
+}
+
 pub fn slice_agent_save_retained_tail(
     messages: &[ModelMessage],
     frozen_len: usize,
@@ -2050,6 +2121,33 @@ pub fn slice_agent_save_retained_tail(
     latest_user_goal: Option<&str>,
     base_directive: &str,
 ) -> RetainedSaveTail {
+    slice_agent_save_retained_tail_with_tunables(
+        RetainedTailSliceSpec {
+            messages,
+            frozen_len,
+            completed_end,
+            max_steps,
+            max_tail_tokens,
+            latest_user_goal,
+            base_directive,
+        },
+        &ha_types::ContextTunables::default(),
+    )
+}
+
+pub fn slice_agent_save_retained_tail_with_tunables(
+    spec: RetainedTailSliceSpec<'_>,
+    tunables: &ha_types::ContextTunables,
+) -> RetainedSaveTail {
+    let RetainedTailSliceSpec {
+        messages,
+        frozen_len,
+        completed_end,
+        max_steps,
+        max_tail_tokens,
+        latest_user_goal,
+        base_directive,
+    } = spec;
     let start = frozen_len.min(messages.len());
     let end = completed_end.min(messages.len()).max(start);
     let live = &messages[start..end];
@@ -2116,7 +2214,7 @@ pub fn slice_agent_save_retained_tail(
 
     let older_cutoff = kept_groups
         .len()
-        .saturating_sub(AGENT_SAVE_VERBATIM_RECENT_STEPS);
+        .saturating_sub(tunables.agent_save_verbatim_recent_steps);
     for group in &mut kept_groups[..older_cutoff] {
         for msg in group.iter_mut() {
             if msg.role == MessageRole::Tool {
@@ -2202,6 +2300,33 @@ pub fn slice_atomic_save_retained_tail(
     latest_user_goal: Option<&str>,
     base_directive: &str,
 ) -> RetainedSaveTail {
+    slice_atomic_save_retained_tail_with_tunables(
+        RetainedTailSliceSpec {
+            messages,
+            frozen_len,
+            completed_end,
+            max_steps,
+            max_tail_tokens,
+            latest_user_goal,
+            base_directive,
+        },
+        &ha_types::ContextTunables::default(),
+    )
+}
+
+pub fn slice_atomic_save_retained_tail_with_tunables(
+    spec: RetainedTailSliceSpec<'_>,
+    tunables: &ha_types::ContextTunables,
+) -> RetainedSaveTail {
+    let RetainedTailSliceSpec {
+        messages,
+        frozen_len,
+        completed_end,
+        max_steps,
+        max_tail_tokens,
+        latest_user_goal,
+        base_directive,
+    } = spec;
     let start = frozen_len.min(messages.len());
     let mut end = completed_end.min(messages.len()).max(start);
 
@@ -2224,19 +2349,22 @@ pub fn slice_atomic_save_retained_tail(
         }
     }
 
-    let capped_steps = max_steps.min(AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS);
+    let capped_steps = max_steps.min(tunables.agent_save_keep_recent_steps);
     if capped_steps == 0 {
         return RetainedSaveTail::default();
     }
 
-    slice_agent_save_retained_tail(
-        messages,
-        start,
-        end,
-        capped_steps,
-        max_tail_tokens,
-        latest_user_goal,
-        base_directive,
+    slice_agent_save_retained_tail_with_tunables(
+        RetainedTailSliceSpec {
+            messages,
+            frozen_len: start,
+            completed_end: end,
+            max_steps: capped_steps,
+            max_tail_tokens,
+            latest_user_goal,
+            base_directive,
+        },
+        tunables,
     )
 }
 
@@ -2337,6 +2465,26 @@ pub fn derive_checkpoint_detail_uncapped(
     checkpoint_id: &str,
     journal_from_seq: Option<u64>,
     journal_to_seq: Option<u64>,
+) -> String {
+    derive_checkpoint_detail_uncapped_with_tunables(
+        summary,
+        compressed,
+        lookup_history,
+        checkpoint_id,
+        journal_from_seq,
+        journal_to_seq,
+        &ha_types::ContextTunables::default(),
+    )
+}
+
+pub fn derive_checkpoint_detail_uncapped_with_tunables(
+    summary: &str,
+    compressed: Option<&CompressedCheckpoint>,
+    lookup_history: &[String],
+    checkpoint_id: &str,
+    journal_from_seq: Option<u64>,
+    journal_to_seq: Option<u64>,
+    tunables: &ha_types::ContextTunables,
 ) -> String {
     let base = compressed
         .and_then(|c| c.result.as_deref())
@@ -2465,7 +2613,12 @@ pub fn derive_checkpoint_detail_uncapped(
         }
     }
     if let Some(goal) = next_goal {
-        sections.push(format!("### 下一步行动\n{goal}"));
+        let rendered_goal = if goal.chars().count() > tunables.prompt_next_goal_max_chars {
+            compact_single_line(goal, tunables.prompt_next_goal_max_chars)
+        } else {
+            goal.to_string()
+        };
+        sections.push(format!("### 下一步行动\n{rendered_goal}"));
     }
 
     let seq_range_line = match (journal_from_seq, journal_to_seq) {
@@ -2475,10 +2628,10 @@ pub fn derive_checkpoint_detail_uncapped(
     sections.push(format!(
         "### 回查指引（查原记录优先于重复搜索）\n\
          {seq_range_line}\
-         - 完整详情：`checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", full=true)`\n\
-         - 按关键词检索流水：`checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"<关键词>\")`\n\
-         - 按 seq 精确回读：`checkpoint.op(action=\"trace\", seq=<seq>, full=true)`\n\
-         - 查兄弟或前任任务流水：`checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"<关键词>\")`（禁止用 shell/python 手翻 `~/.humanagent/tasks/`）\n\
+         - 完整详情：`checkpoint.read(checkpointId=\"{checkpoint_id}\", full=true)`\n\
+         - 按关键词检索流水：`checkpoint.read(checkpointId=\"{checkpoint_id}\", includeTrace=true, keyword=\"<关键词>\")`\n\
+         - 按 seq 精确回读：`checkpoint.read(seq=<seq>, full=true)`\n\
+         - 查兄弟或前任任务流水：`checkpoint.search(taskId=\"task-...\", query=\"<关键词>\")`（禁止用 shell/python 手翻 `~/.humanagent/tasks/`）\n\
          - 下一轮如需核对已查文件、行号、命令或报错原文，先看上方查询历史与已核验事实并按 `seq` / `keyword` 回查流水，避免重复通读或盲目重搜。"
     ));
     sections.join("\n\n")
@@ -2641,51 +2794,15 @@ impl PreparedCheckpoint {
         )
         .is_control_plane_slot
             && snap.parent_task_id.is_none();
-        let last_close_seq = is_shared_main
-            .then(|| entries.iter().rev().find(|e| e.kind == "task.closed").map(|e| e.seq))
-            .flatten();
-        let active_patches: Vec<ha_types::GoalPatchEntry> = if let Some(cs) = last_close_seq {
-            let mut pre_close_patch_seqs = std::collections::HashSet::new();
-            let mut pre_close_delivery_ids = std::collections::HashSet::new();
-            let mut running_seq = 0u64;
-            for entry in entries.iter().filter(|e| e.seq <= cs) {
-                if entry.kind != "task.goal_amended" {
-                    continue;
-                }
-                if let Some(ps) = entry
-                    .data
-                    .get("patchSeq")
-                    .and_then(Value::as_u64)
-                    .filter(|s| *s > 0)
-                {
-                    pre_close_patch_seqs.insert(ps);
-                    running_seq = running_seq.max(ps);
-                } else {
-                    running_seq = running_seq.saturating_add(1);
-                    pre_close_patch_seqs.insert(running_seq);
-                }
-                if let Some(did) = entry
-                    .data
-                    .get("deliveryEventId")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    pre_close_delivery_ids.insert(did);
-                }
-            }
-            snap.goal_patches
-                .iter()
-                .filter(|p| {
-                    !pre_close_patch_seqs.contains(&p.patch_seq)
-                        && p.delivery_event_id
-                            .as_deref()
-                            .is_none_or(|id| !pre_close_delivery_ids.contains(id))
-                })
-                .cloned()
-                .collect()
+        let (last_close_seq, active_patches) = if is_shared_main {
+            let (lcs, patches, _) =
+                crate::fsm::shared_main_projection_op::extract_active_goal_patches_after_last_close(
+                    &snap.goal_patches,
+                    entries,
+                );
+            (lcs, patches)
         } else {
-            snap.goal_patches.clone()
+            (None, snap.goal_patches.clone())
         };
         let active_root_goal = crate::goal_patch_op::resolve_active_round_root_goal(
             &snap.directive,
@@ -2778,11 +2895,10 @@ impl PreparedCheckpoint {
     }
 }
 
-const MAX_FALLBACK_KEY_FACT_CHARS: usize = 600;
-
-fn derive_fallback_key_fact(
+fn derive_fallback_key_fact_with_max(
     summary: &str,
     compressed: Option<&CompressedCheckpoint>,
+    max_chars: usize,
 ) -> Option<String> {
     let raw = compressed
         .and_then(|c| c.result.as_deref())
@@ -2796,8 +2912,8 @@ fn derive_fallback_key_fact(
     if normalized.is_empty() || normalized == STOP_PROCESS_PLACEHOLDER {
         return None;
     }
-    if normalized.chars().count() > MAX_FALLBACK_KEY_FACT_CHARS {
-        let mut s: String = normalized.chars().take(MAX_FALLBACK_KEY_FACT_CHARS - 1).collect();
+    if normalized.chars().count() > max_chars {
+        let mut s: String = normalized.chars().take(max_chars.saturating_sub(1)).collect();
         s.push('…');
         Some(s)
     } else {
@@ -2815,15 +2931,36 @@ pub fn enrich_checkpoint_from_spine_and_journal(
     kind: ha_types::CheckpointKind,
     workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
 ) {
-    enrich_checkpoint_with_subtree_evidence(
+    enrich_checkpoint_from_spine_and_journal_with_tunables(
         prepared,
         snap,
         entries,
         kind,
         workspace_fingerprint,
-        &[],
-        &[],
-        &[],
+        &ha_types::ContextTunables::default(),
+    );
+}
+
+pub fn enrich_checkpoint_from_spine_and_journal_with_tunables(
+    prepared: &mut PreparedCheckpoint,
+    snap: &TaskSnapshot,
+    entries: &[ha_types::JournalEntry],
+    kind: ha_types::CheckpointKind,
+    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+    tunables: &ha_types::ContextTunables,
+) {
+    enrich_checkpoint_with_subtree_evidence_with_tunables(
+        prepared,
+        snap,
+        entries,
+        kind,
+        workspace_fingerprint,
+        SubtreeCheckpointEvidence {
+            extra_file_changes: &[],
+            extra_changed_paths: &[],
+            extra_lookups: &[],
+        },
+        tunables,
     );
 }
 
@@ -2842,7 +2979,7 @@ pub fn enrich_checkpoint_with_subtree_evidence(
     extra_changed_paths: &[String],
     extra_lookups: &[String],
 ) {
-    enrich_checkpoint_inner(
+    enrich_checkpoint_with_subtree_evidence_with_tunables(
         prepared,
         snap,
         entries,
@@ -2853,7 +2990,30 @@ pub fn enrich_checkpoint_with_subtree_evidence(
             extra_changed_paths,
             extra_lookups,
         },
-        false,
+        &ha_types::ContextTunables::default(),
+    );
+}
+
+pub fn enrich_checkpoint_with_subtree_evidence_with_tunables(
+    prepared: &mut PreparedCheckpoint,
+    snap: &TaskSnapshot,
+    entries: &[ha_types::JournalEntry],
+    kind: ha_types::CheckpointKind,
+    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+    subtree: SubtreeCheckpointEvidence<'_>,
+    tunables: &ha_types::ContextTunables,
+) {
+    enrich_checkpoint_inner(
+        prepared,
+        snap,
+        entries,
+        EnrichCheckpointOptions {
+            kind,
+            workspace_fingerprint,
+            subtree,
+            replace_spine_semantics: false,
+            tunables,
+        },
     );
 }
 
@@ -2866,37 +3026,70 @@ pub fn enrich_semantically_compacted_checkpoint(
     kind: ha_types::CheckpointKind,
     workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
 ) {
-    enrich_checkpoint_inner(
+    enrich_semantically_compacted_checkpoint_with_tunables(
         prepared,
         snap,
         entries,
         kind,
         workspace_fingerprint,
-        SubtreeCheckpointEvidence {
-            extra_file_changes: &[],
-            extra_changed_paths: &[],
-            extra_lookups: &[],
+        &ha_types::ContextTunables::default(),
+    );
+}
+
+pub fn enrich_semantically_compacted_checkpoint_with_tunables(
+    prepared: &mut PreparedCheckpoint,
+    snap: &TaskSnapshot,
+    entries: &[ha_types::JournalEntry],
+    kind: ha_types::CheckpointKind,
+    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+    tunables: &ha_types::ContextTunables,
+) {
+    enrich_checkpoint_inner(
+        prepared,
+        snap,
+        entries,
+        EnrichCheckpointOptions {
+            kind,
+            workspace_fingerprint,
+            subtree: SubtreeCheckpointEvidence {
+                extra_file_changes: &[],
+                extra_changed_paths: &[],
+                extra_lookups: &[],
+            },
+            replace_spine_semantics: true,
+            tunables,
         },
-        true,
     );
     prepared.set_compaction_status(ha_types::CheckpointCompactionStatus::Compacted);
 }
 
-struct SubtreeCheckpointEvidence<'a> {
-    extra_file_changes: &'a [ha_types::FileChangeRecord],
-    extra_changed_paths: &'a [String],
-    extra_lookups: &'a [String],
+pub struct SubtreeCheckpointEvidence<'a> {
+    pub extra_file_changes: &'a [ha_types::FileChangeRecord],
+    pub extra_changed_paths: &'a [String],
+    pub extra_lookups: &'a [String],
+}
+
+struct EnrichCheckpointOptions<'a> {
+    kind: ha_types::CheckpointKind,
+    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
+    subtree: SubtreeCheckpointEvidence<'a>,
+    replace_spine_semantics: bool,
+    tunables: &'a ha_types::ContextTunables,
 }
 
 fn enrich_checkpoint_inner(
     prepared: &mut PreparedCheckpoint,
     snap: &TaskSnapshot,
     entries: &[ha_types::JournalEntry],
-    kind: ha_types::CheckpointKind,
-    workspace_fingerprint: Option<ha_types::WorkspaceFingerprint>,
-    subtree: SubtreeCheckpointEvidence<'_>,
-    replace_spine_semantics: bool,
+    opts: EnrichCheckpointOptions<'_>,
 ) {
+    let EnrichCheckpointOptions {
+        kind,
+        workspace_fingerprint,
+        subtree,
+        replace_spine_semantics,
+        tunables,
+    } = opts;
     let extra_file_changes = subtree.extra_file_changes;
     let extra_changed_paths = subtree.extra_changed_paths;
     let extra_lookups = subtree.extra_lookups;
@@ -2922,7 +3115,7 @@ fn enrich_checkpoint_inner(
         let f = prev_seq.saturating_add(1).min(max_seq);
         let t = max_seq.max(f);
         (
-            extract_lookup_history_from_journal(entries, f, t),
+            extract_lookup_history_from_journal_with_tunables(entries, f, t, tunables),
             Some(f),
             Some(t),
         )
@@ -2932,8 +3125,11 @@ fn enrich_checkpoint_inner(
     let mut combined_new_lookups = Vec::with_capacity(extra_lookups.len() + span_lookups.len());
     combined_new_lookups.extend(extra_lookups.iter().cloned());
     combined_new_lookups.extend(span_lookups);
-    let merged_lookups =
-        merge_checkpoint_lookup_history_from_spine(&lineage.active_spine, &combined_new_lookups);
+    let merged_lookups = merge_checkpoint_lookup_history_from_spine_with_tunables(
+        &lineage.active_spine,
+        &combined_new_lookups,
+        tunables,
+    );
     let (mut cur_facts, cur_artifacts, mut cur_changes) = match prepared.0.compressed.as_ref() {
         Some(comp) => (
             comp.key_facts.clone(),
@@ -2947,19 +3143,29 @@ fn enrich_checkpoint_inner(
     let had_explicit_artifacts = replace_spine_semantics
         || cur_artifacts.iter().any(|a| !a.trim().is_empty());
     if kind == ha_types::CheckpointKind::TurnTerminal && !had_explicit_facts {
-        if let Some(seed) = derive_fallback_key_fact(&prepared.0.summary, prepared.0.compressed.as_ref()) {
+        if let Some(seed) = derive_fallback_key_fact_with_max(
+            &prepared.0.summary,
+            prepared.0.compressed.as_ref(),
+            tunables.fallback_key_fact_max_chars,
+        ) {
             cur_facts.push(seed);
         }
     }
-    let (mut merged_facts, merged_artifacts) = synthesize_checkpoint_state_facts_and_artifacts(
-        &lineage.active_spine,
-        &cur_facts,
-        had_explicit_facts,
-        &cur_artifacts,
-        had_explicit_artifacts,
-    );
+    let (mut merged_facts, merged_artifacts) =
+        synthesize_checkpoint_state_facts_and_artifacts_with_tunables(
+            &lineage.active_spine,
+            &cur_facts,
+            had_explicit_facts,
+            &cur_artifacts,
+            had_explicit_artifacts,
+            tunables,
+        );
     if merged_facts.is_empty() {
-        if let Some(seed) = derive_fallback_key_fact(&prepared.0.summary, prepared.0.compressed.as_ref()) {
+        if let Some(seed) = derive_fallback_key_fact_with_max(
+            &prepared.0.summary,
+            prepared.0.compressed.as_ref(),
+            tunables.fallback_key_fact_max_chars,
+        ) {
             merged_facts.push(seed);
         }
     }
@@ -3327,9 +3533,9 @@ mod tests {
         assert!(detail.contains("[seq=3->4] read_file crates/ha-operators/src/checkpoint_op.rs (L1-20)"));
         assert!(detail.contains("### 回查指引（查原记录优先于重复搜索）"));
         assert!(detail.contains("seq=1..12"));
-        assert!(detail.contains("checkpoint.op(action=\"read\", checkpointId=\"ckpt-rich\", full=true)"));
-        assert!(detail.contains("checkpoint.op(action=\"trace\", checkpointId=\"ckpt-rich\", keyword=\"<关键词>\")"));
-        assert!(detail.contains("checkpoint.op(action=\"trace\", seq=<seq>, full=true)"));
+        assert!(detail.contains("checkpoint.read(checkpointId=\"ckpt-rich\", full=true)"));
+        assert!(detail.contains("checkpoint.read(checkpointId=\"ckpt-rich\", includeTrace=true, keyword=\"<关键词>\")"));
+        assert!(detail.contains("checkpoint.read(seq=<seq>, full=true)"));
     }
 
     #[test]
@@ -3481,7 +3687,7 @@ mod tests {
             Some(1),
             Some(10),
         );
-        assert!(detail.contains("checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"<关键词>\")"));
+        assert!(detail.contains("checkpoint.search(taskId=\"task-...\", query=\"<关键词>\")"));
         assert!(detail.contains("禁止用 shell/python 手翻 `~/.humanagent/tasks/`"));
     }
 

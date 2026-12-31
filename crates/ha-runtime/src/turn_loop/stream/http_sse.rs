@@ -372,14 +372,16 @@ impl KernelRuntime {
                             } else {
                                 None
                             };
-                            let fallback_server_tokens = if allow_fallback_usage_calibration
-                                && req.messages.len() > layout.frozen_len
-                            {
-                                self.latest_task_usage_input_tokens(task_id, holder)
-                                    .map(|v| v as usize)
-                            } else {
-                                None
-                            };
+                            let fallback_server_tokens =
+                                ha_operators::fsm::turn_step_decision_op::evaluate_should_read_server_usage_tokens(
+                                    allow_fallback_usage_calibration,
+                                    req.messages.len() > layout.frozen_len,
+                                )
+                                .then(|| {
+                                    self.latest_task_usage_input_tokens(task_id, holder)
+                                        .map(|v| v as usize)
+                                })
+                                .flatten();
                             let calibrated_extra_tokens = tool_fold_cache_state
                                 .calibrated_extra_tokens(
                                     cached_tool_tokens,
@@ -389,7 +391,16 @@ impl KernelRuntime {
                             let pause_auto_summary = ha_operators::fsm::evaluate_compaction_pressure_backoff(
                                 &compaction_pressure_state,
                             ) == ha_operators::fsm::CompactionPressureDisposition::PauseAutoSummary;
-                            let pre_budget_messages = (pause_auto_summary && !force_rotate)
+                            let should_snapshot_pre_budget =
+                                ha_operators::fsm::turn_step_decision_op::evaluate_turn_step_budget_outcome(
+                                    false,
+                                    pause_auto_summary,
+                                    force_rotate,
+                                    false,
+                                )
+                                .action
+                                    == ha_operators::fsm::turn_step_decision_op::TurnStepBudgetAction::PausedAutoSummaryRestore;
+                            let pre_budget_messages = should_snapshot_pre_budget
                                 .then(|| req.messages.clone());
                             let (budget_plan, saw_human_input) =
                                 self.prepare_step_context_budget_calibrated_with_steering(
@@ -409,24 +420,42 @@ impl KernelRuntime {
                                     calibrated_extra_tokens,
                                     defer_for_steering,
                                 )?;
-                            if role_can_chat && saw_human_input {
+                            if ha_operators::fsm::turn_step_decision_op::evaluate_should_reset_unanswered_human_steps(
+                                role_can_chat,
+                                saw_human_input,
+                            ) {
                                 unanswered_human_steps = Some(0);
                             }
-                            match budget_plan {
-                                super::super::context::StepBudgetPlan::Normal { folded } => {
+                            let is_normal_plan = matches!(
+                                budget_plan,
+                                super::super::context::StepBudgetPlan::Normal { .. }
+                            );
+                            let budget_disposition =
+                                ha_operators::fsm::turn_step_decision_op::evaluate_turn_step_budget_outcome(
+                                    is_normal_plan,
+                                    pause_auto_summary,
+                                    force_rotate,
+                                    force_rotate_next_step,
+                                );
+                            match budget_disposition.action {
+                                ha_operators::fsm::turn_step_decision_op::TurnStepBudgetAction::NormalSend => {
+                                    let folded = matches!(
+                                        budget_plan,
+                                        super::super::context::StepBudgetPlan::Normal { folded: true }
+                                    );
                                     if folded || req.messages.len() != messages.len() {
                                         messages = req.messages.clone();
                                     }
                                     pending_rotation = None;
-                                    if !force_rotate_next_step {
+                                    if budget_disposition.clear_active_atomic_save {
                                         active_atomic_save = None;
                                     }
                                     req.messages.extend(layout.resume_message().cloned());
                                     req.messages.extend(layout.boot_recovery_message().cloned());
                                     req.messages.extend(reminder);
                                 }
-                                super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
-                                    if pause_auto_summary && !force_rotate {
+                                ha_operators::fsm::turn_step_decision_op::TurnStepBudgetAction::PausedAutoSummaryRestore => {
+                                    if let super::super::context::StepBudgetPlan::RotateCheckpoint(rot) = budget_plan {
                                         let compaction_messages = req.messages.clone();
                                         restore_messages_for_paused_auto_summary(
                                             &mut req.messages,
@@ -456,7 +485,10 @@ impl KernelRuntime {
                                         } else {
                                             pending_rotation = None;
                                         }
-                                    } else {
+                                    }
+                                }
+                                ha_operators::fsm::turn_step_decision_op::TurnStepBudgetAction::ExecuteRotation => {
+                                    if let super::super::context::StepBudgetPlan::RotateCheckpoint(rot) = budget_plan {
                                         pending_rotation = Some(rot);
                                     }
                                 }

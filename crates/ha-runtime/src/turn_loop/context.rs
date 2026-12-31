@@ -416,17 +416,7 @@ pub(crate) fn hydrate_image_attachments(
     Ok(out)
 }
 
-const SHARED_MAIN_SESSION_IDLE_DIRECTIVE: &str =
-    "主会话待命容器：当前无置顶进行中任务，请仅处理下方最新会话输入或回调通知。";
-
-#[derive(Debug, Default)]
-pub(crate) struct SharedMainDirectiveProjection {
-    pub(crate) directive_override: Option<String>,
-    pub(crate) goal_patches_override: Option<(Vec<ha_types::GoalPatchEntry>, u64)>,
-    clear_directive_images: bool,
-    trailing_inquiry: Option<(String, Vec<ha_types::ImageAttachment>)>,
-    pub(crate) last_close_seq: Option<u64>,
-}
+pub(crate) use ha_operators::fsm::shared_main_projection_op::SharedMainDirectiveProjection;
 
 fn append_dynamic_tail_digest(
     messages: &mut Vec<ha_types::ModelMessage>,
@@ -460,89 +450,10 @@ pub(crate) fn project_shared_main_session_directive(
     journal_entries: &[ha_types::JournalEntry],
     _has_live_children: bool,
 ) -> SharedMainDirectiveProjection {
-    if !KernelRuntime::is_shared_main_session_task(snap) {
-        return SharedMainDirectiveProjection::default();
-    }
-    let last_close_seq = journal_entries
-        .iter()
-        .rev()
-        .find(|e| e.kind == "task.closed")
-        .map(|e| e.seq);
-
-    if let Some(close_seq) = last_close_seq {
-        let mut pre_close_patch_seqs = std::collections::HashSet::new();
-        let mut pre_close_delivery_ids = std::collections::HashSet::new();
-        let mut running_seq = 0u64;
-        for entry in journal_entries.iter().filter(|e| e.seq <= close_seq) {
-            if entry.kind != "task.goal_amended" {
-                continue;
-            }
-            if let Some(ps) = entry
-                .data
-                .get("patchSeq")
-                .and_then(Value::as_u64)
-                .filter(|s| *s > 0)
-            {
-                pre_close_patch_seqs.insert(ps);
-                running_seq = running_seq.max(ps);
-            } else {
-                running_seq = running_seq.saturating_add(1);
-                pre_close_patch_seqs.insert(running_seq);
-            }
-            if let Some(did) = entry
-                .data
-                .get("deliveryEventId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                pre_close_delivery_ids.insert(did);
-            }
-        }
-        let active_patches: Vec<ha_types::GoalPatchEntry> = snap
-            .goal_patches
-            .iter()
-            .filter(|p| {
-                !pre_close_patch_seqs.contains(&p.patch_seq)
-                    && p.delivery_event_id
-                        .as_deref()
-                        .is_none_or(|id| !pre_close_delivery_ids.contains(id))
-            })
-            .cloned()
-            .collect();
-        let active_patch_seq = active_patches
-            .iter()
-            .map(|p| p.patch_seq)
-            .max()
-            .unwrap_or(0);
-        return SharedMainDirectiveProjection {
-            directive_override: Some(SHARED_MAIN_SESSION_IDLE_DIRECTIVE.to_string()),
-            goal_patches_override: Some((active_patches, active_patch_seq)),
-            clear_directive_images: true,
-            trailing_inquiry: None,
-            last_close_seq: Some(close_seq),
-        };
-    }
-
-    let trimmed_directive = snap.directive.trim();
-    let already_in_task_input = journal_entries.iter().any(|e| {
-        e.kind == "task.input"
-            && e.data
-                .get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.trim() == trimmed_directive)
-    });
-    let trailing_inquiry = (!trimmed_directive.is_empty()
-        && !already_in_task_input
-        && snap.checkpoints.is_empty())
-    .then(|| (snap.directive.clone(), snap.images.clone()));
-    SharedMainDirectiveProjection {
-        directive_override: Some(SHARED_MAIN_SESSION_IDLE_DIRECTIVE.to_string()),
-        goal_patches_override: None,
-        clear_directive_images: true,
-        trailing_inquiry,
-        last_close_seq: None,
-    }
+    ha_operators::fsm::shared_main_projection_op::project_shared_main_session_directive_pure(
+        snap,
+        journal_entries,
+    )
 }
 
 pub(crate) fn stage_task_directive_images(

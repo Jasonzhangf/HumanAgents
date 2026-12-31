@@ -1089,9 +1089,11 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let next_goal = ctx.args.trimmed("nextGoal").map(ToString::to_string);
     let raw_tags = ctx.args.str_vec("tags");
     let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
-    let explicit_keep_recent_steps = ctx.args.opt_u64("keepRecentSteps").map(|n| {
-        (n as usize).min(ha_operators::checkpoint_op::AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS)
-    });
+    let ctx_tunables = ctx.rt.bedrock_tunables().context;
+    let explicit_keep_recent_steps = ctx
+        .args
+        .opt_u64("keepRecentSteps")
+        .map(|n| (n as usize).min(ctx_tunables.agent_save_keep_recent_steps));
     let human_input_count = entries
         .iter()
         .filter(|e| {
@@ -1124,8 +1126,8 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         })
         .unwrap_or(0);
     let below_min_compact_watermark = !bypass_low_watermark
-        && latest_tokens < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_TOKENS
-        && span_tool_calls < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_SPAN_STEPS;
+        && latest_tokens < ctx_tunables.agent_save_min_compact_tokens
+        && span_tool_calls < ctx_tunables.agent_save_min_compact_span_steps;
     let mode = ha_operators::checkpoint_op::resolve_agent_save_execution_mode_with_facts(
         ctx.in_live_turn_loop,
         explicit_archive_only,
@@ -1202,12 +1204,13 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         snap.active_checkpoint_id.as_deref(),
     );
     let (merged_facts, merged_artifacts) =
-        ha_operators::checkpoint_op::synthesize_checkpoint_state_facts_and_artifacts(
+        ha_operators::checkpoint_op::synthesize_checkpoint_state_facts_and_artifacts_with_tunables(
             &lineage.active_spine,
             &verified_facts,
             has_verified_facts,
             &artifacts,
             has_explicit_artifacts,
+            &ctx_tunables,
         );
     let (child_file_changes, extra_changed_paths, child_lookups) =
         ctx.rt.collect_subtree_checkpoint_evidence(ctx.task_id, &snap);
@@ -1221,18 +1224,21 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         ),
         &extra_changed_paths,
     );
-    let span_lookups = ha_operators::checkpoint_op::extract_lookup_history_from_journal(
-        &entries,
-        journal_from_seq,
-        journal_to_seq,
-    );
+    let span_lookups =
+        ha_operators::checkpoint_op::extract_lookup_history_from_journal_with_tunables(
+            &entries,
+            journal_from_seq,
+            journal_to_seq,
+            &ctx_tunables,
+        );
     let mut combined_lookups = Vec::with_capacity(child_lookups.len() + span_lookups.len());
     combined_lookups.extend(child_lookups);
     combined_lookups.extend(span_lookups);
     let merged_lookups =
-        ha_operators::checkpoint_op::merge_checkpoint_lookup_history_from_spine(
+        ha_operators::checkpoint_op::merge_checkpoint_lookup_history_from_spine_with_tunables(
             &lineage.active_spine,
             &combined_lookups,
+            &ctx_tunables,
         );
 
     let fp = resolve_task_cwd_path(ctx.rt, &snap)
@@ -1270,35 +1276,34 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         ctx.rt
             .config
             .compact_keep_recent_steps
-            .min(ha_operators::checkpoint_op::AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS)
+            .min(ctx_tunables.agent_save_keep_recent_steps)
     });
     let max_tail_tokens = (ctx.rt.config.context_window_tokens / 4)
         .max(4_096)
-        .min(ha_operators::checkpoint_op::AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS);
+        .min(ctx_tunables.agent_save_max_retained_tail_tokens);
     let root_for_tail = if !active_root_goal.is_empty() {
         active_root_goal.as_str()
     } else {
         snap.directive.as_str()
     };
+    let tail_spec = ha_operators::checkpoint_op::RetainedTailSliceSpec {
+        messages: live_slice,
+        frozen_len: 0,
+        completed_end: live_slice.len(),
+        max_steps,
+        max_tail_tokens,
+        latest_user_goal,
+        base_directive: root_for_tail,
+    };
     let retained = if ctx.in_live_turn_loop {
-        ha_operators::checkpoint_op::slice_atomic_save_retained_tail(
-            live_slice,
-            0,
-            live_slice.len(),
-            max_steps,
-            max_tail_tokens,
-            latest_user_goal,
-            root_for_tail,
+        ha_operators::checkpoint_op::slice_atomic_save_retained_tail_with_tunables(
+            tail_spec,
+            &ctx_tunables,
         )
     } else {
-        ha_operators::checkpoint_op::slice_agent_save_retained_tail(
-            live_slice,
-            0,
-            live_slice.len(),
-            max_steps,
-            max_tail_tokens,
-            latest_user_goal,
-            root_for_tail,
+        ha_operators::checkpoint_op::slice_agent_save_retained_tail_with_tunables(
+            tail_spec,
+            &ctx_tunables,
         )
     };
     let recovery = if retained.messages.is_empty() {
@@ -1342,18 +1347,19 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     }
     prepared.set_lookup_history(merged_lookups);
     prepared.attach_task_target_spec_from_snapshot(&snap, &entries);
-    let detail_limit = ctx.rt.bedrock_tunables().context.checkpoint_detail_inline_chars;
+    let detail_limit = ctx_tunables.checkpoint_detail_inline_chars;
     let raw_full_detail = detail_arg
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
-            ha_operators::checkpoint_op::derive_checkpoint_detail_uncapped(
+            ha_operators::checkpoint_op::derive_checkpoint_detail_uncapped_with_tunables(
                 &prepared.data().summary,
                 prepared.data().compressed.as_ref(),
                 &prepared.data().lookup_history,
                 &prepared.data().checkpoint_id,
                 prepared.data().journal_from_seq,
                 prepared.data().journal_to_seq,
+                &ctx_tunables,
             )
         });
     let blob_path = if ha_operators::fsm::evaluate_lossless_blob_spill_policy(

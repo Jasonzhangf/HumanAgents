@@ -340,6 +340,15 @@ fn parse_ego_space_names(cmd: &str) -> Vec<String> {
     names
 }
 
+const EGO_BROWSER_INFO_ARGS: &[(&str, ())] = &[
+    ("skill", ()),
+    ("help", ()),
+    ("--help", ()),
+    ("-h", ()),
+    ("--version", ()),
+    ("-v", ()),
+];
+
 fn is_ego_browser_help_or_skill(cmd: &str) -> bool {
     let mut found_ego = false;
     for seg in split_shell_segments(cmd) {
@@ -354,10 +363,7 @@ fn is_ego_browser_help_or_skill(cmd: &str) -> bool {
                 .skip(1)
                 .find(|t| !t.starts_with("--ego-server-name="));
             if let Some(arg) = next_non_flag {
-                if matches!(
-                    *arg,
-                    "skill" | "help" | "--help" | "-h" | "--version" | "-v"
-                ) {
+                if contains_key(EGO_BROWSER_INFO_ARGS, arg).unwrap_or(false) {
                     continue;
                 }
             }
@@ -429,17 +435,46 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
     segments
 }
 
+const SHELL_PREFIX_ARITY_TABLE: &[(&str, usize)] = &[
+    ("env", 1),
+    ("nohup", 1),
+    ("exec", 1),
+    ("command", 1),
+    ("timeout", 2),
+];
+
+const NON_BROWSER_EXEC_BINS: &[(&str, ())] = &[
+    ("ego-browser", ()),
+    ("git", ()),
+    ("nn-code", ()),
+    ("nn-browser", ()),
+];
+
+const STANDALONE_BROWSER_DRIVER_BINS: &[(&str, ())] = &[
+    ("node", ()),
+    ("npx", ()),
+    ("playwright", ()),
+    ("sh", ()),
+    ("bash", ()),
+    ("google-chrome", ()),
+    ("chromium", ()),
+];
+
+const STANDALONE_BROWSER_KIND_RULES: &[(&str, &str)] = &[
+    ("playwright", "playwright"),
+    ("drive.py", "playwright"),
+    ("puppeteer", "puppeteer"),
+];
+
 fn strip_shell_prefixes(seg: &str) -> Vec<&str> {
     let mut tokens: Vec<&str> = seg.split_whitespace().collect();
     while let Some(first) = tokens.first() {
         let b = basename(first);
-        if b == "env" || b == "nohup" || b == "exec" || b == "command" {
-            tokens.remove(0);
-            continue;
-        }
-        if b == "timeout" {
-            tokens.remove(0);
-            if !tokens.is_empty() {
+        if let Some((_, drop_count)) =
+            appsdk_table_engine::find_rule(SHELL_PREFIX_ARITY_TABLE, |(bin, _)| *bin == b)
+                .expect("SHELL_PREFIX_ARITY_TABLE must be disjoint")
+        {
+            for _ in 0..(*drop_count).min(tokens.len()) {
                 tokens.remove(0);
             }
             continue;
@@ -460,21 +495,14 @@ fn detects_standalone_browser_exec(cmd: &str) -> Option<&'static str> {
             continue;
         };
         let b = basename(first);
-        if b == "ego-browser" || contains_key(READONLY_INSPECT_BINS, &b).unwrap_or(false) {
-            continue;
-        }
-        if b == "git" || b == "nn-code" || b == "nn-browser" {
+        if contains_key(NON_BROWSER_EXEC_BINS, &b).unwrap_or(false)
+            || contains_key(READONLY_INSPECT_BINS, &b).unwrap_or(false)
+        {
             continue;
         }
         let seg_lower = seg.to_ascii_lowercase();
         let is_exec_driver = b.starts_with("python")
-            || b == "node"
-            || b == "npx"
-            || b == "playwright"
-            || b == "sh"
-            || b == "bash"
-            || b == "google-chrome"
-            || b == "chromium"
+            || contains_key(STANDALONE_BROWSER_DRIVER_BINS, &b).unwrap_or(false)
             || b.ends_with("drive.py")
             || seg_lower.contains("google chrome.app");
         if is_exec_driver
@@ -482,13 +510,19 @@ fn detects_standalone_browser_exec(cmd: &str) -> Option<&'static str> {
                 .iter()
                 .any(|kw| seg_lower.contains(kw))
         {
-            if seg_lower.contains("playwright") || seg_lower.contains("drive.py") {
-                return Some("playwright");
-            }
-            if seg_lower.contains("puppeteer") {
-                return Some("puppeteer");
-            }
-            return Some("chrome");
+            let rows: Vec<&(&str, &str)> = STANDALONE_BROWSER_KIND_RULES.iter().collect();
+            return Some(
+                appsdk_table_engine::decide(
+                    &rows,
+                    appsdk_table_engine::Mode::Ordered,
+                    |row| seg_lower.contains(row.0),
+                    |row| Ok(row.1),
+                )
+                .expect("STANDALONE_BROWSER_KIND_RULES evaluation must succeed")
+                .into_iter()
+                .next()
+                .unwrap_or("chrome"),
+            );
         }
     }
     None
@@ -550,37 +584,45 @@ const FORBIDDEN_WORKTREE_PREFIXES: &[&str] = &[
     "/Volumes/Intel/",
 ];
 
+const WORKTREE_ADD_COMMANDS: &[(&[&str], bool)] = &[
+    (&["wt-new"], false),
+    (&["git", "worktree", "add"], true),
+];
+
+fn match_command_prefix(tokens: &[&str], prefix: &[&str]) -> bool {
+    tokens.len() >= prefix.len()
+        && basename(tokens[0]) == prefix[0]
+        && tokens[1..prefix.len()] == prefix[1..]
+}
+
 fn extract_worktree_added(cmd: &str) -> (Vec<(String, String)>, bool) {
     let mut out = Vec::new();
     let mut used_forbidden = false;
     for seg in split_shell_segments(cmd) {
         let tokens = strip_shell_prefixes(&seg);
-        let Some(first) = tokens.first() else {
+        let Some((prefix, check_forbidden)) =
+            appsdk_table_engine::find_rule(WORKTREE_ADD_COMMANDS, |(prefix, _)| {
+                match_command_prefix(&tokens, prefix)
+            })
+            .expect("WORKTREE_ADD_COMMANDS must be disjoint")
+        else {
             continue;
         };
-        let b = basename(first);
-        if b == "wt-new" {
-            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
-                out.push((
-                    format!("worktree:{slug}"),
-                    format!("worktree:{slug}"),
-                ));
-            }
-        } else if b == "git"
-            && tokens.get(1) == Some(&"worktree")
-            && tokens.get(2) == Some(&"add")
-        {
-            if let Some(path) = first_positional_after_flags(&tokens, 3) {
-                let raw_path = path.trim_matches(|c| c == '"' || c == '\'');
+        if let Some(arg) = first_positional_after_flags(&tokens, prefix.len()) {
+            let label = if *check_forbidden {
+                let raw_path = arg.trim_matches(|c| c == '"' || c == '\'');
                 if FORBIDDEN_WORKTREE_PREFIXES
                     .iter()
-                    .any(|prefix| raw_path.starts_with(prefix))
+                    .any(|forbidden| raw_path.starts_with(forbidden))
                 {
                     used_forbidden = true;
                 }
-                let label = basename(raw_path);
-                out.push((format!("worktree:{label}"), format!("worktree:{label}")));
-            }
+                basename(raw_path)
+            } else {
+                arg
+            };
+            let key = format!("worktree:{label}");
+            out.push((key.clone(), key));
         }
     }
     (out, used_forbidden)
@@ -599,28 +641,29 @@ fn detects_direct_gh_pr_merge(cmd: &str) -> bool {
     false
 }
 
+const VALUE_BEARING_SHELL_FLAGS: &[(&str, ())] = &[
+    ("--repo", ()),
+    ("--base", ()),
+    ("--mode", ()),
+    ("--merge-method", ()),
+    ("--title", ()),
+    ("--body", ()),
+    ("--body-file", ()),
+    ("--project", ()),
+    ("--branch", ()),
+    ("--prefix", ()),
+    ("--playground", ()),
+    ("--date", ()),
+    ("--path", ()),
+    ("--owner", ()),
+    ("--min-age", ()),
+];
+
 fn first_positional_after_flags<'a>(tokens: &'a [&'a str], start: usize) -> Option<&'a str> {
     let mut i = start;
     while i < tokens.len() {
         let tok = tokens[i];
-        if matches!(
-            tok,
-            "--repo"
-                | "--base"
-                | "--mode"
-                | "--merge-method"
-                | "--title"
-                | "--body"
-                | "--body-file"
-                | "--project"
-                | "--branch"
-                | "--prefix"
-                | "--playground"
-                | "--date"
-                | "--path"
-                | "--owner"
-                | "--min-age"
-        ) {
+        if contains_key(VALUE_BEARING_SHELL_FLAGS, &tok).unwrap_or(false) {
             i += 2;
             continue;
         }
@@ -665,54 +708,86 @@ fn extract_wt_clean_paths<'a>(tokens: &'a [&'a str]) -> Vec<&'a str> {
     paths
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorktreeCloseCmdKind {
+    WtShip,
+    WtClean,
+    GitWorktreeRemove,
+}
+
+const WORKTREE_CLOSE_COMMANDS: &[(&[&str], WorktreeCloseCmdKind)] = &[
+    (&["wt-ship"], WorktreeCloseCmdKind::WtShip),
+    (&["wt-clean"], WorktreeCloseCmdKind::WtClean),
+    (
+        &["git", "worktree", "remove"],
+        WorktreeCloseCmdKind::GitWorktreeRemove,
+    ),
+];
+
+const WT_SHIP_KEEP_FLAGS: &[(&str, ())] = &[
+    ("--keep-worktree", ()),
+    ("--dry-run", ()),
+];
+
 fn handle_worktree_closed(cmd: &str, open_worktrees: &mut Vec<TrackedResource>) {
     for seg in split_shell_segments(cmd) {
         let tokens = strip_shell_prefixes(&seg);
-        let Some(first) = tokens.first() else {
+        let Some((prefix, kind)) =
+            appsdk_table_engine::find_rule(WORKTREE_CLOSE_COMMANDS, |(prefix, _)| {
+                match_command_prefix(&tokens, prefix)
+            })
+            .expect("WORKTREE_CLOSE_COMMANDS must be disjoint")
+        else {
             continue;
         };
-        let b = basename(first);
-        if b == "wt-ship" {
-            let has_keep = tokens
-                .iter()
-                .any(|t| *t == "--keep-worktree" || *t == "--dry-run");
-            if has_keep {
-                continue;
-            }
-            if let Some(slug) = first_positional_after_flags(&tokens, 1) {
-                let key = format!("worktree:{slug}");
-                remove_resource_by_key(open_worktrees, &key);
-            } else {
-                open_worktrees.pop();
-            }
-        } else if b == "wt-clean" {
-            let has_apply = tokens.iter().any(|t| *t == "--apply");
-            if !has_apply {
-                continue;
-            }
-            let targeted_paths = extract_wt_clean_paths(&tokens);
-            if !targeted_paths.is_empty() {
-                for raw in targeted_paths {
-                    let label = basename(raw.trim_matches(|c| c == '"' || c == '\'').trim_end_matches('/'));
-                    let stripped = strip_date_suffix(label);
-                    remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
-                    if stripped != label {
-                        remove_resource_by_key(open_worktrees, &format!("worktree:{stripped}"));
-                    }
+        match kind {
+            WorktreeCloseCmdKind::WtShip => {
+                let has_keep = tokens
+                    .iter()
+                    .any(|t| contains_key(WT_SHIP_KEEP_FLAGS, t).unwrap_or(false));
+                if has_keep {
+                    continue;
                 }
-            } else if let Some(slug) = first_positional_after_flags(&tokens, 1) {
-                let key = format!("worktree:{slug}");
-                remove_resource_by_key(open_worktrees, &key);
-            } else {
-                open_worktrees.clear();
+                if let Some(slug) = first_positional_after_flags(&tokens, prefix.len()) {
+                    let key = format!("worktree:{slug}");
+                    remove_resource_by_key(open_worktrees, &key);
+                } else {
+                    open_worktrees.pop();
+                }
             }
-        } else if b == "git"
-            && tokens.get(1) == Some(&"worktree")
-            && tokens.get(2) == Some(&"remove")
-        {
-            if let Some(path) = first_positional_after_flags(&tokens, 3) {
-                let label = basename(path.trim_matches(|c| c == '"' || c == '\''));
-                remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
+            WorktreeCloseCmdKind::WtClean => {
+                let has_apply = tokens.iter().any(|t| *t == "--apply");
+                if !has_apply {
+                    continue;
+                }
+                let targeted_paths = extract_wt_clean_paths(&tokens);
+                if !targeted_paths.is_empty() {
+                    for raw in targeted_paths {
+                        let label = basename(
+                            raw.trim_matches(|c| c == '"' || c == '\'')
+                                .trim_end_matches('/'),
+                        );
+                        let stripped = strip_date_suffix(label);
+                        remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
+                        if stripped != label {
+                            remove_resource_by_key(
+                                open_worktrees,
+                                &format!("worktree:{stripped}"),
+                            );
+                        }
+                    }
+                } else if let Some(slug) = first_positional_after_flags(&tokens, prefix.len()) {
+                    let key = format!("worktree:{slug}");
+                    remove_resource_by_key(open_worktrees, &key);
+                } else {
+                    open_worktrees.clear();
+                }
+            }
+            WorktreeCloseCmdKind::GitWorktreeRemove => {
+                if let Some(path) = first_positional_after_flags(&tokens, prefix.len()) {
+                    let label = basename(path.trim_matches(|c| c == '"' || c == '\''));
+                    remove_resource_by_key(open_worktrees, &format!("worktree:{label}"));
+                }
             }
         }
     }
@@ -776,6 +851,39 @@ pub fn merge_child_resource_ledger(
     parent.merge_child_ledger(child_task_id, child);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LedgerJournalKind {
+    ToolCall,
+    ToolResult,
+}
+
+const LEDGER_JOURNAL_KINDS: &[(&str, LedgerJournalKind)] = &[
+    ("tool.call", LedgerJournalKind::ToolCall),
+    ("tool.result", LedgerJournalKind::ToolResult),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LedgerToolCallKind {
+    BrowserOp,
+    ExecCommand,
+    FileWrite,
+}
+
+const LEDGER_TOOL_CALL_KINDS: &[(&str, LedgerToolCallKind)] = &[
+    ("browser.op", LedgerToolCallKind::BrowserOp),
+    ("exec_command", LedgerToolCallKind::ExecCommand),
+    ("exec.run", LedgerToolCallKind::ExecCommand),
+    ("exec.op", LedgerToolCallKind::ExecCommand),
+    ("write_file", LedgerToolCallKind::FileWrite),
+    ("edit_file", LedgerToolCallKind::FileWrite),
+];
+
+const EXEC_OP_STOP_ACTIONS: &[(&str, ())] = &[
+    ("kill", ()),
+    ("stop", ()),
+    ("cancel", ()),
+];
+
 /// Pure WAL-derived task resource ledger scanning the ENTIRE task journal chronologically.
 /// Zero I/O, crash-durable, and strictly advisory (never kills processes).
 pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedger {
@@ -783,14 +891,28 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
     let mut saw_ego_calls: BTreeMap<String, bool> = BTreeMap::new();
 
     for entry in entries {
-        match entry.kind.as_str() {
-            "tool.call" => {
+        let Some((_, entry_kind)) =
+            appsdk_table_engine::find_rule(LEDGER_JOURNAL_KINDS, |(k, _)| {
+                *k == entry.kind.as_str()
+            })
+            .expect("LEDGER_JOURNAL_KINDS must be disjoint")
+        else {
+            continue;
+        };
+        match entry_kind {
+            LedgerJournalKind::ToolCall => {
                 let Some(name) = entry.data.get("name").and_then(Value::as_str) else {
                     continue;
                 };
                 let args = entry.data.get("arguments").unwrap_or(&Value::Null);
-                match name {
-                    "browser.op" => {
+                let Some((_, tool_kind)) =
+                    appsdk_table_engine::find_rule(LEDGER_TOOL_CALL_KINDS, |(t, _)| *t == name)
+                        .expect("LEDGER_TOOL_CALL_KINDS must be disjoint")
+                else {
+                    continue;
+                };
+                match tool_kind {
+                    LedgerToolCallKind::BrowserOp => {
                         let session_id = args
                             .get("sessionId")
                             .and_then(Value::as_str)
@@ -826,14 +948,16 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
                             );
                         }
                     }
-                    "exec_command" | "exec.run" | "exec.op" => {
+                    LedgerToolCallKind::ExecCommand => {
                         if name == "exec.op" {
                             let action = args
                                 .get("action")
                                 .and_then(Value::as_str)
                                 .map(|s| s.trim().to_ascii_lowercase())
                                 .unwrap_or_default();
-                            if matches!(action.as_str(), "kill" | "stop" | "cancel") {
+                            if contains_key(EXEC_OP_STOP_ACTIONS, &action.as_str())
+                                .unwrap_or(false)
+                            {
                                 if let Some(job_id) = args
                                     .get("jobId")
                                     .or_else(|| args.get("id"))
@@ -951,7 +1075,7 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
                             );
                         }
                     }
-                    "write_file" | "edit_file" => {
+                    LedgerToolCallKind::FileWrite => {
                         if let Some(path) = args
                             .get("path")
                             .or_else(|| args.get("filePath"))
@@ -966,10 +1090,9 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
                             }
                         }
                     }
-                    _ => {}
                 }
             }
-            "tool.result" => {
+            LedgerJournalKind::ToolResult => {
                 let ok = entry.data.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 if !ok {
                     continue;
@@ -1012,9 +1135,13 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
                         }
                     }
                 }
-                if matches!(tool_name, "exec_command" | "exec.run" | "exec.op")
-                    && output.contains("jobId")
-                {
+                let is_exec_result = appsdk_table_engine::find_rule(
+                    LEDGER_TOOL_CALL_KINDS,
+                    |(t, _)| *t == tool_name,
+                )
+                .expect("LEDGER_TOOL_CALL_KINDS must be disjoint")
+                .is_some_and(|(_, k)| *k == LedgerToolCallKind::ExecCommand);
+                if is_exec_result && output.contains("jobId") {
                     if let Ok(parsed) = serde_json::from_str::<Value>(output) {
                         let detached = parsed
                             .get("autoDetached")
@@ -1046,7 +1173,6 @@ pub fn derive_task_resource_ledger(entries: &[JournalEntry]) -> TaskResourceLedg
                     }
                 }
             }
-            _ => {}
         }
     }
 
@@ -1622,6 +1748,20 @@ fn extract_call_write_paths(arguments: Option<&Value>) -> Vec<String> {
     out
 }
 
+const FS_OP_WRITE_ACTIONS: &[(&str, ())] = &[
+    ("write", ()),
+    ("edit", ()),
+    ("multi_edit", ()),
+    ("regex_replace", ()),
+];
+
+const FS_OP_READ_ACTIONS: &[(&str, ())] = &[
+    ("read", ()),
+    ("read_batch", ()),
+    ("stat", ()),
+    ("list", ()),
+];
+
 fn is_confirmed_non_scratch_file_write_call(name: &str, arguments: Option<&Value>) -> bool {
     let is_write_tool = if contains_key(CONFIRMED_FILE_WRITE_TOOLS, &name).unwrap_or(false) {
         true
@@ -1630,10 +1770,8 @@ fn is_confirmed_non_scratch_file_write_call(name: &str, arguments: Option<&Value
             .and_then(|v| v.get("action"))
             .and_then(Value::as_str)
             .is_some_and(|act| {
-                matches!(
-                    act.trim().to_ascii_lowercase().as_str(),
-                    "write" | "edit" | "multi_edit" | "regex_replace"
-                )
+                let normalized = act.trim().to_ascii_lowercase();
+                contains_key(FS_OP_WRITE_ACTIONS, &normalized.as_str()).unwrap_or(false)
             })
     } else {
         false
@@ -1654,10 +1792,8 @@ fn is_verification_tool_call(name: &str, arguments: Option<&Value>) -> bool {
             .and_then(|v| v.get("action"))
             .and_then(Value::as_str)
             .is_some_and(|act| {
-                matches!(
-                    act.trim().to_ascii_lowercase().as_str(),
-                    "read" | "read_batch" | "stat" | "list"
-                )
+                let normalized = act.trim().to_ascii_lowercase();
+                contains_key(FS_OP_READ_ACTIONS, &normalized.as_str()).unwrap_or(false)
             });
     }
     false

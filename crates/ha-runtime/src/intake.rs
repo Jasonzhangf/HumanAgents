@@ -6,11 +6,12 @@ use ha_operators::retry_op::RetryError;
 use ha_operators::subjects::s6_intake_settlement::{
     build_intake_context_reference_pure, build_intake_system_prompt,
     effective_intake_first_response_timeout_ms, evaluate_deterministic_intake_fastpath,
-    evaluate_fake_intake_parse_result, evaluate_intake_repair_need, plan_session_slash,
-    s6_intake_settlement, AdmittedIntakeSettlement, DeterministicIntakeFastPathDecision,
-    DeterministicIntakeFastPathFacts, IntakeSettlementAction, IntakeSettlementContext,
-    IntakeSettlementRequest, IntakeSettlementRequestBody, IntakeWorkspaceProjectFact,
-    SessionSlashContext, SessionSlashMutationKind, SessionSlashPlanRequest,
+    evaluate_fake_intake_parse_result, evaluate_intake_repair_need, evaluate_tag_mention_fastpath,
+    plan_session_slash, s6_intake_settlement, AdmittedIntakeSettlement,
+    DeterministicIntakeFastPathDecision, DeterministicIntakeFastPathFacts, IntakeSettlementAction,
+    IntakeSettlementContext, IntakeSettlementRequest, IntakeSettlementRequestBody,
+    IntakeWorkspaceProjectFact, SessionSlashContext, SessionSlashMutationKind,
+    SessionSlashPlanRequest, TagMentionFastPathDecision,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{
@@ -2304,13 +2305,16 @@ impl KernelRuntime {
                         retryable: false,
                     });
                 }
-                const MAX_INTAKE_FIRST_RESPONSE_TIMEOUT_MS: u64 = 15_000;
+                let max_intake_first_response_timeout_ms = self
+                    .bedrock_tunables()
+                    .context
+                    .intake_first_response_timeout_ms;
                 let bounded_intake_base_ms = if live_endpoint.first_response_timeout_ms == 0 {
-                    MAX_INTAKE_FIRST_RESPONSE_TIMEOUT_MS
+                    max_intake_first_response_timeout_ms
                 } else {
                     live_endpoint
                         .first_response_timeout_ms
-                        .min(MAX_INTAKE_FIRST_RESPONSE_TIMEOUT_MS)
+                        .min(max_intake_first_response_timeout_ms)
                 };
                 let mut attempt_endpoint = live_endpoint.clone();
                 attempt_endpoint.first_response_timeout_ms =
@@ -2318,7 +2322,7 @@ impl KernelRuntime {
                         bounded_intake_base_ms,
                         timeout_streak,
                     )
-                    .min(MAX_INTAKE_FIRST_RESPONSE_TIMEOUT_MS);
+                    .min(max_intake_first_response_timeout_ms);
                 let req = ModelRequest {
                     endpoint: attempt_endpoint,
                     messages: intake_messages.clone(),
@@ -2727,24 +2731,13 @@ impl KernelRuntime {
         })
     }
 
-    fn resolve_deterministic_intake_fastpath(
+    fn collect_live_steerable_session_roots(
         &self,
-        input: DeterministicIntakeFastpathInput<'_>,
-    ) -> Result<Option<IntakeParseResult>, KernelError> {
-        let DeterministicIntakeFastpathInput {
-            agent,
-            has_session_binding,
-            eff_session_id,
-            explicit_task_id,
-            text,
-            explicit_mode_is_steer,
-            cutoff,
-            dispatch_title_override,
-        } = input;
-        let target_slot = ha_types::effective_session_slot_key(
-            agent.canonical.as_str(),
-            Some(eff_session_id),
-        );
+        agent: &ha_types::CanonicalAgentKey,
+        target_slot: &str,
+        explicit_task_id: Option<&str>,
+        cutoff: Option<(u64, &str)>,
+    ) -> (Option<String>, Vec<Arc<TaskSnapshot>>) {
         let cutoff_dt =
             cutoff.and_then(|(_, ts)| chrono::DateTime::parse_from_rfc3339(ts).ok());
         let st = self.read_scheduler();
@@ -2773,45 +2766,83 @@ impl KernelRuntime {
                     .is_some_and(|t| is_live_steerable_root(t.as_ref()))
             })
             .map(ToString::to_string);
-        let mut active_slot_root_ids: Vec<String> = st
+        let mut slot_roots: Vec<Arc<TaskSnapshot>> = st
             .tasks
             .values()
             .filter(|t| {
                 ha_types::task_projection_core::effective_runtime_session_slot(t) == target_slot
                     && is_live_steerable_root(t.as_ref())
             })
-            .map(|t| t.task_id.clone())
+            .cloned()
             .collect();
-        active_slot_root_ids.sort();
-        let tag_candidates: Vec<(String, Vec<String>)> = active_slot_root_ids
+        slot_roots.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        (explicit_bound_tid, slot_roots)
+    }
+
+    fn resolve_deterministic_intake_fastpath(
+        &self,
+        input: DeterministicIntakeFastpathInput<'_>,
+    ) -> Result<Option<IntakeParseResult>, KernelError> {
+        let DeterministicIntakeFastpathInput {
+            agent,
+            has_session_binding,
+            eff_session_id,
+            explicit_task_id,
+            text,
+            explicit_mode_is_steer,
+            cutoff,
+            dispatch_title_override,
+        } = input;
+        let target_slot = ha_types::effective_session_slot_key(
+            agent.canonical.as_str(),
+            Some(eff_session_id),
+        );
+        let (explicit_bound_tid, slot_roots) = self.collect_live_steerable_session_roots(
+            agent,
+            &target_slot,
+            explicit_task_id,
+            cutoff,
+        );
+        let mut active_slot_root_ids: Vec<String> =
+            slot_roots.iter().map(|t| t.task_id.clone()).collect();
+        let tag_candidates: Vec<(String, Vec<String>)> = slot_roots
             .iter()
-            .filter_map(|tid| {
-                st.tasks.get(tid).map(|task| {
-                    (
-                        tid.clone(),
-                        crate::session_task_tags::task_active_goal_tags(task.as_ref()),
-                    )
-                })
+            .map(|task| {
+                (
+                    task.task_id.clone(),
+                    crate::session_task_tags::task_active_goal_tags(task.as_ref()),
+                )
             })
             .collect();
         let mentioned_tag_tids =
             crate::session_task_tags::mentioned_tag_task_ids(text, &tag_candidates);
-        if mentioned_tag_tids.len() > 1 {
-            return Ok(None);
-        }
-        if let Some(tag_tid) = mentioned_tag_tids.into_iter().next() {
-            return Ok(Some(IntakeParseResult {
-                decision: ExplicitIntakeDecision::RouteTask {
-                    task_id: tag_tid,
-                    action: if explicit_mode_is_steer {
-                        "steer".to_string()
-                    } else {
-                        "amend".to_string()
-                    },
-                    directive: text.to_string(),
-                },
-                session_title: None,
-            }));
+        match evaluate_tag_mention_fastpath(mentioned_tag_tids.len(), explicit_mode_is_steer) {
+            TagMentionFastPathDecision::AmbiguousFallbackLlm => return Ok(None),
+            TagMentionFastPathDecision::RouteTagSteer => {
+                if let Some(tag_tid) = mentioned_tag_tids.into_iter().next() {
+                    return Ok(Some(IntakeParseResult {
+                        decision: ExplicitIntakeDecision::RouteTask {
+                            task_id: tag_tid,
+                            action: "steer".to_string(),
+                            directive: text.to_string(),
+                        },
+                        session_title: None,
+                    }));
+                }
+            }
+            TagMentionFastPathDecision::RouteTagAmend => {
+                if let Some(tag_tid) = mentioned_tag_tids.into_iter().next() {
+                    return Ok(Some(IntakeParseResult {
+                        decision: ExplicitIntakeDecision::RouteTask {
+                            task_id: tag_tid,
+                            action: "amend".to_string(),
+                            directive: text.to_string(),
+                        },
+                        session_title: None,
+                    }));
+                }
+            }
+            TagMentionFastPathDecision::NoMention => {}
         }
         let is_global_ceo_routing = ha_operators::fsm::lookup_scope_visibility(
             ha_types::ConsoleAgentRole::from_agent_key(agent.canonical.as_str()),
@@ -2936,41 +2967,15 @@ impl KernelRuntime {
             agent.canonical.as_str(),
             Some(eff_session_id),
         );
-        let cutoff_dt =
-            cutoff.and_then(|(_, ts)| chrono::DateTime::parse_from_rfc3339(ts).ok());
-        let st = self.read_scheduler();
-        let before_cutoff = |t: &TaskSnapshot| match (cutoff, cutoff_dt) {
-            (None, _) => true,
-            (Some((_, c_ts)), Some(c_dt)) => chrono::DateTime::parse_from_rfc3339(&t.created_at)
-                .ok()
-                .map(|t_dt| t_dt < c_dt)
-                .unwrap_or_else(|| t.created_at.as_str() < c_ts),
-            (Some((_, c_ts)), None) => t.created_at.as_str() < c_ts,
-        };
-        let is_live_steerable_root = |t: &TaskSnapshot| {
-            !t.archived
-                && t.subagent_role.is_none()
-                && t.stage != Some(ha_types::TaskStage::Closed)
-                && t.status.is_live()
-                && intake_op::can_steer(agent, t)
-                && before_cutoff(t)
-        };
-        let explicit_bound_tid = explicit_task_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .filter(|tid| {
-                st.tasks
-                    .get(*tid)
-                    .is_some_and(|t| is_live_steerable_root(t.as_ref()))
-            })
-            .map(ToString::to_string);
+        let (explicit_bound_tid, slot_roots) = self.collect_live_steerable_session_roots(
+            agent,
+            &target_slot,
+            explicit_task_id,
+            cutoff,
+        );
         let best_tid = explicit_bound_tid.or_else(|| {
-            st.tasks
-                .values()
-                .filter(|t| {
-                    ha_types::task_projection_core::effective_runtime_session_slot(t) == target_slot
-                        && is_live_steerable_root(t.as_ref())
-                })
+            slot_roots
+                .iter()
                 .max_by(|a, b| {
                     a.updated_at
                         .cmp(&b.updated_at)

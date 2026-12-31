@@ -104,6 +104,13 @@ pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
     },
 ];
 
+// @table:decisions object=PrivilegedCloseActor module=task-ops
+const PRIVILEGED_CLOSE_ACTORS_TABLE: &[(&str, ())] = &[
+    ("admin", ()),
+    ("project_creator", ()),
+    ("manager", ()),
+];
+
 fn is_close_authority_role(role: TaskAuthorityRole) -> bool {
     matches!(
         role,
@@ -126,7 +133,12 @@ pub fn can_actor_close_task(
     let is_creator = snap.creator_id.as_deref() == Some(caller_id);
     let is_manager = snap.manager_id.as_deref() == Some(caller_id);
     let is_privileged_actor =
-        matches!(caller_id, "admin" | "project_creator" | "manager") || is_ceo_agent(caller_id);
+        appsdk_table_engine::find_rule(PRIVILEGED_CLOSE_ACTORS_TABLE, |(actor, _)| {
+            *actor == caller_id
+        })
+        .expect("PRIVILEGED_CLOSE_ACTORS_TABLE must be disjoint")
+        .is_some()
+            || is_ceo_agent(caller_id);
     let has_caller_authority_role = caller_roles.iter().copied().any(is_close_authority_role);
     let has_participant_authority_role = snap
         .participants

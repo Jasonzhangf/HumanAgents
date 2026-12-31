@@ -195,11 +195,8 @@ pub(crate) struct ReducedToolRecord {
     pub trace_entry: BTreeMap<String, Value>,
     pub journal_entry: BTreeMap<String, Value>,
     pub needs_spill: bool,
+    pub needs_trace_blob_spill: bool,
 }
-
-pub(crate) const MAX_PERSISTED_FILE_CHANGES: usize = 64;
-const MAX_PERSISTED_FILE_CHANGES_WITH_DIFF: usize = 16;
-const MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS: usize = 4_000;
 
 fn clip_chars(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
     if text.chars().count() <= max_chars {
@@ -214,26 +211,39 @@ fn clip_diff_chars(diff: Option<&str>, max_chars: usize) -> Option<String> {
     diff.map(|d| clip_chars(d, max_chars, "\n... (diff truncated)").0)
 }
 
-pub(crate) fn bound_file_changes_for_persistence(
+pub(crate) fn bound_file_changes_for_persistence_with_tunables(
     changes: &[FileChangeRecord],
+    ctx_tunables: &ha_types::ContextTunables,
 ) -> Vec<FileChangeRecord> {
     ha_operators::shared_chips::shared_bound_file_changes_for_persistence(
         changes,
-        MAX_PERSISTED_FILE_CHANGES,
-        MAX_PERSISTED_FILE_CHANGES_WITH_DIFF,
-        MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS,
+        ctx_tunables.persisted_file_changes_max,
+        ctx_tunables.persisted_file_changes_with_diff_max,
+        ctx_tunables.persisted_file_change_diff_chars,
     )
+}
+
+pub(crate) fn merge_bounded_turn_file_changes_with_tunables(
+    dst: &mut Vec<FileChangeRecord>,
+    incoming: &[FileChangeRecord],
+    ctx_tunables: &ha_types::ContextTunables,
+) {
+    if incoming.is_empty() {
+        return;
+    }
+    dst.extend(incoming.iter().cloned());
+    *dst = bound_file_changes_for_persistence_with_tunables(dst, ctx_tunables);
 }
 
 pub(crate) fn merge_bounded_turn_file_changes(
     dst: &mut Vec<FileChangeRecord>,
     incoming: &[FileChangeRecord],
 ) {
-    if incoming.is_empty() {
-        return;
-    }
-    dst.extend(incoming.iter().cloned());
-    *dst = bound_file_changes_for_persistence(dst);
+    merge_bounded_turn_file_changes_with_tunables(
+        dst,
+        incoming,
+        &ha_types::ContextTunables::default(),
+    );
 }
 
 fn effective_tool_output_inline_char_limit(
@@ -256,7 +266,7 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
     trace_path_display: &str,
     ctx_tunables: &ha_types::ContextTunables,
 ) -> ReducedToolRecord {
-    const MAX_JOURNAL_TOOL_CHARS: usize = 2048;
+    let max_journal_tool_chars = ctx_tunables.journal_tool_output_preview_chars;
     let max_tool_model_chars = effective_tool_output_inline_char_limit(&tr.name, ctx_tunables);
 
     let parsed_shell = if let Some(sem) = tr.semantic.as_ref() {
@@ -299,12 +309,15 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
 
     let bounded_semantic = tr.semantic.as_ref().map(|sem| {
         let mut cloned = sem.clone();
-        cloned.file_changes = bound_file_changes_for_persistence(&sem.file_changes);
+        cloned.file_changes =
+            bound_file_changes_for_persistence_with_tunables(&sem.file_changes, ctx_tunables);
         cloned.diff = cloned
             .file_changes
             .first()
             .and_then(|fc| fc.diff.clone())
-            .or_else(|| clip_diff_chars(sem.diff.as_deref(), MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS));
+            .or_else(|| {
+                clip_diff_chars(sem.diff.as_deref(), ctx_tunables.persisted_file_change_diff_chars)
+            });
         cloned
     });
     let trace_inline_limit = ctx_tunables.trace_tool_output_inline_chars;
@@ -382,8 +395,8 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
         journal_entry.insert("readInfo".into(), ri.clone());
     }
     journal_entry.insert("modelTiming".into(), round_model_timing.clone());
-    if tr.output.chars().count() > MAX_JOURNAL_TOOL_CHARS {
-        let preview: String = tr.output.chars().take(MAX_JOURNAL_TOOL_CHARS).collect();
+    if tr.output.chars().count() > max_journal_tool_chars {
+        let preview: String = tr.output.chars().take(max_journal_tool_chars).collect();
         journal_entry.insert("output".into(), Value::String(preview));
         journal_entry.insert("truncated".into(), Value::Bool(true));
         journal_entry.insert(
@@ -400,6 +413,7 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
         trace_entry,
         journal_entry,
         needs_spill: tr.output.chars().count() > max_tool_model_chars,
+        needs_trace_blob_spill: should_spill_trace_blob,
     }
 }
 
@@ -1235,10 +1249,7 @@ impl KernelRuntime {
                 &trace_path_display,
                 &bedrock_tunables.context,
             );
-            if ha_operators::fsm::evaluate_lossless_blob_spill_policy(
-                tr.output.chars().count(),
-                bedrock_tunables.context.trace_tool_output_inline_chars,
-            ) == ha_operators::fsm::LosslessBlobSpillAction::SpillLosslessBlobAndPreview
+            if reduced.needs_trace_blob_spill
             {
                 let safe_call_id: String = ha_types::sanitize_agent_dir_key(&tr.call_id)
                     .chars()
@@ -1327,7 +1338,11 @@ impl KernelRuntime {
                 );
             }
             if let Some(semantic) = tr.semantic.as_ref() {
-                merge_bounded_turn_file_changes(&mut state.turn_file_changes, &semantic.file_changes);
+                merge_bounded_turn_file_changes_with_tunables(
+                    &mut state.turn_file_changes,
+                    &semantic.file_changes,
+                    &bedrock_tunables.context,
+                );
             }
             state.turn_tool_trace.push(reduced.trace_label);
 

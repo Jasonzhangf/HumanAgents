@@ -639,25 +639,38 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .unwrap_or(ctx.task_id)
             .to_string();
         let raw_mode = ctx.args.trimmed_or("mode", "append");
-        let is_reopen_append = raw_mode.eq_ignore_ascii_case("reopen_append")
-            || raw_mode.eq_ignore_ascii_case("reopen");
-        let mode = if is_reopen_append {
-            ha_types::GoalPatchMode::Append
-        } else {
-            ha_types::GoalPatchMode::parse_loose(raw_mode)
-        };
+        let (requested_mode, is_reopen_append) =
+            ha_operators::fsm::goal_update_plan_op::parse_goal_update_mode(raw_mode);
         let confirm_full_pivot = ctx.args.bool_or("confirmFullGoalPivot", false);
         let goal_id = ctx
             .args
             .trimmed("goalId")
             .map(ha_types::normalize_goal_short_tag)
             .filter(|s| !s.is_empty());
+        let target_snap = ctx
+            .rt
+            .get_task(&tid)
+            .map(|p| p.snapshot)
+            .unwrap_or_else(|| ctx.snap.clone());
+        let existing_title = target_snap.title.trim();
+        let title_is_placeholder =
+            existing_title.is_empty() || existing_title.starts_with("新需求");
+        let exec_plan = ha_operators::fsm::goal_update_plan_op::evaluate_goal_update_execution_plan(
+            ha_operators::fsm::goal_update_plan_op::GoalUpdateExecutionInput {
+                requested_mode,
+                has_goal_id: goal_id.is_some(),
+                confirm_full_pivot,
+                is_reopen_append,
+                title_is_placeholder,
+                in_live_turn_same_task: ctx.in_live_turn_loop && tid == ctx.task_id,
+            },
+        );
         let goal_status = ctx
             .args
             .trimmed("goalStatus")
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .or_else(|| is_reopen_append.then(|| "active".to_string()));
+            .or_else(|| exec_plan.default_active_status.then(|| "active".to_string()));
         let base_checkpoint_id = ctx
             .args
             .trimmed("baseCheckpointId")
@@ -680,11 +693,6 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             None => goal_base,
         };
         let linked_task_ids = ctx.args.str_vec("linkedTaskIds");
-        let target_snap = ctx
-            .rt
-            .get_task(&tid)
-            .map(|p| p.snapshot)
-            .unwrap_or_else(|| ctx.snap.clone());
         ha_operators::goal_patch_op::validate_portfolio_goal_patch_links(
             &target_snap.goal_patches,
             goal_id.as_deref(),
@@ -693,15 +701,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         )
         .map_err(|m| err_text(AgentErrorCode::InvalidInput, &m))?;
 
-        let demoted_unconfirmed_replace =
-            mode == ha_types::GoalPatchMode::Replace && goal_id.is_none() && !confirm_full_pivot;
-        let effective_mode = if demoted_unconfirmed_replace {
-            ha_types::GoalPatchMode::Append
-        } else {
-            mode
-        };
-
-        let pivot_review_advisory = if demoted_unconfirmed_replace {
+        let pivot_review_advisory = if exec_plan.demoted_unconfirmed_replace {
             let entries = ctx.rt.store.replay(&ctx.rt.store.journal_path(&tid));
             let main_proj = crate::turn_loop::context::project_shared_main_session_directive(
                 &target_snap,
@@ -741,23 +741,17 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             None
         };
 
-        let existing_title = target_snap.title.trim();
-        let title_is_placeholder =
-            existing_title.is_empty() || existing_title.starts_with("新需求");
         let title = ctx
             .args
             .trimmed("title")
-            .filter(|_| {
-                (effective_mode == ha_types::GoalPatchMode::Replace && goal_id.is_none())
-                    || title_is_placeholder
-            })
+            .filter(|_| exec_plan.should_apply_title)
             .map(String::from);
 
         let updated = ctx
             .rt
             .amend_task_goal_portfolio(
                 &tid,
-                (effective_mode, &goal, title.as_deref()),
+                (exec_plan.effective_mode, &goal, title.as_deref()),
                 ha_types::GoalPortfolioPatchMeta {
                     goal_id: goal_id.clone(),
                     goal_status: goal_status.clone(),
@@ -769,8 +763,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .await
             .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e.to_string()))?;
 
-        let mut atomic_compaction_scheduled = false;
-        if ctx.in_live_turn_loop && tid == ctx.task_id {
+        if exec_plan.schedule_atomic_compaction {
             let next_hint: String = goal.chars().take(160).collect();
             drop(ctx.rt.upsert_goal_update_pending_atomic_save(
                 &tid,
@@ -778,7 +771,6 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 title.clone(),
                 (!next_hint.trim().is_empty()).then_some(next_hint),
             ));
-            atomic_compaction_scheduled = true;
         }
 
         let project_id = updated
@@ -794,7 +786,7 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         let mut receipt = ha_operators::fsm::build_goal_update_receipt(
             &tid,
-            effective_mode.as_str(),
+            exec_plan.effective_mode.as_str(),
             updated.snapshot.active_goal_patch_seq,
             &updated.snapshot.title,
             &inflight_tasks,
@@ -802,10 +794,10 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             &browser_sessions,
         );
         if let Some(obj) = receipt.as_object_mut() {
-            if atomic_compaction_scheduled {
+            if exec_plan.schedule_atomic_compaction {
                 obj.insert("atomicCompactionScheduled".into(), Value::Bool(true));
             }
-            if demoted_unconfirmed_replace {
+            if exec_plan.demoted_unconfirmed_replace {
                 obj.insert("demotedToAppend".into(), Value::Bool(true));
             }
             if let Some(ref gid) = goal_id {

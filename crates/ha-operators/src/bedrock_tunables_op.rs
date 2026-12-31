@@ -90,6 +90,24 @@ pub fn clamp_bedrock_tunables(mut raw: BedrockTunables) -> BedrockTunables {
     c.prompt_next_goal_max_chars = c.prompt_next_goal_max_chars.clamp(600, 16_000);
     c.parent_handoff_digest_max_chars = c.parent_handoff_digest_max_chars.clamp(600, 12_000);
     c.recent_goals_catalog_limit = c.recent_goals_catalog_limit.clamp(5, 100);
+    c.agent_save_keep_recent_steps = c.agent_save_keep_recent_steps.clamp(1, 30);
+    c.agent_save_verbatim_recent_steps = c
+        .agent_save_verbatim_recent_steps
+        .clamp(1, c.agent_save_keep_recent_steps.min(10));
+    c.agent_save_min_compact_tokens = c.agent_save_min_compact_tokens.clamp(0, 200_000);
+    c.agent_save_min_compact_span_steps = c.agent_save_min_compact_span_steps.clamp(0, 50);
+    c.agent_save_max_retained_tail_tokens = c.agent_save_max_retained_tail_tokens.clamp(1_000, 64_000);
+    c.persisted_file_changes_max = c.persisted_file_changes_max.clamp(8, 256);
+    c.persisted_file_changes_with_diff_max = c
+        .persisted_file_changes_with_diff_max
+        .clamp(2, c.persisted_file_changes_max.min(64));
+    c.persisted_file_change_diff_chars = c.persisted_file_change_diff_chars.clamp(500, 32_000);
+    c.journal_tool_output_preview_chars = c.journal_tool_output_preview_chars.clamp(256, 16_384);
+    c.semantic_compaction_max_attempts = c.semantic_compaction_max_attempts.clamp(1, 5);
+    c.compaction_transcript_max_chars = c.compaction_transcript_max_chars.clamp(4_000, 131_072);
+    c.compaction_journal_entries_scan_max = c.compaction_journal_entries_scan_max.clamp(20, 1_000);
+    c.intake_first_response_timeout_ms = c.intake_first_response_timeout_ms.clamp(2_000, 120_000);
+    c.cloned_execution_messages_max = c.cloned_execution_messages_max.clamp(4, 100);
     c.prompt_section_overrides.retain(|k, _| !k.trim().is_empty());
     c.prompt_section_overrides = std::mem::take(&mut c.prompt_section_overrides)
         .into_iter()
@@ -242,6 +260,38 @@ pub fn validate_bedrock_tunables_strict(raw: &BedrockTunables) -> Result<(), Vec
     check_range!(errs, "context.promptNextGoalMaxChars", c.prompt_next_goal_max_chars, 600, 16_000);
     check_range!(errs, "context.parentHandoffDigestMaxChars", c.parent_handoff_digest_max_chars, 600, 12_000);
     check_range!(errs, "context.recentGoalsCatalogLimit", c.recent_goals_catalog_limit, 5, 100);
+    check_range!(errs, "context.agentSaveKeepRecentSteps", c.agent_save_keep_recent_steps, 1, 30);
+    check_range!(errs, "context.agentSaveVerbatimRecentSteps", c.agent_save_verbatim_recent_steps, 1, 10);
+    when(
+        c.agent_save_verbatim_recent_steps > c.agent_save_keep_recent_steps,
+        || {
+            errs.push(format!(
+                "context.agentSaveVerbatimRecentSteps({}) must be <= agentSaveKeepRecentSteps({})",
+                c.agent_save_verbatim_recent_steps, c.agent_save_keep_recent_steps
+            ));
+        },
+    );
+    check_max!(errs, "context.agentSaveMinCompactTokens", c.agent_save_min_compact_tokens, 200_000);
+    check_max!(errs, "context.agentSaveMinCompactSpanSteps", c.agent_save_min_compact_span_steps, 50);
+    check_range!(errs, "context.agentSaveMaxRetainedTailTokens", c.agent_save_max_retained_tail_tokens, 1_000, 64_000);
+    check_range!(errs, "context.persistedFileChangesMax", c.persisted_file_changes_max, 8, 256);
+    check_range!(errs, "context.persistedFileChangesWithDiffMax", c.persisted_file_changes_with_diff_max, 2, 64);
+    when(
+        c.persisted_file_changes_with_diff_max > c.persisted_file_changes_max,
+        || {
+            errs.push(format!(
+                "context.persistedFileChangesWithDiffMax({}) must be <= persistedFileChangesMax({})",
+                c.persisted_file_changes_with_diff_max, c.persisted_file_changes_max
+            ));
+        },
+    );
+    check_range!(errs, "context.persistedFileChangeDiffChars", c.persisted_file_change_diff_chars, 500, 32_000);
+    check_range!(errs, "context.journalToolOutputPreviewChars", c.journal_tool_output_preview_chars, 256, 16_384);
+    check_range!(errs, "context.semanticCompactionMaxAttempts", c.semantic_compaction_max_attempts, 1, 5);
+    check_range!(errs, "context.compactionTranscriptMaxChars", c.compaction_transcript_max_chars, 4_000, 131_072);
+    check_range!(errs, "context.compactionJournalEntriesScanMax", c.compaction_journal_entries_scan_max, 20, 1_000);
+    check_range!(errs, "context.intakeFirstResponseTimeoutMs", c.intake_first_response_timeout_ms, 2_000, 120_000);
+    check_range!(errs, "context.clonedExecutionMessagesMax", c.cloned_execution_messages_max, 4, 100);
     when(c.prompt_section_overrides.len() > 32, || {
         errs.push(format!(
             "context.promptSectionOverrides has {} entries; max is 32",
@@ -392,6 +442,32 @@ mod tests {
         assert_eq!(fixed.plugin_host.healthy_version_retention, 20);
         assert_eq!(fixed.storage_and_boot.auto_archive_after_days, 1);
         assert!(fixed.plugin_host.upgrade_target_category_overrides.is_empty());
+        assert!(validate_bedrock_tunables_strict(&fixed).is_ok());
+    }
+
+    #[test]
+    fn new_context_tunables_validate_and_clamp_cross_field_bounds() {
+        let mut t = BedrockTunables::default();
+        t.context.agent_save_keep_recent_steps = 2;
+        t.context.agent_save_verbatim_recent_steps = 5;
+        t.context.persisted_file_changes_max = 10;
+        t.context.persisted_file_changes_with_diff_max = 12;
+        t.context.semantic_compaction_max_attempts = 0;
+        t.context.intake_first_response_timeout_ms = 500;
+        t.context.cloned_execution_messages_max = 1;
+        let errs = validate_bedrock_tunables_strict(&t).expect_err("must reject invalid bounds");
+        assert!(errs.iter().any(|e| e.contains("agentSaveVerbatimRecentSteps")));
+        assert!(errs.iter().any(|e| e.contains("persistedFileChangesWithDiffMax")));
+        assert!(errs.iter().any(|e| e.contains("semanticCompactionMaxAttempts")));
+        assert!(errs.iter().any(|e| e.contains("intakeFirstResponseTimeoutMs")));
+        assert!(errs.iter().any(|e| e.contains("clonedExecutionMessagesMax")));
+
+        let fixed = clamp_bedrock_tunables(t);
+        assert_eq!(fixed.context.agent_save_verbatim_recent_steps, 2);
+        assert_eq!(fixed.context.persisted_file_changes_with_diff_max, 10);
+        assert_eq!(fixed.context.semantic_compaction_max_attempts, 1);
+        assert_eq!(fixed.context.intake_first_response_timeout_ms, 2_000);
+        assert_eq!(fixed.context.cloned_execution_messages_max, 4);
         assert!(validate_bedrock_tunables_strict(&fixed).is_ok());
     }
 
