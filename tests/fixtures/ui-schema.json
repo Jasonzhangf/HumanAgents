@@ -1110,9 +1110,9 @@
       "acpMethods": 10,
       "events": 88,
       "httpUiOps": 145,
-      "modelTools": 150,
-      "operations": 287,
-      "permissions": 232,
+      "modelTools": 151,
+      "operations": 288,
+      "permissions": 233,
       "toolDisplay": 137
     },
     "events": [
@@ -2637,6 +2637,10 @@
       {
         "guard": "auth_middleware_readonly",
         "path": "/api/tasks/{id}/journal"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/checkpoints/backfill-three-tier"
       },
       {
         "guard": "explicit_or_ceo_intake_gate",
@@ -4756,7 +4760,11 @@
                 "type": "boolean"
               },
               "conclusion": {
-                "description": "Stage progress/outcomes",
+                "description": "Stage progress/outcomes (alias/fallback for summary)",
+                "type": "string"
+              },
+              "detail": {
+                "description": "Tier 3 full lossless original text & evidence",
                 "type": "string"
               },
               "fromSeq": {
@@ -4817,6 +4825,10 @@
                 ],
                 "type": "string"
               },
+              "summary": {
+                "description": "Tier 2 folded summary (150-500 chars)",
+                "type": "string"
+              },
               "tagMatch": {
                 "description": "any=OR default; all=AND",
                 "enum": [
@@ -4836,7 +4848,7 @@
                 "type": "string"
               },
               "title": {
-                "description": "<=50 chars (w/ conclusion=0-turn save)",
+                "description": "Tier 1 <=50 chars (w/ summary or conclusion=0-turn save)",
                 "type": "string"
               },
               "toSeq": {
@@ -5059,7 +5071,11 @@
                 "type": "boolean"
               },
               "conclusion": {
-                "description": "Settled stage progress and outcomes.",
+                "description": "Backward-compatible alias for stage conclusion/summary.",
+                "type": "string"
+              },
+              "detail": {
+                "description": "Tier 3 full lossless original text & evidence (read on demand via action='read').",
                 "type": "string"
               },
               "goalId": {
@@ -5074,6 +5090,10 @@
                 "description": "Why saving progress now (e.g. exploration settled / switching to edits).",
                 "type": "string"
               },
+              "summary": {
+                "description": "Tier 2 folded concise summary (150-500 chars; used in append-only prefix across folds).",
+                "type": "string"
+              },
               "tags": {
                 "description": "Tags (e.g. ['goal:A', 'auth']); kernel adds proj/ticket/task tags.",
                 "items": {
@@ -5082,7 +5102,7 @@
                 "type": "array"
               },
               "title": {
-                "description": "Stage title <= 50 chars (pass with conclusion + verifiedFacts for instant 0-extra-turn save).",
+                "description": "Tier 1 minimal anchor <= 50 chars (pass with summary/conclusion + verifiedFacts for instant 0-extra-turn save).",
                 "type": "string"
               },
               "verifiedFacts": {
@@ -5398,26 +5418,59 @@
           "params": {
             "properties": {
               "action": {
+                "description": "Native CLI subcommand; batch child cmd uses hyphenated native CLI names (value-flow, diff-impact).",
                 "enum": [
                   "query",
                   "search",
                   "symbols",
                   "calls",
-                  "value_flow"
+                  "value_flow",
+                  "files",
+                  "slice",
+                  "git",
+                  "struct",
+                  "batch",
+                  "diff_impact",
+                  "locate_read",
+                  "trace"
                 ],
                 "type": "string"
+              },
+              "compact": {
+                "description": "Compact output mode (default for code.op; not combinable with batch).",
+                "type": "boolean"
+              },
+              "count": {
+                "description": "search: report match counts only.",
+                "type": "boolean"
               },
               "file": {
                 "type": "string"
               },
+              "filesOnly": {
+                "description": "search: list matching file paths only.",
+                "type": "boolean"
+              },
+              "last": {
+                "description": "trace: inspect the most recent run.",
+                "type": "boolean"
+              },
               "limit": {
                 "type": "number"
               },
+              "multiline": {
+                "description": "search: allow patterns spanning lines.",
+                "type": "boolean"
+              },
               "params": {
-                "description": "search: {pattern, regex?: bool}; pattern defaults to literal matching. Regex (|, .*, \\., ^) needs regex: true.",
+                "description": "search: {pattern, regex?: bool}; pattern defaults to literal matching. Regex (|, .*, \\., ^) needs regex: true. Nested params keys: files{glob,ext,depth,tree,stat,hidden,maxResults}; slice{ranges,maxTotalLines}; git{subcmd,rev,path,maxEntries}; struct{file,path,format}; diff_impact{rev,maxDepth}; locate_read{pattern|symbol,regex,word,contextLines,maxTotalLines}; batch.requests=[{id,cmd,args}] serialized to stdin JSON. Child cmd uses hyphenated native CLI names (value-flow, diff-impact); child args use CLI-style keys (range, max-total-lines, max-results). trace requires exactly one of last:true / runId; batch takes no outer compact.",
                 "type": "object"
               },
               "query": {
+                "type": "string"
+              },
+              "runId": {
+                "description": "trace: inspect the run with this id.",
                 "type": "string"
               },
               "scope": {
@@ -5425,6 +5478,10 @@
               },
               "symbol": {
                 "type": "string"
+              },
+              "withTrace": {
+                "description": "Append executionTrace and provenanceCommand to the compact answer.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -12849,6 +12906,52 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "task.delegate_selected",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Prepare selected-task delegation from the current kernel task. Refuses until transport is available.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "prompt": {
+                "description": "Prompt for the selected target.",
+                "type": "string"
+              },
+              "request_id": {
+                "description": "Delegation request identifier.",
+                "type": "string"
+              },
+              "target": {
+                "description": "Selected delegation target.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "request_id",
+              "target",
+              "prompt"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "kernel",
+            "additionalActors": [],
+            "guard": "selected_task_transport_required",
+            "source": "crates/ha-runtime/src/dispatch/selected_task.rs"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 0,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "task.handoff",
         "modelTool": {
           "backend": "kernel_runtime",
@@ -17447,6 +17550,13 @@
         "effect": "allow",
         "guard": "auth_middleware_readonly",
         "target": "/api/tasks/{id}/journal"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/checkpoints/backfill-three-tier"
       },
       {
         "actor": "http_client",

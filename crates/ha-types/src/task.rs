@@ -148,7 +148,7 @@ pub enum SubagentRole {
     TechMaster,
 }
 
-// @table:protocols id=ha_types.subagent_role_wire object=SubagentRole direction=inbound
+// @table:protocols id=ha_types.subagent_role_wire object=SubagentRole direction=inbound protocol=subagent-role-wire
 const SUBAGENT_ROLE_WIRE_TABLE: &[(&str, SubagentRole)] = &[
     ("worker", SubagentRole::Worker),
     ("planner", SubagentRole::Worker),
@@ -177,7 +177,7 @@ pub enum InteractiveMode {
     TechMaster,
 }
 
-// @table:protocols id=ha_types.interactive_mode_wire object=InteractiveMode direction=inbound
+// @table:protocols id=ha_types.interactive_mode_wire object=InteractiveMode direction=inbound protocol=interactive-mode-wire
 const INTERACTIVE_MODE_WIRE_TABLE: &[(&str, InteractiveMode)] = &[
     ("tech_master", InteractiveMode::TechMaster),
 ];
@@ -238,7 +238,7 @@ pub enum TaskStatus {
     Failed,
 }
 
-// @table:protocols id=ha_types.task_status_wire object=TaskStatus direction=inbound
+// @table:protocols id=ha_types.task_status_wire object=TaskStatus direction=inbound protocol=task-status-wire
 const TASK_STATUS_WIRE_TABLE: &[(&str, TaskStatus)] = &[
     ("created", TaskStatus::Created),
     ("queued", TaskStatus::Queued),
@@ -289,7 +289,7 @@ pub enum TaskStage {
     Closed,
 }
 
-// @table:protocols id=ha_types.task_stage_wire object=TaskStage direction=inbound
+// @table:protocols id=ha_types.task_stage_wire object=TaskStage direction=inbound protocol=task-stage-wire
 const TASK_STAGE_WIRE_TABLE: &[(&str, TaskStage)] = &[
     ("dispatching", TaskStage::Dispatching),
     ("executing", TaskStage::Executing),
@@ -663,7 +663,7 @@ pub enum PlanStepStatus {
     Skipped,
 }
 
-// @table:protocols id=ha_types.plan_step_status_wire object=PlanStepStatus direction=bidirectional
+// @table:protocols id=ha_types.plan_step_status_wire object=PlanStepStatus direction=bidirectional protocol=plan-step-status-wire
 const PLAN_STEP_STATUS_WIRE_TABLE: &[(&str, PlanStepStatus)] = &[
     ("pending", PlanStepStatus::Pending),
     ("in_progress", PlanStepStatus::InProgress),
@@ -674,7 +674,7 @@ const PLAN_STEP_STATUS_WIRE_TABLE: &[(&str, PlanStepStatus)] = &[
     ("skipped", PlanStepStatus::Skipped),
 ];
 
-// @table:protocols id=ha_types.plan_step_status_legacy_alias object=PlanStepStatusLegacyAlias direction=inbound
+// @table:protocols id=ha_types.plan_step_status_legacy_alias object=PlanStepStatusLegacyAlias direction=inbound protocol=plan-step-status-legacy-alias
 const PLAN_STEP_STATUS_LEGACY_ALIAS_TABLE: &[(&str, PlanStepStatus)] = &[
     ("inprogress", PlanStepStatus::InProgress),
     ("completed", PlanStepStatus::Done),

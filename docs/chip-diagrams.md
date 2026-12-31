@@ -3031,6 +3031,11 @@ flowchart LR
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_tasks__id__journal
     PERM_http_client_http_gateway___api_tasks__id__journal -->|"allow"| TGT__api_tasks__id__journal
     ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_checkpoints_backfill_three_t{"http_client:http_gateway->/api/checkpoints/backfill-three-tier"}
+    TGT__api_checkpoints_backfill_three_tier[("/api/checkpoints/backfill-three-tier")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_checkpoints_backfill_three_t
+    PERM_http_client_http_gateway___api_checkpoints_backfill_three_t -->|"allow"| TGT__api_checkpoints_backfill_three_tier
+    ACT_http_client(["http_client"])
     PERM_http_client_http_gateway___api_chat{"http_client:http_gateway->/api/chat"}
     TGT__api_chat[("/api/chat")]
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_chat
@@ -4297,6 +4302,7 @@ flowchart LR
     PERM_http_client_http_gateway___api_chat -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_chat_history -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_chat_sessions_search -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_checkpoints_backfill_three_t -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_cluster_envelope -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_cluster_provider_error -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_daemon_releases_artifacts -->|allows| PCIRC_S5StreamStepRoute
@@ -4609,6 +4615,7 @@ flowchart LR
     PERM_http_client_http_gateway___api_chat -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_chat_history -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_chat_sessions_search -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_checkpoints_backfill_three_t -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_cluster_envelope -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_cluster_provider_error -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_daemon_releases_artifacts -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4875,6 +4882,7 @@ flowchart LR
     PERM_http_client_http_gateway___api_chat -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_chat_history -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_chat_sessions_search -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_checkpoints_backfill_three_t -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_cluster_envelope -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_cluster_provider_error -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_daemon_releases_artifacts -->|allows| PCIRC_S9ClusterRoute
