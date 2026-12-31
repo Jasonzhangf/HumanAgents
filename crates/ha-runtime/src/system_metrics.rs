@@ -42,6 +42,17 @@ pub fn normalize_low_power_cpu_limit_pct(configured: f64) -> f64 {
     configured.max(TOTAL_CAPACITY_CPU_THROTTLE_LIMIT_PCT)
 }
 
+/// GPU utilization must not trigger low-power throttling (macOS ioreg GPU counters are
+/// aggregate/noisy and would otherwise cap concurrency even when CPU has spare cores).
+/// Keep GPU samples in reported metrics but clear them from the throttle policy input.
+fn throttle_metrics_view(metrics: Option<&SystemMetricsSnapshot>) -> Option<SystemMetricsSnapshot> {
+    metrics.map(|m| {
+        let mut view = m.clone();
+        view.gpus.clear();
+        view
+    })
+}
+
 pub(crate) struct InitialPowerModeOverrides {
     pub default_enabled: bool,
     pub ultra_low_power: bool,
@@ -539,7 +550,7 @@ impl KernelRuntime {
         evaluate_power_throttle(
             &st.power_mode,
             self.config.max_concurrent_tasks,
-            st.latest_system_metrics.as_ref(),
+            throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
         )
     }
 
@@ -570,7 +581,7 @@ impl KernelRuntime {
                 let prev_throttled = evaluate_power_throttle(
                     &st.power_mode,
                     self.config.max_concurrent_tasks,
-                    st.latest_system_metrics.as_ref(),
+                    throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
                 )
                 .pause_new_tasks;
                 st.latest_system_metrics = Some(snap.clone());
@@ -581,7 +592,7 @@ impl KernelRuntime {
                 let now_throttled = evaluate_power_throttle(
                     &st.power_mode,
                     self.config.max_concurrent_tasks,
-                    st.latest_system_metrics.as_ref(),
+                    throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
                 )
                 .pause_new_tasks;
                 prev_throttled && !now_throttled
@@ -616,7 +627,7 @@ impl KernelRuntime {
             let th = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                st.latest_system_metrics.as_ref(),
+                throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
             );
             (st.cluster.local_node_id.clone(), st.power_mode.clone(), th)
         };
@@ -716,7 +727,7 @@ impl KernelRuntime {
             let throttle = evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                Some(&metrics),
+                throttle_metrics_view(Some(&metrics)).as_ref(),
             );
             (
                 st.cluster.local_node_id.clone(),
@@ -754,7 +765,7 @@ impl KernelRuntime {
             evaluate_power_throttle(
                 &st.power_mode,
                 self.config.max_concurrent_tasks,
-                st.latest_system_metrics.as_ref(),
+                throttle_metrics_view(st.latest_system_metrics.as_ref()).as_ref(),
             )
         };
         self.broadcast_update(
@@ -1001,5 +1012,30 @@ mod tests {
             "unexpected reasons: {:?}",
             th_boundary.reasons
         );
+
+        // GPU utilization (e.g. macOS ioreg 98%) must not trigger throttling.
+        let gpu_busy = SystemMetricsSnapshot {
+            cpu_usage_pct: 20.0,
+            cpu_cores: 32,
+            gpus: vec![GpuMetric {
+                name: "Apple GPU".into(),
+                utilization_pct: Some(98.0),
+                memory_used_mb: None,
+                memory_total_mb: None,
+                temperature_c: None,
+            }],
+            ..Default::default()
+        };
+        let th_gpu = evaluate_power_throttle(
+            &pm,
+            32,
+            throttle_metrics_view(Some(&gpu_busy)).as_ref(),
+        );
+        assert!(
+            th_gpu.reasons.iter().all(|r| !r.starts_with("gpu_usage_exceeded")),
+            "unexpected GPU throttle: {:?}",
+            th_gpu.reasons
+        );
+        assert!(!th_gpu.throttled, "unexpected throttle: {:?}", th_gpu.reasons);
     }
 }
