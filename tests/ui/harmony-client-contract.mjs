@@ -337,3 +337,11 @@ test('Harmony UI-bundle OTA updater supports Range resume, atomic swap, LKG fall
   assert.match(bootSrc, /supportsUiBundleOta:\s*true/);
   assert.match(bootSrc, /nativeHapOtaSupported:\s*false/);
 });
+
+test('Harmony Index.ets restores main-frame error handlers, boot watchdog, and avoids UTF-8 encoding on binary WASM', () => {
+  const indexSrc = fs.readFileSync(new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  assert.match(indexSrc, /\.onErrorReceive\(/);
+  assert.match(indexSrc, /\.onHttpErrorReceive\(/);
+  assert.match(indexSrc, /scheduleBootWatchdog\(/);
+  assert.match(indexSrc, /if \(isTextAsset\) \{\s*response\.setResponseEncoding\('utf-8'\);/);
+});

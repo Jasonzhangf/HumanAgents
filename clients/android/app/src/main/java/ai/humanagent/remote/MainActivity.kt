@@ -62,6 +62,8 @@ class MainActivity : AppCompatActivity() {
     private var showingLocalStatusPage: Boolean = false
     private var offlineOriginActive: Boolean = false
     private var kernelStateReceiver: BroadcastReceiver? = null
+    private var remoteLoadGeneration: Long = 0L
+    private var remoteLoadTimeoutRunnable: Runnable? = null
 
     companion object {
         const val OFFLINE_ORIGIN = "http://humanagent.localhost/"
@@ -529,9 +531,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 return runCatching {
                     val stream = assets.open("ui/v2/$relPath")
+                    val encoding = if (ext in setOf("html", "css", "js", "mjs", "json", "svg")) "utf-8" else null
                     WebResourceResponse(
                         mime,
-                        "utf-8",
+                        encoding,
                         200,
                         "OK",
                         mapOf(
@@ -583,7 +586,11 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 val parsed = runCatching { Uri.parse(url) }.getOrNull()
-                if (parsed?.scheme == "http" || parsed?.scheme == "https") {
+                if (url != null && !url.startsWith(OFFLINE_ORIGIN) && (parsed?.scheme == "http" || parsed?.scheme == "https")) {
+                    cancelRemoteLoadWatchdog()
+                    showingLocalStatusPage = false
+                    localUiLoaded = true
+                } else if (url != null && url.startsWith(OFFLINE_ORIGIN)) {
                     showingLocalStatusPage = false
                     localUiLoaded = true
                 }
@@ -614,6 +621,7 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?,
             ) {
                 if (request?.isForMainFrame == true) {
+                    cancelRemoteLoadWatchdog()
                     val desc = error?.description?.toString() ?: "无法连接节点"
                     if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
                         localUiLoaded = false
@@ -678,13 +686,11 @@ class MainActivity : AppCompatActivity() {
         if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
             connectLocalEndpointOrShowStatus()
         } else {
-            val remoteCandidates = EndpointStore.loadCandidates(this)
-                .filter { it != EndpointStore.LOCAL_ENDPOINT }
-            if (remoteCandidates.size > 1) {
-                probeAndConnectBest(remoteCandidates, fallbackUrl = activeEndpoint)
-            } else {
-                connectEndpoint(activeEndpoint)
-            }
+            val remoteCandidates = (listOf(activeEndpoint) + EndpointStore.loadCandidates(this))
+                .filter { it.isNotBlank() && it != EndpointStore.LOCAL_ENDPOINT }
+                .distinct()
+            renderConnectingPage(activeEndpoint)
+            probeAndConnectBest(remoteCandidates, fallbackUrl = activeEndpoint)
         }
     }
 
@@ -800,6 +806,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelRemoteLoadWatchdog()
         kernelStateReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
         }
@@ -1018,6 +1025,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connectLocalEndpointOrShowStatus() {
+        cancelRemoteLoadWatchdog()
         activeEndpoint = EndpointStore.LOCAL_ENDPOINT
         EndpointStore.saveActive(this, EndpointStore.LOCAL_ENDPOINT)
         val status = currentLocalKernelStatus()
@@ -1118,18 +1126,82 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun cancelRemoteLoadWatchdog() {
+        remoteLoadGeneration += 1L
+        remoteLoadTimeoutRunnable?.let { r ->
+            if (::webView.isInitialized) {
+                webView.removeCallbacks(r)
+            }
+        }
+        remoteLoadTimeoutRunnable = null
+    }
+
+    private fun renderConnectingPage(targetUrl: String) {
+        showingLocalStatusPage = false
+        localUiLoaded = false
+        val html = """
+            <!doctype html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="margin:0;background:#0D0F11;color:#F4F4F5;font-family:sans-serif;padding:28px 22px;line-height:1.5;">
+            <h2 style="margin:0 0 10px;font-size:20px;font-weight:600;">正在连接远端节点…</h2>
+            <p style="color:#A1A1AA;font-size:14px;word-break:break-all;margin:0 0 14px;">${escapeHtml(targetUrl)}</p>
+            <p style="color:#A1A1AA;font-size:13px;margin:0 0 18px;">正在快速探测 Tailscale / 局域网直连（超时自动回退至离线壳或 ZTerm 公网中继）。</p>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;">
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openRelaySheet'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">通过 ZTerm 公网中继连接</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openEndpointPicker'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切换节点</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切回本机</button>
+            </div>
+            </body></html>
+        """.trimIndent()
+        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+    }
+
+    private fun loadRemoteUrlWithWatchdog(normalizedUrl: String) {
+        cancelRemoteLoadWatchdog()
+        activeEndpoint = normalizedUrl
+        EndpointStore.saveActive(this, normalizedUrl)
+        floatingSnapshot = floatingSnapshot.copy(endpoint = normalizedUrl)
+        CeoFloatingService.updateSnapshot(floatingSnapshot)
+        showingLocalStatusPage = false
+        localUiLoaded = false
+        val gen = remoteLoadGeneration
+        val runnable = Runnable {
+            if (!isFinishing && !isDestroyed && remoteLoadGeneration == gen && activeEndpoint == normalizedUrl) {
+                webView.stopLoading()
+                tryAutoFailover(
+                    failedUrl = normalizedUrl,
+                    errorDesc = "直连加载超时（6 秒无响应，请检查 Tailscale 或改用 ZTerm 公网中继）",
+                )
+            }
+        }
+        remoteLoadTimeoutRunnable = runnable
+        webView.postDelayed(runnable, 6000L)
+        webView.loadUrl(normalizedUrl)
+        AppUpdater.checkForUpdate(this, normalizedUrl, silent = true)
+    }
+
     private fun probeAndConnectBest(candidates: List<String>, fallbackUrl: String) {
+        val gen = remoteLoadGeneration
         thread(name = "ha-boot-probe") {
-            val best = raceCandidates(candidates, excludeUrl = null, timeoutMs = 2200) ?: fallbackUrl
+            val best = raceCandidates(candidates, excludeUrl = null, timeoutMs = 2200)
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    connectEndpoint(best)
+                if (!isFinishing && !isDestroyed && remoteLoadGeneration == gen) {
+                    if (best != null) {
+                        loadRemoteUrlWithWatchdog(best)
+                    } else {
+                        val hasRelay = EndpointStore.loadRelayConfigJson(this@MainActivity) != null
+                        if (hasRelay) {
+                            Toast.makeText(this@MainActivity, "直连暂不可达，已切换至 ZTerm 公网中继离线模式", Toast.LENGTH_SHORT).show()
+                        }
+                        loadOfflineOriginAndOpenRelay(openSheet = !hasRelay)
+                    }
                 }
             }
         }
     }
 
     private fun loadOfflineOriginAndOpenRelay(openSheet: Boolean = false) {
+        cancelRemoteLoadWatchdog()
         offlineOriginActive = true
         showingLocalStatusPage = false
         localUiLoaded = true
@@ -1300,6 +1372,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderOfflinePage(endpoint: String, desc: String) {
+        cancelRemoteLoadWatchdog()
         showingLocalStatusPage = false
         val candidates = EndpointStore.loadCandidates(this)
             .filter { it != EndpointStore.LOCAL_ENDPOINT }
@@ -1343,6 +1416,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connectEndpoint(normalizedUrl: String) {
+        cancelRemoteLoadWatchdog()
         activeEndpoint = normalizedUrl
         EndpointStore.saveActive(this, normalizedUrl)
         floatingSnapshot = floatingSnapshot.copy(endpoint = normalizedUrl)
@@ -1352,10 +1426,26 @@ class MainActivity : AppCompatActivity() {
             connectLocalEndpointOrShowStatus()
             return
         }
-        showingLocalStatusPage = false
-        localUiLoaded = false
-        webView.loadUrl(normalizedUrl)
-        AppUpdater.checkForUpdate(this, normalizedUrl, silent = true)
+        renderConnectingPage(normalizedUrl)
+        val gen = remoteLoadGeneration
+        thread(name = "ha-connect-probe") {
+            val meta = probeEndpointMeta(normalizedUrl, 2500)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && remoteLoadGeneration == gen && activeEndpoint == normalizedUrl) {
+                    if (meta != null) {
+                        extractCandidateUrlsFromMeta(meta)?.let { discovered ->
+                            EndpointStore.mergeCandidates(this@MainActivity, discovered)
+                        }
+                        loadRemoteUrlWithWatchdog(normalizedUrl)
+                    } else {
+                        tryAutoFailover(
+                            failedUrl = normalizedUrl,
+                            errorDesc = "节点 2.5 秒内无响应，请检查 Tailscale 或改用 ZTerm 公网中继",
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun showEndpointDialog() {
