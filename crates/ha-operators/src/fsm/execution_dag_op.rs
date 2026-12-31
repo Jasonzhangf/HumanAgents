@@ -770,7 +770,7 @@ mod tests {
         )
         .unwrap();
         assert!(with_traj.contains("原始大目标锚点 (Root Goal): 全链路交付"));
-        assert!(with_traj.contains("【Steering 比对与汇报后推进铁律】"));
+        assert!(with_traj.contains("【Steering 比对与任务表原子更新铁律】"));
         assert_eq!(
             format_coordinator_inflight_tail_digest(
                 TurnContextInflightProjectionMode::LiveChildrenOnly,
