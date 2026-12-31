@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/sync-chip-registry-docs-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0266",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0266.json",
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-config/tests/chip_registry_metadata_whitebox.rs",
+    "docs/chip-diagrams.md",
+    "docs/chip-netlist.md"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/sync-chip-docs-target cargo test -p ha-config --test chip_registry_metadata_whitebox --offline",
+    "exit_code": 101,
+    "stdout_tail": "icy `Stateless`\",\n    \"S8DesignAdmission: non-stateless circuit `S8DesignAdmissionPolicyTable` must not declare ColdPolicy `Stateless`\",\n    \"S8DesignDeliverablePlan: non-stateless circuit `DesignDeliverableContext<'a>` must not declare ColdPolicy `Stateless`\",\n    \"S8DesignRoundSettlement: non-stateless circuit `DesignRoundSettlementContext<'a>` must not declare ColdPolicy `Stateless`\",\n    \"S8MemoryCurationActivationPlan: non-stateless circuit `MemoryCurationActivationContext<'a>` must not declare ColdPolicy `Stateless`\",\n    \"S8MemorySettlement: non-stateless circuit `S8MemorySettlementPolicyTable` must not declare ColdPolicy `Stateless`\",\n    \"S8PendingMemoryProjectionAndReviewPlan: non-stateless circuit `PendingMemoryProjectionContext<'a>` must not declare ColdPolicy `Stateless`\",\n    \"S9ProviderErrorIntakePlan: non-stateless circuit `ProviderErrorIntakeContext<'a>` must not declare ColdPolicy `Stateless`\",\n]\nport_mismatches (0): []\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    chip_registry_metadata_matches_live_compiled_circuits\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.18s\n\n",
+    "stderr_tail": "19\n   Compiling memchr v2.8.3\n   Compiling thiserror v2.0.21\n   Compiling bytes v1.12.2\n   Compiling syn v3.0.10\n   Compiling syn v2.0.119\n   Compiling serde_derive v1.0.229\n   Compiling thiserror-impl v2.0.21\n   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/sync-chip-registry-docs-20261230/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/sync-chip-registry-docs-20261230/crates/ha-types)\n   Compiling appsdk-table-engine v0.1.0 (https://github.com/Jasonzhangf/routecodex.git?rev=c1a255e95c34f57a87df61ed36e4897f766c4b09#c1a255e9)\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/sync-chip-registry-docs-20261230/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.10s\n     Running tests/chip_registry_metadata_whitebox.rs (/Volumes/extension/tmp/humanagent/sync-chip-docs-target/debug/deps/chip_registry_metadata_whitebox-9c4ee60eeb92796e)\nerror: test failed, to rerun pass `-p ha-config --test chip_registry_metadata_whitebox`\n",
+    "ran_at": "2026-12-31T04:35:23Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node scripts/check-chip-docs-drift.mjs",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "[chip-docs-drift] docs/chip-netlist.md is stale; regenerate with scripts/check-chip-docs-drift.mjs --write\n[chip-docs-drift] docs/chip-diagrams.md is stale; regenerate with scripts/check-chip-docs-drift.mjs --write\n",
+    "ran_at": "2026-12-31T04:35:35Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/sync-chip-docs-target cargo test -p ha-config --test chip_registry_metadata_whitebox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest chip_registry_metadata_matches_live_compiled_circuits ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.88s\n\n",
+    "stderr_tail": "   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/sync-chip-registry-docs-20261230/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.09s\n     Running tests/chip_registry_metadata_whitebox.rs (/Volumes/extension/tmp/humanagent/sync-chip-docs-target/debug/deps/chip_registry_metadata_whitebox-9c4ee60eeb92796e)\n",
+    "ran_at": "2026-12-31T04:37:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "node scripts/check-chip-docs-drift.mjs",
+    "exit_code": 0,
+    "stdout_tail": "[chip-docs-drift] docs/chip-netlist.md and docs/chip-diagrams.md are in sync\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T04:37:11Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T04:37:16Z",
+  "bug_bound_at": "2026-12-31T04:35:35Z",
+  "verified_at": "2026-12-31T04:37:16Z"
+}
