@@ -306,7 +306,7 @@ async fn sticky_turn_state_survives_runtime_restart() {
     );
     let second_run_requests: Vec<_> = reqs
         .iter()
-        .filter(|req| req.body.contains("SECOND-RUN"))
+        .filter(|req| req.body.contains("# HumanAgent Durable Multi-Agent Runtime") && req.body.contains("SECOND-RUN"))
         .collect();
     assert!(
         !second_run_requests.is_empty(),
