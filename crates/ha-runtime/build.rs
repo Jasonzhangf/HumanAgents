@@ -16,9 +16,7 @@ const FORBIDDEN_SILENT_CALLS: &[&str] = &[
 ];
 
 /// G15 one-way ratchet for legacy handwritten string-literal branches in `ha-runtime`.
-const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
-    "dispatch/mod.rs::parse_needs_user_correction_flag",
-];
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];
 
 fn main() {
     println!("cargo:rerun-if-changed=src");
