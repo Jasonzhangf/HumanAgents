@@ -1,0 +1,66 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "kind": "bugfix",
+  "repo_root": "/Volumes/extension/playground/humanagent/context-fidelity-20261231",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0298",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0298.json",
+    "crates/ha-operators/src/fsm/execution_dag_op.rs",
+    "crates/ha-operators/src/goal_patch_op.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --lib fsm::execution_dag_op::tests::goal_update_receipt_and_tail_digest_are_bounded_and_soft",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest fsm::execution_dag_op::tests::goal_update_receipt_and_tail_digest_are_bounded_and_soft ... FAILED\n\nfailures:\n\n---- fsm::execution_dag_op::tests::goal_update_receipt_and_tail_digest_are_bounded_and_soft stdout ----\n\nthread 'fsm::execution_dag_op::tests::goal_update_receipt_and_tail_digest_are_bounded_and_soft' (4787590) panicked at crates/ha-operators/src/fsm/execution_dag_op.rs:773:9:\nassertion failed: with_traj.contains(\"【Steering 比对与汇报后推进铁律】\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    fsm::execution_dag_op::tests::goal_update_receipt_and_tail_digest_are_bounded_and_soft\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 206 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "m AcceptancePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib test) generated 44 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.45s\n     Running unittests src/lib.rs (target/debug/deps/ha_operators-180764b40edcf2d1)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-31T10:42:10Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-operators --lib goal_patch_op::tests::goal_trajectory_context_extracts_full_human_steering_arc_and_strips_tail_hints",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest goal_patch_op::tests::goal_trajectory_context_extracts_full_human_steering_arc_and_strips_tail_hints ... FAILED\n\nfailures:\n\n---- goal_patch_op::tests::goal_trajectory_context_extracts_full_human_steering_arc_and_strips_tail_hints stdout ----\n\nthread 'goal_patch_op::tests::goal_trajectory_context_extracts_full_human_steering_arc_and_strips_tail_hints' (4787789) panicked at crates/ha-operators/src/goal_patch_op.rs:926:9:\nassertion failed: check.contains(\"【Steering 比对与汇报后推进铁律】\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    goal_patch_op::tests::goal_trajectory_context_extracts_full_human_steering_arc_and_strips_tail_hints\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 206 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "um AcceptancePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib test) generated 44 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s\n     Running unittests src/lib.rs (target/debug/deps/ha_operators-180764b40edcf2d1)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-31T10:42:11Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --lib fsm::execution_dag_op::tests::goal_update_receipt_and_tail_digest_are_bounded_and_soft",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest fsm::execution_dag_op::tests::goal_update_receipt_and_tail_digest_are_bounded_and_soft ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 206 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "review_op/acceptance_rules.rs:39:5\n   |\n36 | pub(crate) enum AcceptancePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib test) generated 44 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.50s\n     Running unittests src/lib.rs (target/debug/deps/ha_operators-180764b40edcf2d1)\n",
+    "ran_at": "2026-12-31T10:42:27Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-operators --lib goal_patch_op::tests::goal_trajectory_context_extracts_full_human_steering_arc_and_strips_tail_hints",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest goal_patch_op::tests::goal_trajectory_context_extracts_full_human_steering_arc_and_strips_tail_hints ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 206 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "review_op/acceptance_rules.rs:39:5\n   |\n36 | pub(crate) enum AcceptancePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib test) generated 44 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s\n     Running unittests src/lib.rs (target/debug/deps/ha_operators-180764b40edcf2d1)\n",
+    "ran_at": "2026-12-31T10:42:28Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 631,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 334,
+    "sealed_refs": 8,
+    "indexed_files": 299,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T10:42:31Z",
+  "bug_bound_at": "2026-12-31T10:42:18Z",
+  "verified_at": "2026-12-31T10:42:31Z"
+}
