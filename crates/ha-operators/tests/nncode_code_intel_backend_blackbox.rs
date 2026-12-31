@@ -659,14 +659,22 @@ fn code_intel_seatbelt_and_scope_boundary_enforced_under_readonly() {
     );
     ctx_ssh.is_macos_host = true;
     ctx_ssh.macos_seatbelt_available = true;
-    match s5_tool_sandbox_plan()
-        .run(&ctx_ssh, ToolSandboxRequest::default())
-        .expect("plan returns rejection")
-    {
-        AdmittedToolExecution::ImmediateResult(res) => {
+    match s5_tool_sandbox_plan().run(&ctx_ssh, ToolSandboxRequest::default()) {
+        Ok(AdmittedToolExecution::ImmediateResult(res)) => {
             assert!(!res.ok, "sensitive credential --scope must be denied");
+            assert!(
+                res.output.contains("code-intel boundary rejected"),
+                "sensitive scope denial must retain boundary reason, got: {}",
+                res.output
+            );
         }
-        other => panic!("expected ImmediateResult denial for ~/.ssh scope, got {other:?}"),
+        Err(err) => {
+            assert!(
+                err.contains("code-intel boundary rejected"),
+                "sensitive scope planner error must retain boundary reason, got: {err}"
+            );
+        }
+        other => panic!("expected denial or boundary rejection for ~/.ssh scope, got {other:?}"),
     }
 }
 
