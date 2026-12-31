@@ -1380,23 +1380,24 @@ impl KernelRuntime {
             images,
         );
 
-        let admitted = self.admit_chat_intake_route_in_session(AdmitChatIntakeRouteInput { text: text, agent_key: agent_key, session_id: Some(&resolved_session_id), task_id: task_id, provider_id: provider_id, mode: mode, delivery_event_id: normalized_delivery_id.as_deref(), is_replay_cutoff: cutoff.is_some(), allow_slash_commands: cutoff.is_none(), interactive_mode: interactive_mode })?;
-        if interactive_mode.is_some_and(|im| !im.supports_agent_role(admitted.agent.role)) {
+        let (admitted_agent, admitted_chosen_provider, admitted_delivery_event_id, _preemption, admitted_dispatch) =
+            self.admit_chat_intake_route_in_session(AdmitChatIntakeRouteInput { text: text, agent_key: agent_key, session_id: Some(&resolved_session_id), task_id: task_id, provider_id: provider_id, mode: mode, delivery_event_id: normalized_delivery_id.as_deref(), is_replay_cutoff: cutoff.is_some(), allow_slash_commands: cutoff.is_none(), interactive_mode: interactive_mode })?.into_parts();
+        if interactive_mode.is_some_and(|im| !im.supports_agent_role(admitted_agent.role)) {
             return Err(KernelError::Invalid(
                 "agentMode=tech_master 仅支持交互 Agent（global:ceo / <project>:explicit）".into(),
             ));
         }
 
-        if let ha_types::ChatIntakeDispatchKind::SlashCommand { kind, args, .. } = admitted.dispatch
+        if let ha_types::ChatIntakeDispatchKind::SlashCommand { kind, args, .. } = admitted_dispatch
         {
             return Ok(PreparedChatIntake {
-                agent: admitted.agent,
+                agent: admitted_agent,
                 session_id: resolved_session_id,
                 text: text.to_string(),
                 images,
-                chosen_provider: admitted.chosen_provider,
+                chosen_provider: admitted_chosen_provider,
                 chosen_model,
-                delivery_event_id: admitted.delivery_event_id,
+                delivery_event_id: admitted_delivery_event_id,
                 selected_mcp_servers: Vec::new(),
                 interactive_mode,
                 action: PreparedIntakeAction::SlashCommand { kind, args },
@@ -1404,11 +1405,11 @@ impl KernelRuntime {
             });
         }
 
-        let eff_agent = admitted.agent.canonical.as_str().to_string();
+        let eff_agent = admitted_agent.canonical.as_str().to_string();
         let eff_session_id = resolved_session_id;
-        let agent = admitted.agent;
-        let chosen_provider = admitted.chosen_provider;
-        let normalized_delivery_id = admitted.delivery_event_id;
+        let agent = admitted_agent;
+        let chosen_provider = admitted_chosen_provider;
+        let normalized_delivery_id = admitted_delivery_event_id;
         let requested_mode_is_steer = mode
             .map(str::trim)
             .is_some_and(|m| m.eq_ignore_ascii_case("steer"));
@@ -1439,7 +1440,7 @@ impl KernelRuntime {
             });
         };
 
-        let (parsed, guard) = match admitted.dispatch {
+        let (parsed, guard) = match admitted_dispatch {
             ha_types::ChatIntakeDispatchKind::SlashCommand { kind, args, .. } => {
                 return Ok(PreparedChatIntake {
                     agent,

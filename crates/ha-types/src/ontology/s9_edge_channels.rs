@@ -1,7 +1,7 @@
 //! Strongly-typed L3 Peripheral ontology ports for Subject `S9_EDGE_CHANNELS`
 //! (QQ Bot inbound dispatch and cluster node routing).
 
-use super::non_empty;
+use super::{non_empty, SubjectMintSeal};
 use serde::{Deserialize, Serialize};
 
 /// Strongly-typed failed inbound attachment record carried into `S9_QQBOT_INBOUND`,
@@ -115,8 +115,30 @@ pub struct QqbotOutboundSenderMeta {
 /// Final admitted QQ Bot inbound dispatch plan emitted by `S9_QQBOT_INBOUND`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedQqbotInbound {
-    pub inbound: EdgeInboundRef,
-    pub route: QqbotDispatchRoute,
+    inbound: EdgeInboundRef,
+    route: QqbotDispatchRoute,
+}
+
+impl AdmittedQqbotInbound {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        inbound: EdgeInboundRef,
+        route: QqbotDispatchRoute,
+    ) -> Self {
+        Self { inbound, route }
+    }
+
+    pub fn inbound(&self) -> &EdgeInboundRef {
+        &self.inbound
+    }
+
+    pub fn route(&self) -> &QqbotDispatchRoute {
+        &self.route
+    }
+
+    pub fn into_parts(self) -> (EdgeInboundRef, QqbotDispatchRoute) {
+        (self.inbound, self.route)
+    }
 }
 
 /// Validated non-empty identity of one cluster node routing request entering `S9_CLUSTER_ROUTE`.
@@ -165,10 +187,49 @@ pub enum ClusterTransportPlan {
 /// Final admitted cluster dispatch route emitted by `S9_CLUSTER_ROUTE`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedClusterRoute {
-    pub route: ClusterRouteRef,
-    pub http_url: Option<String>,
-    pub transport: ClusterTransportPlan,
-    pub peer_known: bool,
-    pub peer_online: bool,
+    route: ClusterRouteRef,
+    http_url: Option<String>,
+    transport: ClusterTransportPlan,
+    peer_known: bool,
+    peer_online: bool,
+}
+
+impl AdmittedClusterRoute {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        route: ClusterRouteRef,
+        http_url: Option<String>,
+        transport: ClusterTransportPlan,
+        peer_known: bool,
+        peer_online: bool,
+    ) -> Self {
+        Self {
+            route,
+            http_url,
+            transport,
+            peer_known,
+            peer_online,
+        }
+    }
+
+    pub fn route(&self) -> &ClusterRouteRef {
+        &self.route
+    }
+
+    pub fn http_url(&self) -> Option<&str> {
+        self.http_url.as_deref()
+    }
+
+    pub fn transport(&self) -> &ClusterTransportPlan {
+        &self.transport
+    }
+
+    pub fn peer_known(&self) -> bool {
+        self.peer_known
+    }
+
+    pub fn peer_online(&self) -> bool {
+        self.peer_online
+    }
 }
 

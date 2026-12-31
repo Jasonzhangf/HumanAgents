@@ -291,18 +291,21 @@ fn build_pending_approval_plan<'a>(
         created_at: created_at.to_string(),
     };
 
-    Ok(AdmittedEscalationTriage {
-        target: resolved.target,
-        approval,
-        event_kind: resolved.event_kind,
-        normalized_options: resolved.normalized_options,
-        multi_select: resolved.multi_select,
-        origin_initiator: resolved.origin_initiator,
-        current_approver: resolved.current_approver,
-        requires_human: resolved.requires_human,
-        notify_internal_approver: notif_rule.notify_internal_approver,
-        notify_human_permission_owner: notif_rule.notify_human_permission_owner,
-    })
+    Ok(AdmittedEscalationTriage::mint(
+        ha_types::ontology::__mint_seal(),
+        ha_types::ontology::AdmittedEscalationTriageInput {
+            target: resolved.target,
+            approval,
+            event_kind: resolved.event_kind,
+            normalized_options: resolved.normalized_options,
+            multi_select: resolved.multi_select,
+            origin_initiator: resolved.origin_initiator,
+            current_approver: resolved.current_approver,
+            requires_human: resolved.requires_human,
+            notify_internal_approver: notif_rule.notify_internal_approver,
+            notify_human_permission_owner: notif_rule.notify_human_permission_owner,
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S6_ESCALATION_TRIAGE: ChipChainSpec<3> = ChipChainSpec::new(

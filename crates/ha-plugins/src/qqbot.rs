@@ -2528,7 +2528,7 @@ impl QqbotHostExt for KernelRuntime {
         payload: QqbotInboundPayload,
     ) -> Result<Value, KernelError> {
         let admitted = self.admit_qqbot_inbound(&payload)?;
-        match admitted.route {
+        match admitted.into_parts().1 {
             QqbotDispatchRoute::SlashCommand { command, .. } => {
                 let reply = self.format_qqbot_slash_reply(command).await;
                 if let Err(e) = self.plugin_qqbot_send(Some(&reply), None, None, None, None).await {
@@ -2580,7 +2580,7 @@ impl QqbotHostExt for KernelRuntime {
                 }
 
                 let mut relayed_http = false;
-                let zterm_mode = match &cluster_route.transport {
+                let zterm_mode = match cluster_route.transport() {
                     ClusterTransportPlan::DirectHttpWithZtermFallback {
                         http_url,
                         zterm_delivery_mode,
@@ -2850,7 +2850,7 @@ mod batch_quote_preview_tests {
                 text: &payload.text,
             })
             .unwrap();
-        match admitted.route {
+        match admitted.into_parts().1 {
             QqbotDispatchRoute::LocalChatDeliver { agent_key, assembled_prompt, .. } => {
                 assert_eq!(agent_key, DEFAULT_CEO_AGENT_KEY);
                 assembled_prompt

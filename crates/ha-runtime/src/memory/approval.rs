@@ -1686,26 +1686,26 @@ impl KernelRuntime {
         let mut m = BTreeMap::new();
         m.insert(
             "id".into(),
-            Value::String(admitted.memory.memory_id().to_string()),
+            Value::String(admitted.memory().memory_id().to_string()),
         );
-        if admitted.track_reflection {
+        if admitted.track_reflection() {
             m.insert("trackReflection".into(), Value::Bool(true));
         }
-        let mut ok = match self.store.append(&path, admitted.ledger_event_kind, m) {
+        let mut ok = match self.store.append(&path, admitted.ledger_event_kind(), m) {
             Ok(_) => true,
             Err(e) => {
                 eprintln!(
                     "[ha-runtime] resolve_pending_memory append failed for {}: {e}",
-                    admitted.memory.memory_id()
+                    admitted.memory().memory_id()
                 );
                 false
             }
         };
-        match admitted.target {
+        match admitted.target() {
             ha_types::MemorySettlementTarget::SkipMissing => {}
             ha_types::MemorySettlementTarget::StandardMemoryDoc => {
-                if let Some(ref entry) = admitted.entry {
-                    ok &= self.sync_standard_memory_doc_settlement(entry, admitted.approved);
+                if let Some(entry) = admitted.entry() {
+                    ok &= self.sync_standard_memory_doc_settlement(entry, admitted.approved());
                 }
             }
         }
@@ -1806,7 +1806,7 @@ impl KernelRuntime {
         if !self.persist_admitted_memory_settlement(&admitted) {
             return Err(ha_types::KernelError::Invalid(format!(
                 "failed to persist memory settlement for `{}`",
-                admitted.memory
+                admitted.memory()
             )));
         }
         Ok(admitted)

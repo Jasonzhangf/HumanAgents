@@ -311,26 +311,26 @@ impl KernelRuntime {
         let mut m = BTreeMap::new();
         m.insert(
             "reason".into(),
-            Value::String(admitted.approval.reason.clone()),
+            Value::String(admitted.approval().reason.clone()),
         );
         m.insert(
             "question".into(),
-            Value::String(admitted.approval.reason.clone()),
+            Value::String(admitted.approval().reason.clone()),
         );
         m.insert(
             "askedBy".into(),
-            Value::String(admitted.approval.requested_by.clone()),
+            Value::String(admitted.approval().requested_by.clone()),
         );
         m.insert(
             "proxyAgent".into(),
-            Value::String(admitted.current_approver.clone()),
+            Value::String(admitted.current_approver().to_string()),
         );
-        if admitted.multi_select {
+        if admitted.multi_select() {
             m.insert("multiSelect".into(), Value::Bool(true));
         }
-        if !admitted.normalized_options.is_empty() {
+        if !admitted.normalized_options().is_empty() {
             let opt_vals: Vec<Value> = admitted
-                .normalized_options
+                .normalized_options()
                 .iter()
                 .map(|s| json!({ "label": s }))
                 .collect();
@@ -338,11 +338,11 @@ impl KernelRuntime {
                 m.insert("options".into(), Value::Array(opt_vals));
             }
         }
-        if let Ok(v) = serde_json::to_value(&admitted.approval) {
+        if let Ok(v) = serde_json::to_value(admitted.approval()) {
             m.insert("approval".into(), v);
         }
         self.store
-            .append(&self.store.journal_path(task_id), admitted.event_kind, m)?;
+            .append(&self.store.journal_path(task_id), admitted.event_kind(), m)?;
 
         let tx_opt = {
             let mut st = self.write_scheduler();
@@ -359,25 +359,25 @@ impl KernelRuntime {
             self.write_scheduler().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
 
-        let opts_suffix = if !admitted.normalized_options.is_empty() {
-            format!("\n可选操作：{}", admitted.normalized_options.join(" / "))
+        let opts_suffix = if !admitted.normalized_options().is_empty() {
+            format!("\n可选操作：{}", admitted.normalized_options().join(" / "))
         } else {
             String::new()
         };
-        let requester_label = ha_types::display_name_for_agent_key(&admitted.approval.requested_by);
-        let approver_label = if admitted.current_approver == "human" {
+        let requester_label = ha_types::display_name_for_agent_key(&admitted.approval().requested_by);
+        let approver_label = if admitted.current_approver() == "human" {
             "人类用户".to_string()
         } else {
-            ha_types::display_name_for_agent_key(&admitted.current_approver)
+            ha_types::display_name_for_agent_key(admitted.current_approver())
         };
         let notice = ha_operators::escalation_op::format_approval_notice(
-            admitted.requires_human,
-            &admitted.approval.kind,
+            admitted.requires_human(),
+            &admitted.approval().kind,
             &requester_label,
             &approver_label,
             &snap.title,
             task_id,
-            &admitted.approval.reason,
+            &admitted.approval().reason,
             &opts_suffix,
         );
         let has_live_implicit_parent = agent_only
@@ -394,23 +394,23 @@ impl KernelRuntime {
                 })
             });
         let mut outcome_override: Option<Result<ProjectedTask, KernelError>> = None;
-        if admitted.notify_internal_approver {
+        if admitted.notify_internal_approver() {
             if has_live_implicit_parent {
                 // The live implicit parent adjudicates this child ask directly. Keep the durable
                 // Approval inbox item visible to the explicit owner, but do not wake/queue a
                 // duplicate Task item on the single-slot explicit session.
                 if let Err(err) = self.enqueue_approval_triage_inbox(
                     &snap,
-                    &admitted.current_approver,
-                    &admitted.approval.requested_by,
-                    &admitted.approval.reason,
+                    admitted.current_approver(),
+                    &admitted.approval().requested_by,
+                    &admitted.approval().reason,
                 ) {
                     eprintln!("[ha-runtime][escalation] enqueue_approval_triage_inbox failed for {task_id}: {err}");
                 }
             } else {
                 if let Err(err) = self.send_agent_comm(
-                    &admitted.approval.requested_by,
-                    &admitted.current_approver,
+                    &admitted.approval().requested_by,
+                    admitted.current_approver(),
                     "下游请示待显式自主裁决",
                     &notice,
                 ) {
@@ -418,41 +418,41 @@ impl KernelRuntime {
                 }
                 if let Err(err) = self.wake_manager_for_approval_triage(
                     &snap,
-                    &admitted.approval.approval_id,
-                    &admitted.current_approver,
-                    &admitted.approval.requested_by,
-                    &admitted.approval.reason,
+                    &admitted.approval().approval_id,
+                    admitted.current_approver(),
+                    &admitted.approval().requested_by,
+                    &admitted.approval().reason,
                     &opts_suffix,
                 ) {
                     outcome_override = Some(Err(err));
                 }
             }
         }
-        if admitted.notify_human_permission_owner {
+        if admitted.notify_human_permission_owner() {
             if let Err(err) = self.send_agent_comm(
-                &admitted.approval.requested_by,
-                &admitted.current_approver,
+                &admitted.approval().requested_by,
+                admitted.current_approver(),
                 "任务受阻交回待确认",
                 &notice,
             ) {
                 eprintln!("[ha-runtime][escalation] send_agent_comm failed for {task_id}: {err}");
             }
         }
-        if admitted.requires_human {
+        if admitted.requires_human() {
             self.append_human_ask_chat_deduped(
                 task_id,
                 &snap,
-                &admitted.approval,
-                &admitted.normalized_options,
+                admitted.approval(),
+                admitted.normalized_options(),
             );
         }
         self.broadcast_update(
             "task.escalation",
             json!({
                 "taskId": task_id,
-                "originInitiator": admitted.origin_initiator,
-                "currentApprover": admitted.current_approver,
-                "approval": admitted.approval,
+                "originInitiator": admitted.origin_initiator(),
+                "currentApprover": admitted.current_approver(),
+                "approval": admitted.approval(),
             }),
         );
         if let Some(res) = outcome_override {

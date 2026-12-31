@@ -1558,13 +1558,13 @@ impl KernelRuntime {
         admitted: &ha_types::AdmittedDesignTransition,
         status_message: String,
     ) {
-        session.status = admitted.to;
-        if admitted.clears_active_holder {
+        session.status = admitted.to();
+        if admitted.clears_active_holder() {
             session.active_ticket_holder_id = None;
             session.active_task_id = None;
         }
         session.status_message = Some(status_message);
         session.updated_at = chrono::Utc::now().to_rfc3339();
-        self.persist_and_broadcast_design(&admitted.session, session, admitted.event_type);
+        self.persist_and_broadcast_design(admitted.session(), session, admitted.event_type());
     }
 }

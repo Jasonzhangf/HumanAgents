@@ -244,16 +244,19 @@ fn validate_chat_intake_input<'a>(
         return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
     };
 
-    Ok(ValidatedChatIntake {
-        agent,
-        text: req.text.to_string(),
-        target_task_id: ctx.target_task_id.clone(),
-        chosen_provider,
-        mode: ctx.mode.clone(),
-        delivery_event_id,
-        is_replay_cutoff: ctx.is_replay_cutoff,
-        slash_command,
-    })
+    Ok(ValidatedChatIntake::mint(
+        ha_types::ontology::__mint_seal(),
+        ha_types::ontology::ValidatedChatIntakeInput {
+            agent,
+            text: req.text.to_string(),
+            target_task_id: ctx.target_task_id.clone(),
+            chosen_provider,
+            mode: ctx.mode.clone(),
+            delivery_event_id,
+            is_replay_cutoff: ctx.is_replay_cutoff,
+            slash_command,
+        },
+    ))
 }
 
 /// Step 2 (`s6_chat_intake_route`): adjudicates slash commands vs control-plane preemption,
@@ -263,6 +266,7 @@ fn adjudicate_non_slash_dispatch(
     validated: ValidatedChatIntake,
     preemption: ChatPreemptionDisposition,
 ) -> Result<AdmittedChatIntakeRoute, String> {
+    let validated = validated.into_parts();
     let target_slot = ha_types::effective_session_slot_key(
         validated.agent.canonical.as_str(),
         ctx.session_id.as_deref(),
@@ -324,15 +328,16 @@ fn adjudicate_non_slash_dispatch(
         let Some(()) = logic::not(is_permission).then_some(()) else {
             return Err("权限申请须通过明确的授权操作处理".to_string());
         };
-        return Ok(AdmittedChatIntakeRoute {
-            agent: validated.agent,
-            chosen_provider: validated.chosen_provider,
-            delivery_event_id: validated.delivery_event_id,
+        return Ok(AdmittedChatIntakeRoute::mint(
+            ha_types::ontology::__mint_seal(),
+            validated.agent,
+            validated.chosen_provider,
+            validated.delivery_event_id,
             preemption,
-            dispatch: ChatIntakeDispatchKind::ResumeWaiting {
+            ChatIntakeDispatchKind::ResumeWaiting {
                 waiting_task_id: wtid,
             },
-        });
+        ));
     };
 
     let queue_branch = logic::and(
@@ -347,15 +352,16 @@ fn adjudicate_non_slash_dispatch(
         let Some(()) = logic::not(forbidden).then_some(()) else {
             return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
         };
-        return Ok(AdmittedChatIntakeRoute {
-            agent: validated.agent,
-            chosen_provider: validated.chosen_provider,
-            delivery_event_id: validated.delivery_event_id,
+        return Ok(AdmittedChatIntakeRoute::mint(
+            ha_types::ontology::__mint_seal(),
+            validated.agent,
+            validated.chosen_provider,
+            validated.delivery_event_id,
             preemption,
-            dispatch: ChatIntakeDispatchKind::Enqueue {
+            ChatIntakeDispatchKind::Enqueue {
                 task_id: validated.target_task_id,
             },
-        });
+        ));
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -539,13 +545,14 @@ fn adjudicate_non_slash_dispatch(
         },
     )?;
 
-    Ok(AdmittedChatIntakeRoute {
-        agent: validated.agent,
-        chosen_provider: validated.chosen_provider,
-        delivery_event_id: validated.delivery_event_id,
+    Ok(AdmittedChatIntakeRoute::mint(
+        ha_types::ontology::__mint_seal(),
+        validated.agent,
+        validated.chosen_provider,
+        validated.delivery_event_id,
         preemption,
         dispatch,
-    })
+    ))
 }
 
 fn adjudicate_chat_intake_dispatch(
@@ -553,16 +560,17 @@ fn adjudicate_chat_intake_dispatch(
     validated: ValidatedChatIntake,
 ) -> Result<AdmittedChatIntakeRoute, String> {
     let preemption = evaluate_chat_preemption_for_session_iter(
-        validated.agent.canonical.as_str(),
+        validated.agent().canonical.as_str(),
         ctx.session_id.as_deref(),
         ctx.active_tasks.iter(),
     );
-    let has_slash = validated.slash_command.is_some();
+    let has_slash = validated.slash_command().is_some();
     mux::mux2_lazy(
         has_slash,
         (validated, preemption),
-        |(mut validated, preemption)| {
-            let (kind, command, args) = validated
+        |(validated, preemption)| {
+            let mut parts = validated.into_parts();
+            let (kind, command, args) = parts
                 .slash_command
                 .take()
                 .expect("slash command checked");
@@ -575,17 +583,18 @@ fn adjudicate_chat_intake_dispatch(
                     "当前会话仍有运行中任务，请等待完成或先停止后再执行 /compact。".to_string(),
                 );
             };
-            Ok(AdmittedChatIntakeRoute {
-                agent: validated.agent,
-                chosen_provider: validated.chosen_provider,
-                delivery_event_id: validated.delivery_event_id,
+            Ok(AdmittedChatIntakeRoute::mint(
+                ha_types::ontology::__mint_seal(),
+                parts.agent,
+                parts.chosen_provider,
+                parts.delivery_event_id,
                 preemption,
-                dispatch: ChatIntakeDispatchKind::SlashCommand {
+                ChatIntakeDispatchKind::SlashCommand {
                     kind,
                     command: command.to_string(),
                     args,
                 },
-            })
+            ))
         },
         |(validated, preemption)| {
             adjudicate_non_slash_dispatch(ctx, validated, preemption)

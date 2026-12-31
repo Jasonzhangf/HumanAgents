@@ -32,12 +32,13 @@ fn validate_provider_failover_scope<'a>(
         },
     )?;
 
-    Ok(ValidatedProviderFailover {
-        mode: req.mode,
+    Ok(ValidatedProviderFailover::mint(
+        ha_types::ontology::__mint_seal(),
+        req.mode,
         role_key,
         design_member_blocked,
-        exclude_providers: req.exclude_providers.to_vec(),
-    })
+        req.exclude_providers.to_vec(),
+    ))
 }
 
 /// Step 2 (`s10_provider_failover`): evaluates `FALLBACK_PROBE_POLICY_TABLE` and builds
@@ -47,31 +48,32 @@ fn adjudicate_provider_failover_plan(
     ctx: &ProviderRoutingContext,
     validated: ValidatedProviderFailover,
 ) -> Result<AdmittedProviderFailover, String> {
-    let probe_policy = resolve_fallback_probe_policy(&validated.role_key)
+    let probe_policy = resolve_fallback_probe_policy(validated.role_key())
         .map_err(|code| format!("fallback probe policy table error: {code}"))?;
+    let (v_mode, v_role_key, v_design_blocked, v_exclude_providers) = validated.into_parts();
 
     mux::mux2_lazy(
-        validated.design_member_blocked,
-        (ctx, validated, probe_policy),
-        |(_ctx, validated, probe_policy)| {
-            Ok(AdmittedProviderFailover {
-                mode: validated.mode,
-                role_key: validated.role_key,
-                design_member_blocked: true,
-                max_probes: probe_policy.max_probes,
-                on_resolve_error: probe_policy.on_resolve_error,
-                candidates: Vec::new(),
-            })
+        v_design_blocked,
+        (ctx, v_mode, v_role_key, v_exclude_providers, probe_policy),
+        |(_ctx, v_mode, v_role_key, _v_exclude, probe_policy)| {
+            Ok(AdmittedProviderFailover::mint(
+                ha_types::ontology::__mint_seal(),
+                v_mode,
+                v_role_key,
+                true,
+                probe_policy.max_probes,
+                probe_policy.on_resolve_error,
+                Vec::new(),
+            ))
         },
-        |(ctx, validated, probe_policy)| {
+        |(ctx, v_mode, v_role_key, v_exclude_providers, probe_policy)| {
             let defaults_map = to_subagent_defaults_map(&ctx.role_defaults);
             let pool_map = to_pool_map(&ctx.pool);
             let candidates = mux::mux2_lazy(
-                cmp::eq(validated.mode, ProviderFailoverMode::TaskRoleFallback),
-                (ctx, &validated, &probe_policy),
-                |(ctx, validated, probe_policy)| {
-                    let mut tried: HashSet<String> = validated
-                        .exclude_providers
+                cmp::eq(v_mode, ProviderFailoverMode::TaskRoleFallback),
+                (ctx, &v_role_key, &v_exclude_providers, &probe_policy),
+                |(ctx, v_role_key, v_exclude_providers, probe_policy)| {
+                    let mut tried: HashSet<String> = v_exclude_providers
                         .iter()
                         .map(|p| canonical_provider_id(p).to_string())
                         .filter(|s| !s.is_empty())
@@ -79,7 +81,7 @@ fn adjudicate_provider_failover_plan(
                     let mut list = Vec::new();
                     for _ in 0..probe_policy.max_probes {
                         let Some((fb_provider, fb_model)) = resolve_next_fallback_provider_spec(
-                            &validated.role_key,
+                            v_role_key,
                             &tried,
                             &defaults_map,
                             &pool_map,
@@ -104,7 +106,7 @@ fn adjudicate_provider_failover_plan(
                     }
                     list
                 },
-                |(ctx, validated, _probe_policy)| {
+                |(ctx, v_role_key, v_exclude_providers, _probe_policy)| {
                     const SYNTHETIC_NOW_MS: u64 = 10_000;
                     let mut health_map: BTreeMap<String, ProviderHealthState> = BTreeMap::new();
                     for spec in &ctx.pool {
@@ -123,8 +125,8 @@ fn adjudicate_provider_failover_plan(
                         );
                     }
                     let chain = resolve_ordered_fallback_chain(
-                        &validated.role_key,
-                        &validated.exclude_providers,
+                        v_role_key,
+                        v_exclude_providers,
                         &defaults_map,
                         &pool_map,
                         &ctx.global_fallback_providers,
@@ -153,14 +155,15 @@ fn adjudicate_provider_failover_plan(
                         .collect()
                 },
             );
-            Ok(AdmittedProviderFailover {
-                mode: validated.mode,
-                role_key: validated.role_key,
-                design_member_blocked: false,
-                max_probes: probe_policy.max_probes,
-                on_resolve_error: probe_policy.on_resolve_error,
+            Ok(AdmittedProviderFailover::mint(
+                ha_types::ontology::__mint_seal(),
+                v_mode,
+                v_role_key,
+                false,
+                probe_policy.max_probes,
+                probe_policy.on_resolve_error,
                 candidates,
-            })
+            ))
         },
     )
 }

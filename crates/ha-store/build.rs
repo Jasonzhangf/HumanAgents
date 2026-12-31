@@ -1,6 +1,6 @@
 use ha_compile_gate::{
-    check_forbidden_proof_struct_literals, collect_rs_files, contains_fn_decl,
-    contains_manual_table_scan, strip_comments_and_cfg_test,
+    check_forbidden_mint_seal_usage, check_forbidden_proof_struct_literals, collect_rs_files,
+    contains_fn_decl, contains_manual_table_scan, strip_comments_and_cfg_test,
 };
 use std::fs;
 use std::path::Path;
@@ -50,6 +50,7 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
             && !rel.contains("/tests/")
         {
             violations.extend(check_forbidden_proof_struct_literals(&rel, &content));
+            violations.extend(check_forbidden_mint_seal_usage(&rel, &content));
         }
     }
     if violations.is_empty() {

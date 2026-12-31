@@ -940,4 +940,59 @@ pub fn test_fixture() -> AdmittedTaskCreate {
     let rt_pos = TempCrateDir::new("rt_g13b_pos");
     rt_pos.write_file("src/local.rs", local_and_test);
     runtime_build::check_crate_dir(&rt_pos.path).expect("ha-runtime file-local Validated* struct must pass G13b");
+
+    // G13b P2 hardening: qualified path must NOT be exempted by a same-named local struct.
+    let shadowed_literal = r#"
+pub struct AdmittedShadow { pub ok: bool }
+pub fn ok_local() -> AdmittedShadow { AdmittedShadow { ok: true } }
+pub fn forge_qualified() -> ha_types::AdmittedShadow { ha_types::AdmittedShadow { ok: false } }
+"#;
+    let shadow_neg = TempCrateDir::new("rt_g13b_shadow");
+    shadow_neg.write_file("src/shadow.rs", shadowed_literal);
+    let shadow_err = runtime_build::check_crate_dir(&shadow_neg.path)
+        .expect_err("qualified literal must fail G13b even with local same-named struct");
+    assert_eq!(shadow_err.len(), 1);
+    assert!(shadow_err[0].contains("COMPILE_GATE_VIOLATION [G13]"));
+}
+
+#[test]
+fn all_consumer_and_non_subject_operator_gates_enforce_g13c_mint_seal() {
+    let seal_use = "use ha_types::ontology::seal::__mint_seal;\npub fn forge() { let _ = __mint_seal(); }\n";
+    let seal_type = "pub fn take(_s: ha_types::SubjectMintSeal) {}\n";
+    let seal_cfg_test = r#"
+#[cfg(test)]
+mod tests {
+    fn allowed_in_test() {
+        let _ = ha_types::__mint_seal();
+    }
+}
+"#;
+
+    for (label, check_fn) in [
+        ("store", store_build::check_crate_dir as fn(&Path) -> Result<(), Vec<String>>),
+        ("runtime", runtime_build::check_crate_dir as fn(&Path) -> Result<(), Vec<String>>),
+        ("server", server_build::check_crate_dir as fn(&Path) -> Result<(), Vec<String>>),
+        ("plugins", plugins_build::check_crate_dir as fn(&Path) -> Result<(), Vec<String>>),
+        ("ui", ui_build::check_crate_dir as fn(&Path) -> Result<(), Vec<String>>),
+        ("operators", operators_build::check_crate_dir as fn(&Path) -> Result<(), Vec<String>>),
+    ] {
+        let neg = TempCrateDir::new(&format!("{label}_g13c_neg"));
+        neg.write_file("src/evil.rs", seal_use);
+        neg.write_file("src/evil_ty.rs", seal_type);
+        let err = check_fn(&neg.path).expect_err(&format!("{label} must reject G13c"));
+        let joined = err.join("\n");
+        assert!(joined.contains("COMPILE_GATE_VIOLATION [G13c]"), "{label}: {joined}");
+        assert!(joined.contains("evil.rs"), "{label}: {joined}");
+        assert!(joined.contains("evil_ty.rs"), "{label}: {joined}");
+
+        let pos = TempCrateDir::new(&format!("{label}_g13c_pos"));
+        pos.write_file("src/ok.rs", seal_cfg_test);
+        check_fn(&pos.path).expect(&format!("{label} #[cfg(test)] must pass G13c"));
+    }
+
+    // ha-operators/src/subjects/ IS allowed to call __mint_seal().
+    let ops_subject_pos = TempCrateDir::new("ops_subjects_g13c_pos");
+    ops_subject_pos.write_file("src/subjects/s6.rs", seal_use);
+    operators_build::check_crate_dir(&ops_subject_pos.path)
+        .expect("ha-operators/src/subjects/ must be allowed to mint proofs");
 }

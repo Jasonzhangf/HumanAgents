@@ -5,6 +5,9 @@
 //! Identifiers are parsed once at construction; downstream steps trust them.
 use pipeline_runtime::operators::parse_gate;
 
+pub mod seal;
+pub use seal::*;
+
 pub mod s6_escalation_intake;
 pub use s6_escalation_intake::*;
 pub mod s9_edge_channels;

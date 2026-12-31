@@ -267,7 +267,7 @@ impl KernelRuntime {
                 });
                 (st.agent_inbox.clone(), existing)
             };
-            let admitted = admit_inbox_intake(&input, existing_active_match)?;
+            let admitted = admit_inbox_intake(&input, existing_active_match)?.into_parts();
 
             let (item, created_new) = match admitted.action {
                 ha_types::InboxIntakeAction::UpdateExistingActive {

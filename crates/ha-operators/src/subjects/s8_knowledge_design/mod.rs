@@ -218,16 +218,19 @@ fn resolve_memory_settlement_plan(
     .map_err(str::to_string)?
     .ok_or_else(|| "MEMORY_SETTLEMENT_LEDGER_TABLE missing rule".to_string())?;
 
-    Ok(AdmittedMemorySettlement {
-        memory: validated.memory,
-        approved: validated.approved,
-        next_status: validated.next_status,
-        ledger_event_kind: ledger_rule.ledger_event_kind,
-        track_reflection: ledger_rule.track_reflection,
-        is_meta_reflection,
-        target,
-        entry: validated.entry,
-    })
+    Ok(AdmittedMemorySettlement::mint(
+        ha_types::ontology::__mint_seal(),
+        ha_types::ontology::AdmittedMemorySettlementInput {
+            memory: validated.memory,
+            approved: validated.approved,
+            next_status: validated.next_status,
+            ledger_event_kind: ledger_rule.ledger_event_kind,
+            track_reflection: ledger_rule.track_reflection,
+            is_meta_reflection,
+            target,
+            entry: validated.entry,
+        },
+    ))
 }
 
 pub const CHIP_CHAIN_S8_MEMORY_SETTLEMENT: ChipChainSpec<2> = ChipChainSpec::new(
@@ -336,14 +339,15 @@ fn adjudicate_design_transition(
     .map_err(str::to_string)?
     .ok_or_else(|| "DESIGN_ADMISSION_EVENT_TABLE missing rule".to_string())?;
 
-    Ok(AdmittedDesignTransition {
-        session: validated.session,
-        from: validated.current_status,
+    Ok(AdmittedDesignTransition::mint(
+        ha_types::ontology::__mint_seal(),
+        validated.session,
+        validated.current_status,
         to,
-        has_draft: validated.has_draft,
-        event_type: event_rule.event_type,
-        clears_active_holder: event_rule.clears_active_holder,
-    })
+        validated.has_draft,
+        event_rule.event_type,
+        event_rule.clears_active_holder,
+    ))
 }
 
 pub const CHIP_CHAIN_S8_DESIGN_ADMISSION: ChipChainSpec<2> = ChipChainSpec::new(

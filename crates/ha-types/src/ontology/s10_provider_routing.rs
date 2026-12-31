@@ -1,7 +1,7 @@
 //! Strongly-typed L0 Base ontology ports for Subject `S10_PROVIDER_ROUTING`
 //! (provider/model/protocol selection and failover/probe policy adjudication).
 
-use super::non_empty;
+use super::{non_empty, SubjectMintSeal};
 use crate::{ModelEndpointConfig, ProviderProtocol};
 use serde::{Deserialize, Serialize};
 
@@ -161,10 +161,8 @@ pub struct ProviderSelectRequest<'a> {
     pub agent_key: Option<&'a str>,
 }
 
-/// Port emitted by `ValidateProviderSelectInput` after normalizing mode, role routing key,
-/// task/agent overrides, and boundary invariants.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidatedProviderSelect {
+/// Inputs for minting a `ValidatedProviderSelect` inside `ha-operators/src/subjects/`.
+pub struct ValidatedProviderSelectInput {
     pub mode: ProviderSelectMode,
     pub role_key: String,
     pub is_subagent: bool,
@@ -175,15 +173,73 @@ pub struct ValidatedProviderSelect {
     pub require_auth_and_circuit: bool,
 }
 
+/// Port emitted by `ValidateProviderSelectInput` after normalizing mode, role routing key,
+/// task/agent overrides, and boundary invariants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedProviderSelect {
+    mode: ProviderSelectMode,
+    role_key: String,
+    is_subagent: bool,
+    snap_provider_id: Option<String>,
+    snap_model_override: Option<String>,
+    allow_default_fallback: bool,
+    require_enabled: bool,
+    require_auth_and_circuit: bool,
+}
+
 impl ValidatedProviderSelect {
     pub fn validate_role_key(raw: &str) -> Result<String, String> {
         non_empty(raw, "roleKey")
     }
+
+    pub fn mint(_seal: SubjectMintSeal, input: ValidatedProviderSelectInput) -> Self {
+        Self {
+            mode: input.mode,
+            role_key: input.role_key,
+            is_subagent: input.is_subagent,
+            snap_provider_id: input.snap_provider_id,
+            snap_model_override: input.snap_model_override,
+            allow_default_fallback: input.allow_default_fallback,
+            require_enabled: input.require_enabled,
+            require_auth_and_circuit: input.require_auth_and_circuit,
+        }
+    }
+
+    pub fn mode(&self) -> ProviderSelectMode {
+        self.mode
+    }
+
+    pub fn role_key(&self) -> &str {
+        &self.role_key
+    }
+
+    pub fn is_subagent(&self) -> bool {
+        self.is_subagent
+    }
+
+    pub fn snap_provider_id(&self) -> Option<&str> {
+        self.snap_provider_id.as_deref()
+    }
+
+    pub fn snap_model_override(&self) -> Option<&str> {
+        self.snap_model_override.as_deref()
+    }
+
+    pub fn allow_default_fallback(&self) -> bool {
+        self.allow_default_fallback
+    }
+
+    pub fn require_enabled(&self) -> bool {
+        self.require_enabled
+    }
+
+    pub fn require_auth_and_circuit(&self) -> bool {
+        self.require_auth_and_circuit
+    }
 }
 
-/// Final admitted provider/model/protocol selection plan emitted by `S10_PROVIDER_SELECT`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmittedProviderSelect {
+/// Inputs for minting an `AdmittedProviderSelect` inside `ha-operators/src/subjects/`.
+pub struct AdmittedProviderSelectInput {
     pub mode: ProviderSelectMode,
     pub role_key: String,
     pub source: ProviderSelectionSource,
@@ -198,6 +254,102 @@ pub struct AdmittedProviderSelect {
     pub static_config_lookup_id: Option<String>,
     pub fallback_kind_for_default: Option<&'static str>,
     pub health_warning: Option<String>,
+}
+
+/// Final admitted provider/model/protocol selection plan emitted by `S10_PROVIDER_SELECT`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedProviderSelect {
+    mode: ProviderSelectMode,
+    role_key: String,
+    source: ProviderSelectionSource,
+    selected_provider_id: String,
+    transport_mode: ProviderTransportMode,
+    wire_protocol: ProviderProtocol,
+    selected_model: Option<String>,
+    effective_effort: Option<String>,
+    resolved_base_url: Option<String>,
+    requires_oauth_token: bool,
+    auth_and_probe_routable: bool,
+    static_config_lookup_id: Option<String>,
+    fallback_kind_for_default: Option<&'static str>,
+    health_warning: Option<String>,
+}
+
+impl AdmittedProviderSelect {
+    pub fn mint(_seal: SubjectMintSeal, input: AdmittedProviderSelectInput) -> Self {
+        Self {
+            mode: input.mode,
+            role_key: input.role_key,
+            source: input.source,
+            selected_provider_id: input.selected_provider_id,
+            transport_mode: input.transport_mode,
+            wire_protocol: input.wire_protocol,
+            selected_model: input.selected_model,
+            effective_effort: input.effective_effort,
+            resolved_base_url: input.resolved_base_url,
+            requires_oauth_token: input.requires_oauth_token,
+            auth_and_probe_routable: input.auth_and_probe_routable,
+            static_config_lookup_id: input.static_config_lookup_id,
+            fallback_kind_for_default: input.fallback_kind_for_default,
+            health_warning: input.health_warning,
+        }
+    }
+
+    pub fn mode(&self) -> ProviderSelectMode {
+        self.mode
+    }
+
+    pub fn role_key(&self) -> &str {
+        &self.role_key
+    }
+
+    pub fn source(&self) -> ProviderSelectionSource {
+        self.source
+    }
+
+    pub fn selected_provider_id(&self) -> &str {
+        &self.selected_provider_id
+    }
+
+    pub fn transport_mode(&self) -> ProviderTransportMode {
+        self.transport_mode
+    }
+
+    pub fn wire_protocol(&self) -> ProviderProtocol {
+        self.wire_protocol
+    }
+
+    pub fn selected_model(&self) -> Option<&str> {
+        self.selected_model.as_deref()
+    }
+
+    pub fn effective_effort(&self) -> Option<&str> {
+        self.effective_effort.as_deref()
+    }
+
+    pub fn resolved_base_url(&self) -> Option<&str> {
+        self.resolved_base_url.as_deref()
+    }
+
+    pub fn requires_oauth_token(&self) -> bool {
+        self.requires_oauth_token
+    }
+
+    pub fn auth_and_probe_routable(&self) -> bool {
+        self.auth_and_probe_routable
+    }
+
+    pub fn static_config_lookup_id(&self) -> Option<&str> {
+        self.static_config_lookup_id.as_deref()
+    }
+
+    pub fn fallback_kind_for_default(&self) -> Option<&'static str> {
+        self.fallback_kind_for_default
+    }
+
+    pub fn health_warning(&self) -> Option<&str> {
+        self.health_warning.as_deref()
+    }
 }
 
 /// Failover resolution mode entering `S10_PROVIDER_FAILOVER`.
@@ -232,20 +384,127 @@ pub struct ProviderFailoverRequest<'a> {
 /// Port emitted by `ValidateProviderFailoverScope` after validating target scope and role key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedProviderFailover {
-    pub mode: ProviderFailoverMode,
-    pub role_key: String,
-    pub design_member_blocked: bool,
-    pub exclude_providers: Vec<String>,
+    mode: ProviderFailoverMode,
+    role_key: String,
+    design_member_blocked: bool,
+    exclude_providers: Vec<String>,
+}
+
+impl ValidatedProviderFailover {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        mode: ProviderFailoverMode,
+        role_key: String,
+        design_member_blocked: bool,
+        exclude_providers: Vec<String>,
+    ) -> Self {
+        Self {
+            mode,
+            role_key,
+            design_member_blocked,
+            exclude_providers,
+        }
+    }
+
+    pub fn mode(&self) -> ProviderFailoverMode {
+        self.mode
+    }
+
+    pub fn role_key(&self) -> &str {
+        &self.role_key
+    }
+
+    pub fn design_member_blocked(&self) -> bool {
+        self.design_member_blocked
+    }
+
+    pub fn exclude_providers(&self) -> &[String] {
+        &self.exclude_providers
+    }
+
+    pub fn into_parts(self) -> (ProviderFailoverMode, String, bool, Vec<String>) {
+        (
+            self.mode,
+            self.role_key,
+            self.design_member_blocked,
+            self.exclude_providers,
+        )
+    }
 }
 
 /// Final admitted failover probe policy & ordered candidate list emitted by `S10_PROVIDER_FAILOVER`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedProviderFailover {
-    pub mode: ProviderFailoverMode,
-    pub role_key: String,
-    pub design_member_blocked: bool,
-    pub max_probes: usize,
-    pub on_resolve_error: FallbackResolutionErrorAction,
-    pub candidates: Vec<ProviderFailoverCandidate>,
+    mode: ProviderFailoverMode,
+    role_key: String,
+    design_member_blocked: bool,
+    max_probes: usize,
+    on_resolve_error: FallbackResolutionErrorAction,
+    candidates: Vec<ProviderFailoverCandidate>,
+}
+
+impl AdmittedProviderFailover {
+    pub fn mint(
+        _seal: SubjectMintSeal,
+        mode: ProviderFailoverMode,
+        role_key: String,
+        design_member_blocked: bool,
+        max_probes: usize,
+        on_resolve_error: FallbackResolutionErrorAction,
+        candidates: Vec<ProviderFailoverCandidate>,
+    ) -> Self {
+        Self {
+            mode,
+            role_key,
+            design_member_blocked,
+            max_probes,
+            on_resolve_error,
+            candidates,
+        }
+    }
+
+    pub fn mode(&self) -> ProviderFailoverMode {
+        self.mode
+    }
+
+    pub fn role_key(&self) -> &str {
+        &self.role_key
+    }
+
+    pub fn design_member_blocked(&self) -> bool {
+        self.design_member_blocked
+    }
+
+    pub fn max_probes(&self) -> usize {
+        self.max_probes
+    }
+
+    pub fn on_resolve_error(&self) -> FallbackResolutionErrorAction {
+        self.on_resolve_error
+    }
+
+    pub fn candidates(&self) -> &[ProviderFailoverCandidate] {
+        &self.candidates
+    }
+
+    pub fn into_parts(
+        self,
+    ) -> (
+        ProviderFailoverMode,
+        String,
+        bool,
+        usize,
+        FallbackResolutionErrorAction,
+        Vec<ProviderFailoverCandidate>,
+    ) {
+        (
+            self.mode,
+            self.role_key,
+            self.design_member_blocked,
+            self.max_probes,
+            self.on_resolve_error,
+            self.candidates,
+        )
+    }
 }
 

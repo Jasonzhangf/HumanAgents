@@ -447,20 +447,19 @@ impl KernelRuntime {
                     (false, true, false),
                 ) {
                     if let Some(model) = admitted
-                        .selected_model
-                        .as_deref()
+                        .selected_model()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
                         self.refresh_task_live_endpoint_for_routing(
                             &tid,
-                            &admitted.selected_provider_id,
+                            admitted.selected_provider_id(),
                             model,
                         );
                         self.emit_task_model_switched(
                             &tid,
                             json!({
-                                "providerId": admitted.selected_provider_id,
+                                "providerId": admitted.selected_provider_id(),
                                 "modelOverride": model,
                                 "model": model,
                                 "reason": "live_routing_epoch_switch",
@@ -1568,25 +1567,25 @@ pub(crate) async fn materialize_admitted_endpoint(
     rt: &KernelRuntime,
     admitted: &AdmittedProviderSelect,
 ) -> Result<(ModelEndpointConfig, String, String), String> {
-    match admitted.source {
+    match admitted.source() {
         ProviderSelectionSource::PoolEntry => {
-            let entry = lookup_pool_entry_in_runtime(rt, &admitted.selected_provider_id)
+            let entry = lookup_pool_entry_in_runtime(rt, admitted.selected_provider_id())
                 .ok_or_else(|| {
                     format!(
                         "provider `{}` disappeared from provider pool",
-                        admitted.selected_provider_id
+                        admitted.selected_provider_id()
                     )
                 })?;
             let model = admitted
-                .selected_model
-                .clone()
+                .selected_model()
+                .map(ToString::to_string)
                 .ok_or_else(|| format!("provider `{}` resolved without model", entry.id))?;
             let base_url = admitted
-                .resolved_base_url
-                .clone()
+                .resolved_base_url()
+                .map(ToString::to_string)
                 .unwrap_or_else(|| rt.config.default_endpoint.base_url.clone());
 
-            match admitted.transport_mode {
+            match admitted.transport_mode() {
                 ProviderTransportMode::CodexOauth => {
                     let token = rt.get_fresh_codex_oauth_token(&entry.id).await?;
                     let account_id = token.account_id.clone().ok_or_else(|| {
@@ -1604,7 +1603,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                     );
                     Ok((
                         ModelEndpointConfig {
-                            protocol: admitted.wire_protocol,
+                            protocol: admitted.wire_protocol(),
                             base_url,
                             api_key: Some(token.access_token),
                             model,
@@ -1612,7 +1611,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                             first_response_timeout_ms: entry.first_response_timeout_ms,
                             max_tokens: entry.max_tokens,
                             extra_headers,
-                            reasoning_effort: admitted.effective_effort.clone(),
+                            reasoning_effort: admitted.effective_effort().map(ToString::to_string),
                             send_prompt_cache_key: entry.send_prompt_cache_key,
                             prompt_cache_retention: entry.prompt_cache_retention,
                             anthropic_cache_ttl: entry.anthropic_cache_ttl,
@@ -1626,7 +1625,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                         ha_operators::stats_op::redact_key_identifier(&entry.kind, None, None);
                     Ok((
                         ModelEndpointConfig {
-                            protocol: admitted.wire_protocol,
+                            protocol: admitted.wire_protocol(),
                             base_url,
                             api_key: None,
                             model,
@@ -1634,7 +1633,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                             first_response_timeout_ms: entry.first_response_timeout_ms,
                             max_tokens: entry.max_tokens,
                             extra_headers: BTreeMap::new(),
-                            reasoning_effort: admitted.effective_effort.clone(),
+                            reasoning_effort: admitted.effective_effort().map(ToString::to_string),
                             send_prompt_cache_key: None,
                             prompt_cache_retention: None,
                             anthropic_cache_ttl: None,
@@ -1651,7 +1650,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                     );
                     Ok((
                         ModelEndpointConfig {
-                            protocol: admitted.wire_protocol,
+                            protocol: admitted.wire_protocol(),
                             base_url,
                             api_key: entry.api_key,
                             model,
@@ -1659,7 +1658,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                             first_response_timeout_ms: entry.first_response_timeout_ms,
                             max_tokens: entry.max_tokens,
                             extra_headers: entry.headers,
-                            reasoning_effort: admitted.effective_effort.clone(),
+                            reasoning_effort: admitted.effective_effort().map(ToString::to_string),
                             send_prompt_cache_key: entry.send_prompt_cache_key,
                             prompt_cache_retention: entry.prompt_cache_retention,
                             anthropic_cache_ttl: entry.anthropic_cache_ttl,
@@ -1672,9 +1671,8 @@ pub(crate) async fn materialize_admitted_endpoint(
         }
         ProviderSelectionSource::StaticConfigProvider => {
             let lookup_id = admitted
-                .static_config_lookup_id
-                .as_deref()
-                .unwrap_or(&admitted.selected_provider_id);
+                .static_config_lookup_id()
+                .unwrap_or_else(|| admitted.selected_provider_id());
             let ep = rt
                 .config
                 .providers
@@ -1689,11 +1687,11 @@ pub(crate) async fn materialize_admitted_endpoint(
                 ep.api_key.as_deref(),
                 acct,
             );
-            Ok((ep, admitted.selected_provider_id.clone(), key_id))
+            Ok((ep, admitted.selected_provider_id().to_string(), key_id))
         }
         ProviderSelectionSource::DefaultEndpointFallback => {
             let ep = rt.config.default_endpoint.clone();
-            let key_id = if admitted.mode == ProviderSelectMode::Intake {
+            let key_id = if admitted.mode() == ProviderSelectMode::Intake {
                 "no-key".to_string()
             } else {
                 let (_, fallback_kind) = fallback_provider_meta_for_protocol(ep.protocol);
@@ -1704,7 +1702,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                     acct,
                 )
             };
-            Ok((ep, admitted.selected_provider_id.clone(), key_id))
+            Ok((ep, admitted.selected_provider_id().to_string(), key_id))
         }
     }
 }
@@ -1767,8 +1765,8 @@ pub async fn resolve_live_intake_endpoint_for_mode_via_chip(
     match materialize_admitted_endpoint(rt, &admitted).await {
         Ok(resolved) => Ok(resolved),
         Err(_)
-            if admitted.source == ProviderSelectionSource::PoolEntry
-                && admitted.transport_mode == ProviderTransportMode::CodexOauth
+            if admitted.source() == ProviderSelectionSource::PoolEntry
+                && admitted.transport_mode() == ProviderTransportMode::CodexOauth
                 && (rt.config.provider_mode == "fake"
                     || !rt.config.default_endpoint.base_url.trim().is_empty()) =>
         {
@@ -1784,8 +1782,8 @@ pub async fn resolve_live_intake_endpoint_for_mode_via_chip(
             ))
         }
         Err(_)
-            if admitted.source == ProviderSelectionSource::PoolEntry
-                && admitted.transport_mode == ProviderTransportMode::CodexOauth =>
+            if admitted.source() == ProviderSelectionSource::PoolEntry
+                && admitted.transport_mode() == ProviderTransportMode::CodexOauth =>
         {
             Err("未配置全局默认 Provider，请在系统设置中配置全局默认 Provider。".to_string())
         }
@@ -1826,13 +1824,14 @@ pub async fn resolve_next_fallback_via_chip(
         None,
         &exclude,
     )?;
-    if failover.design_member_blocked {
+    let (_, _, design_member_blocked, _, on_resolve_error, candidates) = failover.into_parts();
+    if design_member_blocked {
         return Ok(None);
     }
-    for cand in failover.candidates {
+    for cand in candidates {
         match resolve_fallback_task_endpoint_via_chip(rt, snap, &cand.provider_id, cand.model).await {
             Ok(resolved) => return Ok(Some(resolved)),
-            Err(e) => match failover.on_resolve_error {
+            Err(e) => match on_resolve_error {
                 ha_types::FallbackResolutionErrorAction::SkipCandidateAndContinue => {
                     tried_providers.insert(cand.provider_id);
                     continue;
@@ -1857,16 +1856,16 @@ pub async fn resolve_next_healthy_task_fallback_via_chip(
         None,
         exclude_providers,
     )?;
-    if failover.design_member_blocked {
+    if failover.design_member_blocked() {
         return Ok(None);
     }
     for cand in failover
-        .candidates
+        .candidates()
         .iter()
         .filter(|c| c.auth_and_probe_routable)
         .chain(
             failover
-                .candidates
+                .candidates()
                 .iter()
                 .filter(|c| !c.auth_and_probe_routable),
         )
@@ -1911,12 +1910,12 @@ pub async fn resolve_next_healthy_intake_fallback_via_chip(
         exclude_providers,
     )?;
     for cand in failover
-        .candidates
+        .candidates()
         .iter()
         .filter(|c| c.auth_and_probe_routable)
         .chain(
             failover
-                .candidates
+                .candidates()
                 .iter()
                 .filter(|c| !c.auth_and_probe_routable),
         )
@@ -1924,7 +1923,7 @@ pub async fn resolve_next_healthy_intake_fallback_via_chip(
         let admitted = admit_provider_select(
             rt,
             ProviderSelectMode::ExplicitCandidate,
-            (None, Some(&failover.role_key)),
+            (None, Some(failover.role_key())),
             (Some(&cand.provider_id), cand.model.as_deref()),
             (false, true, false),
         );
@@ -1985,8 +1984,8 @@ pub fn validate_provider_routing_via_chip(
             (false, true, false),
         )
         .map_err(KernelError::Invalid)?;
-        if let Some(warning) = admitted.health_warning {
-            warnings.push(warning);
+        if let Some(warning) = admitted.health_warning() {
+            warnings.push(warning.to_string());
         }
     }
     Ok(warnings)
