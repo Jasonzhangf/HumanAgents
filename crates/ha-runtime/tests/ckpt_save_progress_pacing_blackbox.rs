@@ -282,9 +282,10 @@ async fn kernel_runtime_projects_stage_progress_save_schema_and_direct_save_rese
         .expect("rebuild after cold restart");
     let handoff = rebuilt_msgs
         .iter()
-        .find(|m| m.content.contains("<current-checkpoint-handoff"))
+        .rev()
+        .find(|m| m.content.trim_start().starts_with("<checkpoint-entry "))
         .map(|m| m.content.as_str())
-        .expect("rebuilt context must carry <current-checkpoint-handoff>");
+        .expect("rebuilt context must carry <checkpoint-entry>");
     assert!(
         handoff.contains("src/module_1.rs") && handoff.contains("src/summary_out.rs"),
         "rebuilt context must keep read & written file working-set index:\n{handoff}"

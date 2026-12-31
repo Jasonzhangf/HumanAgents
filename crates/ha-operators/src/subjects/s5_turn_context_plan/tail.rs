@@ -811,22 +811,27 @@ fn compose_tail_layers_and_diagnosis(
                 })
                 .or(c.snap.checkpoint.as_ref());
             active_ckpt.map(|current| {
-                let hp = c.policy.history_policy();
-                let (_, pointer) = crate::context_op::render_handoff_parts_with_policy(
+                crate::context_op::render_compact_checkpoint_pointer_with_policy(
                     &c.snap.checkpoints,
                     current,
                     c.journal_entries,
-                    &hp,
                     c.policy.abandoned_branches_cap,
-                );
-                pointer
+                )
             })
         },
         |c| {
-            crate::context_op::render_abandoned_branches_for_active_with_cap(
+            let abandoned = crate::context_op::render_abandoned_branches_for_active_with_cap(
                 &c.snap.checkpoints,
                 c.snap.active_checkpoint_id.as_deref(),
                 c.policy.abandoned_branches_cap,
+            );
+            let recent = ctx.prefix_plan.recent_session_handoff.clone();
+            let both = logic::and(recent.is_some(), abandoned.is_some());
+            mux::mux2_lazy(
+                both,
+                (recent, abandoned),
+                |(r, a)| Some(format!("{}\n\n{}", r.unwrap_or_default(), a.unwrap_or_default())),
+                |(r, a)| r.or(a),
             )
         },
     );

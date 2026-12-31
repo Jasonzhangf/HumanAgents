@@ -1,0 +1,46 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-append-only-ckpt-cache-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0243",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/layers.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/history.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/policy.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/prefix.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/tail.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/step_budget.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ckpt-append cargo test -p ha-operators --test append_only_checkpoint_prefix_whitebox --no-fail-fast",
+    "exit_code": 101,
+    "stdout_tail": "running 3 tests\ntest turn_layers_places_checkpoints_before_directive ... FAILED\ntest wire_encode_caches_append_only_checkpoint_chain_before_volatile_tail ... ok\ntest append_only_checkpoint_chain_preserves_byte_identical_prefix_across_six_saves_and_goal_updates ... FAILED\n\ntest result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    "stderr_tail": "expected System < Persona < Memory < Checkpoints < Directive < Active in TURN_LAYERS\ntrailing Directive must carry base directive at k=1: > - [用户输入 | 2026-12-30 10:01] User steer for phase 1",
+    "ran_at": "2026-12-31T00:24:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ckpt-append cargo test -p ha-runtime --test append_only_checkpoint_kv_cache_blackbox --no-fail-fast",
+    "exit_code": 101,
+    "stdout_tail": "running 2 tests\ntest non_shared_worker_without_inbox_resumes_continue_when_static_prefix_matches ... ok\ntest repeated_checkpoint_saves_and_goal_updates_keep_prior_chain_byte_identical ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s",
+    "stderr_tail": "assertion `left == right` failed: expected 1 immutable <checkpoint-entry> messages, got []",
+    "ran_at": "2026-12-31T00:24:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ckpt-append cargo test -p ha-operators --test append_only_checkpoint_prefix_whitebox --no-fail-fast",
+    "exit_code": 0,
+    "stdout_tail": "running 5 tests\ntest turn_layers_places_checkpoints_before_directive ... ok\ntest wire_encode_caches_append_only_checkpoint_chain_before_volatile_tail ... ok\ntest explicit_fold_history_collapses_old_entries_and_stays_append_only_afterward ... ok\ntest append_only_checkpoint_chain_preserves_byte_identical_prefix_across_six_saves_and_goal_updates ... ok\ntest detect_locked_base_prefix_len_handles_more_than_five_prefix_messages ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T00:28:15Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ckpt-append cargo test -p ha-runtime --test append_only_checkpoint_kv_cache_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "running 2 tests\ntest non_shared_worker_without_inbox_resumes_continue_when_static_prefix_matches ... ok\ntest repeated_checkpoint_saves_and_goal_updates_keep_prior_chain_byte_identical ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T00:29:00Z"
+  },
+  "updated_at": "2026-12-31T00:29:00Z",
+  "bug_bound_at": "2026-12-31T00:24:00Z",
+  "verified_at": "2026-12-31T00:29:00Z"
+}

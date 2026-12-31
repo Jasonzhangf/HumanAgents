@@ -280,9 +280,10 @@ async fn multi_checkpoint_runtime_replaces_superseded_prose_builds_path_file_ind
 
     let handoff_msg = rebuilt_msgs
         .iter()
-        .find(|m| m.content.contains("<current-checkpoint-handoff"))
+        .rev()
+        .find(|m| m.content.trim_start().starts_with("<checkpoint-entry "))
         .map(|m| m.content.as_str())
-        .expect("must contain <current-checkpoint-handoff>");
+        .expect("must contain <checkpoint-entry>");
 
     // 1. Zero prose hard-concatenation: superseded Phase-1 prose fact must NOT leak into Phase-2 handoff.
     assert!(

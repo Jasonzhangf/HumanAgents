@@ -218,8 +218,7 @@ fn evaluate_live_and_folded_inner(
         cmp::eq(initial_plan.action, PlanAction::FoldHistory),
         (initial_plan, &mut prepared, &mut messages),
         |(_, prep, msgs)| -> Result<(bool, Option<String>, Option<FoldCommitReceipt>, BudgetStepPlan), BudgetFailure> {
-            let folded_through = ctx
-                .initial_layout
+            let folded_through = prep
                 .fold_history_with_policy(ctx.snap, msgs, ctx.policy)
                 .map(str::to_string);
             let next_deferred = mux::mux2_lazy(
@@ -261,8 +260,8 @@ fn evaluate_live_and_folded_inner(
                         .map_err(|err| ("context.budget", err.message))?;
                     Ok(Some(build_fold_commit_receipt_pure(
                         ctx.snap,
-                        ctx.initial_layout.history_boundary,
-                        ctx.initial_layout.has_handoff,
+                        prep.history_boundary,
+                        prep.has_handoff,
                         before,
                         est,
                         folded_through.as_deref(),

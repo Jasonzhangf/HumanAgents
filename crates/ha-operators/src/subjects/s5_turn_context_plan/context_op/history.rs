@@ -172,6 +172,284 @@ pub fn resolve_checkpoint_trace_seq_bounds(
     (checkpoint.journal_from_seq.unwrap_or(derived_from), to_seq)
 }
 
+/// Renders a compact tail `<checkpoint-pointer>` referencing the active checkpoint ID
+/// (plus optional `<abandoned-branches>`) without duplicating the full working-set body
+/// already carried in the immutable `<checkpoint-entry>` message inside `Layer::Checkpoints`.
+pub fn render_compact_checkpoint_pointer_with_policy(
+    checkpoints: &[CheckpointData],
+    current: &CheckpointData,
+    entries: &[ha_types::JournalEntry],
+    abandoned_cap: usize,
+) -> String {
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        checkpoints,
+        Some(current.checkpoint_id.as_str()),
+    );
+    let trace_attr = match resolve_checkpoint_trace_seq_bounds(current, entries) {
+        (from, Some(to)) => format!(" trace=\"{from}..{to}\""),
+        (_, None) => String::new(),
+    };
+    let cid = current.checkpoint_id.as_str();
+    let mut pointer = format!(
+        "<checkpoint-pointer active=\"{cid}\">\n<current-checkpoint-handoff ref=\"{cid}\"{trace_attr}>\n本轮交接指针：完整阶段结论、核验事实与按路径去重的读写文件索引见上方 `<checkpoint-entry id=\"{cid}\">`；以最新 Directive 与用户指令为准。如需回查原始输出，调 `checkpoint.op(action=\"read\", checkpointId=\"{cid}\", full=true)` 或 `checkpoint.op(action=\"trace\", checkpointId=\"{cid}\", keyword=\"...\")`。\n</current-checkpoint-handoff>"
+    );
+    append_abandoned_branches_tail_with_cap(&mut pointer, &lineage, abandoned_cap);
+    pointer.push_str("\n</checkpoint-pointer>");
+    pointer
+}
+
+fn render_delta_checkpoint_entry_body(
+    prev_spine: &[&CheckpointData],
+    prev: &CheckpointData,
+    cur_spine: &[&CheckpointData],
+    current: &CheckpointData,
+) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    let comp = current.compressed.as_ref();
+    let conclusion_raw = comp
+        .and_then(|c| c.result.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| current.summary.trim());
+    let title = truncate_chars_clean(&current.title, 80);
+    if !title.is_empty() {
+        sections.push(format!("标题：{title}"));
+    }
+    let conclusion = truncate_chars_clean(conclusion_raw, 900);
+    if !conclusion.is_empty() && conclusion != title {
+        sections.push(format!("### 阶段结论\n{conclusion}"));
+    }
+
+    if let Some(c) = comp {
+        let prev_facts: std::collections::HashSet<&str> = prev
+            .compressed
+            .as_ref()
+            .map(|pc| pc.key_facts.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        let delta_facts: Vec<String> = c
+            .key_facts
+            .iter()
+            .map(|f| f.trim())
+            .filter(|f| !f.is_empty() && !prev_facts.contains(*f))
+            .take(12)
+            .map(|f| format!("- {}", truncate_chars_clean(f, 240)))
+            .collect();
+        if !delta_facts.is_empty() {
+            sections.push(format!("### 新增/更新核验事实\n{}", delta_facts.join("\n")));
+        }
+
+        let prev_artifacts: std::collections::HashSet<&str> = prev
+            .compressed
+            .as_ref()
+            .map(|pc| pc.artifacts.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        let delta_artifacts: Vec<String> = c
+            .artifacts
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty() && !prev_artifacts.contains(*a))
+            .take(12)
+            .map(|a| format!("- {}", truncate_chars_clean(a, 140)))
+            .collect();
+        if !delta_artifacts.is_empty() {
+            sections.push(format!("### 新增/更新产物\n{}", delta_artifacts.join("\n")));
+        }
+    }
+
+    // Compare canonical path-keyed working-set against previous checkpoint so merged read ranges
+    // and newly written/changed files appear in this immutable delta entry without repeating unchanged rows.
+    let prev_ws = crate::checkpoint_op::build_path_keyed_file_working_set(prev_spine, prev, 24, 24, 16);
+    let cur_ws = crate::checkpoint_op::build_path_keyed_file_working_set(cur_spine, current, 24, 24, 16);
+    let prev_written: std::collections::HashMap<&str, (usize, usize)> = prev_ws
+        .written_files
+        .iter()
+        .map(|w| (w.path.as_str(), (w.added, w.removed)))
+        .collect();
+    let delta_written: Vec<String> = cur_ws
+        .written_files
+        .iter()
+        .filter(|w| prev_written.get(w.path.as_str()).copied() != Some((w.added, w.removed)))
+        .map(|w| format!("- {} (+{}/-{})", w.path, w.added, w.removed))
+        .collect();
+    if !delta_written.is_empty() {
+        sections.push(format!(
+            "### 新增/变更已写文件索引（零内联 Diff）\n{}",
+            delta_written.join("\n")
+        ));
+    }
+
+    let prev_reads: std::collections::HashMap<&str, String> = prev_ws
+        .read_files
+        .iter()
+        .map(|r| {
+            (
+                r.path.as_str(),
+                format!("{:?}|{:?}|{}", r.ranges, r.open_ranges, r.read_full),
+            )
+        })
+        .collect();
+    let delta_reads: Vec<String> = cur_ws
+        .read_files
+        .iter()
+        .filter(|r| {
+            let sig = format!("{:?}|{:?}|{}", r.ranges, r.open_ranges, r.read_full);
+            prev_reads.get(r.path.as_str()).map(String::as_str) != Some(sig.as_str())
+        })
+        .map(|r| {
+            let mut parts: Vec<String> = Vec::new();
+            if r.read_full {
+                parts.push("full".to_string());
+            }
+            for &(a, b) in &r.ranges {
+                if a == b {
+                    parts.push(format!("L{a}"));
+                } else {
+                    parts.push(format!("L{a}-{b}"));
+                }
+            }
+            for o in &r.open_ranges {
+                parts.push(o.clone());
+            }
+            let suffix = if parts.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", parts.join(", "))
+            };
+            let seq_prefix = r
+                .latest_seq_tag
+                .as_deref()
+                .map(|t| format!("{t} "))
+                .unwrap_or_default();
+            format!("- {seq_prefix}{}{suffix}", r.path)
+        })
+        .collect();
+    let prev_queries: std::collections::HashSet<&str> =
+        prev_ws.code_queries.iter().map(String::as_str).collect();
+    let delta_queries: Vec<String> = cur_ws
+        .code_queries
+        .iter()
+        .filter(|q| !prev_queries.contains(q.as_str()))
+        .map(|q| format!("- {q}"))
+        .collect();
+    if !delta_reads.is_empty() || !delta_queries.is_empty() {
+        let mut lines = delta_reads;
+        lines.extend(delta_queries);
+        sections.push(format!(
+            "### 新增/扩展已读文件与代码检索索引\n{}",
+            lines.join("\n")
+        ));
+    }
+
+    if let Some(goal) = comp
+        .and_then(|c| c.process.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sections.push(format!("### 下一步行动\n{}", truncate_chars_clean(goal, 260)));
+    }
+    if let Some(learned) = current.learned.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("learned: {}", truncate_chars_clean(learned, 240)));
+    }
+    if let Some(note) = current.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("note: {}", truncate_chars_clean(note, 240)));
+    }
+    if let Some(start) = current.detail.find("<task-target-spec") {
+        let spec = current.detail[start..].trim();
+        if !spec.is_empty() {
+            sections.push(spec.to_string());
+        }
+    }
+    sections.join("\n\n")
+}
+
+/// Renders the active checkpoint spine as an append-only sequence of immutable `User` messages
+/// placed BEFORE `Layer::Directive`. Nothing rendered for index `idx` depends on `spine.len()`,
+/// whether `idx` is the newest entry, or `abandoned_branches`. Appending checkpoint `K+1` leaves
+/// messages `0..K` 100% byte-identical for KV-cache prefix reuse.
+pub fn render_append_only_checkpoint_messages(
+    checkpoints: &[CheckpointData],
+    active_checkpoint_id: Option<&str>,
+    committed_boundary: usize,
+    entries: &[ha_types::JournalEntry],
+    hp: &layers::HistoryPolicy,
+) -> Vec<ModelMessage> {
+    let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
+        checkpoints,
+        active_checkpoint_id,
+    );
+    let spine = &lineage.active_spine;
+    if spine.is_empty() {
+        return Vec::new();
+    }
+    let boundary = committed_boundary.min(spine.len());
+    let mut out: Vec<ModelMessage> = Vec::new();
+    if boundary > 0 {
+        if let Some(folded_block) = wrap_history(render_references_with_policy(
+            spine[..boundary].iter().copied(),
+            boundary,
+            true,
+            entries,
+            hp,
+        )) {
+            out.push(ModelMessage {
+                role: ha_types::MessageRole::User,
+                content: folded_block,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+    }
+    let (ckpt_seqs, human_inputs) = collect_absorbed_human_inputs(entries);
+    for idx in boundary..spine.len() {
+        let ckpt = spine[idx];
+        let prev_opt = idx.checked_sub(1).map(|p| spine[p]);
+        let prev_seq = prev_opt
+            .and_then(|p| ckpt_seqs.get(p.checkpoint_id.as_str()).copied())
+            .unwrap_or(0);
+        let cur_seq = ckpt_seqs.get(ckpt.checkpoint_id.as_str()).copied();
+        let mut span_inputs = String::new();
+        for inp in human_inputs
+            .iter()
+            .filter(|inp| inp.seq > prev_seq && cur_seq.is_none_or(|hi| inp.seq <= hi))
+        {
+            write_human_timeline_item(&mut span_inputs, inp, hp.summary_chars);
+        }
+        let cid = ckpt.checkpoint_id.as_str();
+        let ts = format_ts_minute(&ckpt.created_at);
+        let outcome = ckpt.outcome.trim();
+        let trace_attr = match resolve_checkpoint_trace_seq_bounds(ckpt, entries) {
+            (from, Some(to)) => format!(" trace=\"{from}..{to}\""),
+            (_, None) => String::new(),
+        };
+        let is_full_anchor = idx == boundary
+            || ckpt.compaction_status == ha_types::CheckpointCompactionStatus::Compacted
+            || prev_opt.is_none();
+        let body = if is_full_anchor {
+            crate::checkpoint_op::render_prompt_handoff_summary(&spine[..=idx], ckpt)
+        } else {
+            let prev = prev_opt.expect("prev exists");
+            render_delta_checkpoint_entry_body(&spine[..idx], prev, &spine[..=idx], ckpt)
+        };
+        let inputs_block = if span_inputs.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n### 本段用户输入{}", span_inputs)
+        };
+        let content = format!(
+            "<checkpoint-entry id=\"{cid}\"{trace_attr} outcome=\"{outcome}\" ts=\"{ts}\">\n{body}{inputs_block}\n\n回查：`checkpoint.op(action=\"read\", checkpointId=\"{cid}\", full=true)` 或 `checkpoint.op(action=\"trace\", checkpointId=\"{cid}\", keyword=\"...\")`\n</checkpoint-entry>"
+        );
+        out.push(ModelMessage {
+            role: ha_types::MessageRole::User,
+            content,
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        });
+    }
+    out
+}
+
 /// Splits the active checkpoint lineage into an append-only historical reference block
 /// (stable prefix) and a compact tail pointer block (active handoff + abandoned branches).
 pub fn render_handoff_parts(

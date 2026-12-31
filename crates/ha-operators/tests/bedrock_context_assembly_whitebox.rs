@@ -166,10 +166,16 @@ fn prefix_and_tail_circuits_respect_custom_history_recent_inputs_and_abandoned_c
         cached_live: None,
         recent_session_handoff: None,
     };
-    let prefix_plan = s5_turn_context_prefix_and_resume_plan()
+    let mut prefix_plan = s5_turn_context_prefix_and_resume_plan()
         .run(&prefix_ctx, TurnContextPrefixRequest { has_candidate_tail: false })
         .expect("prefix plan succeeds");
-    // Only the latest `history_recent = 3` checkpoints stay expanded (8 - 3 = 5 folded).
+    // Without a committed fold receipt, append-only assembly keeps history_boundary at 0.
+    assert_eq!(prefix_plan.layout.history_boundary, 0);
+    // An explicit budget fold collapses older checkpoints (8 - 3 = 5 folded).
+    let folded_through = prefix_plan
+        .layout
+        .fold_history_with_policy(&snap, &mut prefix_plan.messages, &policy);
+    assert_eq!(folded_through, Some("ckpt-05"));
     assert_eq!(prefix_plan.layout.history_boundary, 5);
 
     let failed_children = HashSet::new();

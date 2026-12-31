@@ -387,6 +387,8 @@ fn atomic_save_step_budget_retains_latest_10_paired_steps_excluding_save_trigger
         seen_goal_patch_seq: 0,
         folded_goal_patch_seq: 0,
         frozen_len: 2,
+        checkpoint_chain_start: 1,
+        checkpoint_chain_len: 0,
         history_boundary: 0,
         has_handoff: false,
         token_cursor: TokenCursor::default(),

@@ -376,8 +376,8 @@ pub const TURN_LAYERS: &[LayerRule] = &[
     SYSTEM,
     user(Persona, 0),
     user(Memory, 0),
-    user(Directive, 0),
     user(Checkpoints, 0),
+    user(Directive, 0),
     user(Active, 0),
     user(CheckpointPointer, 0),
     user(GoalPatchPointer, 0),
@@ -394,25 +394,46 @@ pub const INTAKE_LAYERS: &[LayerRule] = &[SYSTEM, user(IntakeReference, 0), user
 
 /// Only a live tail can contain native assistant/tool messages. The table orders
 /// the remaining layers and assigns roles, regardless of collection order.
+/// `Checkpoints` may hold multiple immutable append-only messages.
 #[derive(Default)]
-pub struct Layers(std::collections::BTreeMap<Layer, ModelMessage>);
+pub struct Layers(std::collections::BTreeMap<Layer, Vec<ModelMessage>>);
 
 impl Layers {
     pub fn contains(&self, key: Layer) -> bool {
-        self.0.contains_key(&key)
+        self.0.get(&key).is_some_and(|msgs| !msgs.is_empty())
+    }
+
+    pub fn count(&self, key: Layer) -> usize {
+        self.0.get(&key).map_or(0, Vec::len)
     }
 
     pub fn put(&mut self, key: Layer, content: String, images: Vec<ha_types::ImageAttachment>) {
         self.0.insert(
             key,
-            ModelMessage {
+            vec![ModelMessage {
                 role: MessageRole::User,
                 content,
                 images,
                 tool_calls: vec![],
                 tool_call_id: None,
-            },
+            }],
         );
+    }
+
+    pub fn push(&mut self, key: Layer, content: String, images: Vec<ha_types::ImageAttachment>) {
+        self.0.entry(key).or_default().push(ModelMessage {
+            role: MessageRole::User,
+            content,
+            images,
+            tool_calls: vec![],
+            tool_call_id: None,
+        });
+    }
+
+    pub fn extend_messages(&mut self, key: Layer, msgs: Vec<ModelMessage>) {
+        if !msgs.is_empty() {
+            self.0.entry(key).or_default().extend(msgs);
+        }
     }
 
     pub fn compose(
@@ -425,15 +446,17 @@ impl Layers {
         for rule in rules {
             if rule.layer == Active {
                 messages.append(&mut live);
-            } else if let Some(mut msg) = self.0.remove(&rule.layer) {
-                msg.role = rule.role;
-                if !messages
-                    .iter()
-                    .rev()
-                    .take(rule.dedup_tail)
-                    .any(|old| *old == msg)
-                {
-                    messages.push(msg);
+            } else if let Some(layer_msgs) = self.0.remove(&rule.layer) {
+                for mut msg in layer_msgs {
+                    msg.role = rule.role;
+                    if !messages
+                        .iter()
+                        .rev()
+                        .take(rule.dedup_tail)
+                        .any(|old| *old == msg)
+                    {
+                        messages.push(msg);
+                    }
                 }
             }
         }
