@@ -486,7 +486,13 @@ async fn run_daemon_cli(args: &[String], cfg: &KernelRuntimeConfig, ui_root: &Pa
     }
 }
 
-async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
+fn run_serve_isolated(
+    cfg: KernelRuntimeConfig,
+    ui_root: PathBuf,
+    inference_rt: tokio::runtime::Runtime,
+    control_rt: tokio::runtime::Runtime,
+    housekeeping_rt: tokio::runtime::Runtime,
+) {
     if let Err(err) = ha_server::daemon::ensure_node_identity(&cfg.data_root, None, None, cfg.port) {
         eprintln!("[ha-server][main] ensure_node_identity failed: {err}");
     }
@@ -540,7 +546,13 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     // Bind the HTTP listener BEFORE replaying historical task WALs so macOS DaemonManager,
     // `daemon upgrade`, and `guardian` health probes (<15s deadline) never hit Connection Refused
     // during cold/OTA startup on multi-thousand-task data roots.
-    let runtime = KernelRuntime::new_deferred_boot_recovery(cfg.clone());
+    // Isolate control-plane HTTP/SSE, inference turn execution, and background housekeeping
+    // into 3 separate Tokio runtimes so blocking disk I/O in one plane never starves `/api/health`.
+    let runtime = {
+        let _enter = inference_rt.enter();
+        KernelRuntime::new_deferred_boot_recovery(cfg.clone())
+    };
+    runtime.bind_inference_runtime(inference_rt.handle().clone());
     if let Err(err) = runtime.reload_runtime_settings_from_disk() {
         eprintln!("[ha-server][main] reload_runtime_settings_from_disk warning: {err}");
     }
@@ -549,7 +561,10 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
     }
     let tier_profile = runtime.power_tier_profile();
     #[cfg(feature = "bundled-plugins")]
-    ha_plugins::install_default_plugins(&runtime);
+    {
+        let _enter = inference_rt.enter();
+        ha_plugins::install_default_plugins(&runtime);
+    }
     eprintln!(
         "[ha-server][boot] ts={} version={} pid={} exe={}",
         chrono::Utc::now().to_rfc3339(),
@@ -566,194 +581,228 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         effective_ui_root,
         Arc::new(AllowAllPolicy),
     );
+    let inference_handle = inference_rt.handle().clone();
+    let housekeeping_handle = housekeeping_rt.handle().clone();
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
-    let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
-        Ok(l) => l,
-        Err(err) => {
-            eprintln!("humanagent-rs startup failed: failed to bind TCP listener on {bind_addr}: {err}");
-            std::process::exit(1);
-        }
-    };
-    let local = match listener.local_addr() {
-        Ok(l) => l,
-        Err(err) => {
-            eprintln!("humanagent-rs startup failed: failed to get local address: {err}");
-            std::process::exit(1);
-        }
-    };
-    let mode_label = if cfg.headless { "headless" } else { "embedded-ui" };
-    println!(
-        "HumanAgent Rust Daemon listening on http://{local} [mode: {mode_label}, acp: /acp, concurrency: {}, context: {}]",
-        cfg.max_concurrent_tasks, cfg.context_window_tokens
-    );
-    {
-        let boot_rt = Arc::clone(&runtime);
-        let boot_data_root = cfg.data_root.clone();
-        tokio::spawn(async move {
-            let boot_t0 = std::time::Instant::now();
-            boot_rt.complete_deferred_boot_recovery().await;
-            eprintln!(
-                "[ha-server][boot] deferred boot recovery completed in {}ms (bootReady={})",
-                boot_t0.elapsed().as_millis(),
-                boot_rt.is_boot_recovery_ready()
-            );
-            if !boot_rt.is_boot_recovery_ready() || boot_rt.is_restarting_freeze() {
-                return;
+    let serve_cfg = cfg.clone();
+    control_rt.block_on(async move {
+        let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
+            Ok(l) => l,
+            Err(err) => {
+                eprintln!(
+                    "humanagent-rs startup failed: failed to bind TCP listener on {bind_addr}: {err}"
+                );
+                std::process::exit(1);
             }
-            if ha_server::daemon::confirm_post_upgrade_boot_healthy(&boot_data_root) {
-                println!("Post-upgrade boot verification succeeded; watchdog disarmed.");
+        };
+        let local = match listener.local_addr() {
+            Ok(l) => l,
+            Err(err) => {
+                eprintln!("humanagent-rs startup failed: failed to get local address: {err}");
+                std::process::exit(1);
             }
-            match ha_runtime::plugin_host::SidecarPluginDiscovery::discover_and_start_active(
-                &boot_rt.plugin_host,
-            )
-            .await
-            {
-                Ok(report) => {
-                    if !report.spawned.is_empty() || !report.errors.is_empty() {
-                        eprintln!(
-                            "[ha-server][main] sidecar discovery: discovered={} spawned={} skipped={} errors={}",
-                            report.discovered,
-                            report.spawned.len(),
-                            report.skipped.len(),
-                            report.errors.len()
-                        );
-                    }
-                    for err in report.errors {
-                        eprintln!("[ha-server][main] sidecar discovery warning: {err}");
-                    }
+        };
+        let mode_label = if serve_cfg.headless { "headless" } else { "embedded-ui" };
+        println!(
+            "HumanAgent Rust Daemon listening on http://{local} [mode: {mode_label}, acp: /acp, concurrency: {}, context: {}, planes: control+inference+housekeeping]",
+            serve_cfg.max_concurrent_tasks, serve_cfg.context_window_tokens
+        );
+        {
+            let boot_rt = Arc::clone(&runtime);
+            let boot_data_root = serve_cfg.data_root.clone();
+            let hk_boot = housekeeping_handle.clone();
+            inference_handle.spawn(async move {
+                let boot_t0 = std::time::Instant::now();
+                boot_rt.complete_deferred_boot_recovery().await;
+                eprintln!(
+                    "[ha-server][boot] deferred boot recovery completed in {}ms (bootReady={})",
+                    boot_t0.elapsed().as_millis(),
+                    boot_rt.is_boot_recovery_ready()
+                );
+                if !boot_rt.is_boot_recovery_ready() || boot_rt.is_restarting_freeze() {
+                    return;
                 }
-                Err(err) => {
-                    eprintln!("[ha-server][main] sidecar discovery failed: {err}");
-                }
-            }
-            if boot_rt.power_tier_profile().enable_patrol_comparator {
-                boot_rt.restore_and_spawn_patrol_jobs();
-            }
-            release_unused_allocator_pages();
-            if !boot_rt.get_startup_inference_gate().paused {
-                let proj_rt = Arc::clone(&boot_rt);
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                    if !proj_rt.is_restarting_freeze()
-                        && !proj_rt.get_startup_inference_gate().paused
-                    {
-                        proj_rt.check_boot_projects().await;
+                let hk_post = hk_boot.clone();
+                hk_boot.spawn(async move {
+                    if ha_server::daemon::confirm_post_upgrade_boot_healthy(&boot_data_root) {
+                        println!("Post-upgrade boot verification succeeded; watchdog disarmed.");
                     }
-                });
-            }
-            if boot_rt.is_active_ceo_node() && boot_rt.is_peripheral_plugin_allowed("qqbot") {
-                let qqbot_rt = Arc::clone(&boot_rt);
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    let st = qqbot_rt.qqbot_status().await;
-                    if st.get("sdkInstalled").and_then(|v| v.as_bool()).unwrap_or(false)
-                        && st.get("hasCredentials").and_then(|v| v.as_bool()).unwrap_or(false)
-                        && !st.get("gatewayConnected").and_then(|v| v.as_bool()).unwrap_or(false)
+                    match ha_runtime::plugin_host::SidecarPluginDiscovery::discover_and_start_active(
+                        &boot_rt.plugin_host,
+                    )
+                    .await
                     {
-                        if let Err(err) = qqbot_rt.qqbot_start_gateway(qqbot_port).await {
-                            eprintln!("[qqbot] background gateway auto-start failed: {err}");
+                        Ok(report) => {
+                            if !report.spawned.is_empty() || !report.errors.is_empty() {
+                                eprintln!(
+                                    "[ha-server][main] sidecar discovery: discovered={} spawned={} skipped={} errors={}",
+                                    report.discovered,
+                                    report.spawned.len(),
+                                    report.skipped.len(),
+                                    report.errors.len()
+                                );
+                            }
+                            for err in report.errors {
+                                eprintln!("[ha-server][main] sidecar discovery warning: {err}");
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[ha-server][main] sidecar discovery failed: {err}");
                         }
                     }
+                    if boot_rt.power_tier_profile().enable_patrol_comparator {
+                        boot_rt.restore_and_spawn_patrol_jobs();
+                    }
+                    release_unused_allocator_pages();
+                    if !boot_rt.get_startup_inference_gate().paused {
+                        let proj_rt = Arc::clone(&boot_rt);
+                        hk_post.spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                            if !proj_rt.is_restarting_freeze()
+                                && !proj_rt.get_startup_inference_gate().paused
+                            {
+                                proj_rt.check_boot_projects().await;
+                            }
+                        });
+                    }
+                    if boot_rt.is_active_ceo_node() && boot_rt.is_peripheral_plugin_allowed("qqbot") {
+                        let qqbot_rt = Arc::clone(&boot_rt);
+                        hk_post.spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            let st = qqbot_rt.qqbot_status().await;
+                            if st.get("sdkInstalled").and_then(|v| v.as_bool()).unwrap_or(false)
+                                && st.get("hasCredentials").and_then(|v| v.as_bool()).unwrap_or(false)
+                                && !st.get("gatewayConnected").and_then(|v| v.as_bool()).unwrap_or(false)
+                            {
+                                if let Err(err) = qqbot_rt.qqbot_start_gateway(qqbot_port).await {
+                                    eprintln!("[qqbot] background gateway auto-start failed: {err}");
+                                }
+                            }
+                        });
+                    }
                 });
-            }
-        });
-    }
-    {
-        let rt_lkg = Arc::clone(&runtime);
-        let lkg_data_root = cfg.data_root.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                release_unused_allocator_pages();
-                if !rt_lkg.is_boot_recovery_ready() {
-                    continue;
+            });
+        }
+        {
+            let rt_lkg = Arc::clone(&runtime);
+            let lkg_data_root = serve_cfg.data_root.clone();
+            housekeeping_handle.spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    release_unused_allocator_pages();
+                    if !rt_lkg.is_boot_recovery_ready() {
+                        continue;
+                    }
+                    let rt_sweep = Arc::clone(&rt_lkg);
+                    let root_sweep = lkg_data_root.clone();
+                    let sweep_res = tokio::task::spawn_blocking(move || {
+                        let plugins_res = if !rt_sweep.is_restarting_freeze() {
+                            Some(rt_sweep.plugin_host.sweep_observing_plugins())
+                        } else {
+                            None
+                        };
+                        let uptime = rt_sweep.uptime_secs();
+                        let ok_reqs = rt_sweep.successful_requests_count();
+                        let lkg_promoted =
+                            ha_server::daemon::maybe_auto_promote_lkg(&root_sweep, uptime, ok_reqs);
+                        (plugins_res, lkg_promoted)
+                    })
+                    .await;
+                    match sweep_res {
+                        Ok((plugins_res, lkg_promoted)) => {
+                            if let Some(res) = plugins_res {
+                                match res {
+                                    Ok(promoted) if !promoted.is_empty() => {
+                                        eprintln!(
+                                            "[plugin-host] auto-promoted observing plugins to LKG: {promoted:?}"
+                                        );
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        eprintln!(
+                                            "[plugin-host] sweep_observing_plugins failed: {err}"
+                                        );
+                                    }
+                                }
+                            }
+                            if let Some(promoted) = lkg_promoted {
+                                rt_lkg.broadcast_update("daemon.lkg_promoted", promoted);
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[ha-server][housekeeping] lkg/plugin sweep join failed: {err}");
+                        }
+                    }
                 }
-                if !rt_lkg.is_restarting_freeze() {
-                    match rt_lkg.plugin_host.sweep_observing_plugins() {
-                        Ok(promoted) if !promoted.is_empty() => {
+            });
+        }
+        if tier_profile.enable_wifi_ota_auto_download {
+            let rt_ota = Arc::clone(&runtime);
+            housekeeping_handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                loop {
+                    if rt_ota.is_boot_recovery_ready() {
+                        drop(ha_server::node_proxy::run_wifi_ota_auto_download_once(&rt_ota).await);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+                }
+            });
+        }
+        {
+            let rt_compact = Arc::clone(&runtime);
+            housekeeping_handle.spawn(async move {
+                // Low-peak daily maintenance: first pass after 6h, then every 24h.
+                tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+                loop {
+                    let rt_pass = Arc::clone(&rt_compact);
+                    let result = tokio::task::spawn_blocking(move || {
+                        let archive_days = rt_pass
+                            .bedrock_tunables()
+                            .storage_and_boot
+                            .auto_archive_after_days;
+                        rt_pass.run_compaction(archive_days, None, false)
+                    })
+                    .await;
+                    match result {
+                        Ok(Ok(report)) => {
                             eprintln!(
-                                "[plugin-host] auto-promoted observing plugins to LKG: {promoted:?}"
+                                "[compactor] daily compaction finished: tasks_packed={} tickets {}=>{} bugs {}=>{} bytes_saved~{}",
+                                report.tasks_packed,
+                                report.tickets_before_lines,
+                                report.tickets_after_lines,
+                                report.bugs_before_lines,
+                                report.bugs_after_lines,
+                                report.bytes_saved_estimate
                             );
                         }
-                        Ok(_) => {}
-                        Err(err) => {
-                            eprintln!("[plugin-host] sweep_observing_plugins failed: {err}");
-                        }
+                        Ok(Err(err)) => eprintln!("[compactor] daily compaction failed: {err}"),
+                        Err(err) => eprintln!("[compactor] daily compaction join failed: {err}"),
                     }
-                }
-                let uptime = rt_lkg.uptime_secs();
-                let ok_reqs = rt_lkg.successful_requests_count();
-                if let Some(promoted) =
-                    ha_server::daemon::maybe_auto_promote_lkg(&lkg_data_root, uptime, ok_reqs)
-                {
-                    rt_lkg.broadcast_update("daemon.lkg_promoted", promoted);
-                }
-            }
-        });
-    }
-    if tier_profile.enable_wifi_ota_auto_download {
-        let rt_ota = Arc::clone(&runtime);
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            loop {
-                if rt_ota.is_boot_recovery_ready() {
-                    drop(ha_server::node_proxy::run_wifi_ota_auto_download_once(&rt_ota).await);
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(120)).await;
-            }
-        });
-    }
-    {
-        let rt_compact = Arc::clone(&runtime);
-        tokio::spawn(async move {
-            // Low-peak daily maintenance: first pass after 6h, then every 24h.
-            tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
-            loop {
-                let rt_pass = Arc::clone(&rt_compact);
-                let result = tokio::task::spawn_blocking(move || {
-                    let archive_days = rt_pass
+                    let cadence_hours = rt_compact
                         .bedrock_tunables()
                         .storage_and_boot
-                        .auto_archive_after_days;
-                    rt_pass.run_compaction(archive_days, None, false)
-                })
-                .await;
-                match result {
-                    Ok(Ok(report)) => {
-                        eprintln!(
-                            "[compactor] daily compaction finished: tasks_packed={} tickets {}=>{} bugs {}=>{} bytes_saved~{}",
-                            report.tasks_packed,
-                            report.tickets_before_lines,
-                            report.tickets_after_lines,
-                            report.bugs_before_lines,
-                            report.bugs_after_lines,
-                            report.bytes_saved_estimate
-                        );
-                    }
-                    Ok(Err(err)) => eprintln!("[compactor] daily compaction failed: {err}"),
-                    Err(err) => eprintln!("[compactor] daily compaction join failed: {err}"),
+                        .compaction_cadence_hours
+                        .clamp(1, 168);
+                    tokio::time::sleep(std::time::Duration::from_secs(cadence_hours * 3600)).await;
                 }
-                let cadence_hours = rt_compact
-                    .bedrock_tunables()
-                    .storage_and_boot
-                    .compaction_cadence_hours
-                    .clamp(1, 168);
-                tokio::time::sleep(std::time::Duration::from_secs(cadence_hours * 3600)).await;
-            }
-        });
-    }
-    let lock_path = cfg.data_root.join("runtime.lock");
-    let shutdown = wait_for_shutdown_signal(Arc::clone(&runtime), lock_path);
-    if let Err(err) = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await
-    {
-        eprintln!("humanagent-rs startup failed: axum server failed: {err}");
-        std::process::exit(1);
-    }
+            });
+        }
+        let lock_path = serve_cfg.data_root.join("runtime.lock");
+        let shutdown = wait_for_shutdown_signal(Arc::clone(&runtime), lock_path);
+        if let Err(err) = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown)
+        .await
+        {
+            eprintln!("humanagent-rs startup failed: axum server failed: {err}");
+            std::process::exit(1);
+        }
+    });
+    housekeeping_rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    inference_rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    drop(control_rt);
 }
 
 /// SIGTERM/SIGINT handler for the `serve` loop owned by the macOS App: freeze new scheduling,
@@ -1038,16 +1087,13 @@ async fn run_guardian_cli(args: &[String]) {
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let is_guardian = args.first().map(String::as_str) == Some("guardian");
-    let (_tier, worker_threads, max_blocking_threads, _cache_cap) = if is_guardian {
-        ("guardian", 1, 2, 1)
-    } else {
-        let power_tier = detect_startup_power_tier(&args);
-        ha_runtime::adaptive_host_profile_for_tier(power_tier)
-    };
-    let rt = match tokio::runtime::Builder::new_multi_thread()
+fn build_named_runtime(
+    name: &'static str,
+    worker_threads: usize,
+    max_blocking_threads: usize,
+) -> tokio::runtime::Runtime {
+    match tokio::runtime::Builder::new_multi_thread()
+        .thread_name(name)
         .worker_threads(worker_threads)
         .max_blocking_threads(max_blocking_threads)
         .enable_all()
@@ -1055,10 +1101,47 @@ fn main() {
     {
         Ok(r) => r,
         Err(err) => {
-            eprintln!("humanagent-rs startup failed: failed to build tokio runtime: {err}");
+            eprintln!("humanagent-rs startup failed: failed to build tokio runtime ({name}): {err}");
             std::process::exit(1);
         }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(String::as_str).unwrap_or("serve");
+    let action = resolve_server_cli_action(cmd);
+    if action == ServerCliAction::Serve {
+        let power_tier = detect_startup_power_tier(&args);
+        let (_tier, worker_threads, max_blocking_threads, _cache_cap) =
+            ha_runtime::adaptive_host_profile_for_tier(power_tier);
+        let (aux_workers, aux_blocking) =
+            if power_tier == ha_operators::system_metrics_op::PowerTier::UltraLowPower {
+                (1, 4)
+            } else {
+                (2, 8)
+            };
+        let inference_rt =
+            build_named_runtime("ha-inference", worker_threads, max_blocking_threads);
+        let housekeeping_rt = build_named_runtime("ha-housekeeping", aux_workers, aux_blocking);
+        let control_rt = build_named_runtime("ha-control", aux_workers, aux_blocking);
+        let cfg =
+            resolve_kernel_config(Some(ha_server::cli_client::parse_cli_config_overrides(&args)));
+        let ui_root = read_arg(&args, "--ui-root")
+            .or_else(|| std::env::var("HUMANAGENT_UI_ROOT").ok())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.data_root.join("ui"));
+        run_serve_isolated(cfg, ui_root, inference_rt, control_rt, housekeeping_rt);
+        return;
+    }
+    let is_guardian = action == ServerCliAction::Guardian;
+    let (_tier, worker_threads, max_blocking_threads, _cache_cap) = if is_guardian {
+        ("guardian", 1, 2, 1)
+    } else {
+        let power_tier = detect_startup_power_tier(&args);
+        ha_runtime::adaptive_host_profile_for_tier(power_tier)
     };
+    let rt = build_named_runtime("ha-cli", worker_threads, max_blocking_threads);
     rt.block_on(async_main(args));
 }
 
@@ -1129,8 +1212,6 @@ async fn async_main(args: Vec<String>) {
                 .unwrap_or_else(|| cfg.data_root.join("ui"));
             if action == ServerCliAction::Daemon {
                 run_daemon_cli(&args, &cfg, &ui_root).await;
-            } else {
-                run_serve(cfg, ui_root).await;
             }
         }
     }

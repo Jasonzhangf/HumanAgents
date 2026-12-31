@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/repro-plane-iso-20261231",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0299",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "crates/ha-runtime/src/lib.rs",
+    "crates/ha-runtime/src/task_lifecycle/mod.rs",
+    "crates/ha-runtime/src/turn_loop/terminal_compaction.rs",
+    "crates/ha-server/src/main.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "grep -q \"bind_inference_runtime\" crates/ha-runtime/src/lib.rs && PATH=\"/Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH\" RUSTC=\"/Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc\" cargo test --quiet -p ha-server --test runtime_plane_isolation_blackbox inference_runtime_handle_routes_work_off_control_plane",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T12:02:23Z"
+  },
+  "blackbox_repro": {
+    "cmd": "grep -q \"run_serve_isolated\" crates/ha-server/src/main.rs && PATH=\"/Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH\" RUSTC=\"/Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc\" cargo test --quiet -p ha-server --test runtime_plane_isolation_blackbox control_plane_health_stays_responsive_when_inference_and_housekeeping_workers_are_blocked",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T12:02:23Z"
+  },
+  "whitebox_green": {
+    "cmd": "grep -q \"bind_inference_runtime\" crates/ha-runtime/src/lib.rs && PATH=\"/Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH\" RUSTC=\"/Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc\" cargo test --quiet -p ha-server --test runtime_plane_isolation_blackbox inference_runtime_handle_routes_work_off_control_plane",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.02s\n\n",
+    "stderr_tail": "^^^^^^^^^^^^^^\n   |\nnote: the name `build_pi_prompt_payload` in the value namespace is supposed to be publicly re-exported here\n  --> crates/ha-plugins/src/pi_backend/mod.rs:31:9\n   |\n31 | pub use cli_args::*;\n   |         ^^^^^^^^^^^\nnote: but the private item here shadows it\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:16\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                ^^^^^^^^^^^^^^^^^^^^^^^\n   = note: `#[warn(hidden_glob_reexports)]` on by default\n\nwarning: private item shadows public glob re-export\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n   |\nnote: the name `PiPromptPayloadInput` in the type namespace is supposed to be publicly re-exported here\n  --> crates/ha-plugins/src/pi_backend/mod.rs:31:9\n   |\n31 | pub use cli_args::*;\n   |         ^^^^^^^^^^^\nnote: but the private item here shadows it\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n\n",
+    "ran_at": "2026-12-31T12:05:35Z"
+  },
+  "blackbox_green": {
+    "cmd": "grep -q \"run_serve_isolated\" crates/ha-server/src/main.rs && PATH=\"/Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH\" RUSTC=\"/Users/fanzhang/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc\" cargo test --quiet -p ha-server --test runtime_plane_isolation_blackbox control_plane_health_stays_responsive_when_inference_and_housekeeping_workers_are_blocked",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.02s\n\n",
+    "stderr_tail": "^^^^^^^^^^^^^^\n   |\nnote: the name `build_pi_prompt_payload` in the value namespace is supposed to be publicly re-exported here\n  --> crates/ha-plugins/src/pi_backend/mod.rs:31:9\n   |\n31 | pub use cli_args::*;\n   |         ^^^^^^^^^^^\nnote: but the private item here shadows it\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:16\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                ^^^^^^^^^^^^^^^^^^^^^^^\n   = note: `#[warn(hidden_glob_reexports)]` on by default\n\nwarning: private item shadows public glob re-export\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n   |\nnote: the name `PiPromptPayloadInput` in the type namespace is supposed to be publicly re-exported here\n  --> crates/ha-plugins/src/pi_backend/mod.rs:31:9\n   |\n31 | pub use cli_args::*;\n   |         ^^^^^^^^^^^\nnote: but the private item here shadows it\n  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n\n",
+    "ran_at": "2026-12-31T12:05:35Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 631,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 334,
+    "sealed_refs": 8,
+    "indexed_files": 299,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T12:05:39Z",
+  "bug_bound_at": "2026-12-31T12:02:31Z",
+  "verified_at": "2026-12-31T12:05:39Z"
+}
