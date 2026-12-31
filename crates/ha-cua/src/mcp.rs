@@ -2,6 +2,7 @@
 
 use crate::engine::CuaEngine;
 use crate::platform::PlatformBackend;
+use crate::tables::{lookup_mcp_method, lookup_mcp_tool, CuaMcpMethodKind, CuaMcpToolKind};
 use crate::types::{CuaError, CuaErrorCode, OpOutput, OpRequest};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -98,8 +99,8 @@ fn handle_tool_call<B: PlatformBackend>(engine: &mut CuaEngine<B>, params: &Valu
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
-    match name {
-        "cua_op" => {
+    match lookup_mcp_tool(name) {
+        Some(CuaMcpToolKind::Op) => {
             let op = match args.get("op").and_then(Value::as_str) {
                 Some(s) => s.to_string(),
                 None => return error_tool_result(&CuaError::invalid("cua_op requires string `op`")),
@@ -110,7 +111,7 @@ fn handle_tool_call<B: PlatformBackend>(engine: &mut CuaEngine<B>, params: &Valu
                 Err(err) => error_tool_result(&err),
             }
         }
-        "cua_batch" => {
+        Some(CuaMcpToolKind::Batch) => {
             let raw_ops = match args.get("ops").and_then(Value::as_array) {
                 Some(arr) => arr,
                 None => return error_tool_result(&CuaError::invalid("cua_batch requires array `ops`")),
@@ -158,7 +159,7 @@ fn handle_tool_call<B: PlatformBackend>(engine: &mut CuaEngine<B>, params: &Valu
                 "content": content
             })
         }
-        "cua_reset" => {
+        Some(CuaMcpToolKind::Reset) => {
             let res = engine.reset();
             json!({
                 "isError": false,
@@ -168,9 +169,9 @@ fn handle_tool_call<B: PlatformBackend>(engine: &mut CuaEngine<B>, params: &Valu
                 }]
             })
         }
-        other => error_tool_result(&CuaError::new(
+        None => error_tool_result(&CuaError::new(
             CuaErrorCode::UnknownOp,
-            format!("Unknown MCP tool `{other}`"),
+            format!("Unknown MCP tool `{name}`"),
         )),
     }
 }
@@ -215,8 +216,8 @@ pub fn run_stdio_server<B: PlatformBackend>(engine: &mut CuaEngine<B>) -> io::Re
             continue;
         };
 
-        let response = match method {
-            "initialize" => json!({
+        let response = match lookup_mcp_method(method) {
+            Some(CuaMcpMethodKind::Initialize) => json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
@@ -229,25 +230,25 @@ pub fn run_stdio_server<B: PlatformBackend>(engine: &mut CuaEngine<B>) -> io::Re
                     "instructions": "Native Rust macOS Computer Use server. Call cua_op with {\"op\":\"help\"} before issuing desktop operations, or {\"op\":\"capabilities\"} to check permissions."
                 }
             }),
-            "ping" => json!({
+            Some(CuaMcpMethodKind::Ping) => json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {}
             }),
-            "tools/list" => json!({
+            Some(CuaMcpMethodKind::ToolsList) => json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": { "tools": tool_definitions() }
             }),
-            "tools/call" => json!({
+            Some(CuaMcpMethodKind::ToolsCall) => json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": handle_tool_call(engine, &params)
             }),
-            other => json!({
+            None => json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "error": { "code": -32601, "message": format!("Method not found: {other}") }
+                "error": { "code": -32601, "message": format!("Method not found: {method}") }
             }),
         };
 

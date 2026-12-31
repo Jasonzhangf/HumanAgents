@@ -1593,15 +1593,7 @@ impl PlatformBackend for MacosBackend {
         if rc != 0 || png_ptr.is_null() {
             let code_str = read_c_err(&code_buf);
             let msg_str = read_c_err(&msg_buf);
-            let code = match code_str.as_str() {
-                "PERMISSION_DENIED" => CuaErrorCode::PermissionDenied,
-                "WINDOW_UNAVAILABLE" => CuaErrorCode::WindowUnavailable,
-                "WINDOW_CHANGED" => CuaErrorCode::WindowChanged,
-                "CAPTURE_TIMEOUT" => CuaErrorCode::CaptureTimeout,
-                "CAPTURE_TOO_LARGE" => CuaErrorCode::CaptureTooLarge,
-                "INVALID_ARGUMENT" => CuaErrorCode::InvalidArgument,
-                _ => CuaErrorCode::InternalError,
-            };
+            let code = crate::tables::lookup_capture_error_code(&code_str);
             return Err(CuaError::new(code, msg_str));
         }
 

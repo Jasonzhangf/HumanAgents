@@ -23,20 +23,7 @@ pub(crate) fn ensure_pi_step_controller_extension(data_root: &Path) -> Result<Pa
     Ok(path)
 }
 
-/// Built-in HumanAgent filesystem/shell tool names superseded by Pi's native tools.
-fn is_pi_builtin_superseded_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "read_file"
-            | "write_file"
-            | "edit_file"
-            | "run_command"
-            | "list_dir"
-            | "search_files"
-            | "grep_files"
-            | "find_files"
-    )
-}
+use ha_operators::pi_cli_op::is_pi_builtin_superseded_tool;
 
 /// Builds the serialized `HA_PI_KERNEL_TOOLS_JSON` descriptor list plus a prompt-friendly
 /// `(wire_name, kernel_name)` table so the model knows exact `ha_*` tool names.

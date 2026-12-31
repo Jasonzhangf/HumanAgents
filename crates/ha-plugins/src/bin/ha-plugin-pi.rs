@@ -24,8 +24,8 @@ impl SidecarHandler for PiSidecarHandler {
         params: Value,
     ) -> SidecarRpcFuture<'a> {
         Box::pin(async move {
-            match method {
-                "backend.describe" => Ok(json!({
+            match ha_types::ExecutionBackendRpcMethod::parse_wire(method) {
+                Some(ha_types::ExecutionBackendRpcMethod::Describe) => Ok(json!({
                     "ok": true,
                     "pluginId": cfg.plugin_id,
                     "version": cfg.version,
@@ -41,14 +41,14 @@ impl SidecarHandler for PiSidecarHandler {
                         "backend.invoke_probe"
                     ]
                 })),
-                "backend.resolve_binary" => match resolve_pi_binary() {
+                Some(ha_types::ExecutionBackendRpcMethod::ResolveBinary) => match resolve_pi_binary() {
                     Ok(path) => Ok(json!({
                         "ok": true,
                         "binaryPath": path.display().to_string(),
                     })),
                     Err(err) => Err(rpc_internal_error(err)),
                 },
-                "backend.list_models" => {
+                Some(ha_types::ExecutionBackendRpcMethod::ListModels) => {
                     if cfg.is_rehearsal_mode() {
                         return Ok(json!({
                             "ok": true,
@@ -64,7 +64,7 @@ impl SidecarHandler for PiSidecarHandler {
                         "models": models,
                     }))
                 }
-                "backend.clear_session" => {
+                Some(ha_types::ExecutionBackendRpcMethod::ClearSession) => {
                     let data_root = optional_str_param(&params, "dataDir")
                         .map(PathBuf::from)
                         .unwrap_or_else(|| cfg.data_dir.clone());
@@ -105,7 +105,7 @@ impl SidecarHandler for PiSidecarHandler {
                         "sessionDir": sess_dir.display().to_string(),
                     }))
                 }
-                "backend.invoke_probe" => {
+                Some(ha_types::ExecutionBackendRpcMethod::InvokeProbe) => {
                     let model = require_str_param(&params, "model")?;
                     let effort = optional_str_param(&params, "effort");
                     if cfg.is_rehearsal_mode() {
@@ -134,7 +134,7 @@ impl SidecarHandler for PiSidecarHandler {
                         "latencyMs": latency_ms,
                     }))
                 }
-                _ => Err(rpc_method_not_found(method)),
+                None => Err(rpc_method_not_found(method)),
             }
         })
     }

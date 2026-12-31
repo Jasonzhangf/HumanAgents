@@ -1,5 +1,4 @@
 use ha_runtime::patrol_jobs::{
-    BUILTIN_HOST_CLUSTER_HEALTH_SCRIPT,
     CreatePatrolJobParams, PatrolTriggerPayload, UpdatePatrolJobParams,
 };
 use ha_runtime::plugins::{PatrolPlugin, PluginFuture};
@@ -645,9 +644,7 @@ impl DefaultPatrolPlugin {
         cwd: Option<PathBuf>,
     ) -> (bool, Option<i32>, String, String) {
         let trimmed = script_cmd.trim();
-        if trimmed == BUILTIN_HOST_CLUSTER_HEALTH_SCRIPT
-            || trimmed == "builtin:global-resource-check"
-        {
+        if ha_types::is_builtin_host_cluster_health_script(trimmed) {
             let (code, out, err) = self.run_builtin_host_cluster_health_probe(rt);
             return (false, Some(code), out, err);
         }
@@ -709,9 +706,7 @@ impl DefaultPatrolPlugin {
     ) -> (bool, Option<i32>, String, String) {
         let trimmed = script_cmd.trim().to_string();
         let bounded = timeout_secs.clamp(5, 600);
-        if trimmed == BUILTIN_HOST_CLUSTER_HEALTH_SCRIPT
-            || trimmed == "builtin:global-resource-check"
-        {
+        if ha_types::is_builtin_host_cluster_health_script(&trimmed) {
             let rt_bg = Arc::clone(rt);
             return tokio::task::spawn_blocking(move || {
                 let (code, out, err) = DefaultPatrolPlugin.run_builtin_host_cluster_health_probe(&rt_bg);
@@ -1175,10 +1170,10 @@ impl DefaultPatrolPlugin {
             self.read_patrol_playbook(rt, &job_with_pb.project_id, &job_with_pb.id);
 
         let is_direct_ceo_resource_crisis = payload.is_some()
-            && matches!(
-                job_with_pb.script_command.as_deref().map(str::trim),
-                Some("builtin:host-cluster-health") | Some("builtin:global-resource-check")
-            );
+            && job_with_pb
+                .script_command
+                .as_deref()
+                .is_some_and(ha_types::is_builtin_host_cluster_health_script);
         let executor_agent = if is_direct_ceo_resource_crisis {
             ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
         } else {
@@ -1553,10 +1548,10 @@ impl DefaultPatrolPlugin {
                         PatrolCheckStatus::Degraded | PatrolCheckStatus::Blocked
                     )
                 });
-                let last_status_failed = matches!(
-                    job.last_status.as_deref(),
-                    Some("failed") | Some("degraded")
-                );
+                let last_status_failed = job
+                    .last_status
+                    .as_deref()
+                    .is_some_and(ha_types::is_patrol_failed_last_status);
                 let has_recent_change = job.last_status.as_deref() == Some("changed")
                     || job.delta_log.last().is_some_and(|d| d.changed);
                 let open_action_item_count = job

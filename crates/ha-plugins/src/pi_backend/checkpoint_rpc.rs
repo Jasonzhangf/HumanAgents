@@ -10,6 +10,10 @@ use super::{
     extract_pi_tool_result_preview, stop_failure_error, unsettled_difference_error, PiRequest,
     CANCELLED_REASON, SNAPSHOT_DISABLED_NOTE,
 };
+use ha_operators::pi_cli_op::{
+    is_pi_failed_stop_reason, parse_pi_ctrl_http_header, parse_pi_ctrl_http_route,
+    PiCtrlHttpHeader, PiCtrlHttpRoute,
+};
 use ha_operators::subjects::s5_tool_sandbox::{
     s5_tool_sandbox_plan, AdmittedToolExecution, ToolSandboxContext, ToolSandboxRequest,
 };
@@ -224,14 +228,18 @@ async fn read_http_post_json(
             .read_line(&mut line)
             .await
             .map_err(|e| format!("读取控制请求头失败：{e}"))?;
-        if read == 0 || line == "\r\n" || line == "\n" {
+        if read == 0 || line.trim_matches(['\r', '\n']).is_empty() {
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse::<usize>().unwrap_or(0);
-            } else if k.trim().eq_ignore_ascii_case("x-ha-ctrl-token") {
-                token = Some(v.trim().to_string());
+            match parse_pi_ctrl_http_header(k) {
+                Some(PiCtrlHttpHeader::ContentLength) => {
+                    content_length = v.trim().parse::<usize>().unwrap_or(0);
+                }
+                Some(PiCtrlHttpHeader::CtrlToken) => {
+                    token = Some(v.trim().to_string());
+                }
+                None => {}
             }
         }
     }
@@ -320,8 +328,8 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
             return;
         }
 
-        let (status_line, reply) = match path.as_str() {
-            "/tool-guard" => {
+        let (status_line, reply) = match parse_pi_ctrl_http_route(&path) {
+            Some(PiCtrlHttpRoute::ToolGuard) => {
                 let tool_name = body.get("toolName").and_then(Value::as_str).unwrap_or("");
                 let input = body.get("input").unwrap_or(&Value::Null);
                 let st = state.lock().await;
@@ -341,7 +349,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                 };
                 ("200 OK", resp)
             }
-            "/kernel-tool" => {
+            Some(PiCtrlHttpRoute::KernelTool) => {
                 let call_id = body
                     .get("callId")
                     .and_then(Value::as_str)
@@ -494,8 +502,11 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
                 };
                 ("200 OK", resp)
             }
-            "/step-end" => ("200 OK", self.handle_pi_step_end(&state, &abort_rx, &body).await),
-            _ => (
+            Some(PiCtrlHttpRoute::StepEnd) => (
+                "200 OK",
+                self.handle_pi_step_end(&state, &abort_rx, &body).await,
+            ),
+            None => (
                 "404 Not Found",
                 json!({ "error": format!("unknown controller route: {path}") }),
             ),
@@ -644,7 +655,7 @@ impl PiCheckpointRpcHostExt for KernelRuntime {
         }
 
         if message.get("role").and_then(Value::as_str) == Some("assistant")
-            && !matches!(stop_reason, "error" | "aborted")
+            && !is_pi_failed_stop_reason(stop_reason)
         {
             let Some(snap) = self.store.rebuild_task_snapshot(&task_id) else {
                 let reason = format!("找不到任务快照：{task_id}");

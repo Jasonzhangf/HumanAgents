@@ -1271,7 +1271,7 @@ impl DefaultHotOverridePlugin {
         let entries = rt.store.replay(&rt.store.journal_path(shadow_task_id));
         let tool_trace: Vec<Value> = entries
             .iter()
-            .filter(|e| matches!(e.kind.as_str(), "tool.result" | "turn.ended" | "turn.failed"))
+            .filter(|e| ha_types::is_dry_run_trace_journal_kind(&e.kind))
             .map(|e| {
                 json!({
                     "kind": e.kind,

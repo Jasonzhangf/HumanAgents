@@ -37,6 +37,24 @@ pub enum ApprovalResolution {
     Rejected,
 }
 
+// @table:protocols id=ha_types.approval_resolution_wire object=ApprovalResolution direction=inbound protocol=approval-resolution-wire
+pub const APPROVAL_RESOLUTION_WIRE_TABLE: &[(&str, ApprovalResolution)] = &[
+    ("approved", ApprovalResolution::Approved),
+    ("approve", ApprovalResolution::Approved),
+    ("rejected", ApprovalResolution::Rejected),
+    ("reject", ApprovalResolution::Rejected),
+];
+
+impl ApprovalResolution {
+    pub fn parse_wire(raw: &str) -> Option<Self> {
+        crate::table_match::find_alias_exact(
+            APPROVAL_RESOLUTION_WIRE_TABLE,
+            raw,
+            "APPROVAL_RESOLUTION_WIRE_TABLE must be conflict-free",
+        )
+    }
+}
+
 /// Facts a journal reducer supplies to resolve the persisted task status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskJournalStatusFacts {

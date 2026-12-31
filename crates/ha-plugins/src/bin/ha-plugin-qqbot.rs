@@ -46,8 +46,8 @@ impl SidecarHandler for QqbotSidecarHandler {
         params: Value,
     ) -> SidecarRpcFuture<'a> {
         Box::pin(async move {
-            match method {
-                "gateway.status" => {
+            match ha_types::EdgeGatewayRpcMethod::parse_wire(method) {
+                Some(ha_types::EdgeGatewayRpcMethod::Status) => {
                     let state_dir = Self::resolve_state_dir(&cfg.data_dir);
                     let has_credentials = state_dir.join("credentials.json").is_file();
                     let target_bound = state_dir.join("target.json").is_file();
@@ -69,7 +69,7 @@ impl SidecarHandler for QqbotSidecarHandler {
                         "mockSentCount": self.mock_sent_count.load(Ordering::Acquire),
                     }))
                 }
-                "gateway.send" => {
+                Some(ha_types::EdgeGatewayRpcMethod::Send) => {
                     let text = optional_str_param(&params, "text");
                     let image_path = optional_str_param(&params, "imagePath");
                     let file_path = optional_str_param(&params, "filePath");
@@ -105,7 +105,7 @@ impl SidecarHandler for QqbotSidecarHandler {
                         "standalone ha-plugin-qqbot production send requires kernel-delegated credentials and active gateway",
                     ))
                 }
-                _ => Err(rpc_method_not_found(method)),
+                None => Err(rpc_method_not_found(method)),
             }
         })
     }

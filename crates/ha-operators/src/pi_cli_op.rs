@@ -414,3 +414,93 @@ pub fn classify_pi_error_message(msg: &str, aborted: bool) -> RetryError {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiCtrlHttpHeader {
+    ContentLength,
+    CtrlToken,
+}
+
+// @table:protocols id=ha_operators.pi_ctrl_http_header object=PiCtrlHttpHeader module=pi_cli_op direction=inbound protocol=pi-ctrl-http-header
+pub const PI_CTRL_HTTP_HEADER_TABLE: &[(&'static str, PiCtrlHttpHeader)] = &[
+    ("content-length", PiCtrlHttpHeader::ContentLength),
+    ("x-ha-ctrl-token", PiCtrlHttpHeader::CtrlToken),
+];
+
+pub fn parse_pi_ctrl_http_header(raw: &str) -> Option<PiCtrlHttpHeader> {
+    let trimmed = raw.trim();
+    appsdk_table_engine::find_rule(PI_CTRL_HTTP_HEADER_TABLE, |r| {
+        r.0.eq_ignore_ascii_case(trimmed)
+    })
+    .expect("PI_CTRL_HTTP_HEADER_TABLE must have unique header names")
+    .map(|r| r.1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiCtrlHttpRoute {
+    ToolGuard,
+    KernelTool,
+    StepEnd,
+}
+
+// @table:protocols id=ha_operators.pi_ctrl_http_route object=PiCtrlHttpRoute module=pi_cli_op direction=inbound protocol=pi-ctrl-http-route
+pub const PI_CTRL_HTTP_ROUTE_TABLE: &[(&'static str, PiCtrlHttpRoute)] = &[
+    ("/tool-guard", PiCtrlHttpRoute::ToolGuard),
+    ("/kernel-tool", PiCtrlHttpRoute::KernelTool),
+    ("/step-end", PiCtrlHttpRoute::StepEnd),
+];
+
+pub fn parse_pi_ctrl_http_route(path: &str) -> Option<PiCtrlHttpRoute> {
+    appsdk_table_engine::find_rule(PI_CTRL_HTTP_ROUTE_TABLE, |r| r.0 == path)
+        .expect("PI_CTRL_HTTP_ROUTE_TABLE must have unique paths")
+        .map(|r| r.1)
+}
+
+// @table:protocols id=ha_operators.pi_failed_stop_reason object=PiFailedStopReason module=pi_cli_op direction=inbound protocol=pi-failed-stop-reason
+pub const PI_FAILED_STOP_REASON_TABLE: &[(&'static str, bool)] = &[
+    ("error", true),
+    ("aborted", true),
+];
+
+pub fn is_pi_failed_stop_reason(raw: &str) -> bool {
+    appsdk_table_engine::find_rule(PI_FAILED_STOP_REASON_TABLE, |r| r.0 == raw)
+        .expect("PI_FAILED_STOP_REASON_TABLE must have unique keys")
+        .is_some_and(|r| r.1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiProbeEventKind {
+    MessageEnd,
+    AgentSettled,
+}
+
+// @table:protocols id=ha_operators.pi_probe_event_kind object=PiProbeEventKind module=pi_cli_op direction=inbound protocol=pi-probe-event-kind
+pub const PI_PROBE_EVENT_KIND_TABLE: &[(&'static str, PiProbeEventKind)] = &[
+    ("message_end", PiProbeEventKind::MessageEnd),
+    ("agent_settled", PiProbeEventKind::AgentSettled),
+];
+
+pub fn parse_pi_probe_event_kind(raw: &str) -> Option<PiProbeEventKind> {
+    appsdk_table_engine::find_rule(PI_PROBE_EVENT_KIND_TABLE, |r| r.0 == raw)
+        .expect("PI_PROBE_EVENT_KIND_TABLE must have unique keys")
+        .map(|r| r.1)
+}
+
+// @table:protocols id=ha_operators.pi_superseded_builtin_tool object=PiSupersededBuiltinTool module=pi_cli_op direction=inbound protocol=pi-superseded-builtin-tool
+pub const PI_SUPERSEDED_BUILTIN_TOOL_TABLE: &[(&'static str, bool)] = &[
+    ("read_file", true),
+    ("write_file", true),
+    ("edit_file", true),
+    ("run_command", true),
+    ("list_dir", true),
+    ("search_files", true),
+    ("grep_files", true),
+    ("find_files", true),
+];
+
+/// Built-in HumanAgent filesystem/shell tool names superseded by Pi's native tools.
+pub fn is_pi_builtin_superseded_tool(name: &str) -> bool {
+    appsdk_table_engine::find_rule(PI_SUPERSEDED_BUILTIN_TOOL_TABLE, |r| r.0 == name)
+        .expect("PI_SUPERSEDED_BUILTIN_TOOL_TABLE must have unique keys")
+        .is_some_and(|r| r.1)
+}
+
