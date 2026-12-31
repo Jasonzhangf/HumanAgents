@@ -67,6 +67,7 @@ function fixture(t, { two = false } = {}) {
   cpSync(join(repository, '.githooks'), join(root, '.githooks'), { recursive: true });
   mkdirSync(join(root, 'config'), { recursive: true });
   cpSync(join(repository, 'config/slow-evolution-bedrock.json'), join(root, 'config/slow-evolution-bedrock.json'));
+  writeFileSync(join(root, 'scripts/quality-gates.mjs'), '#!/usr/bin/env node\n// Feature hook fixture only exercises the Feature gates.\n');
   git('init', '-q');
   git('config', 'user.name', 'Feature Matrix Fixture');
   git('config', 'user.email', 'feature-matrix@example.invalid');
@@ -202,15 +203,25 @@ test('normal hooked commit checks both overlapping Features without rerunning ac
   assert.equal(readFileSync(f.calls, 'utf8'), 'live\nlive\n');
 });
 
+test('canonical wrapper verifies clean committed range with live acceptance', (t) => {
+  const f = fixture(t);
+  f.ok(f.prepare()); f.ok(f.commit());
+  const ranged = f.wrapper(['--base', f.base]);
+  assert.equal(ranged.status, 0, `${ranged.stdout}\n${ranged.stderr}`);
+  const verdict = JSON.parse(ranged.stdout);
+  assert.equal(verdict.gate, 'pass_feature_verified');
+  assert.deepEqual(verdict.feature_ids, f.ids);
+  assert.equal(readFileSync(f.calls, 'utf8'), 'live\nlive\n');
+});
+
 [
-  { name: 'clean committed range', mutate: () => {} },
-  { name: 'dirty committed range checkout', mutate: (f) => writeFileSync(join(f.root, source), `${candidateSource}// dirty\n`) },
-  { name: 'committed range index different from HEAD', mutate: (f) => { writeFileSync(join(f.root, source), `${candidateSource}// indexed\n`); f.git('add', '--', source); } },
-].forEach(({ name, mutate }) => test(`canonical wrapper rejects ${name}`, (t) => {
+  { name: 'dirty committed range checkout', mutate: (f) => writeFileSync(join(f.root, source), `${candidateSource}// dirty\n`), error: /FEATURE_RANGE_DIRTY/ },
+  { name: 'committed range index different from HEAD', mutate: (f) => { writeFileSync(join(f.root, source), `${candidateSource}// indexed\n`); f.git('add', '--', source); }, error: /FEATURE_RANGE_INDEX_MISMATCH/ },
+].forEach(({ name, mutate, error }) => test(`canonical wrapper rejects ${name}`, (t) => {
   const f = fixture(t);
   f.ok(f.prepare()); f.ok(f.commit());
   mutate(f);
-  rejects(f.wrapper(['--base', f.base]), /FEATURE_RANGE_UNSUPPORTED/);
+  rejects(f.wrapper(['--base', f.base]), error);
   assert.equal(readFileSync(f.calls, 'utf8'), 'live\n');
 }));
 

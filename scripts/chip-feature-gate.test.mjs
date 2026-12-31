@@ -5,7 +5,7 @@ import test from 'node:test';
 // Local runs include the portable dispatch regressions plus installed proof.
 import { fixture, denied, id, bug, source } from './chip-feature-ci.test.mjs';
 
-test('installed Feature proof binds the exact local index; checks never replay acceptance or promote to range', (t) => {
+test('installed Feature proof binds the exact local index; committed range verifies clean HEAD without touching the persistent receipt', (t) => {
   const f = fixture(t);
   const path = join(f.root, '.git', 'feature-receipt.json');
   const msg = join(f.dir, 'commit message');
@@ -34,9 +34,15 @@ test('installed Feature proof binds the exact local index; checks never replay a
   assert.equal(f.git('diff', '--name-only'), '');
   f.git('commit', '-qm', `feat: ${id}`);
   assert.equal(f.git('rev-parse', 'HEAD^{tree}').trim(), f.tree);
-  denied(f.run(['--base', f.base], 'range'), /FEATURE_STAGED_ONLY: FEATURE_RANGE_UNSUPPORTED/);
+  const ranged = f.run(['--base', f.base], 'range');
+  assert.equal(ranged.status, 0, ranged.stderr);
+  const verdict = JSON.parse(ranged.stdout);
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.gate, 'pass_feature_verified');
+  assert.deepEqual(verdict.feature_ids, [id]);
+  assert.deepEqual(verdict.touched_chip_files, [source]);
   assert.equal(readFileSync(path, 'utf8'), original);
-  assert.equal(readFileSync(join(f.dir, 'live.log'), 'utf8'), 'live\n');
+  assert.equal(readFileSync(join(f.dir, 'live.log'), 'utf8'), 'live\nlive\n');
   assert.equal(f.git('status', '--porcelain'), '');
 });
 
