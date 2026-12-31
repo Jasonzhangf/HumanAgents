@@ -134,25 +134,12 @@ pub(crate) fn hydrate_active_intakes(store: &mut UiV2AppStore, val: &Value) {
     store.active_intakes = next;
 }
 
-pub(crate) fn parse_agent_runtime_status(raw: &str) -> Option<ha_types::AgentRuntimeStatus> {
-    let key = raw.trim().to_ascii_lowercase();
-    let keys = ["busy", "idle", "offline"];
-    let values = [
-        ha_types::AgentRuntimeStatus::Busy,
-        ha_types::AgentRuntimeStatus::Idle,
-        ha_types::AgentRuntimeStatus::Offline,
-    ];
-    keys.iter()
-        .position(|k| *k == key.as_str())
-        .and_then(|i| values.get(i).copied())
-}
-
 pub(crate) fn extract_task_runtime_status(outer: &Value) -> Option<(String, ha_types::AgentRuntimeStatus)> {
     let v = outer.get("snapshot").unwrap_or(outer);
     let task_id = str_or(v, "taskId", "task_id")?.to_string();
     let rt_raw = str_or(outer, "runtimeStatus", "runtime_status")
         .or_else(|| str_or(v, "runtimeStatus", "runtime_status"))?;
-    let rt = parse_agent_runtime_status(rt_raw)?;
+    let rt = ha_types::AgentRuntimeStatus::parse_loose(rt_raw)?;
     Some((task_id, rt))
 }
 
@@ -183,7 +170,7 @@ pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val:
                 store.authoritative_projection_version.max(proj_ver);
             let mut next_agents = BTreeMap::new();
             for (ak, info) in proj.agents() {
-                on_some(parse_agent_runtime_status(&info.runtime_status), |rt| {
+                on_some(ha_types::AgentRuntimeStatus::parse_loose(&info.runtime_status), |rt| {
                     next_agents.insert(ak.clone(), rt);
                 });
             }
@@ -247,7 +234,7 @@ pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val:
             let mut next = BTreeMap::new();
             for (ak, info) in agents_obj {
                 on_some(str_or(info, "runtimeStatus", "runtime_status"), |rt_raw| {
-                    on_some(parse_agent_runtime_status(rt_raw), |rt| {
+                    on_some(ha_types::AgentRuntimeStatus::parse_loose(rt_raw), |rt| {
                         next.insert(ak.clone(), rt);
                     });
                 });
