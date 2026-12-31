@@ -261,40 +261,37 @@ const fn rel_rule(
 const HA_OBJECT_RULES_LEN: usize = ONTOLOGY_OBJECTS_TABLE.len();
 const HA_RELATION_RULES_LEN: usize = ONTOLOGY_RELATIONS_TABLE.len();
 
+const fn object_row_rule(r: OntologyObjectRow) -> ObjectRule {
+    ObjectRule::new(
+        r.object,
+        r.id_field,
+        r.authority_store,
+        r.derived_views,
+        r.owner,
+        r.stateful,
+    )
+}
+
+const fn relation_row_rule(r: OntologyRelationRow) -> RelationRule {
+    rel_rule(r.from, r.relation, r.to, r.cardinality, r.direction)
+}
+
 const fn compile_ha_object_rules() -> [ObjectRule; HA_OBJECT_RULES_LEN] {
-    let mut out = [const {
-        ObjectRule::new(
-            "Board",
-            "boardId",
-            "~/.humanagent/swarm-boards/<root_task_id>.jsonl",
-            "BoardLane, GET /api/query/board/read",
-            "crates/ha-runtime/src/swarm_board.rs",
-            false,
-        )
-    }; HA_OBJECT_RULES_LEN];
+    let mut out = [const { object_row_rule(ONTOLOGY_OBJECTS_TABLE[0]) }; HA_OBJECT_RULES_LEN];
     let mut i = 0;
     while i < ONTOLOGY_OBJECTS_TABLE.len() {
-        let r = ONTOLOGY_OBJECTS_TABLE[i];
-        out[i] = ObjectRule::new(
-            r.object,
-            r.id_field,
-            r.authority_store,
-            r.derived_views,
-            r.owner,
-            r.stateful,
-        );
+        out[i] = object_row_rule(ONTOLOGY_OBJECTS_TABLE[i]);
         i += 1;
     }
     out
 }
 
 const fn compile_ha_relation_rules() -> [RelationRule; HA_RELATION_RULES_LEN] {
-    let mut out = [const { rel_rule("Task", "projects_to", "Board", "0..1", "downward") };
+    let mut out = [const { relation_row_rule(ONTOLOGY_RELATIONS_TABLE[0]) };
         HA_RELATION_RULES_LEN];
     let mut i = 0;
     while i < ONTOLOGY_RELATIONS_TABLE.len() {
-        let r = ONTOLOGY_RELATIONS_TABLE[i];
-        out[i] = rel_rule(r.from, r.relation, r.to, r.cardinality, r.direction);
+        out[i] = relation_row_rule(ONTOLOGY_RELATIONS_TABLE[i]);
         i += 1;
     }
     out

@@ -41,3 +41,25 @@ fn object_and_relation_tables_are_the_single_ontology_source() {
         assert_eq!(row["stateful"].as_bool(), Some(rule.stateful));
     }
 }
+
+#[test]
+fn compile_helpers_seed_arrays_from_table_rows_not_object_literals() {
+    let src = include_str!("../src/ontology_table.rs");
+    let obj_start = src.find("const fn compile_ha_object_rules").expect("object compile helper");
+    let obj_end = src[obj_start..]
+        .find("const fn compile_ha_relation_rules")
+        .map(|i| obj_start + i)
+        .expect("relation compile helper");
+    let obj_block = &src[obj_start..obj_end];
+    assert!(!obj_block.contains("\"Board\""), "object compile helper must not hardcode Board");
+    assert!(obj_block.contains("ONTOLOGY_OBJECTS_TABLE[0]"));
+
+    let rel_start = obj_end;
+    let rel_end = src[rel_start..]
+        .find("const HA_OBJECT_RULES_BUF")
+        .map(|i| rel_start + i)
+        .expect("compiled buffers");
+    let rel_block = &src[rel_start..rel_end];
+    assert!(!rel_block.contains("\"Board\""), "relation compile helper must not hardcode Board");
+    assert!(rel_block.contains("ONTOLOGY_RELATIONS_TABLE[0]"));
+}
