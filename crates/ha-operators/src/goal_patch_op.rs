@@ -923,7 +923,7 @@ mod tests {
 
         let check = format_goal_update_check_block(Some(&ctx));
         assert!(check.contains("<goal-update-check>"));
-        assert!(check.contains("【Steering 比对与汇报后推进铁律】"));
+        assert!(check.contains("【Steering 比对与任务表原子更新铁律】"));
         assert!(check.contains("confirmFullGoalPivot=true"));
     }
 

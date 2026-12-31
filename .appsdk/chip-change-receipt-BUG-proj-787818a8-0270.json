@@ -14,6 +14,8 @@
     "crates/ha-config/prompts/items/user_relation_explicit_ceo.md",
     "crates/ha-config/src/loader/parse_toml.rs",
     "crates/ha-config/src/route_permission_table.rs",
+    "crates/ha-operators/src/fsm/execution_dag_op.rs",
+    "crates/ha-operators/src/goal_patch_op.rs",
     "crates/ha-operators/src/mcp_op.rs",
     "crates/ha-operators/src/subjects/s10_provider_routing/protocol.rs",
     "crates/ha-operators/src/tool_ops/safety_guard.rs",
