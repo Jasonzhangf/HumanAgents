@@ -187,7 +187,22 @@ class MainActivity : AppCompatActivity() {
         val bridge = NativeBridge(
             onNotify = { title, body -> runOnUiThread { postNotification(title, body) } },
             onSwitchEndpoint = { url -> runOnUiThread { connectEndpoint(url) } },
-            onOpenEndpointPicker = { runOnUiThread { showEndpointDialog() } },
+            onOpenEndpointPicker = {
+                runOnUiThread {
+                    if (offlineOriginActive || !showingLocalStatusPage) {
+                        webView.evaluateJavascript(
+                            "window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.openMachineSwitcher ? window.__HA_NATIVE_LIFECYCLE__.openMachineSwitcher() : ''",
+                        ) { res ->
+                            val clean = res?.trim()?.removeSurrounding("\"") ?: ""
+                            if (clean == "null" && !offlineOriginActive) {
+                                showEndpointDialog()
+                            }
+                        }
+                    } else {
+                        showEndpointDialog()
+                    }
+                }
+            },
             onOpenExternal = { url ->
                 runOnUiThread {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -683,7 +698,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         activeEndpoint = EndpointStore.loadActive(this)
-        if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
+        if (!EndpointStore.hasExplicitSelection(this)) {
+            loadOfflineOriginAndOpenRelay(openSheet = false)
+        } else if (activeEndpoint == EndpointStore.LOCAL_ENDPOINT) {
             connectLocalEndpointOrShowStatus()
         } else {
             val remoteCandidates = (listOf(activeEndpoint) + EndpointStore.loadCandidates(this))
@@ -1143,13 +1160,12 @@ class MainActivity : AppCompatActivity() {
             <!doctype html>
             <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
             <body style="margin:0;background:#0D0F11;color:#F4F4F5;font-family:sans-serif;padding:28px 22px;line-height:1.5;">
-            <h2 style="margin:0 0 10px;font-size:20px;font-weight:600;">正在连接远端节点…</h2>
+            <h2 style="margin:0 0 10px;font-size:20px;font-weight:600;">正在连接上次使用的机器…</h2>
             <p style="color:#A1A1AA;font-size:14px;word-break:break-all;margin:0 0 14px;">${escapeHtml(targetUrl)}</p>
-            <p style="color:#A1A1AA;font-size:13px;margin:0 0 18px;">正在快速探测 Tailscale / 局域网直连（超时自动回退至离线壳或 ZTerm 公网中继）。</p>
+            <p style="color:#A1A1AA;font-size:13px;margin:0 0 18px;">正在自动建立连接，如暂不可达可切换其他机器或先使用本机。</p>
             <div style="display:flex;flex-wrap:wrap;gap:10px;">
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openRelaySheet'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">通过 ZTerm 公网中继连接</button>
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openEndpointPicker'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切换节点</button>
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切回本机</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openRelaySheet'}))" style="min-height:42px;padding:10px 16px;border-radius:6px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">切换机器</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="min-height:42px;padding:10px 16px;border-radius:6px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">使用本机</button>
             </div>
             </body></html>
         """.trimIndent()
@@ -1386,15 +1402,14 @@ class MainActivity : AppCompatActivity() {
             <!doctype html>
             <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
             <body style="margin:0;background:#0D0F11;color:#F4F4F5;font-family:sans-serif;padding:28px 22px;line-height:1.5;">
-            <h2 style="margin:0 0 10px;font-size:20px;font-weight:600;">无法连接远端节点</h2>
+            <h2 style="margin:0 0 10px;font-size:20px;font-weight:600;">上次连接的机器暂不可达</h2>
             <p style="color:#A1A1AA;font-size:14px;word-break:break-all;margin:0 0 10px;">${escapeHtml(endpoint)}<br/>${escapeHtml(desc)}</p>
             $candHtml
-            <p style="color:#A1A1AA;font-size:13px;margin:0 0 18px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达，或切换回本机节点。</p>
+            <p style="color:#A1A1AA;font-size:13px;margin:0 0 18px;">正在后台等待恢复，你可以切换其他可用机器或先使用本机。</p>
             <div style="display:flex;flex-wrap:wrap;gap:10px;">
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openRelaySheet'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">通过 ZTerm 公网中继连接</button>
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openEndpointPicker'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切换节点</button>
-              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">切回本机</button>
-              <button onclick="window.__haRetryRemote && window.__haRetryRemote()" style="min-height:42px;padding:10px 16px;border-radius:10px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">重新连接</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'openRelaySheet'}))" style="min-height:42px;padding:10px 16px;border-radius:6px;border:1px solid #3F3F46;background:#FFFFFF;color:#0D0F11;font-weight:600;font-size:14px;">切换机器</button>
+              <button onclick="HumanAgentAndroid.postCommand(JSON.stringify({action:'switchEndpoint',baseUrl:'${EndpointStore.LOCAL_ENDPOINT}'}))" style="min-height:42px;padding:10px 16px;border-radius:6px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">使用本机</button>
+              <button onclick="window.__haRetryRemote && window.__haRetryRemote()" style="min-height:42px;padding:10px 16px;border-radius:6px;border:1px solid #2E3238;background:#1A1D21;color:#F4F4F5;font-size:14px;">重试</button>
             </div>
             <script>
               const haTarget = $targetJs;

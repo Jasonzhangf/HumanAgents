@@ -801,7 +801,7 @@ fn emit_sidebar_footer_html(vm: &SpaceIndexViewModel) -> String {
     );
     let gear_ic = render_icon_svg(IconId::SysGear, 15, DotSemantic::None);
     format!(
-        r#"<div class="sb-foot"><div class="sb-quick-grid">{quick_chips}</div><div class="sb-account-row"><button type="button" class="sb-node-info" data-route="nav.settings.client" title="账号与连接"><span class="dot live" aria-hidden="true"></span><span class="sb-node-text"><span class="sb-node-name">{}</span><span class="sb-node-sub tabular">在线 {} 台</span></span></button><button type="button" class="subtle-btn icon-only-btn" data-route="nav.settings.client" title="系统设置" aria-label="系统设置">{gear_ic}</button></div></div>"#,
+        r#"<div class="sb-foot"><div class="sb-quick-grid">{quick_chips}</div><div class="sb-account-row"><button type="button" class="sb-node-info" data-ui-act="open-machine-switcher" title="切换机器" aria-label="切换机器"><span class="dot live" aria-hidden="true"></span><span class="sb-node-text"><span class="sb-node-name">{}</span><span class="sb-node-sub tabular">在线 {} 台</span></span></button><button type="button" class="subtle-btn icon-only-btn" data-route="nav.settings.client" title="系统设置" aria-label="系统设置">{gear_ic}</button></div></div>"#,
         escape_html(&vm.account_pill_label),
         vm.online_hosts_count,
     )

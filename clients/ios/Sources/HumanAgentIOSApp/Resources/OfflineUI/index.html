@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="7db429734680189f" />
+  <meta name="ha-ui-build-id" content="a283a6a91ebfe549" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -11,7 +11,7 @@
 </head>
 <body>
   <input type="file" id="ha-image-file-input" accept="image/*" multiple hidden />
-  <div id="ha-ui-v2-root" aria-live="polite"><div id="ha-boot-placeholder" style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0d0f11;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif;box-sizing:border-box;"><div style="width:min(92vw,380px);padding:20px;border-radius:14px;border:1px solid #27272a;background:#14171a;display:grid;gap:10px;"><div style="font-size:16px;font-weight:600;">正在连接 HumanAgent…</div><div id="ha-boot-stage" style="font-size:13px;color:#a1a1aa;line-height:1.5;word-break:break-all;">正在初始化离线界面与网络通道</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;"><button type="button" id="ha-boot-open-conn" style="min-height:36px;padding:0 14px;border-radius:9px;border:1px solid #f4f4f5;background:#f4f4f5;color:#0d0f11;font-size:13px;font-weight:600;cursor:pointer;">ZTerm 公网中继 / 节点设置</button><button type="button" id="ha-boot-retry" style="min-height:36px;padding:0 14px;border-radius:9px;border:1px solid #3f3f46;background:#1f2328;color:#f4f4f5;font-size:13px;cursor:pointer;">重试</button></div></div></div></div>
+  <div id="ha-ui-v2-root" aria-live="polite"><div id="ha-boot-placeholder" style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0d0f11;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif;box-sizing:border-box;"><div style="width:min(92vw,380px);padding:20px;border-radius:10px;border:1px solid #252a30;background:#14171a;display:grid;gap:10px;"><div style="font-size:16px;font-weight:600;">正在连接 HumanAgent…</div><div id="ha-boot-stage" style="font-size:13px;color:#9aa1aa;line-height:1.5;word-break:break-all;">正在恢复上次连接的机器…</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;"><button type="button" id="ha-boot-open-conn" style="min-height:36px;padding:0 14px;border-radius:6px;border:1px solid #eceef0;background:#eceef0;color:#0d0f11;font-size:13px;font-weight:600;cursor:pointer;">切换机器</button><button type="button" id="ha-boot-retry" style="min-height:36px;padding:0 14px;border-radius:6px;border:1px solid #3b434c;background:#1b1f24;color:#eceef0;font-size:13px;cursor:pointer;">重试</button></div></div></div></div>
   <div id="ha-v2-lightbox" class="ha-v2-lightbox" hidden role="dialog" aria-modal="true" aria-label="图片原图预览"><div class="ha-v2-lightbox-bar"><span id="ha-v2-lightbox-title" class="ha-v2-lightbox-title">图片预览</span><div class="ha-v2-lightbox-actions"><a id="ha-v2-lightbox-dl" class="deliv-mini-btn" href="#" download target="_blank" rel="noopener">下载</a><button type="button" id="ha-v2-lightbox-sys" class="deliv-mini-btn">系统打开</button><button type="button" id="ha-v2-lightbox-mob" class="deliv-mini-btn">发到手机</button><button type="button" id="ha-v2-lightbox-close" class="deliv-mini-btn is-primary">关闭 ×</button></div></div><div id="ha-v2-lightbox-stage" class="ha-v2-lightbox-stage"><img id="ha-v2-lightbox-img" src="" alt="预览原图" /></div></div>
   <div id="ha-ota-confirm" class="ha-v2-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="ha-ota-confirm-title">
     <div class="ha-v2-confirm-card" role="document">
@@ -24,36 +24,47 @@
     </div>
   </div>
   <div id="ha-ota-toast" class="ha-v2-confirm-toast" hidden role="status" aria-live="polite"></div>
-  <button type="button" id="ha-conn-pill" class="ha-conn-pill" hidden aria-label="连接通道与中继设置"></button>
-  <div id="ha-conn-sheet" class="ha-v2-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="ha-conn-sheet-title">
-    <div class="ha-v2-confirm-card ha-conn-card" role="document">
-      <div class="ha-conn-head">
-        <span id="ha-conn-sheet-title" class="ha-v2-confirm-title">连接与公网中继</span>
-        <button type="button" id="ha-conn-sheet-close" class="deliv-mini-btn">关闭</button>
+  <div id="ha-machine-modal" class="ha-v2-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="ha-machine-title">
+    <div class="ha-v2-confirm-card ha-machine-card" role="document">
+      <div class="ha-machine-head">
+        <span id="ha-machine-title" class="ha-v2-confirm-title" style="margin-bottom:0;">登录 HumanAgent</span>
+        <button type="button" id="ha-machine-close" class="deliv-mini-btn">关闭</button>
       </div>
-      <div id="ha-conn-status-line" class="ha-conn-status-line">当前通道：探测中…</div>
-      <div class="ha-conn-row">
-        <button type="button" id="ha-conn-reprobe" class="ha-v2-confirm-btn">立即重探</button>
-        <button type="button" id="ha-conn-logout-relay" class="ha-v2-confirm-btn" hidden>退出中继</button>
-      </div>
-      <div class="ha-conn-section">
-        <div class="ha-conn-label">ZTerm 公网中继（无 Tailscale / 无局域网可用）</div>
-        <input id="ha-relay-url" class="ha-conn-input" type="url" placeholder="https://relay.codewhisper.cc:18443/relay" />
-        <input id="ha-relay-user" class="ha-conn-input" type="text" placeholder="ZTerm 账号用户名" autocomplete="username" />
-        <input id="ha-relay-pass" class="ha-conn-input" type="password" placeholder="ZTerm 密码" autocomplete="current-password" />
-        <div class="ha-conn-row">
-          <button type="button" id="ha-relay-login-btn" class="ha-v2-confirm-btn is-primary">登录并连接中继</button>
+      <div id="ha-machine-banner" class="ha-machine-banner" hidden></div>
+      <div id="ha-machine-login-view" class="ha-machine-view">
+        <div class="ha-machine-sub">登录账号以同步并控制你的可用机器</div>
+        <div class="ha-machine-field">
+          <label class="ha-machine-label" for="ha-login-user">账号</label>
+          <input id="ha-login-user" class="ha-machine-input" type="text" placeholder="输入账号" autocomplete="username" />
         </div>
-        <div id="ha-relay-host-list" class="ha-conn-hosts"></div>
-      </div>
-      <div class="ha-conn-section">
-        <div class="ha-conn-label">直连地址（LAN / Tailscale）</div>
-        <input id="ha-direct-url" class="ha-conn-input" type="url" placeholder="http://100.66.1.82:10086" />
-        <div class="ha-conn-row">
-          <button type="button" id="ha-direct-save-btn" class="ha-v2-confirm-btn">使用直连地址</button>
+        <div class="ha-machine-field">
+          <label class="ha-machine-label" for="ha-login-pass">密码</label>
+          <input id="ha-login-pass" class="ha-machine-input" type="password" placeholder="输入密码" autocomplete="current-password" />
         </div>
+        <div class="ha-machine-actions">
+          <button type="button" id="ha-login-submit" class="ha-v2-confirm-btn is-primary">登录</button>
+          <button type="button" id="ha-login-use-local" class="ha-v2-confirm-btn" hidden>暂不登录，先用本机</button>
+        </div>
+        <div id="ha-login-feedback" class="ha-machine-feedback" hidden></div>
       </div>
-      <div id="ha-conn-feedback" class="ha-conn-feedback" hidden></div>
+      <div id="ha-machine-list-view" class="ha-machine-view" hidden>
+        <div id="ha-machine-list" class="ha-machine-list"></div>
+        <div id="ha-machine-empty" class="ha-machine-empty" hidden>暂无可用机器，请确认电脑端已在线或点击刷新</div>
+        <div class="ha-machine-row-actions">
+          <button type="button" id="ha-machine-refresh" class="ha-v2-confirm-btn">刷新列表</button>
+          <button type="button" id="ha-machine-open-login" class="ha-v2-confirm-btn" hidden>登录账号</button>
+        </div>
+        <div id="ha-machine-feedback" class="ha-machine-feedback" hidden></div>
+      </div>
+      <details id="ha-machine-manual-fold" class="ha-machine-fold">
+        <summary>手动输入地址</summary>
+        <div class="ha-machine-fold-body">
+          <input id="ha-direct-url" class="ha-machine-input" type="url" placeholder="http://192.168.1.10:10086" autocomplete="off" />
+          <div class="ha-machine-row-actions">
+            <button type="button" id="ha-direct-save-btn" class="ha-v2-confirm-btn">连接</button>
+          </div>
+        </div>
+      </details>
     </div>
   </div>
   <div id="ha-client-update-banner" class="ha-client-update-banner" hidden role="status" aria-live="polite">
@@ -68,7 +79,16 @@
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
     const ENDPOINT_CANDIDATES_KEY = 'ha.daemonCandidates';
     const RELAY_CONFIG_KEY = 'ha.ztermRelayConfig';
+    const LAST_MACHINE_KEY = 'ha.lastMachine';
+    const LOCAL_MODE_CHOSEN_KEY = 'ha.localModeChosen';
     const DEFAULT_ZTERM_RELAY_URL = 'https://relay.codewhisper.cc:18443/relay';
+    const BOOT_OFFLINE_FALLBACK_MS = 3000;
+    let cachedRelayHosts = [];
+    let bootOfflineFallbackTimer = 0;
+    let machineModalMandatory = false;
+    let machineModalMode = 'list';
+    let harmonyFloatEnabled = false;
+    let harmonyAutoFloatEnabled = Boolean(window.__HA_CLIENT_BOOTSTRAP__?.preferences?.autoFloatOnExit);
     const STREAM_STALE_TIMEOUT_MS = 22000;
     const STREAM_RESUME_STALE_MS = 8000;
     const RELAY_DIRECT_UPGRADE_INTERVAL_MS = 30000;
@@ -494,6 +514,63 @@
     let relayUpgradeTimer = 0;
     let lastRelayUpgradeProbeAt = 0;
 
+    function supportsLocalMachine() {
+      try {
+        const boot = window.__HA_CLIENT_BOOTSTRAP__;
+        const platform = String(boot?.platform || '').toLowerCase();
+        if (platform === 'harmony' || platform === 'ios') return false;
+        if (boot?.capabilities?.remoteUiOnly === true) return false;
+        if (boot?.mode === 'remote-ui-only') return false;
+        if (window.HumanAgentHarmony) return false;
+      } catch {}
+      return true;
+    }
+
+    function readLastMachine() {
+      try {
+        const raw = window.localStorage?.getItem(LAST_MACHINE_KEY) || '';
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.kind) return parsed;
+      } catch {}
+      return null;
+    }
+
+    function saveLastMachine(machine) {
+      try {
+        if (!machine || typeof machine !== 'object') {
+          window.localStorage?.removeItem(LAST_MACHINE_KEY);
+          return;
+        }
+        window.localStorage?.setItem(LAST_MACHINE_KEY, JSON.stringify(machine));
+      } catch {}
+    }
+
+    function clearLastMachine() {
+      saveLastMachine(null);
+    }
+
+    function clearBootOfflineFallbackTimer() {
+      if (bootOfflineFallbackTimer) {
+        clearTimeout(bootOfflineFallbackTimer);
+        bootOfflineFallbackTimer = 0;
+      }
+    }
+
+    function scheduleBootOfflineFallback(machineLabel) {
+      clearBootOfflineFallbackTimer();
+      const label = String(machineLabel || '上次连接的机器').trim();
+      bootOfflineFallbackTimer = setTimeout(() => {
+        bootOfflineFallbackTimer = 0;
+        const connected = (activeTransportMode === 'zterm-relay' && ZTermRelayClient.connected)
+          || (activeTransportMode !== 'offline' && activeTransportMode !== 'unknown' && liveConnectionReported === true);
+        if (connected) return;
+        openMachineModal('list', {
+          banner: `上次连接的 ${label} 暂不可达，正在后台重连，可切换其他机器`,
+        });
+      }, BOOT_OFFLINE_FALLBACK_MS);
+    }
+
     function isBundledOfflineOrigin() {
       try {
         const host = String(window.location.hostname || '').toLowerCase();
@@ -674,19 +751,22 @@
           throw new Error(data?.message || data?.error || `中继登录失败（HTTP ${res.status}）`);
         }
         const hosts = extractHaHostsFromDirectory(data.directory);
+        cachedRelayHosts = hosts;
         const prev = readRelayConfig() || {};
-        const picked = hosts.find((h) => h.hostId === prev.hostId) || hosts.find((h) => h.online) || hosts[0] || null;
+        const onlineRemote = hosts.filter((h) => h.online);
+        const autoPicked = hosts.find((h) => h.hostId === prev.hostId)
+          || (onlineRemote.length === 1 && !supportsLocalMachine() ? onlineRemote[0] : null)
+          || null;
         const cfg = {
           relayUrl: base,
           accessToken: data.accessToken,
           refreshToken: data.refreshToken || '',
           username: data.user?.username || String(username || '').trim(),
           deviceId: prev.deviceId || `ha-mobile-${Math.random().toString(36).slice(2, 10)}`,
-          hostId: picked?.hostId || prev.hostId || '',
-          hostName: picked?.hostName || prev.hostName || '',
+          hostId: autoPicked?.hostId || '',
+          hostName: autoPicked?.hostName || '',
         };
         persistRelayConfig(cfg);
-        for (const h of hosts) rememberEndpointCandidates(h.endpoints);
         return { cfg, hosts };
       },
 
@@ -732,13 +812,7 @@
         if (!res || !res.ok) return [];
         const data = await res.json().catch(() => ({}));
         const hosts = extractHaHostsFromDirectory(data.directory || data);
-        for (const h of hosts) rememberEndpointCandidates(h.endpoints);
-        if (!cfg.hostId && hosts.length > 0) {
-          const picked = hosts.find((h) => h.online) || hosts[0];
-          cfg.hostId = picked.hostId;
-          cfg.hostName = picked.hostName;
-          persistRelayConfig(cfg);
-        }
+        cachedRelayHosts = hosts;
         return hosts;
       },
 
@@ -774,6 +848,12 @@
             if (this.sseHandler) {
               this.sendSseSub(true);
               if (wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
+            }
+            if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+              if (Date.now() - lastHarmonyRelayOtaAt >= 300000) {
+                lastHarmonyRelayOtaAt = Date.now();
+                void runHarmonyRelayUiOta(false).catch(() => {});
+              }
             }
             // Resumable GET replay: re-send idempotent in-flight GETs that survived a socket drop.
             for (const [reqId, entry] of this.pendingHttp.entries()) {
@@ -1038,28 +1118,159 @@
       },
     };
 
-    function updateConnUiStatus() {
-      const pill = document.getElementById('ha-conn-pill');
-      const statusLine = document.getElementById('ha-conn-status-line');
-      const logoutBtn = document.getElementById('ha-conn-logout-relay');
+    let lastHarmonyRelayOtaAt = 0;
+
+    function callHarmonyBridge(payload) {
+      if (!window.HumanAgentHarmony || typeof window.HumanAgentHarmony.postCommand !== 'function') {
+        return null;
+      }
+      try {
+        const raw = window.HumanAgentHarmony.postCommand(JSON.stringify(payload));
+        return raw ? JSON.parse(raw) : { ok: true };
+      } catch {
+        return null;
+      }
+    }
+
+    async function runHarmonyRelayUiOta(manual = false) {
+      if (!window.HumanAgentHarmony || typeof window.HumanAgentHarmony.postCommand !== 'function') {
+        return { ok: false, updated: false, error: 'harmony bridge unavailable' };
+      }
       const cfg = readRelayConfig();
-      const label = transportModeLabel(activeTransportMode);
-      if (pill) {
-        const showPill = isBundledOfflineOrigin()
-          || activeTransportMode === 'zterm-relay'
-          || activeTransportMode === 'offline';
-        pill.hidden = !showPill;
-        const suffix = activeTransportMode === 'zterm-relay' && cfg?.hostName ? ` · ${cfg.hostName}` : '';
-        pill.textContent = `${label}${suffix}`;
-        pill.className = `ha-conn-pill ${activeTransportMode === 'offline' ? 'is-offline' : (activeTransportMode === 'zterm-relay' ? 'is-relay' : 'is-direct')}`;
+      if (!cfg || !cfg.accessToken || !cfg.hostId) {
+        if (manual) setOtaToast('未连接 ZTerm 公网中继，无法通过中继检查 UI OTA');
+        return { ok: false, updated: false, error: 'relay not configured' };
       }
-      if (statusLine) {
-        const ep = activeTransportMode === 'zterm-relay'
-          ? `${cfg?.hostName || cfg?.hostId || '未选节点'} (${cfg?.relayUrl || DEFAULT_ZTERM_RELAY_URL})`
-          : (pageEndpointBase() || '未连接');
-        statusLine.textContent = `当前通道：${label} · ${ep}`;
+      if (!ZTermRelayClient.connected) {
+        ZTermRelayClient.ensureSocket();
+        const ready = await new Promise((resolve) => {
+          const deadline = Date.now() + 5000;
+          const tick = () => {
+            if (ZTermRelayClient.connected) return resolve(true);
+            if (Date.now() >= deadline) return resolve(false);
+            setTimeout(tick, 150);
+          };
+          tick();
+        });
+        if (!ready) {
+          if (manual) setOtaToast('ZTerm 公网中继未就绪，请稍后重试');
+          return { ok: false, updated: false, error: 'relay socket not ready' };
+        }
       }
-      if (logoutBtn) logoutBtn.hidden = !cfg?.accessToken;
+      const statusRes = callHarmonyBridge({ action: 'getUiOtaStatus' });
+      const activeBuildId = String(statusRes?.status?.activeBuildId || embeddedUiBuildId() || '');
+      const resp = await ZTermRelayClient.request({ method: 'GET', url: '/v2/ui-version.json', timeoutMs: 12000 });
+      if (resp.status !== 200) {
+        const err = `HTTP ${resp.status}`;
+        if (manual) setOtaToast(`中继 UI OTA 检查失败：${err}`);
+        return { ok: false, updated: false, error: err };
+      }
+      const manifest = JSON.parse(resp.text || '{}');
+      const targetBuild = String(manifest?.buildId || '');
+      if (!targetBuild) {
+        if (manual) setOtaToast('中继 UI 清单无效');
+        return { ok: false, updated: false, error: 'invalid manifest' };
+      }
+      if (targetBuild === activeBuildId || targetBuild === embeddedUiBuildId()) {
+        if (manual) setOtaToast(`界面已是最新（${targetBuild.slice(0, 8)}）`);
+        return { ok: true, updated: false, buildId: targetBuild };
+      }
+      if (manual) setOtaToast(`发现新版界面 ${targetBuild.slice(0, 8)}，正在通过中继下载…`);
+      const beginRes = callHarmonyBridge({ action: 'uiOtaBegin', manifestJson: JSON.stringify(manifest) });
+      if (!beginRes || !beginRes.ok) {
+        if (manual) setOtaToast('初始化中继 UI OTA 失败');
+        return { ok: false, updated: false, error: 'uiOtaBegin failed' };
+      }
+      for (const fileName of ['index.html', 'styles.css', 'ha_ui.wasm']) {
+        const expectedSize = Number(manifest.bundleAssets?.[fileName]?.bytes || 0);
+        await ZTermRelayClient.downloadResumable(`/v2/${fileName}?b=${encodeURIComponent(targetBuild)}`, {
+          existingBytes: 0,
+          expectedSize,
+          chunkSize: 196608,
+          onChunk: async ({ offset, base64 }) => {
+            const chunkRes = callHarmonyBridge({ action: 'uiOtaChunk', fileName, offset, base64 });
+            if (!chunkRes || !chunkRes.ok) {
+              throw new Error(`uiOtaChunk failed: ${fileName}`);
+            }
+          },
+        });
+      }
+      const commitRes = callHarmonyBridge({ action: 'uiOtaCommit', buildId: targetBuild });
+      if (!commitRes || !commitRes.ok) {
+        if (manual) setOtaToast('提交中继 UI OTA 失败');
+        return { ok: false, updated: false, error: 'uiOtaCommit failed' };
+      }
+      setOtaToast(`中继 UI OTA 已就绪（${targetBuild.slice(0, 8)}），正在刷新…`);
+      return { ok: true, updated: true, buildId: targetBuild };
+    }
+
+    function currentMachineDisplayName() {
+      const last = readLastMachine();
+      if (last?.kind === 'local' && supportsLocalMachine()) return '本机';
+      if (last?.kind === 'remote') return String(last.hostName || last.hostId || '远端机器');
+      if (last?.kind === 'manual') {
+        try { return new URL(last.url).host; } catch { return String(last.url || '自定义地址'); }
+      }
+      const cfg = readRelayConfig();
+      if (cfg?.hostName) return String(cfg.hostName);
+      if (cfg?.hostId) return String(cfg.hostId);
+      if (activeDirectEndpoint && !isLoopbackOrigin(activeDirectEndpoint)) {
+        try { return new URL(activeDirectEndpoint).host; } catch { return activeDirectEndpoint; }
+      }
+      return supportsLocalMachine() ? '本机' : '选择机器';
+    }
+
+    function escapeAttr(raw) {
+      return String(raw || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function syncMachineSwitcherChrome() {
+      const name = currentMachineDisplayName();
+      const online = activeTransportMode === 'zterm-relay'
+        ? ZTermRelayClient.connected
+        : (activeTransportMode !== 'offline' && liveConnectionReported !== false);
+      const nameEl = document.getElementById('ha-machine-name');
+      if (nameEl && nameEl.textContent !== name) nameEl.textContent = name;
+      const dotEl = document.getElementById('ha-machine-dot');
+      if (dotEl) dotEl.className = online ? 'dot live' : 'dot warn';
+      const sbName = rootEl?.querySelector('.sb-node-name');
+      if (sbName && sbName.textContent !== name) sbName.textContent = name;
+      const sbSub = rootEl?.querySelector('.sb-node-sub');
+      if (sbSub) {
+        const cfg = readRelayConfig();
+        const remoteOnline = cachedRelayHosts.filter((h) => h.online).length;
+        const localCount = supportsLocalMachine() ? 1 : 0;
+        const nextSub = cfg?.accessToken
+          ? `在线 ${remoteOnline + localCount} 台`
+          : (supportsLocalMachine() ? '本机运行' : '未登录');
+        if (sbSub.textContent !== nextSub) sbSub.textContent = nextSub;
+      }
+      const accBox = document.getElementById('ha-settings-account-row');
+      if (accBox) {
+        const cfg = readRelayConfig();
+        const loggedIn = Boolean(cfg?.accessToken);
+        const userLabel = escapeAttr(cfg?.username || '已登录');
+        const nextHtml = loggedIn
+          ? `<button type="button" class="group-item" data-ui-act="logout-account"><div style="display:flex;align-items:center;gap:10px;min-width:0;"><span class="dot live" aria-hidden="true"></span><div style="min-width:0;"><div style="font-weight:600;color:var(--text);">已登录：${userLabel}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">已同步账号下的可用机器</div></div></div><span style="font-size:11.5px;color:var(--text-2);flex-shrink:0;">退出登录</span></button>`
+          : `<button type="button" class="group-item" data-ui-act="open-login"><div style="display:flex;align-items:center;gap:10px;min-width:0;"><span class="dot" aria-hidden="true"></span><div style="min-width:0;"><div style="font-weight:600;color:var(--text);">未登录账号</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">登录账号以连接其他机器</div></div></div><span style="font-size:11.5px;color:var(--text-2);flex-shrink:0;">登录 ›</span></button>`;
+        if (accBox.dataset.hydratedKey !== `${loggedIn ? '1' : '0'}:${cfg?.username || ''}`) {
+          accBox.dataset.hydratedKey = `${loggedIn ? '1' : '0'}:${cfg?.username || ''}`;
+          accBox.innerHTML = nextHtml;
+        }
+      }
+    }
+
+    function updateConnUiStatus() {
+      syncMachineSwitcherChrome();
+      const connectedNow = (activeTransportMode === 'zterm-relay' && ZTermRelayClient.connected)
+        || (activeTransportMode !== 'offline' && activeTransportMode !== 'unknown' && liveConnectionReported === true);
+      if (connectedNow) {
+        clearBootOfflineFallbackTimer();
+      }
     }
 
     function pageEndpointBase() {
@@ -1252,20 +1463,200 @@
       try { window.localStorage?.setItem('ha.endpointFailoverAt', val); } catch {}
       try { window.sessionStorage?.setItem(CROSS_ORIGIN_FAILOVER_GUARD_KEY, val); } catch {}
     }
+    async function selectMachine(machine, opts = {}) {
+      if (!machine || typeof machine !== 'object') return;
+      const closeModal = opts.closeModal !== false;
+      clearBootOfflineFallbackTimer();
+      const bannerEl = document.getElementById('ha-machine-banner');
+      if (bannerEl) { bannerEl.hidden = true; bannerEl.textContent = ''; }
+      if (machine.kind === 'local') {
+        if (!supportsLocalMachine()) return;
+        saveLastMachine({ kind: 'local', hostId: 'local', hostName: '本机' });
+        try { window.localStorage?.setItem(LOCAL_MODE_CHOSEN_KEY, '1'); } catch {}
+        activeDirectEndpoint = 'http://127.0.0.1:10086';
+        saveUrl('http://127.0.0.1:10086');
+        ZTermRelayClient.sseHandler = null;
+        ZTermRelayClient.sendSseSub(false);
+        ZTermRelayClient.close();
+        if (closeModal) closeMachineModal(true);
+        switchToDirectTransport('http://127.0.0.1:10086');
+        return;
+      }
+      if (machine.kind === 'manual') {
+        const clean = normalizeBaseUrl(machine.url);
+        if (!clean) return;
+        saveLastMachine({ kind: 'manual', url: clean, hostName: machine.hostName || clean });
+        ZTermRelayClient.sseHandler = null;
+        ZTermRelayClient.sendSseSub(false);
+        ZTermRelayClient.close();
+        if (closeModal) closeMachineModal(true);
+        switchToDirectTransport(clean);
+        return;
+      }
+      if (machine.kind === 'remote') {
+        const hostId = String(machine.hostId || '').trim();
+        const hostName = String(machine.hostName || hostId).trim();
+        if (!hostId) return;
+        const eps = Array.isArray(machine.endpoints)
+          ? [...new Set(machine.endpoints.map(normalizeBaseUrl).filter(Boolean))]
+          : [];
+        const prevLast = readLastMachine();
+        const switchingHost = prevLast?.kind !== 'remote' || prevLast?.hostId !== hostId;
+        saveLastMachine({ kind: 'remote', hostId, hostName, endpoints: eps });
+        try { window.localStorage?.removeItem(LOCAL_MODE_CHOSEN_KEY); } catch {}
+        const curCfg = readRelayConfig();
+        if (curCfg) {
+          persistRelayConfig({ ...curCfg, hostId, hostName });
+        }
+        if (switchingHost) {
+          lastSseSeq = 0;
+          activeDirectEndpoint = '';
+          if (activeSse) { try { activeSse.close(); } catch {} activeSse = null; }
+        }
+        if (closeModal) closeMachineModal(true);
+        if (eps.length > 0) {
+          const winner = await raceEndpointHealth(eps, 1800);
+          if (winner) {
+            switchToDirectTransport(winner);
+            return;
+          }
+        }
+        if (switchToRelayTransport()) {
+          if (wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
+          return;
+        }
+        activeTransportMode = 'offline';
+        reportLiveConnection(false);
+        updateConnUiStatus();
+        openMachineModal('list', { banner: `无法连接 ${hostName}，正在后台重试` });
+      }
+    }
+
+    function buildAvailableMachinesList(hosts) {
+      const list = [];
+      if (supportsLocalMachine()) {
+        list.push({
+          kind: 'local',
+          hostId: 'local',
+          hostName: '本机',
+          online: true,
+          endpoints: ['http://127.0.0.1:10086'],
+        });
+      }
+      for (const h of Array.isArray(hosts) ? hosts : []) {
+        list.push({
+          kind: 'remote',
+          hostId: h.hostId,
+          hostName: h.hostName || h.hostId,
+          online: Boolean(h.online),
+          endpoints: Array.isArray(h.endpoints) ? h.endpoints : [],
+        });
+      }
+      return list;
+    }
+
+    async function handleLoginSuccess(cfg, hosts) {
+      cachedRelayHosts = Array.isArray(hosts) ? hosts : [];
+      const machines = buildAvailableMachinesList(cachedRelayHosts);
+      const onlineMachines = machines.filter((m) => m.online);
+      if (onlineMachines.length === 1) {
+        await selectMachine(onlineMachines[0], { closeModal: true });
+        return;
+      }
+      openMachineModal('list');
+      renderMachineList(cachedRelayHosts);
+    }
+
     async function resolveBestTransport(reason) {
       if (endpointFailoverInFlight) return;
       endpointFailoverInFlight = true;
       try {
         const relayCfg = readRelayConfig();
-        if (relayCfg?.accessToken) {
-          if (!relayCfg.hostId || !String(relayCfg.hostId).startsWith('ha-')) {
-            await Promise.race([
-              ZTermRelayClient.refreshDirectory(),
-              new Promise((r) => setTimeout(r, 2500)),
-            ]);
-          } else {
-            void ZTermRelayClient.refreshDirectory();
+        const lastMachine = readLastMachine();
+        const localChosen = readStored(LOCAL_MODE_CHOSEN_KEY) === '1';
+        const storedDirect = normalizeBaseUrl(readStored(DAEMON_URL_KEY));
+
+        if (isBundledOfflineOrigin() && reason === 'boot') {
+          if (!relayCfg?.accessToken && !lastMachine && !localChosen && !storedDirect) {
+            activeTransportMode = 'offline';
+            updateConnUiStatus();
+            openMachineModal('login', { mandatory: !supportsLocalMachine() });
+            return;
           }
+          const targetName = lastMachine?.hostName || relayCfg?.hostName || (localChosen ? '本机' : storedDirect) || '上次连接的机器';
+          scheduleBootOfflineFallback(targetName);
+          if (relayCfg?.accessToken) {
+            const refreshed = await Promise.race([
+              ZTermRelayClient.refreshDirectory(),
+              new Promise((r) => setTimeout(() => r(cachedRelayHosts), 2200)),
+            ]);
+            if (Array.isArray(refreshed) && refreshed.length > 0) cachedRelayHosts = refreshed;
+          }
+          if (lastMachine?.kind === 'local' && supportsLocalMachine()) {
+            const ok = await probeEndpointAlive('http://127.0.0.1:10086', 1800);
+            if (ok) {
+              switchToDirectTransport('http://127.0.0.1:10086');
+              return;
+            }
+            activeTransportMode = 'offline';
+            reportLiveConnection(false);
+            updateConnUiStatus();
+            return;
+          }
+          if (lastMachine?.kind === 'manual' && lastMachine.url) {
+            const ok = await probeEndpointAlive(lastMachine.url, 2200);
+            if (ok) {
+              switchToDirectTransport(lastMachine.url);
+              return;
+            }
+            activeTransportMode = 'offline';
+            reportLiveConnection(false);
+            updateConnUiStatus();
+            return;
+          }
+          const targetHostId = lastMachine?.kind === 'remote' ? lastMachine.hostId : (relayCfg?.hostId || '');
+          const matchedHost = targetHostId ? cachedRelayHosts.find((h) => h.hostId === targetHostId) : null;
+          if (targetHostId) {
+            const scopedEps = matchedHost?.endpoints?.length
+              ? matchedHost.endpoints
+              : (Array.isArray(lastMachine?.endpoints) ? lastMachine.endpoints : []);
+            const winner = scopedEps.length ? await raceEndpointHealth(scopedEps, 1800) : '';
+            if (winner) {
+              switchToDirectTransport(winner);
+              return;
+            }
+            if (matchedHost && matchedHost.online === false && relayCfg?.accessToken) {
+              switchToRelayTransport();
+              clearBootOfflineFallbackTimer();
+              openMachineModal('list', {
+                banner: `上次连接的 ${matchedHost.hostName || targetHostId} 当前离线，正在后台重连，可切换其他机器`,
+              });
+              return;
+            }
+            if (switchToRelayTransport()) return;
+          }
+          if (storedDirect && !targetHostId) {
+            const ok = await probeEndpointAlive(storedDirect, 2000);
+            if (ok) {
+              switchToDirectTransport(storedDirect);
+              return;
+            }
+          }
+          if (supportsLocalMachine() && localChosen) {
+            const ok = await probeEndpointAlive('http://127.0.0.1:10086', 1800);
+            if (ok) {
+              switchToDirectTransport('http://127.0.0.1:10086');
+              return;
+            }
+          }
+          activeTransportMode = 'offline';
+          reportLiveConnection(false);
+          updateConnUiStatus();
+          return;
+        }
+
+        if (relayCfg?.accessToken) {
+          void ZTermRelayClient.refreshDirectory();
         }
         const currentBase = pageEndpointBase();
         if (!isBundledOfflineOrigin() && currentBase) {
@@ -1284,7 +1675,16 @@
             return;
           }
         }
-        const pool = readKnownEndpointCandidates().filter((ep) => isBundledOfflineOrigin() || ep !== currentBase);
+        // Scope direct probes to the selected machine's endpoints when known.
+        const selectedHostId = lastMachine?.kind === 'remote' ? lastMachine.hostId : (relayCfg?.hostId || '');
+        const matchedHost = selectedHostId ? cachedRelayHosts.find((h) => h.hostId === selectedHostId) : null;
+        const pool = matchedHost?.endpoints?.length
+          ? matchedHost.endpoints
+          : (lastMachine?.kind === 'local' && supportsLocalMachine()
+            ? ['http://127.0.0.1:10086']
+            : (lastMachine?.kind === 'manual' && lastMachine.url
+              ? [lastMachine.url]
+              : readKnownEndpointCandidates().filter((ep) => isBundledOfflineOrigin() || ep !== currentBase)));
         const winner = pool.length ? await raceEndpointHealth(pool, 1800) : '';
         if (winner) {
           if (activeTransportMode !== classifyDirectTransportKind(winner) || activeDirectEndpoint !== winner || !activeSse || activeSse.readyState === 2) {
@@ -1313,9 +1713,6 @@
         activeTransportMode = 'offline';
         reportLiveConnection(false);
         updateConnUiStatus();
-        if (isBundledOfflineOrigin() && reason === 'boot') {
-          openConnSheet();
-        }
       } finally {
         endpointFailoverInFlight = false;
       }
@@ -1363,42 +1760,99 @@
       }
     }
 
-    function openConnSheet() {
-      const sheet = document.getElementById('ha-conn-sheet');
-      if (!sheet) return;
+    function closeMachineModal(force = false) {
+      const modal = document.getElementById('ha-machine-modal');
+      if (!modal) return;
+      if (machineModalMandatory && !force) return;
+      modal.hidden = true;
+      machineModalMandatory = false;
+    }
+
+    function openMachineModal(mode, opts = {}) {
+      const modal = document.getElementById('ha-machine-modal');
+      if (!modal) return;
       const cfg = readRelayConfig();
-      const urlEl = document.getElementById('ha-relay-url');
-      const userEl = document.getElementById('ha-relay-user');
+      let resolvedMode = mode || (cfg?.accessToken ? 'list' : (supportsLocalMachine() ? 'list' : 'login'));
+      if (resolvedMode === 'list' && !cfg?.accessToken && !supportsLocalMachine()) {
+        resolvedMode = 'login';
+      }
+      machineModalMode = resolvedMode;
+      machineModalMandatory = Boolean(opts.mandatory && resolvedMode === 'login');
+      const titleEl = document.getElementById('ha-machine-title');
+      const closeBtn = document.getElementById('ha-machine-close');
+      const bannerEl = document.getElementById('ha-machine-banner');
+      const loginView = document.getElementById('ha-machine-login-view');
+      const listView = document.getElementById('ha-machine-list-view');
+      const useLocalBtn = document.getElementById('ha-login-use-local');
+      const openLoginBtn = document.getElementById('ha-machine-open-login');
+      const userEl = document.getElementById('ha-login-user');
       const directEl = document.getElementById('ha-direct-url');
-      if (urlEl) urlEl.value = cfg?.relayUrl || DEFAULT_ZTERM_RELAY_URL;
-      if (userEl && cfg?.username) userEl.value = cfg.username;
+      if (titleEl) titleEl.textContent = resolvedMode === 'login' ? '登录 HumanAgent' : '可用机器';
+      if (closeBtn) closeBtn.hidden = machineModalMandatory;
+      if (bannerEl) {
+        const msg = String(opts.banner || '').trim();
+        bannerEl.hidden = !msg;
+        bannerEl.textContent = msg;
+      }
+      if (loginView) loginView.hidden = resolvedMode !== 'login';
+      if (listView) listView.hidden = resolvedMode !== 'list';
+      if (useLocalBtn) useLocalBtn.hidden = !supportsLocalMachine();
+      if (openLoginBtn) openLoginBtn.hidden = Boolean(cfg?.accessToken);
+      if (userEl && cfg?.username && !userEl.value) userEl.value = cfg.username;
       if (directEl) directEl.value = activeDirectEndpoint || readStored(DAEMON_URL_KEY) || '';
-      updateConnUiStatus();
-      sheet.hidden = false;
-      if (cfg?.accessToken) {
-        void ZTermRelayClient.refreshDirectory().then((hosts) => renderRelayHostButtons(hosts));
+      modal.hidden = false;
+      if (resolvedMode === 'list') {
+        renderMachineList(cachedRelayHosts);
+        if (cfg?.accessToken) {
+          ZTermRelayClient.lastDirRefreshAt = 0;
+          void ZTermRelayClient.refreshDirectory().then((hosts) => {
+            renderMachineList(hosts);
+            syncMachineSwitcherChrome();
+          });
+        }
       }
     }
 
-    function renderRelayHostButtons(hosts) {
-      const box = document.getElementById('ha-relay-host-list');
+    function openConnSheet() {
+      openMachineModal();
+    }
+
+    function renderMachineList(hosts) {
+      const box = document.getElementById('ha-machine-list');
+      const emptyEl = document.getElementById('ha-machine-empty');
       if (!box) return;
       box.innerHTML = '';
+      const last = readLastMachine();
       const cfg = readRelayConfig();
-      for (const h of hosts || []) {
+      const currentHostId = last?.kind === 'local'
+        ? 'local'
+        : (last?.kind === 'remote' ? last.hostId : (cfg?.hostId || (supportsLocalMachine() ? 'local' : '')));
+      const machines = buildAvailableMachinesList(hosts);
+      if (emptyEl) emptyEl.hidden = machines.length > 0;
+      for (const m of machines) {
+        const isActive = m.kind === 'local'
+          ? (currentHostId === 'local' || (!currentHostId && supportsLocalMachine()))
+          : (currentHostId === m.hostId);
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `ha-conn-host-btn ${cfg?.hostId === h.hostId ? 'is-active' : ''}`;
-        btn.textContent = `${h.online ? '● ' : '○ '}${h.hostName} (${h.hostId})`;
+        btn.className = `ha-machine-row ${isActive ? 'is-active' : ''}`;
+        const main = document.createElement('span');
+        main.className = 'ha-machine-row-main';
+        const dot = document.createElement('span');
+        dot.className = `ha-machine-dot ${m.online ? 'is-online' : 'is-offline'}`;
+        dot.setAttribute('aria-hidden', 'true');
+        const name = document.createElement('span');
+        name.className = 'ha-machine-row-name';
+        name.textContent = m.hostName;
+        main.appendChild(dot);
+        main.appendChild(name);
+        const state = document.createElement('span');
+        state.className = 'ha-machine-row-state';
+        state.textContent = isActive ? '当前' : (m.online ? '在线' : '离线');
+        btn.appendChild(main);
+        btn.appendChild(state);
         btn.onclick = () => {
-          const cur = readRelayConfig();
-          if (!cur) return;
-          persistRelayConfig({ ...cur, hostId: h.hostId, hostName: h.hostName });
-          rememberEndpointCandidates(h.endpoints);
-          switchToRelayTransport();
-          renderRelayHostButtons(hosts);
-          const fb = document.getElementById('ha-conn-feedback');
-          if (fb) { fb.hidden = false; fb.textContent = `已切换至中继节点 ${h.hostName}`; }
+          void selectMachine(m, { closeModal: true });
         };
         box.appendChild(btn);
       }
@@ -1409,61 +1863,108 @@
       if (el) el.textContent = String(msg || '');
     }
 
+    function performAccountLogout() {
+      clearBootOfflineFallbackTimer();
+      ZTermRelayClient.sseHandler = null;
+      ZTermRelayClient.sendSseSub(false);
+      ZTermRelayClient.close();
+      persistRelayConfig(null);
+      cachedRelayHosts = [];
+      const prev = readLastMachine();
+      if (supportsLocalMachine()) {
+        if (prev?.kind !== 'local') clearLastMachine();
+        void selectMachine({ kind: 'local', hostId: 'local', hostName: '本机' }, { closeModal: true });
+      } else {
+        clearLastMachine();
+        saveUrl('');
+        activeDirectEndpoint = '';
+        activeTransportMode = 'offline';
+        reportLiveConnection(false);
+        openMachineModal('login', { mandatory: true });
+      }
+      updateConnUiStatus();
+    }
+
     function bindConnSheetControls() {
       if (window.__haConnControlsBound) return;
       window.__haConnControlsBound = true;
-      const pill = document.getElementById('ha-conn-pill');
-      const sheet = document.getElementById('ha-conn-sheet');
-      const closeBtn = document.getElementById('ha-conn-sheet-close');
-      const reprobeBtn = document.getElementById('ha-conn-reprobe');
-      const logoutBtn = document.getElementById('ha-conn-logout-relay');
-      const loginBtn = document.getElementById('ha-relay-login-btn');
+      const closeBtn = document.getElementById('ha-machine-close');
+      const loginBtn = document.getElementById('ha-login-submit');
+      const useLocalBtn = document.getElementById('ha-login-use-local');
+      const refreshBtn = document.getElementById('ha-machine-refresh');
+      const openLoginBtn = document.getElementById('ha-machine-open-login');
       const directBtn = document.getElementById('ha-direct-save-btn');
-      const fb = document.getElementById('ha-conn-feedback');
-      const setFb = (msg) => { if (fb) { fb.hidden = !msg; fb.textContent = msg; } };
-      if (pill) pill.onclick = openConnSheet;
-      if (closeBtn) closeBtn.onclick = () => { if (sheet) sheet.hidden = true; };
-      if (reprobeBtn) reprobeBtn.onclick = () => {
-        setFb('正在探测直连与公网中继…');
-        void resolveBestTransport('manual').then(() => setFb(`当前通道：${transportModeLabel(activeTransportMode)}`));
+      const loginFb = document.getElementById('ha-login-feedback');
+      const listFb = document.getElementById('ha-machine-feedback');
+      const setLoginFb = (msg, isErr = false) => {
+        if (!loginFb) return;
+        loginFb.hidden = !msg;
+        loginFb.textContent = msg;
+        loginFb.className = `ha-machine-feedback ${isErr ? 'is-error' : ''}`;
       };
-      if (logoutBtn) logoutBtn.onclick = () => {
-        ZTermRelayClient.close();
-        persistRelayConfig(null);
-        setFb('已退出 ZTerm 公网中继');
-        updateConnUiStatus();
-        void resolveBestTransport('logout');
+      const setListFb = (msg, isErr = false) => {
+        if (!listFb) return;
+        listFb.hidden = !msg;
+        listFb.textContent = msg;
+        listFb.className = `ha-machine-feedback ${isErr ? 'is-error' : ''}`;
       };
-      if (loginBtn) loginBtn.onclick = async () => {
-        const relayUrl = document.getElementById('ha-relay-url')?.value || DEFAULT_ZTERM_RELAY_URL;
-        const username = document.getElementById('ha-relay-user')?.value || '';
-        const password = document.getElementById('ha-relay-pass')?.value || '';
-        if (!username || !password) { setFb('请输入 ZTerm 账号与密码'); return; }
-        loginBtn.disabled = true;
-        setFb('正在登录 ZTerm 公网中继…');
+      if (closeBtn) closeBtn.onclick = () => closeMachineModal(false);
+      if (useLocalBtn) useLocalBtn.onclick = () => {
+        void selectMachine({ kind: 'local', hostId: 'local', hostName: '本机' }, { closeModal: true });
+      };
+      if (openLoginBtn) openLoginBtn.onclick = () => {
+        openMachineModal('login', { mandatory: false });
+      };
+      if (refreshBtn) refreshBtn.onclick = () => {
+        setListFb('正在刷新可用机器…');
+        ZTermRelayClient.lastDirRefreshAt = 0;
+        void ZTermRelayClient.refreshDirectory().then((hosts) => {
+          renderMachineList(hosts);
+          syncMachineSwitcherChrome();
+          setListFb('');
+        }).catch(() => setListFb('刷新失败，请稍后重试', true));
+      };
+      const doLogin = async () => {
+        const username = document.getElementById('ha-login-user')?.value || '';
+        const password = document.getElementById('ha-login-pass')?.value || '';
+        if (!username.trim() || !password) {
+          setLoginFb('请输入账号和密码', true);
+          return;
+        }
+        if (loginBtn) loginBtn.disabled = true;
+        setLoginFb('正在登录…');
         try {
-          const { cfg, hosts } = await ZTermRelayClient.login(relayUrl, username, password);
-          renderRelayHostButtons(hosts);
-          if (cfg.hostId) {
-            switchToRelayTransport();
-            setFb(`中继已连接：${cfg.hostName || cfg.hostId}`);
-          } else {
-            setFb('登录成功，未发现注册了 HumanAgent 的在线桌面节点');
-          }
+          const { cfg, hosts } = await ZTermRelayClient.login(DEFAULT_ZTERM_RELAY_URL, username, password);
+          setLoginFb('');
+          const passEl = document.getElementById('ha-login-pass');
+          if (passEl) passEl.value = '';
+          await handleLoginSuccess(cfg, hosts);
           updateConnUiStatus();
         } catch (err) {
-          setFb(String(err?.message || err));
+          setLoginFb(String(err?.message || err || '登录失败，请检查账号密码'), true);
         } finally {
-          loginBtn.disabled = false;
+          if (loginBtn) loginBtn.disabled = false;
         }
       };
+      if (loginBtn) loginBtn.onclick = () => void doLogin();
+      const passInput = document.getElementById('ha-login-pass');
+      if (passInput) {
+        passInput.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            void doLogin();
+          }
+        });
+      }
       if (directBtn) directBtn.onclick = () => {
         const raw = document.getElementById('ha-direct-url')?.value || '';
         const norm = normalizeBaseUrl(raw);
-        if (!norm) { setFb('请输入有效的 HTTP(S) 地址'); return; }
-        rememberEndpointCandidates([norm]);
-        switchToDirectTransport(norm);
-        setFb(`已切换至 ${norm}`);
+        if (!norm) {
+          const target = machineModalMode === 'login' ? setLoginFb : setListFb;
+          target('请输入有效的 HTTP(S) 地址', true);
+          return;
+        }
+        void selectMachine({ kind: 'manual', url: norm }, { closeModal: true });
       };
     }
 
@@ -1500,6 +2001,9 @@
       notifyNetworkChange: () => notifyNetworkGenerationChange('native_network_change'),
       configureZTermRelay: (cfg) => { persistRelayConfig(cfg); updateConnUiStatus(); },
       openRelaySheet: openConnSheet,
+      openMachineSwitcher: () => openMachineModal('list'),
+      openLoginModal: () => openMachineModal('login', { mandatory: false }),
+      runHarmonyRelayUiOta: (manual = false) => runHarmonyRelayUiOta(manual),
       downloadResumableOverRelay: (path, opts) => ZTermRelayClient.downloadResumable(path, opts),
       fetchRelayOtaManifest: async (manifestPath = '/updates/latest.json') => {
         const resp = await ZTermRelayClient.request({ method: 'GET', url: manifestPath, timeoutMs: 15000 });
@@ -3436,7 +3940,10 @@
           scheduleHttpEffect(ef, debounceGets);
         }
       }
-      if (uiUpdated) resizeComposerInput();
+      if (uiUpdated) {
+        resizeComposerInput();
+        syncMachineSwitcherChrome();
+      }
       return res;
     }
 
@@ -4480,12 +4987,27 @@
       }
       if (ds.connRaw) {
         blurDrawerInputOnUserCommit();
+        if (isBundledOfflineOrigin() && supportsLocalMachine() && isLoopbackOrigin(ds.connRaw)) {
+          void selectMachine({ kind: 'local', hostId: 'local', hostName: '本机' }, { closeModal: true });
+          return;
+        }
         const res = dispatchAction({ act: 'pick_endpoint', raw_endpoint: ds.connRaw });
         if (res && res.ok) saveUrl(ds.connRaw);
         return;
       }
       if (ds.pickHost) {
         blurDrawerInputOnUserCommit();
+        const relayMatch = cachedRelayHosts.find((h) => h.hostId === ds.pickHost);
+        if (relayMatch) {
+          void selectMachine({
+            kind: 'remote',
+            hostId: relayMatch.hostId,
+            hostName: relayMatch.hostName,
+            online: relayMatch.online,
+            endpoints: relayMatch.endpoints,
+          }, { closeModal: true });
+          return;
+        }
         return void dispatchAction({ act: 'select_host', host_id: ds.pickHost });
       }
       if (ds.slashCmd) {
@@ -4999,8 +5521,39 @@
           }
           return;
         }
+        if (ds.uiAct === 'open-machine-switcher') {
+          blurDrawerInputOnUserCommit();
+          openMachineModal('list');
+          return;
+        }
+        if (ds.uiAct === 'open-login') {
+          blurDrawerInputOnUserCommit();
+          openMachineModal('login', { mandatory: false });
+          return;
+        }
+        if (ds.uiAct === 'logout-account') {
+          blurDrawerInputOnUserCommit();
+          performAccountLogout();
+          return;
+        }
+        if (ds.uiAct === 'harmony-toggle-float') {
+          harmonyFloatEnabled = !harmonyFloatEnabled;
+          callHarmonyBridge({ action: 'toggleGlobalFloatingWindow', enabled: harmonyFloatEnabled });
+          return;
+        }
+        if (ds.uiAct === 'harmony-toggle-auto-float') {
+          harmonyAutoFloatEnabled = !harmonyAutoFloatEnabled;
+          callHarmonyBridge({ action: 'setAutoFloatOnExit', enabled: harmonyAutoFloatEnabled });
+          setOtaToast(harmonyAutoFloatEnabled ? '已开启退出后自动变为悬浮球' : '已关闭退出后自动变为悬浮球');
+          setTimeout(() => setOtaToast(''), 2400);
+          return;
+        }
         if (ds.uiAct === 'client-check-update') {
           if (window.HumanAgentAndroid && postNativeBridge({ action: 'checkUpdate' })) {
+            return;
+          }
+          if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+            window.HumanAgentHarmony.postCommand(JSON.stringify({ action: 'checkUiBundleUpdate' }));
             return;
           }
           return void dispatchAction({ act: 'refresh_live_state' });
@@ -5954,7 +6507,7 @@
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
-      rootEl.innerHTML = `<div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0d0f11;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif;box-sizing:border-box;"><div style="width:min(92vw,380px);padding:20px;border-radius:14px;border:1px solid #3f3f46;background:#14171a;display:grid;gap:10px;"><div style="font-size:16px;font-weight:600;">界面初始化失败</div><div style="font-size:13px;color:#a1a1aa;line-height:1.5;word-break:break-all;">${msg}</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;"><button type="button" id="ha-boot-err-conn" style="min-height:36px;padding:0 14px;border-radius:9px;border:1px solid #f4f4f5;background:#f4f4f5;color:#0d0f11;font-size:13px;font-weight:600;cursor:pointer;">打开 ZTerm 公网中继 / 节点设置</button><button type="button" id="ha-boot-err-retry" style="min-height:36px;padding:0 14px;border-radius:9px;border:1px solid #3f3f46;background:#1f2328;color:#f4f4f5;font-size:13px;cursor:pointer;">重试加载</button></div></div></div>`;
+      rootEl.innerHTML = `<div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0d0f11;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif;box-sizing:border-box;"><div style="width:min(92vw,380px);padding:20px;border-radius:10px;border:1px solid #3b434c;background:#14171a;display:grid;gap:10px;"><div style="font-size:16px;font-weight:600;">界面初始化失败</div><div style="font-size:13px;color:#9aa1aa;line-height:1.5;word-break:break-all;">${msg}</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;"><button type="button" id="ha-boot-err-conn" style="min-height:36px;padding:0 14px;border-radius:6px;border:1px solid #eceef0;background:#eceef0;color:#0d0f11;font-size:13px;font-weight:600;cursor:pointer;">切换机器</button><button type="button" id="ha-boot-err-retry" style="min-height:36px;padding:0 14px;border-radius:6px;border:1px solid #3b434c;background:#1b1f24;color:#eceef0;font-size:13px;cursor:pointer;">重试加载</button></div></div></div>`;
       document.getElementById('ha-boot-err-conn')?.addEventListener('click', () => openConnSheet());
       document.getElementById('ha-boot-err-retry')?.addEventListener('click', () => window.location.reload());
     });

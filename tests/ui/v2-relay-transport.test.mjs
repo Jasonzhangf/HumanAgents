@@ -19,12 +19,26 @@ test('UI V2 host shell includes virtual offline origin, ZTerm Relay transport, h
   assert.match(indexHtml, /window\.__HA_NATIVE_LIFECYCLE__ = \{/);
   assert.match(indexHtml, /notifyForegroundResume/);
   assert.match(indexHtml, /notifyNetworkChange/);
-  assert.match(indexHtml, /id="ha-conn-sheet"/);
-  assert.match(indexHtml, /id="ha-conn-pill"/);
+  assert.match(indexHtml, /id="ha-machine-modal"/);
+  assert.doesNotMatch(indexHtml, /id="ha-conn-pill"/);
+  assert.match(indexHtml, /id="ha-machine-login-view"/);
+  assert.match(indexHtml, /id="ha-machine-list-view"/);
+  assert.match(indexHtml, /id="ha-login-use-local"/);
+  assert.match(indexHtml, /function supportsLocalMachine\(/);
+  assert.match(indexHtml, /function selectMachine\(/);
+  assert.match(indexHtml, /BOOT_OFFLINE_FALLBACK_MS = 3000/);
   assert.match(indexHtml, /id="ha-boot-placeholder"/);
   assert.match(indexHtml, /id="ha-boot-open-conn"/);
   assert.match(indexHtml, /const fetchUiBuildId = async \(timeoutMs = 2000\) => \{[\s\S]*?AbortController/);
   assert.match(indexHtml, /async function bootUiV2\(\) \{\s*bindConnSheetControls\(\);/);
+  assert.match(indexHtml, /async function runHarmonyRelayUiOta\(/);
+  assert.match(indexHtml, /action:\s*'uiOtaBegin'/);
+  assert.match(indexHtml, /action:\s*'uiOtaChunk'/);
+  assert.match(indexHtml, /action:\s*'uiOtaCommit'/);
+  assert.match(indexHtml, /action:\s*'getUiOtaStatus'/);
+  assert.match(indexHtml, /window\.HumanAgentHarmony[\s\S]*?action:\s*'checkUiBundleUpdate'/);
+  assert.match(indexHtml, /openMachineSwitcher:/);
+  assert.match(indexHtml, /openLoginModal:/);
 });
 
 test('UI V2 inline module script parses cleanly and ZTerm Relay directory extractor filters humanagent hosts', () => {

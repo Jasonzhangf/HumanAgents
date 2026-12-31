@@ -571,42 +571,80 @@ struct Index {
   }
 
   private openPicker(): void {
+    const session = this.sessions[0];
+    if (session && session.attached && session.pageLoaded && !this.pageError) {
+      this.openMachineSwitcherInWeb();
+      return;
+    }
     this.addressInput = this.endpoints[0] ?? this.addressInput;
     this.pickerError = '';
     this.pickerVisible = true;
   }
 
-  private async runUiBundleOtaCheck(silent: boolean): Promise<void> {
-    const updater = this.uiOtaUpdater;
-    const ep = this.sessions[0]?.endpoint ?? '';
-    if (!updater || !ep) {
-      return;
-    }
-    const res = await updater.checkAndUpdateDirect(ep);
-    if (res.updated) {
-      this.showDropNotice(`界面已热更新至 ${res.buildId.slice(0, 8)}`);
-      const session = this.sessions[0];
-      if (session && session.attached) {
-        session.controller.refresh();
-      }
-      return;
-    }
-    if (!silent) {
-      this.showDropNotice(res.error ? `界面 OTA 检查失败：${res.error}` : `界面已是最新（${res.buildId.slice(0, 8)}）`);
-    }
-  }
-
-  private openRelaySheetInWeb(): void {
+  private openMachineSwitcherInWeb(): void {
     const session = this.sessions[0];
     if (!session || !session.attached || !session.pageLoaded) {
       return;
     }
     this.pickerVisible = false;
     session.controller.runJavaScript(
-      'window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.openRelaySheet && window.__HA_NATIVE_LIFECYCLE__.openRelaySheet()',
+      'window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.openMachineSwitcher ? window.__HA_NATIVE_LIFECYCLE__.openMachineSwitcher() : (window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.openRelaySheet && window.__HA_NATIVE_LIFECYCLE__.openRelaySheet())',
     ).catch((error: Object) => {
-      hilog.warn(0x0000, 'HumanAgent', 'Open relay sheet JS failed: %{public}s', String(error));
+      hilog.warn(0x0000, 'HumanAgent', 'Open machine switcher JS failed: %{public}s', String(error));
     });
+  }
+
+  private async runUiBundleOtaCheck(silent: boolean): Promise<void> {
+    const updater = this.uiOtaUpdater;
+    const session = this.sessions[0];
+    const ep = session?.endpoint ?? '';
+    const invokeRelayFallback = (): boolean => {
+      if (!session || !session.attached || !session.pageLoaded) {
+        return false;
+      }
+      const manualFlag = silent ? 'false' : 'true';
+      session.controller.runJavaScript(
+        `window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.runHarmonyRelayUiOta && window.__HA_NATIVE_LIFECYCLE__.runHarmonyRelayUiOta(${manualFlag})`,
+      ).catch((error: Object) => {
+        hilog.warn(0x0000, 'HumanAgent', 'Relay UI OTA fallback JS failed: %{public}s', String(error));
+      });
+      return true;
+    };
+    if (!updater) {
+      return;
+    }
+    if (!ep) {
+      invokeRelayFallback();
+      return;
+    }
+    const res = await updater.checkAndUpdateDirect(ep);
+    if (res.updated) {
+      this.showDropNotice(`界面已热更新至 ${res.buildId.slice(0, 8)}`);
+      if (session && session.attached) {
+        session.controller.refresh();
+      }
+      return;
+    }
+    if (res.error) {
+      const hasRelayConfig = this.store?.loadRelayConfig() !== null;
+      if (hasRelayConfig && invokeRelayFallback()) {
+        if (!silent) {
+          this.showDropNotice('直连检查失败，正在改用 ZTerm 公网中继检查界面 OTA…');
+        }
+        return;
+      }
+      if (!silent) {
+        this.showDropNotice(`界面 OTA 检查失败：${res.error}`);
+      }
+      return;
+    }
+    if (!silent) {
+      this.showDropNotice(`界面已是最新（${res.buildId.slice(0, 8)}）`);
+    }
+  }
+
+  private openRelaySheetInWeb(): void {
+    this.openMachineSwitcherInWeb();
   }
 
   private openExternal(targetUrl: string): void {
@@ -837,7 +875,7 @@ struct Index {
               Text(this.sessions[0]?.endpoint ?? '').fontSize(14)
               Row({ space: 12 }) {
                 Button('重试').onClick(() => this.retry())
-                Button('选择节点').onClick(() => this.openPicker())
+                Button('检查界面更新').onClick(() => { void this.runUiBundleOtaCheck(false); })
               }
             }.padding(24).width('100%').height('100%').justifyContent(FlexAlign.Center)
               .backgroundColor($r('app.color.start_window_background'))
@@ -909,53 +947,29 @@ struct Index {
     Scroll() {
       Column({ space: 16 }) {
         Image($r('app.media.app_icon')).width(64).height(64)
-        Text('选择 HumanAgent 节点').fontSize(22).fontWeight(FontWeight.Medium)
-        Button('ZTerm 公网中继登录 / 选节点')
-          .type(ButtonType.Normal)
-          .width('100%')
-          .onClick(() => { this.openRelaySheetInWeb(); })
-        Button('检查界面 OTA 更新（Web/WASM）')
-          .type(ButtonType.Normal)
-          .width('100%')
-          .onClick(() => { void this.runUiBundleOtaCheck(false); })
-        Text('说明：鸿蒙系统限制应用内安装 .hap（原生壳需 hdc/应用市场更新）；Web/WASM 界面支持应用内 Range 断点续传热更新。')
-          .fontSize(12)
+        Text('HumanAgent').fontSize(22).fontWeight(FontWeight.Medium)
+        Text('主界面暂未就绪，可尝试重新加载或检查界面更新。')
+          .fontSize(13)
           .fontColor('#a1a1aa')
-        TextInput({ text: this.addressInput, placeholder: '节点地址，如 192.168.1.10' })
-          .type(InputType.URL).enabled(!this.saving)
-          .onChange((value: string) => { this.addressInput = value; })
         if (this.pickerError) {
           Text(this.pickerError).fontSize(14).fontColor($r('sys.color.ohos_id_color_warning'))
         }
+        Button('返回可用机器列表')
+          .type(ButtonType.Normal)
+          .width('100%')
+          .onClick(() => { this.openMachineSwitcherInWeb(); })
+        Button('检查界面更新')
+          .type(ButtonType.Normal)
+          .width('100%')
+          .onClick(() => { void this.runUiBundleOtaCheck(false); })
         Row({ space: 12 }) {
           if (this.sessions.length > 0) {
             Button('取消').layoutWeight(1).enabled(!this.saving)
               .onClick(() => { this.pickerVisible = false; })
           }
-          Button('连接').layoutWeight(1).enabled(!this.saving)
-            .onClick(() => { this.connect(this.addressInput); })
+          Button('重试').layoutWeight(1).enabled(!this.saving)
+            .onClick(() => { this.pickerVisible = false; this.retry(); })
         }.width('100%')
-        Row() {
-          Text('退出后自动变为悬浮球')
-            .fontSize(15)
-            .fontColor('#f5f5f7')
-            .layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: this.autoFloatEnabled })
-            .onChange((isOn: boolean) => {
-              this.applyAutoFloatOnExit(isOn);
-            })
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-        .padding({ top: 4, bottom: 4 })
-        Button('立即打开悬浮球')
-          .type(ButtonType.Normal)
-          .width('100%')
-          .onClick(() => { this.toggleGlobalFloatNow(); })
-        ForEach(this.endpoints, (endpoint: string) => {
-          Button(endpoint).type(ButtonType.Normal).width('100%').enabled(!this.saving)
-            .onClick(() => { this.connect(endpoint); })
-        }, (endpoint: string) => endpoint)
       }.padding(24).width('100%').constraintSize({ maxWidth: 460 })
     }.width('100%').height('100%').align(Alignment.Center)
       .backgroundColor($r('app.color.start_window_background'))
