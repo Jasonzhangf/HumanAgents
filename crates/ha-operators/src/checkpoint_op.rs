@@ -751,6 +751,47 @@ pub fn outcome_status_auto_tag(outcome: &str) -> Option<&'static str> {
     }
 }
 
+/// Normalizes a `turn.end` checkpoint outcome so delegated/incomplete handoffs never persist as
+/// `"succeeded"` (`CompletedDeliveryReference` / `status:completed`).
+pub fn resolve_turn_end_checkpoint_outcome(
+    admitted_outcome: &str,
+    delivery_outcome: Option<ha_types::DeliveryOutcome>,
+    goals_done: Option<bool>,
+) -> String {
+    let outcome_is_succeeded = admitted_outcome.trim().eq_ignore_ascii_case("succeeded");
+    let is_handed_off = delivery_outcome == Some(ha_types::DeliveryOutcome::HandedOff);
+    let goals_explicitly_incomplete = goals_done == Some(false)
+        && delivery_outcome != Some(ha_types::DeliveryOutcome::VerifiedDelivered);
+
+    // @table:decisions object=TurnEndCheckpointOutcome module=checkpoint_op
+    const TURN_END_CHECKPOINT_OUTCOME_TABLE: &[(bool, bool, bool, bool)] = &[
+        (true, true, true, true),
+        (true, true, false, true),
+        (true, false, true, true),
+        (true, false, false, false),
+        (false, true, true, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, false, false, false),
+    ];
+    let downgrade_to_continued = appsdk_table_engine::find_rule(
+        TURN_END_CHECKPOINT_OUTCOME_TABLE,
+        |row| {
+            row.0 == outcome_is_succeeded
+                && row.1 == is_handed_off
+                && row.2 == goals_explicitly_incomplete
+        },
+    )
+    .expect("TURN_END_CHECKPOINT_OUTCOME_TABLE must stay unique")
+    .expect("total TURN_END_CHECKPOINT_OUTCOME_TABLE")
+    .3;
+    if downgrade_to_continued {
+        "continued".to_string()
+    } else {
+        admitted_outcome.to_string()
+    }
+}
+
 /// Normalizes model-supplied tags + optional `explicit_goal_id`, and automatically appends
 /// kernel-verified fallback tags (`proj:<projectId>`, `ticket:<ticketId>`, `task:<taskId>`,
 /// plus unambiguous sole active portfolio `goal:<id>` when no `goal:*` tag was specified).

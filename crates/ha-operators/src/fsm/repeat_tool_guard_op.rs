@@ -986,7 +986,7 @@ pub fn format_steering_unsaved_progress_pacing_hint(
     let should_emit = logic::and(can_proactive_save, cmp::ge(unsaved_steps, 2));
     should_emit.then(|| {
         format!(
-            "<checkpoint-pacing-hint trigger=\"user_steering\" steps=\"{unsaved_steps}\">\n检测到用户新增输入/Steering，且距上次 Checkpoint 已执行 {unsaved_steps} 步未落盘。请先对照 `<task-portfolio-ledger>` 判定本次输入是更新既有 `goal:X` 还是新增 `goal:Y`：若涉及话题切换或阶段进度已落定，请先调用 `checkpoint.op(action=\"save\", title=\"...\", conclusion=\"...\", verifiedFacts=[...], nextGoal=\"...\", goalId=\"goal:...\")` 保存进度，随后在 Checkpoint 之后调用 append-only `task.op(action=\"update_goal\", goalId=\"goal:...\", mode=\"append\", goalStatus=\"active\", goal=\"...\")` 更新任务账本并继续执行（全程保持历史前缀 KV Cache 100% 命中）。\n</checkpoint-pacing-hint>"
+            "<checkpoint-pacing-hint trigger=\"user_steering\" steps=\"{unsaved_steps}\">\n检测到用户新增输入/Steering，且距上次 Checkpoint 已执行 {unsaved_steps} 步未落盘。请先对照 `<task-portfolio-ledger>` 判定是否需要更新任务表（增补既有 `goal:X`、登记新 `goal:Y` 或显式取消/关闭）：需要时必须先调用 `task.op(action=\"update_goal\", goalId=\"goal:...\", mode=\"append\", goalStatus=\"active\", goal=\"...\")` 更新任务表，再调用 `checkpoint.op(action=\"save\", title=\"...\", conclusion=\"...\", verifiedFacts=[...], nextGoal=\"...\", goalId=\"goal:...\")` 落盘（途中若有新 steering 会自动合并，收敛后只压缩 1 次并把最新任务表重装到 `Checkpoints` 后面）。\n</checkpoint-pacing-hint>"
         )
     })
 }

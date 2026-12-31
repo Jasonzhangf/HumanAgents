@@ -20,7 +20,7 @@ import {
 } from '../client/floating-state';
 import { GlobalFloatingController } from '../client/global-float';
 import { inboundQueue, ingestDropEvent } from '../client/inbound-reader';
-import { UiOtaUpdater } from '../client/ui-ota-updater';
+import { UiOtaStatus, UiOtaUpdater } from '../client/ui-ota-updater';
 
 // ArkWeb gives resource:// documents an opaque origin, so module scripts and WASM cannot load.
 // Serve bundled OfflineUI assets under one local virtual origin so UI opens instantaneously offline.
@@ -448,7 +448,14 @@ struct Index {
       },
       (): Object => {
         ensureCurrentSession();
-        return this.uiOtaUpdater?.getStatus() ?? {};
+        const fallbackStatus: UiOtaStatus = {
+          activeBuildId: '',
+          source: 'rawfile',
+          nativeHapOtaSupported: false,
+          lastCheckedAt: 0,
+          lastError: '',
+        };
+        return this.uiOtaUpdater?.getStatus() ?? fallbackStatus;
       },
     );
     this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0] ?? '');

@@ -190,11 +190,29 @@ impl KernelRuntime {
                     .any(|lid| !ex.linked_task_ids.iter().any(|x| x == lid));
                 let needs_reactivate = !ex.status.eq_ignore_ascii_case("active");
                 let needs_tags = !clean_tags.is_empty() && !ex.primary_text.contains("[tags:");
-                if missing_link || needs_reactivate || needs_tags {
+                let primary_is_placeholder = ex.primary_text.trim().is_empty()
+                    || ex.primary_text.trim() == ha_types::PENDING_REQUIREMENT_TITLE
+                    || ex.primary_text.contains(ha_types::PENDING_REQUIREMENT_TITLE);
+                let clean_primary = if primary_is_placeholder
+                    && !base_title.is_empty()
+                    && base_title != ha_types::PENDING_REQUIREMENT_TITLE
+                {
+                    base_title
+                } else {
+                    ex.primary_text.as_str()
+                };
+                let replaces_placeholder =
+                    primary_is_placeholder && clean_primary != ex.primary_text.as_str();
+                if missing_link || needs_reactivate || needs_tags || replaces_placeholder {
                     let (mode, patch_text) = if needs_tags {
                         (
                             ha_types::GoalPatchMode::Replace,
-                            format!("[tags: {}] {}", clean_tags.join(", "), ex.primary_text),
+                            format!("[tags: {}] {}", clean_tags.join(", "), clean_primary),
+                        )
+                    } else if replaces_placeholder {
+                        (
+                            ha_types::GoalPatchMode::Replace,
+                            clean_primary.to_string(),
                         )
                     } else {
                         (
