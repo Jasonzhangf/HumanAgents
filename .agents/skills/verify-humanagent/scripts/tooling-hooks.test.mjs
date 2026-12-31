@@ -41,6 +41,7 @@ test('real pre-commit passes the explicit message file once and keeps all safety
       [join(dir, 'scripts/chip-freeze-gate.mjs'), '--staged', '--message-file', message],
       [join(dir, 'scripts/slow-evolution-gate.mjs'), '--staged', '--message-file', message],
       [join(dir, 'scripts/permission-tool-gate.mjs'), '--staged'],
+      [join(dir, 'scripts/quality-gates.mjs')],
     ]);
   });
 });
@@ -58,8 +59,10 @@ test('pre-commit without a message still runs the canonical and legacy safety ga
   withHookFixture(({ invoke }) => {
     const result = invoke('pre-commit');
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.calls.length, 3);
-    result.calls.forEach(args => assert.deepEqual(args.slice(1), ['--staged']));
+    assert.equal(result.calls.length, 4);
+    result.calls.slice(0, 3).forEach(args => assert.deepEqual(args.slice(1), ['--staged']));
+    assert.ok(result.calls[3][0].endsWith('/scripts/quality-gates.mjs'));
+    assert.deepEqual(result.calls[3].slice(1), []);
     const denied = invoke('pre-commit', [], { FAIL_BEDROCK: '1' });
     assert.equal(denied.status, 38);
     assert.equal(denied.calls.length, 2);

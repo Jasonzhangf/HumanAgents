@@ -9,8 +9,9 @@ use super::PluginHost;
 use super::DEFAULT_OBSERVING_FAILURE_THRESHOLD;
 use super::rehearsal::CompleteRehearsalInput;
 use ha_operators::fsm::{
-    default_risk_tier_for_kind, HotOverrideEntryState, HotOverrideKind, HotOverrideRegistryState,
-    HotOverrideStatus, PluginObservationVerdict,
+    default_risk_tier_for_kind, evaluate_hot_override_transition, HotOverrideEntryState,
+    HotOverrideKind, HotOverrideOp, HotOverrideRegistryState, HotOverrideStatus,
+    PluginObservationVerdict,
 };
 use ha_types::{
     PluginKind, PluginLifecycleStatus, PluginManifest, PluginRiskTier, PluginTransport,
@@ -25,6 +26,20 @@ use std::time::Duration;
 use uuid::Uuid;
 
 struct TempTestDir(PathBuf);
+
+fn hot_override_fixture(
+    kind: HotOverrideKind,
+    id: &str,
+    now_ms: u64,
+    op: HotOverrideOp,
+) -> HotOverrideEntryState {
+    let status =
+        evaluate_hot_override_transition(HotOverrideStatus::Disabled, op).expect("fixture transition");
+    HotOverrideEntryState {
+        status,
+        ..HotOverrideEntryState::new(kind, id, now_ms)
+    }
+}
 
 impl TempTestDir {
     fn new(prefix: &str) -> Self {
@@ -462,8 +477,12 @@ fn legacy_overrides_compat_import_is_idempotent_and_readonly() {
     let overrides_dir = tmp.path().join("overrides");
     fs::create_dir_all(&overrides_dir).expect("create overrides dir");
     let mut legacy = HotOverrideRegistryState::default();
-    let mut skill_entry = HotOverrideEntryState::new(HotOverrideKind::Skill, "web-search", 100);
-    skill_entry.status = HotOverrideStatus::Active;
+    let mut skill_entry = hot_override_fixture(
+        HotOverrideKind::Skill,
+        "web-search",
+        100,
+        HotOverrideOp::Activate,
+    );
     skill_entry.enabled = true;
     skill_entry.active_version = Some("v3".to_string());
     skill_entry.last_known_good_version = Some("v2".to_string());
@@ -756,19 +775,31 @@ fn reconcile_legacy_overrides_on_boot_imports_and_materializes_manifests_idempot
     fs::create_dir_all(&overrides_dir).expect("create overrides dir");
 
     let mut legacy = HotOverrideRegistryState::default();
-    let mut skill = HotOverrideEntryState::new(HotOverrideKind::Skill, "doc-sum", 10);
-    skill.status = HotOverrideStatus::Active;
+    let mut skill = hot_override_fixture(
+        HotOverrideKind::Skill,
+        "doc-sum",
+        10,
+        HotOverrideOp::Activate,
+    );
     skill.active_version = Some("v1".to_string());
     skill.last_known_good_version = Some("v1".to_string());
     legacy.entries.insert("skill:doc-sum".to_string(), skill);
 
-    let mut prompt = HotOverrideEntryState::new(HotOverrideKind::Prompt, "explicit", 20);
-    prompt.status = HotOverrideStatus::Verifying;
+    let mut prompt = hot_override_fixture(
+        HotOverrideKind::Prompt,
+        "explicit",
+        20,
+        HotOverrideOp::EnterVerify,
+    );
     prompt.active_version = Some("v2".to_string());
     legacy.entries.insert("prompt:explicit".to_string(), prompt);
 
-    let mut tool = HotOverrideEntryState::new(HotOverrideKind::Tool, "ext-lint", 30);
-    tool.status = HotOverrideStatus::Active;
+    let mut tool = hot_override_fixture(
+        HotOverrideKind::Tool,
+        "ext-lint",
+        30,
+        HotOverrideOp::Activate,
+    );
     tool.active_version = Some("v3".to_string());
     tool.last_known_good_version = Some("v2".to_string());
     legacy.entries.insert("tool:ext-lint".to_string(), tool);

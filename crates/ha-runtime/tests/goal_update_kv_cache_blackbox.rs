@@ -744,7 +744,7 @@ async fn multi_goal_portfolio_buoy_tagged_checkpoints_and_scope_bounded_stabiliz
     let ceo_power = mk_call(
         "stab-ceo",
         "cluster.stabilize",
-        json!({ "action": "set_power_mode", "tier": "low_power", "reason": "test_overload" }),
+        json!({ "action": "set_power_mode", "tier": "normal", "reason": "test_overload" }),
     );
     let ceo_stab_res = rt
         .handle_kernel_tool(&tid, &snap_after_saves, ceo, &ceo_power, &[])

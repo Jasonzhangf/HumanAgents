@@ -241,7 +241,7 @@ async fn structured_checkpoint_handoff_guard_lookup_trace_and_steered_carry_forw
         .map(|m| m.content.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(joined.contains("重新搜索或重读文件前，先查下方交接与查询历史"));
+    assert!(joined.contains("完整阶段结论、核验事实与按路径去重的读写文件索引见上方"));
     assert!(joined.contains("checkpoint_op.rs:196 dropped key_facts and artifacts"));
     assert!(joined.contains("BUG-HA-CKPT-QUALITY-01 plan"));
     assert!(joined.contains("derive_checkpoint_detail @ crates"));

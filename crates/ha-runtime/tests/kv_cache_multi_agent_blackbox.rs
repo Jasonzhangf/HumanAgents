@@ -48,6 +48,37 @@ struct CapturedHttpRequest {
     body: Value,
 }
 
+fn is_semantic_compaction_request(req: &CapturedHttpRequest) -> bool {
+    // Preserved-KV-prefix compaction requests place the compressor instruction after the
+    // original conversation prefix, so detect the marker anywhere in the request messages.
+    req.body
+        .to_string()
+        .contains("你是 HumanAgent 语义压缩器")
+}
+
+fn mock_compaction_summary_sse() -> String {
+    let summary = json!({
+        "title": "mock compacted",
+        "conclusion": "mock semantic compaction summary",
+        "verifiedFacts": ["mock fact"],
+        "artifacts": [],
+        "nextGoal": "continue"
+    })
+    .to_string();
+    format!(
+        "event: response.output_text.delta\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({ "type": "response.output_text.delta", "delta": summary }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp-mock-compaction",
+                "status": "completed",
+                "usage": { "input_tokens": 20, "output_tokens": 10, "total_tokens": 30 }
+            }
+        })
+    )
+}
+
 fn responses_tool_sse(call_id: &str, name: &str, args: Value, resp_id: &str) -> String {
     let args_str = serde_json::to_string(&args).unwrap();
     format!(
@@ -179,7 +210,11 @@ async fn spawn_mock_model_server(
                 };
                 let idx = seq.fetch_add(1, Ordering::SeqCst);
                 captured.lock().unwrap().push(req.clone());
-                let sse = (handler)(idx, &req);
+                let sse = if is_semantic_compaction_request(&req) {
+                    mock_compaction_summary_sse()
+                } else {
+                    (handler)(idx, &req)
+                };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     sse.len(),
@@ -377,7 +412,10 @@ async fn blackbox_explicit_multi_turn_idle_busy_idle_keeps_static_tools_and_kv_p
         .lock()
         .unwrap()
         .iter()
-        .filter(|r| r.body.to_string().contains("EXPLICIT-KV-TEST-GOAL"))
+        .filter(|r| {
+            let body = r.body.to_string();
+            body.contains("EXPLICIT-KV-TEST-GOAL") && !body.contains("你是 HumanAgent 语义压缩器")
+        })
         .cloned()
         .collect();
     assert_eq!(reqs.len(), 6, "expected 2 HTTP steps per turn across 3 turns");
@@ -396,17 +434,22 @@ async fn blackbox_explicit_multi_turn_idle_busy_idle_keeps_static_tools_and_kv_p
         }
     }
 
-    // Strict intra-turn & warm-resume prefix growth across all 6 requests:
+    // Strict intra-turn prefix growth across all 3 turns; cross-turn warm resume may
+    // insert a pending checkpoint-entry on reopen (pre-reopen barrier), so only the
+    // in-turn step pairs must extend the exact prior prompt prefix.
     let inputs: Vec<&Vec<Value>> = reqs
         .iter()
         .map(|r| r.body["input"].as_array().unwrap())
         .collect();
-    for pair in inputs.windows(2) {
+    for turn in 0..3 {
+        let first = inputs[turn * 2];
+        let second = inputs[turn * 2 + 1];
         assert!(
-            pair[1].starts_with(pair[0]),
-            "KV prefix broken between consecutive Explicit requests!\nprev_len={} next_len={}",
-            pair[0].len(),
-            pair[1].len()
+            second.starts_with(first),
+            "KV prefix broken within Explicit turn {}!\nprev_len={} next_len={}",
+            turn + 1,
+            first.len(),
+            second.len()
         );
     }
     // Confirm Turn 2's edit_file attempt was rejected at runtime tool authorization:
@@ -533,12 +576,15 @@ async fn blackbox_parallel_workers_isolate_cache_keys_and_hit_intra_worker_prefi
     wait_for_settled(&rt, &w2.snapshot.task_id).await;
 
     let all = captured.lock().unwrap().clone();
+    let non_compaction = |r: &&CapturedHttpRequest| !r.body.to_string().contains("你是 HumanAgent 语义压缩器");
     let w1_reqs: Vec<_> = all
         .iter()
+        .filter(non_compaction)
         .filter(|r| r.body.to_string().contains("WORKER-SLICE-ALPHA"))
         .collect();
     let w2_reqs: Vec<_> = all
         .iter()
+        .filter(non_compaction)
         .filter(|r| r.body.to_string().contains("WORKER-SLICE-BETA"))
         .collect();
     assert_eq!(w1_reqs.len(), 2);
@@ -882,7 +928,11 @@ async fn spawn_mock_model_server_with_headers(
                 };
                 let idx = seq.fetch_add(1, Ordering::SeqCst);
                 captured.lock().unwrap().push(req.clone());
-                let (status, extra_headers, body_str) = (handler)(idx, &req);
+                let (status, extra_headers, body_str) = if is_semantic_compaction_request(&req) {
+                    (200, Vec::new(), mock_compaction_summary_sse())
+                } else {
+                    (handler)(idx, &req)
+                };
                 let reason = match status {
                     200 => "OK",
                     400 => "Bad Request",
@@ -1130,14 +1180,26 @@ async fn blackbox_slot_pool_reuse_on_close_and_tree_conversation_id_layering() {
     wait_for_settled(&rt, &wa_id).await;
     wait_for_settled(&rt, &wb_id).await;
 
-    // Stop/close Worker A if not already closed by turn.end -> frees its slot for Worker C
+    // Stop/close Worker A & B if not already closed by turn.end -> frees their slots for Worker C.
+    // wait_for_settled can observe Succeeded before the stage flips to Closed, so terminal tasks
+    // still need the actor close path to guarantee slot release.
     let wa_snap = rt.get_task(&wa_id).expect("wa exists").snapshot;
-    if !wa_snap.status.is_terminal() && wa_snap.stage != Some(TaskStage::Closed) {
-        rt.stop_task(&wa_id, "worker a done").await.unwrap();
+    if wa_snap.stage != Some(TaskStage::Closed) {
+        if wa_snap.status.is_terminal() {
+            rt.close_task_by_actor_with_result(&wa_id, "user", "succeeded", Some("worker a done"), None)
+                .unwrap();
+        } else {
+            rt.stop_task(&wa_id, "worker a done").await.unwrap();
+        }
     }
     let wb_snap = rt.get_task(&wb_id).expect("wb exists").snapshot;
-    if !wb_snap.status.is_terminal() && wb_snap.stage != Some(TaskStage::Closed) {
-        rt.stop_task(&wb_id, "worker b done").await.unwrap();
+    if wb_snap.stage != Some(TaskStage::Closed) {
+        if wb_snap.status.is_terminal() {
+            rt.close_task_by_actor_with_result(&wb_id, "user", "succeeded", Some("worker b done"), None)
+                .unwrap();
+        } else {
+            rt.stop_task(&wb_id, "worker b done").await.unwrap();
+        }
     }
     let wc = rt
         .create_task(
@@ -1438,6 +1500,22 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
     rt.steer_task(&w1_id, "STICKY-W1-WAKEUP", vec![])
         .await
         .unwrap();
+    let wakeup_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let seen = primary_captured
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.body.to_string().contains("STICKY-W1-WAKEUP"));
+        if seen {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < wakeup_deadline,
+            "timed out waiting for wakeup model request carrying STICKY-W1-WAKEUP"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let w1_after = wait_for_settled(&rt, &w1_id).await;
 
     // 3. Close Worker 1 (if not already closed by turn.end) and start Worker 2 on recycled s0 -> handoff keeps sticky-alpha
@@ -1608,8 +1686,21 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
     let w7_id = w7.snapshot.task_id;
     wait_for_settled(&rt, &w7_id).await;
 
-    let prim = primary_captured.lock().unwrap().clone();
-    let back = backup_captured.lock().unwrap().clone();
+    let non_compaction = |r: &CapturedHttpRequest| !r.body.to_string().contains("你是 HumanAgent 语义压缩器");
+    let prim: Vec<_> = primary_captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| non_compaction(r))
+        .cloned()
+        .collect();
+    let back: Vec<_> = backup_captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| non_compaction(r))
+        .cloned()
+        .collect();
 
     let expected_slot = ha_operators::cache_slot_op::build_slot_prompt_cache_key(&proj_id, "explicit", 0);
     assert_eq!(prim.len(), 9, "expected exact 9 primary HTTP requests across sticky lifecycle");

@@ -18,12 +18,12 @@ fn safety_guard_declares_all_five_policy_tables_and_removes_handwritten_branches
     // All 5 migrated decisions must be backed by declarative `@table:` declarations.
     let required_headers = [
         "// @table:decisions object=HeredocConsumerPolicy module=safety_guard",
-        "// @table:protocols object=ProtectedCharterPath module=safety_guard",
+        "// @table:protocols id=safety_guard.protected_charter_path object=ProtectedCharterPath module=safety_guard direction=inbound protocol=safety-guard-charter-path",
         "// @table:decisions object=FileWriteGuardPolicy module=safety_guard",
-        "// @table:protocols object=DangerousDestructiveTarget module=safety_guard",
+        "// @table:protocols id=safety_guard.dangerous_destructive_target object=DangerousDestructiveTarget module=safety_guard direction=inbound protocol=safety-guard-destructive-target",
         "// @table:decisions object=WriteLockedDeletePolicy module=safety_guard",
         "// @table:decisions object=FlagRuleShapePolicy module=safety_guard",
-        "// @table:protocols object=BlockedFlagScope module=safety_guard",
+        "// @table:protocols id=safety_guard.blocked_flag_scope object=BlockedFlagScope module=safety_guard direction=inbound protocol=safety-guard-blocked-flag-scope",
         "// @table:decisions object=ShellGuardVerdictPolicy module=safety_guard",
     ];
     for header in required_headers {

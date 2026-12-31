@@ -509,10 +509,29 @@ async fn full_fidelity_agents_md_skills_yaml_and_dollar_skill_body_blackbox() {
         .to_string();
     wait_for_req_and_idle(&rt, &captured, &follow_task_id, 2).await;
 
-    let req1 = captured.lock().unwrap()[1].to_string();
+    // Async semantic-compaction requests may interleave after the first turn.end;
+    // locate the actual follow-up model request by its user directive instead of
+    // assuming a fixed capture index.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let req1 = loop {
+        if let Some(req) = captured
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_string())
+            .find(|s| s.contains("run $big-skill again"))
+        {
+            break req;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for follow-up wire request containing `run $big-skill again`"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert!(
         req1.contains("BIG_SKILL_TAIL_24K"),
-        "wire req1 truncated follow-up live $big-skill body"
+        "wire follow-up request truncated live $big-skill body"
     );
 
     srv.abort();
