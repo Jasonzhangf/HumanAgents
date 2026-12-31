@@ -67,6 +67,28 @@ pub enum InboxPriority {
     P3,
 }
 
+// @table:protocols id=ha_types.inbox_priority_alias object=InboxPriority direction=inbound
+const INBOX_PRIORITY_ALIAS_TABLE: &[(&str, InboxPriority)] = &[
+    ("p0", InboxPriority::P0),
+    ("critical", InboxPriority::P0),
+    ("urgent", InboxPriority::P0),
+    ("p1", InboxPriority::P1),
+    ("high", InboxPriority::P1),
+    ("p3", InboxPriority::P3),
+    ("low", InboxPriority::P3),
+];
+
+// @table:protocols id=ha_types.inbox_category_alias object=InboxCategory direction=inbound
+const INBOX_CATEGORY_ALIAS_TABLE: &[(&str, InboxCategory)] = &[
+    ("resource", InboxCategory::Resource),
+    ("infra", InboxCategory::Resource),
+    ("approval", InboxCategory::Approval),
+    ("escalation", InboxCategory::Approval),
+    ("memory", InboxCategory::Memory),
+    ("watchdog", InboxCategory::Watchdog),
+    ("monitor", InboxCategory::Watchdog),
+];
+
 impl InboxPriority {
     pub fn rank(self) -> u8 {
         match self {
@@ -78,12 +100,13 @@ impl InboxPriority {
     }
 
     pub fn from_str_loose(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "p0" | "critical" | "urgent" => Self::P0,
-            "p1" | "high" => Self::P1,
-            "p3" | "low" => Self::P3,
-            _ => Self::P2,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(INBOX_PRIORITY_ALIAS_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("INBOX_PRIORITY_ALIAS_TABLE must have unique aliases")
+        .map(|&(_, priority)| priority)
+        .unwrap_or(Self::P2)
     }
 }
 
@@ -101,13 +124,13 @@ pub enum InboxCategory {
 
 impl InboxCategory {
     pub fn from_str_loose(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "resource" | "infra" => Self::Resource,
-            "approval" | "escalation" => Self::Approval,
-            "memory" => Self::Memory,
-            "watchdog" | "monitor" => Self::Watchdog,
-            _ => Self::Task,
-        }
+        let trimmed = raw.trim();
+        appsdk_table_engine::find_rule(INBOX_CATEGORY_ALIAS_TABLE, |(alias, _)| {
+            alias.eq_ignore_ascii_case(trimmed)
+        })
+        .expect("INBOX_CATEGORY_ALIAS_TABLE must have unique aliases")
+        .map(|&(_, category)| category)
+        .unwrap_or(Self::Task)
     }
 
     pub fn label(self) -> &'static str {

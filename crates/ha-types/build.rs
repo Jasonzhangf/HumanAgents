@@ -71,22 +71,7 @@ const ALLOWED_G14_STR_REF_MACRO_TYPES: &[&str] = &[
 ];
 
 /// G15 ratchet: exact legacy function keys in `ha-types/src/` containing handwritten string-literal `match`.
-const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[
-    "identity.rs::InboxPriority::from_str_loose",
-    "identity.rs::InboxCategory::from_str_loose",
-    "mcp.rs::McpEventDeliveryMode::from_wire_str",
-    "plugin.rs::UpgradeInboxStatus::parse_wire",
-    "task.rs::TaskCategory::parse_loose",
-    "task.rs::InteractiveMode::parse_wire",
-    "task.rs::InteractiveMode::parse_loose",
-    "task.rs::TaskKind::parse_loose",
-    "task.rs::DispatchPurpose::parse_loose",
-    "task.rs::DeliveryOutcome::parse_loose",
-    "task.rs::ReviewVerdict::parse_loose",
-    "ticket_bug.rs::BugStatus::parse_loose",
-    "ticket_bug.rs::TicketStatus::parse_loose",
-    "ticket_bug.rs::normalize_bug_severity",
-];
+const ALLOWED_G15_LEGACY_STRING_MATCH_FNS: &[&str] = &[];
 
 fn main() {
     println!("cargo:rerun-if-changed=src");
