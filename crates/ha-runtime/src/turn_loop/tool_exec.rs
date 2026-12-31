@@ -407,7 +407,7 @@ pub(crate) fn reduce_single_tool_result_with_tunables(
 /// progress is worth saving.
 pub(crate) fn stage_progress_save_hint(trigger: &str) -> String {
     format!(
-        "<checkpoint-pacing-hint trigger=\"{trigger}\">\n当前已有未保存的阶段进展。阶段结束、用户切换话题，或已有阶段性结论（成功、失败、阻塞、否证均可）时，立即调用 `checkpoint.op(action=\"save\", title=\"...\", conclusion=\"...\", verifiedFacts=[...], nextGoal=\"...\")` 保存阶段进度；记录已知事实与剩余工作后继续当前任务（非跨 Agent 交接）。\n</checkpoint-pacing-hint>"
+        "<checkpoint-pacing-hint trigger=\"{trigger}\">\n当前已有未保存的阶段进展。阶段结束、用户切换话题，或中途发现新问题/报错准备切入排障/返工前（成功、失败、阻塞、否证均可），立即调用 `checkpoint.op(action=\"save\", title=\"<=50字最小概要\", summary=\"150-500字折叠概要\", detail=\"完整原文与证据\", verifiedFacts=[...], nextGoal=\"...\")` 保存阶段进度（三段式）；记录已知事实与待解问题后继续当前任务（非跨 Agent 交接）。\n</checkpoint-pacing-hint>"
     )
 }
 
@@ -1487,10 +1487,22 @@ impl KernelRuntime {
             let now_local =
                 chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
             let now_utc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let is_interactive_tech_master = snap.subagent_role.is_none()
+                && snap.interactive_mode == Some(ha_types::InteractiveMode::TechMaster);
+            let footer_role = if is_interactive_tech_master {
+                ConsoleAgentRole::TechMaster
+            } else {
+                role
+            };
+            let footer_subagent_role = if is_interactive_tech_master {
+                None
+            } else {
+                snap.policy_subagent_role()
+            };
             let swarm_slot_tag = (matches!(
-                role,
+                footer_role,
                 ConsoleAgentRole::Implicit | ConsoleAgentRole::Explicit | ConsoleAgentRole::TechMaster
-            ) && snap.policy_subagent_role().is_none()
+            ) && snap.subagent_role.is_none()
                 && !snap.is_design_member())
             .then(|| {
                 let (facts, _) = self.compute_project_online_concurrency(
@@ -1522,8 +1534,8 @@ impl KernelRuntime {
                     slot_name: &slot_name,
                     local_rfc3339: &now_local,
                     utc_rfc3339: &now_utc,
-                    role,
-                    subagent_role: snap.policy_subagent_role(),
+                    role: footer_role,
+                    subagent_role: footer_subagent_role,
                     is_design_agent: snap.is_design_member(),
                     turn_steps_used: state.turn_tool_calls_used,
                     swarm_slot_tag: swarm_slot_tag.as_deref(),
@@ -1579,8 +1591,13 @@ impl KernelRuntime {
             });
         }
         let prompt = if !turn_ended {
-            if let Some(nudge_text) = tool_failure_nudge {
+            if let Some(mut nudge_text) = tool_failure_nudge {
                 state.consecutive_tool_failures = 0;
+                // Never drop pacing/repeat hints when mid-task tool failures trigger.
+                if let Some(reminder) = repeat_tool_reminder {
+                    nudge_text.push_str("\n\n");
+                    nudge_text.push_str(&reminder);
+                }
                 Some(TransientPrompt::ToolFailure(nudge_text))
             } else if !transient_images.is_empty() {
                 let mut text = format!(

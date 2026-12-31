@@ -647,6 +647,8 @@ pub fn prepare_rotated_checkpoint_draft_input_with_hints_pure(
     let parsed_opt = crate::checkpoint_op::parse_structured_checkpoint_summary(trimmed);
     let compressed = parsed_opt
         .map(|parsed| {
+            let conclusion_base_opt = parsed.tier2_summary().map(ToString::to_string);
+            let detail_base_opt = parsed.tier3_detail().map(ToString::to_string);
             let purpose = parsed
                 .title
                 .or_else(|| {
@@ -658,8 +660,9 @@ pub fn prepare_rotated_checkpoint_draft_input_with_hints_pure(
                 })
                 .map(|t| clamp_chars_with_ellipsis(&t.replace('\n', " "), 50))
                 .unwrap_or_else(|| format!("阶段进展：{task_title}"));
-            let conclusion_base = parsed.conclusion.unwrap_or_else(|| purpose.clone());
-            let mut result_body = conclusion_base.clone();
+            let conclusion_base = conclusion_base_opt.unwrap_or_else(|| purpose.clone());
+            let detail_base = detail_base_opt.unwrap_or_else(|| conclusion_base.clone());
+            let mut result_body = detail_base;
             append_optional_section(&mut result_body, "错误与纠偏", &parsed.errors_and_corrections);
             append_optional_section(&mut result_body, "关键约束", &parsed.critical_context);
             let process = parsed
@@ -672,7 +675,7 @@ pub fn prepare_rotated_checkpoint_draft_input_with_hints_pure(
                         .map(ToString::to_string)
                 })
                 .unwrap_or_else(|| reason_label.into());
-            let short_summary = clamp_chars_with_ellipsis(&conclusion_base, max_chars);
+            let short_summary = clamp_chars_with_ellipsis(&conclusion_base, max_chars.max(600));
             CompressedCheckpoint {
                 summary: short_summary,
                 purpose: Some(purpose),

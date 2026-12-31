@@ -971,9 +971,36 @@
         "version": 1
       },
       "version": 36
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "1. 自动压缩检查：每次自动压缩时，把checkpoint完整发给模型；2. 模型生成结构：模型检查现在缺乏三段式的，自己生成所有结构；3. 批量补好：返回后批量生成checkpoint，已有现存的runtime，或中间因各种原因没生成的不合格checkpoint、缺乏三段式的，一次性补好。",
+          "role": "user",
+          "source": "当前会话用户明确需求（2026-12-30）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-ckpt-3tier-backfill-20261230",
+        "requirement_id": "humanagent-ckpt-3tier-audit-and-backfill",
+        "text": "Deliver 3-tier checkpoint materialization, full-checkpoint audit during auto-compaction, idempotent runtime batch backfill endpoint, compact Tier-2 append-only projection, mid-task pacing fixes, and interactive TechMaster dispatch gate restoration.\nappsdk-feature: {\"feature_id\":\"FEAT-ckpt-3tier-backfill\",\"files\":[\"crates/ha-config/src/op_contract_table.rs\",\"crates/ha-operators/src/checkpoint_op.rs\",\"crates/ha-operators/src/fsm/repeat_tool_guard_op.rs\",\"crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/compaction.rs\",\"crates/ha-operators/src/subjects/s5_turn_context_plan/helpers.rs\",\"crates/ha-server/src/lib.rs\"],\"acceptance_cmd\":\"CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/ckpt-3tier-backfill cargo test -p ha-runtime --test three_tier_checkpoint_backfill_blackbox\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "1. 自动压缩检查：每次自动压缩时，把checkpoint完整发给模型；2. 模型生成结构：模型检查现在缺乏三段式的，自己生成所有结构；3. 批量补好：返回后批量生成checkpoint，已有现存的runtime，或中间因各种原因没生成的不合格checkpoint、缺乏三段式的，一次性补好。",
+          "role": "user",
+          "source": "当前会话用户明确需求（2026-12-30）"
+        },
+        "requirement_id": "humanagent-ckpt-3tier-audit-and-backfill",
+        "status": "active",
+        "text": "Deliver 3-tier checkpoint materialization, full-checkpoint audit during auto-compaction, idempotent runtime batch backfill endpoint, compact Tier-2 append-only projection, mid-task pacing fixes, and interactive TechMaster dispatch gate restoration.\nappsdk-feature: {\"feature_id\":\"FEAT-ckpt-3tier-backfill\",\"files\":[\"crates/ha-config/src/op_contract_table.rs\",\"crates/ha-operators/src/checkpoint_op.rs\",\"crates/ha-operators/src/fsm/repeat_tool_guard_op.rs\",\"crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/compaction.rs\",\"crates/ha-operators/src/subjects/s5_turn_context_plan/helpers.rs\",\"crates/ha-server/src/lib.rs\"],\"acceptance_cmd\":\"CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/ckpt-3tier-backfill cargo test -p ha-runtime --test three_tier_checkpoint_backfill_blackbox\"}",
+        "version": 1
+      },
+      "version": 37
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 36
+  "version": 37
 }

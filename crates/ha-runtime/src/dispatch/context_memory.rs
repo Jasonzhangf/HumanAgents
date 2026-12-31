@@ -1060,15 +1060,22 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let compact_flag = ctx.call.arguments.get("compact").and_then(Value::as_bool);
     let explicit_archive_only = compact_flag == Some(false);
     let explicit_compact = compact_flag == Some(true);
+    let summary_arg = ctx.args.trimmed("summary").filter(|s| !s.is_empty());
+    let conclusion_arg = ctx.args.trimmed("conclusion").filter(|s| !s.is_empty());
+    let detail_arg = ctx.args.trimmed("detail").filter(|s| !s.is_empty());
+    let effective_tier2 = summary_arg.or(conclusion_arg);
     let has_structured_payload = ctx.args.trimmed("title").is_some_and(|s| !s.is_empty())
-        && ctx.args.trimmed("conclusion").is_some_and(|s| !s.is_empty());
+        && effective_tier2.is_some();
     let mut verified_facts = ctx.args.str_vec("verifiedFacts");
-    let conc_chars = ctx.args.trimmed("conclusion").map_or(0, |s| s.chars().count());
+    let conc_chars = detail_arg
+        .or(conclusion_arg)
+        .or(summary_arg)
+        .map_or(0, |s| s.chars().count());
     if !verified_facts.iter().any(|f| !f.trim().is_empty())
         && has_structured_payload
         && ((span_tool_calls < 5 && conc_chars >= 20) || conc_chars >= 80)
     {
-        if let Some(conc) = ctx.args.trimmed("conclusion").filter(|s| !s.is_empty()) {
+        if let Some(conc) = conclusion_arg.or(summary_arg).filter(|s| !s.is_empty()) {
             verified_facts.push(conc.to_string());
         }
     }
@@ -1168,15 +1175,14 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     }
 
     let title_raw = ctx.args.trimmed("title").ok_or("checkpoint.save 需要非空 title")?;
-    let conclusion = ctx
-        .args
-        .trimmed("conclusion")
-        .ok_or("checkpoint.save 需要非空 conclusion")?;
+    let tier2_summary = effective_tier2
+        .ok_or("checkpoint.save 需要非空 summary 或 conclusion")?;
+    let tier3_result = detail_arg.or(conclusion_arg).unwrap_or(tier2_summary);
     let title: String = title_raw.replace('\n', " ").trim().chars().take(50).collect();
 
-    if span_tool_calls >= 5 && !has_verified_facts && conclusion.chars().count() < 80 {
+    if span_tool_calls >= 5 && !has_verified_facts && tier3_result.chars().count() < 80 {
         return Err(format!(
-            "checkpoint.save 质量不足：本段已执行 {span_tool_calls} 次工具调用，请先提炼具体 verifiedFacts（已核验的文件路径、符号、命令与实测结果）及重要成果 artifacts，或写出 >=80 字的事实核定 conclusion，再执行保存阶段进度。"
+            "checkpoint.save 质量不足：本段已执行 {span_tool_calls} 次工具调用，请先提炼具体 verifiedFacts（已核验的文件路径、符号、命令与实测结果）及重要成果 artifacts，或写出 >=80 字的事实核定 summary/conclusion/detail，再执行保存阶段进度。"
         ));
     }
 
@@ -1298,13 +1304,13 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let mut prepared = ha_operators::checkpoint_op::prepare_checkpoint(
         ha_operators::checkpoint_op::CommitCheckpointInput {
             outcome: "continued".into(),
-            summary: conclusion.to_string(),
+            summary: tier2_summary.to_string(),
             turn_count: snap.turn_count,
             compressed: Some(ha_types::CompressedCheckpoint {
-                summary: conclusion.to_string(),
+                summary: tier2_summary.to_string(),
                 purpose: Some(title.clone()),
                 process: next_goal,
-                result: Some(conclusion.to_string()),
+                result: Some(tier3_result.to_string()),
                 key_facts: merged_facts,
                 artifacts: merged_artifacts,
                 file_changes: merged_file_changes,
@@ -1312,6 +1318,9 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             recovery_state: recovery.clone(),
         },
     );
+    if let Some(explicit_detail) = detail_arg {
+        prepared.set_detail(explicit_detail.to_string());
+    }
     prepared.set_title(title);
     prepared.set_tree_metadata(
         snap.active_checkpoint_id.clone(),

@@ -736,13 +736,13 @@ pub const PROACTIVE_PACING_WATERMARK_TABLE: &[ProactivePacingRule] = &[
         min_large_window_tokens: PROACTIVE_LARGE_WINDOW_MIN_TOKENS,
         min_estimated_tokens: PROACTIVE_PACING_STRONG_TOKENS,
         min_turn_steps: PROACTIVE_PACING_STRONG_STEPS,
-        nudge: "当前上下文已累计较高体量或长步数：请立即调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 保存阶段进度并压缩上下文（非交接，自动保留目标、已读写文件索引与最近步），并将独立子阶段用 swarm.spawn(shards=[...]) 并行派发，避免单轮上下文继续膨胀。",
+        nudge: "当前上下文已累计较高体量或长步数：无论阶段是否完成，发现问题、阻塞或阶段进展时请立即调 checkpoint.op(action=\"save\", title, summary, detail, verifiedFacts, nextGoal) 保存阶段进度（三段式）并压缩上下文（非交接，自动保留目标、已读写文件索引与最近步），并将独立子阶段用 swarm.spawn(shards=[...]) 并行派发。",
     },
     ProactivePacingRule {
         min_large_window_tokens: PROACTIVE_LARGE_WINDOW_MIN_TOKENS,
         min_estimated_tokens: PROACTIVE_PACING_GENTLE_TOKENS,
         min_turn_steps: PROACTIVE_PACING_GENTLE_STEPS,
-        nudge: "当前阶段上下文或步数已达整理水位：若子阶段结论已落定，建议调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 保存阶段进度并压缩上下文（非交接，自动保留目标、已读写文件索引与最近步）。",
+        nudge: "当前阶段上下文或步数已达整理水位：阶段结束、中途发现新问题/报错需切入排障前，请立即调 checkpoint.op(action=\"save\", title, summary, detail, verifiedFacts, nextGoal) 保存阶段进度（三段式，非交接，自动保留目标、已读写文件索引与最近步）。",
     },
 ];
 
@@ -865,7 +865,7 @@ fn is_unsaved_progress_reset_call(operation: &str, action: Option<&str>, tool_ok
     logic::and(tool_ok, logic::or(direct, family))
 }
 
-fn is_unsaved_progress_read_call(operation: &str, action: Option<&str>, tool_ok: bool) -> bool {
+fn is_unsaved_progress_read_call(operation: &str, action: Option<&str>, _tool_ok: bool) -> bool {
     let direct = UNSAVED_PROGRESS_DIRECT_READ_OPS.contains(&operation);
     let fs_read = logic::and(
         cmp::eq(operation, "fs.op"),
@@ -879,10 +879,9 @@ fn is_unsaved_progress_read_call(operation: &str, action: Option<&str>, tool_ok:
         cmp::eq(operation, "checkpoint.op"),
         action.is_some_and(|a| UNSAVED_PROGRESS_CKPT_READ_ACTIONS.contains(&a)),
     );
-    logic::and(
-        tool_ok,
-        logic::or(logic::or(direct, fs_read), logic::or(swarm_read, ckpt_read)),
-    )
+    // Count both succeeded and failed read/exec outputs so mid-task error/debug stderr logs
+    // are never blind to unsaved-progress pacing.
+    logic::or(logic::or(direct, fs_read), logic::or(swarm_read, ckpt_read))
 }
 
 fn is_unsaved_progress_phase_shift_call(
@@ -968,7 +967,7 @@ pub fn evaluate_unsaved_progress_pacing_hint(
                     .map(|rule| {
                         s.last_hint_step = next_steps;
                         format!(
-                            "<checkpoint-pacing-hint trigger=\"{}\" steps=\"{next_steps}\" read_chars=\"{next_read_chars}\">\n{}（已连续 {next_steps} 步未保存进度，累计读取 {next_read_chars} 字符）。若当前阶段结论已落定，建议立即调用 `checkpoint.op(action=\"save\", title=\"...\", conclusion=\"...\", verifiedFacts=[...], nextGoal=\"...\")` 保存阶段进度并原地压缩上下文（0 额外推理轮次，自动保留任务目标、已读写文件路径索引与最近 ~10 步上下文；非跨 Agent 交接，保存后你将继续当前任务）。\n</checkpoint-pacing-hint>",
+                            "<checkpoint-pacing-hint trigger=\"{}\" steps=\"{next_steps}\" read_chars=\"{next_read_chars}\">\n{}（已连续 {next_steps} 步未保存进度，累计输出 {next_read_chars} 字符）。无论是阶段结论已定，还是中途发现新问题/报错准备切入排障或返工，请立即调用 `checkpoint.op(action=\"save\", title=\"<=50字最小概要\", summary=\"150-500字折叠概要\", detail=\"完整原文与证据\", verifiedFacts=[...], nextGoal=\"...\")` 保存阶段进度（三段式）并轻装继续（非跨 Agent 交接，保存后继续当前任务）。\n</checkpoint-pacing-hint>",
                             rule.trigger_tag, rule.headline
                         )
                     })
@@ -1013,18 +1012,18 @@ pub const CONTEXT_WATERMARK_POLICY_TABLE: &[(ContextWatermarkTier, usize, usize,
         ContextWatermarkTier::Urgent,
         CONTEXT_WATERMARK_URGENT_PERCENT,
         usize::MAX,
-        "上下文接近被动压缩阈值：请尽快调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 主动压缩，避免被动截断（清场会自动保留项目目标与最近几步）。",
+        "上下文接近被动压缩阈值：请尽快调 checkpoint.op(action=\"save\", title, summary, detail, verifiedFacts, nextGoal) 保存三段式进度并主动压缩，避免被动截断。",
     ),
     (
         ContextWatermarkTier::Suggest,
         CONTEXT_WATERMARK_SUGGEST_PERCENT,
         CONTEXT_WATERMARK_URGENT_PERCENT,
-        "上下文水位已过半：当前阶段结论落定后，建议调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 主动压缩（保留项目目标与最近几步）。",
+        "上下文水位已过半：阶段收口或中途发现新问题切入排障前，请调 checkpoint.op(action=\"save\", title, summary, detail, verifiedFacts, nextGoal) 保存阶段进度（三段式）并主动压缩（保留项目目标与最近几步）。",
     ),
 ];
 
 pub const WORKER_PROACTIVE_SAVE_STEP_NUDGE: &str =
-    "当前长链已累计多步：若子阶段结论已落定，建议调 checkpoint.op(action=\"save\", title, conclusion, verifiedFacts, nextGoal) 主动压缩（保留项目目标与最近几步）。";
+    "当前长链已累计多步：阶段收口或中途发现新问题切入排障前，请调 checkpoint.op(action=\"save\", title, summary, detail, verifiedFacts, nextGoal) 保存阶段进度（三段式）并主动压缩（保留项目目标与最近几步）。";
 
 fn watermark_used_percent(telemetry: ContextWatermarkTelemetry) -> usize {
     telemetry

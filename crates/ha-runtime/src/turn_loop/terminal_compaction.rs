@@ -166,8 +166,9 @@ impl KernelRuntime {
             retryable: false,
         })?;
         let entries = self.store.replay(&self.store.journal_path(task_id));
-        let active_ckpt = active_checkpoint_of(&base);
+        let active_ckpt = active_checkpoint_of(&base).cloned();
         let preserve_outcome = active_ckpt
+            .as_ref()
             .map(|c| c.outcome.as_str())
             .filter(|o| !o.trim().is_empty())
             .unwrap_or("continued")
@@ -184,9 +185,9 @@ impl KernelRuntime {
             proj.last_close_seq,
         );
         let root_for_fold = if !active_root.is_empty() {
-            active_root.as_str()
+            active_root.clone()
         } else {
-            &base.directive
+            base.directive.clone()
         };
         let (patches_for_fold, active_seq_for_fold) = proj
             .goal_patches_override
@@ -194,7 +195,7 @@ impl KernelRuntime {
             .map(|(p, seq)| (p.as_slice(), *seq))
             .unwrap_or((base.goal_patches.as_slice(), base.active_goal_patch_seq));
         let folded_directive = ha_operators::goal_patch_op::format_folded_directive(
-            root_for_fold,
+            &root_for_fold,
             patches_for_fold,
             active_seq_for_fold,
         );
@@ -205,6 +206,7 @@ impl KernelRuntime {
                 .map(|s| s.hint_facts.clone())
                 .unwrap_or_else(|| {
                     active_ckpt
+                        .as_ref()
                         .and_then(|c| c.compressed.as_ref())
                         .map(|comp| comp.key_facts.iter().take(12).cloned().collect())
                         .unwrap_or_default()
@@ -216,15 +218,26 @@ impl KernelRuntime {
                 .and_then(|s| s.title_hint.clone())
                 .unwrap_or_else(|| base.title.chars().take(50).collect());
             let conclusion = active_ckpt
+                .as_ref()
                 .map(|c| c.summary.clone())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("任务「{}」已完成语义压缩收口", base.title));
+            let fake_summary = if conclusion.chars().count() >= 40 {
+                conclusion.clone()
+            } else {
+                format!("{conclusion}（已生成第 2 段折叠概要，完整原文见第 3 段 detail。）")
+            };
+            let fake_detail = format!("{conclusion}\n\n[完整原文]\n- facts: {}\n- artifacts: {}", dedup_facts.join(" | "), pruned_artifacts.join(" | "));
+            let fake_backfills = crate::three_tier_backfill::synthesize_fake_backfills_for_incomplete(&base.checkpoints);
             json!({
                 "title": title,
+                "summary": fake_summary,
                 "conclusion": conclusion,
+                "detail": fake_detail,
                 "verifiedFacts": dedup_facts,
                 "artifacts": pruned_artifacts,
                 "nextGoal": atomic_save.and_then(|s| s.next_goal_hint.clone()).unwrap_or_default(),
+                "checkpointBackfills": fake_backfills,
             })
             .to_string()
         } else {
@@ -350,6 +363,29 @@ impl KernelRuntime {
             },
             None => AtomicCheckpointDraftHints::default(),
         };
+        let parsed_summary =
+            ha_operators::checkpoint_op::parse_structured_checkpoint_summary(&raw_summary);
+        if let Some(ref parsed) = parsed_summary {
+            if !parsed.checkpoint_backfills.is_empty() {
+                self.apply_three_tier_checkpoint_backfills(
+                    task_id,
+                    &base.checkpoints,
+                    &parsed.checkpoint_backfills,
+                )?;
+            }
+        }
+        let base = if parsed_summary
+            .as_ref()
+            .is_some_and(|p| !p.checkpoint_backfills.is_empty())
+        {
+            self.store.rebuild_task_snapshot(task_id).ok_or_else(|| RetryError {
+                code: "compaction.snapshot".into(),
+                message: format!("三段式补齐后无法重建任务快照：{task_id}"),
+                retryable: false,
+            })?
+        } else {
+            base
+        };
         let mut ckpt_input = prepare_rotated_checkpoint_draft_input_with_hints_pure(
             &context_policy,
             summary_tokens,
@@ -422,7 +458,7 @@ impl KernelRuntime {
                     AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS,
                     AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS,
                     latest_goal,
-                    root_for_fold,
+                    &root_for_fold,
                 );
                 if !retained.messages.is_empty() {
                     let recovery = self
@@ -436,12 +472,12 @@ impl KernelRuntime {
                     draft.set_recovery_state(recovery.clone());
                     persisted_recovery_for_cleanup = Some(recovery);
                 } else if let Some(prev_recovery) =
-                    active_ckpt.and_then(|c| c.recovery_state.clone())
+                    active_ckpt.as_ref().and_then(|c| c.recovery_state.clone())
                 {
                     draft.set_recovery_state(prev_recovery);
                 }
             } else if let Some(prev_recovery) =
-                active_ckpt.and_then(|c| c.recovery_state.clone())
+                active_ckpt.as_ref().and_then(|c| c.recovery_state.clone())
             {
                 draft.set_recovery_state(prev_recovery);
             }
