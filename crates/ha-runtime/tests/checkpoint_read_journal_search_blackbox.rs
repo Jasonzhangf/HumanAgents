@@ -201,3 +201,65 @@ async fn checkpoint_read_supports_journal_keyword_search_kinds_exact_seq_and_ful
         eprintln!("warning: failed to remove temp dir {}: {err}", dir.display());
     }
 }
+
+
+#[tokio::test]
+async fn checkpoint_read_rejects_cross_project_task_id() {
+    let (rt, dir) = setup_runtime("cross-project");
+    let owner_a = "proj-a:explicit";
+    let owner_b = "proj-b:explicit";
+    let task_a = rt
+        .create_task(
+            TaskCreateInput {
+                title: "project A task".into(),
+                directive: "secret project A context".into(),
+                project_id: Some("proj-a".into()),
+                creator_id: Some("human".into()),
+                initial_owner: Some(owner_a.into()),
+                agent_key: Some(owner_a.into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task A");
+    let task_b = rt
+        .create_task(
+            TaskCreateInput {
+                title: "project B task".into(),
+                directive: "project B context".into(),
+                project_id: Some("proj-b".into()),
+                creator_id: Some("human".into()),
+                initial_owner: Some(owner_b.into()),
+                agent_key: Some(owner_b.into()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .expect("create task B");
+    let snap_b = rt.get_task(&task_b.snapshot.task_id).unwrap().snapshot;
+    let call = ToolCall {
+        call_id: "call-cross-project-checkpoint-read".into(),
+        name: "checkpoint.op".into(),
+        arguments: BTreeMap::from([
+            ("action".into(), json!("read")),
+            ("taskId".into(), json!(task_a.snapshot.task_id)),
+        ]),
+    };
+    let res = rt
+        .handle_kernel_tool(&task_b.snapshot.task_id, &snap_b, owner_b, &call, &[])
+        .await
+        .expect("handle checkpoint.op");
+    assert!(
+        !res.ok,
+        "cross-project checkpoint read must be denied: {}",
+        res.output
+    );
+    assert!(
+        res.output.contains("CrossProjectAccessDenied") || res.output.contains("跨项目访问拒绝"),
+        "unexpected denial output: {}",
+        res.output
+    );
+    drop(std::fs::remove_dir_all(&dir));
+}

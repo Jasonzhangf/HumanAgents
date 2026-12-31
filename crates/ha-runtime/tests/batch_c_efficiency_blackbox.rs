@@ -271,6 +271,28 @@ async fn sticky_turn_state_survives_runtime_restart() {
             .unwrap();
         let t1_id = t1.snapshot.task_id;
         wait_for_settled(&rt1, &t1_id).await;
+        // Close the first task so its cache-slot lease is released before the restart;
+        // a subsequent task should then reuse the same slot and the persisted sticky state.
+        let t1_snap = rt1.get_task(&t1_id).expect("task1 exists").snapshot;
+        let close_call = ha_types::ToolCall {
+            call_id: "call-close-sticky-1".into(),
+            name: "task.close".into(),
+            arguments: BTreeMap::from([
+                ("taskId".into(), json!(t1_id)),
+                ("outcome".into(), json!("succeeded")),
+                ("summary".into(), json!("first closed")),
+                ("userReply".into(), json!("first closed")),
+                (
+                    "closeoutChecklist".into(),
+                    json!({ "goalsDone": true, "verified": true, "resourcesCleaned": true }),
+                ),
+            ]),
+        };
+        let close_res = rt1
+            .handle_kernel_tool(&t1_id, &t1_snap, &explicit_key, &close_call, &[])
+            .await
+            .expect("task.close resolves");
+        assert!(close_res.ok, "task.close failed: {}", close_res.output);
         let sticky_file = data_root.join("sticky-turn-states.json");
         assert!(
             sticky_file.exists(),

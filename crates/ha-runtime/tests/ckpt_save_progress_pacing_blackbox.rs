@@ -204,10 +204,23 @@ async fn kernel_runtime_projects_stage_progress_save_schema_and_direct_save_rese
         .handle_kernel_tool_with_save_tail(&tid, &snap_mid, &implicit_key, &weak_save, &[], None)
         .await
         .expect("weak save handled");
-    assert!(!weak_res.ok, "weak save without facts should fail quality gate");
     assert!(
-        weak_res.output.contains("保存阶段进度") && !weak_res.output.contains("交接保存"),
-        "quality gate error must frame save as 保存阶段进度 rather than 交接保存, got: {}",
+        weak_res.ok,
+        "weak save without facts must succeed in non-blocking mode, got: {}",
+        weak_res.output
+    );
+    let weak_payload: Value =
+        serde_json::from_str(&weak_res.output).expect("weak save output should be JSON");
+    assert_eq!(weak_payload["saved"], json!(true), "weak save should persist checkpoint");
+    let advisory = weak_payload["advisory"].as_str().unwrap_or_default();
+    assert!(
+        advisory.contains("verifiedFacts") && advisory.contains("无阻断"),
+        "weak save must return a non-blocking enrichment advisory, got: {}",
+        weak_res.output
+    );
+    assert!(
+        !weak_res.output.contains("交接保存"),
+        "save guidance must frame operation as 保存阶段进度 rather than 交接保存, got: {}",
         weak_res.output
     );
 

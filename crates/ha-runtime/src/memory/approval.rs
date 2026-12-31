@@ -32,6 +32,20 @@ pub(crate) struct ProjectAuditWatermark {
 }
 use pipeline_runtime::operators::parse_gate;
 
+static MEMORY_MARKDOWN_WRITE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> =
+    std::sync::OnceLock::new();
+
+/// Serializes read-modify-write updates of memory markdown documents inside the daemon.
+/// The append-only journals (pending/stream) are independently lock-safe; these
+/// human-edited docs are whole-file replacements and otherwise suffer last-write-wins loss.
+fn with_memory_markdown_write_lock<T>(f: impl FnOnce() -> T) -> T {
+    let lock = MEMORY_MARKDOWN_WRITE_LOCK.get_or_init(|| std::sync::Mutex::new(()));
+    let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let out = f();
+    drop(guard);
+    out
+}
+
 fn audit_watermarks_table(
     data_root: &std::path::Path,
 ) -> ha_store::TypedStateTable<BTreeMap<String, ProjectAuditWatermark>> {
@@ -189,9 +203,9 @@ impl KernelRuntime {
         task_id: Option<&str>,
         title: &str,
         content: &str,
-    ) -> MemoryEntry {
+    ) -> Result<MemoryEntry, String> {
         let (effective_scope, effective_proj) =
-            self.resolve_memory_scope_and_project(scope, project_id, task_id, title, content);
+            self.resolve_memory_scope_and_project(scope, project_id, task_id, title, content)?;
         let target_path = self.memory_target_file(&effective_scope, Some(&effective_proj));
         let creator_id = task_id
             .and_then(|tid| self.get_task(tid))
@@ -208,16 +222,16 @@ impl KernelRuntime {
             chrono::Utc::now().to_rfc3339(),
         );
         let pending_path = self.config.data_root.join("memory").join("pending.jsonl");
-        if let Ok(Value::Object(map)) = serde_json::to_value(&entry) {
-            let m: BTreeMap<String, Value> = map.into_iter().collect();
-            if let Err(e) = self.store.append(&pending_path, "memory.pending", m) {
-                eprintln!(
-                    "[ha-runtime] failed to persist memory.pending {}: {e}",
-                    entry.id
-                );
-            }
-        }
-        entry
+        let value = serde_json::to_value(&entry)
+            .map_err(|e| format!("记忆提案序列化失败 {}: {e}", entry.id))?;
+        let Value::Object(map) = value else {
+            return Err(format!("记忆提案序列化结果不是对象 {}", entry.id));
+        };
+        let m: BTreeMap<String, Value> = map.into_iter().collect();
+        self.store
+            .append(&pending_path, "memory.pending", m)
+            .map_err(|e| format!("记忆提案持久化失败 {}: {e}", entry.id))?;
+        Ok(entry)
     }
 
     pub fn run_daily_midnight_consolidation(&self) -> Option<MemoryEntry> {
@@ -369,6 +383,20 @@ impl KernelRuntime {
         }
         let rt = std::sync::Arc::clone(self);
         tokio::spawn(async move {
+            // Startup catch-up: if the daemon was offline at the previous midnight,
+            // run today's idempotent project-wide audit check instead of waiting a full day.
+            let rt_catchup = std::sync::Arc::clone(&rt);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let rt_bg = std::sync::Arc::clone(&rt_catchup);
+                if let Err(err) = tokio::task::spawn_blocking(move || {
+                    drop(rt_bg.run_daily_memory_audit());
+                })
+                .await
+                {
+                    eprintln!("[memory][consolidator] startup catch-up failed: {err}");
+                }
+            });
             loop {
                 let now = chrono::Local::now();
                 let next_midnight = (now + chrono::Duration::days(1))
@@ -500,13 +528,14 @@ impl KernelRuntime {
                     closed_tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                     let source_ids: Vec<String> = closed_tasks
                         .iter()
-                        .take(12)
                         .map(|t| t.task_id.clone())
                         .collect();
                     let summaries: Vec<String> = closed_tasks
                         .into_iter()
-                        .take(12)
-                        .map(|t| format!("- {}: {} ({:?})", t.task_id, t.title, t.status))
+                        .map(|t| {
+                            let title: String = t.title.chars().take(160).collect();
+                            format!("- {}: {} ({:?})", t.task_id, title, t.status)
+                        })
                         .collect();
                     (false, stale_ids, summaries, source_ids)
                 }
@@ -544,7 +573,10 @@ impl KernelRuntime {
                 .get(&proj_id)
                 .map(|w| w.audited_at.as_str())
                 .filter(|s| !s.trim().is_empty());
-            let stream_entries = self.store.replay_tail(&stream_path, 30, 64 * 1024);
+            // Daily audit must consume the complete since-watermark delta, not a fixed tail.
+            // The stream is append-only and project-scoped, so replaying it keeps the audit
+            // boundary deterministic across high-concurrency task bursts.
+            let stream_entries = self.store.replay(&stream_path);
             let stream_delta_lines: Vec<String> = stream_entries
                 .into_iter()
                 .filter(|e| since_ts.is_none_or(|ts| e.ts.as_str() > ts))
@@ -594,24 +626,11 @@ impl KernelRuntime {
                 git_diff_summary.as_deref(),
                 &recent_user_signals,
             );
-            let stream_rel = format!(
-                "memory/stream/{}",
-                stream_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("unknown.jsonl")
-            );
             if !stream_delta_lines.is_empty() {
-                let preview = stream_delta_lines
-                    .iter()
-                    .rev()
-                    .take(10)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let preview = stream_delta_lines.join("\n");
                 plan.directive.push_str(&format!(
-                    "\n\n增量流式记忆（`{}`，本次新增 {} 条，最新预览）：\n{preview}",
-                    stream_rel,
+                    "\n\n增量流式记忆（`{}`，本次新增 {} 条，按审计水位全量列出）：\n{preview}",
+                    stream_path.display(),
                     stream_delta_lines.len()
                 ));
             }
@@ -1209,13 +1228,15 @@ impl KernelRuntime {
         user_quote: Option<&str>,
         content: &str,
     ) -> Result<PathBuf, String> {
-        let path = self.ensure_core_memory_md_exists()?;
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        let next = ha_operators::fsm::upsert_or_append_habits_markdown(
-            &existing, mode, section, rule_key, user_quote, content,
-        )?;
-        self.write_markdown_atomic(&path, "memory.md", &next)?;
-        Ok(path)
+        with_memory_markdown_write_lock(|| {
+            let path = self.ensure_core_memory_md_exists()?;
+            let existing = std::fs::read_to_string(&path).unwrap_or_default();
+            let next = ha_operators::fsm::upsert_or_append_habits_markdown(
+                &existing, mode, section, rule_key, user_quote, content,
+            )?;
+            self.write_markdown_atomic(&path, "memory.md", &next)?;
+            Ok(path)
+        })
     }
 
     /// Ensures `<data_root>/memory/USER.md` exists locally without overwriting user edits.
@@ -1261,13 +1282,15 @@ impl KernelRuntime {
         user_quote: Option<&str>,
         content: &str,
     ) -> Result<PathBuf, String> {
-        let path = self.ensure_user_habits_md_exists()?;
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        let next = ha_operators::fsm::upsert_or_append_habits_markdown(
-            &existing, mode, section, rule_key, user_quote, content,
-        )?;
-        self.write_markdown_atomic(&path, "USER.md", &next)?;
-        Ok(path)
+        with_memory_markdown_write_lock(|| {
+            let path = self.ensure_user_habits_md_exists()?;
+            let existing = std::fs::read_to_string(&path).unwrap_or_default();
+            let next = ha_operators::fsm::upsert_or_append_habits_markdown(
+                &existing, mode, section, rule_key, user_quote, content,
+            )?;
+            self.write_markdown_atomic(&path, "USER.md", &next)?;
+            Ok(path)
+        })
     }
 
     /// Two-layer Skills-style scoped memory loader driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`:
@@ -1347,6 +1370,8 @@ impl KernelRuntime {
         }
 
         // Layer 2b: Global/CEO scope also exposes user-preferences.md index.
+        // A CEO task bound to a concrete project still needs that project's index;
+        // otherwise direct CEO work silently loses all project-scoped memory.
         if policy.force_global_core_memory || pid.is_none() {
             let pref_path = self.memory_target_file(&MemoryTargetScope::UserPreference, None);
             if let Ok(raw) = std::fs::read_to_string(&pref_path) {
@@ -1357,6 +1382,11 @@ impl KernelRuntime {
                     "用户偏好记忆 (user-preferences.md)",
                     toc_max,
                 ) {
+                    sections.push(rendered);
+                }
+            }
+            if let Some(project_pid) = pid {
+                if let Some(rendered) = self.project_memory_catalog_section(project_pid, toc_max) {
                     sections.push(rendered);
                 }
             }
@@ -1373,6 +1403,21 @@ impl KernelRuntime {
 
         // Layer 2c: Project extended memory (index-only, zero body prose).
         let pid = pid.unwrap();
+        if let Some(rendered) = self.project_memory_catalog_section(pid, toc_max) {
+            sections.push(rendered);
+        }
+        if let Some(charter_block) = self.build_charter_governance_prompt_with_nudge(
+            role,
+            Some(pid),
+            chrono::Utc::now().timestamp_millis(),
+            allow_charter_nudge,
+        ) {
+            sections.push(charter_block);
+        }
+        sections.join("\n\n")
+    }
+
+    fn project_memory_catalog_section(&self, pid: &str, toc_max: usize) -> Option<String> {
         let proj_dir_doc = self
             .config
             .data_root
@@ -1390,20 +1435,11 @@ impl KernelRuntime {
                     &format!("项目记忆 ({pid})"),
                     toc_max,
                 ) {
-                    sections.push(rendered);
-                    break;
+                    return Some(rendered);
                 }
             }
         }
-        if let Some(charter_block) = self.build_charter_governance_prompt_with_nudge(
-            role,
-            Some(pid),
-            chrono::Utc::now().timestamp_millis(),
-            allow_charter_nudge,
-        ) {
-            sections.push(charter_block);
-        }
-        sections.join("\n\n")
+        None
     }
 
     /// Loads `USER.md` (auto-created at fixed path if absent) + `user-preferences.md` index
@@ -1728,36 +1764,38 @@ impl KernelRuntime {
     }
 
     fn sync_standard_memory_doc_settlement(&self, entry: &MemoryEntry, approved: bool) -> bool {
-        let target = PathBuf::from(&entry.target_file);
-        if approved {
-            let existing = std::fs::read_to_string(&target).unwrap_or_default();
-            if let Some(updated) = upsert_marked_markdown_bullet(
-                &existing,
-                &entry.id,
-                "",
-                &entry.title,
-                &entry.content,
-            ) {
-                if let Err(e) = ha_store::write_file_atomic(&target, &updated) {
-                    eprintln!(
-                        "[ha-runtime] failed to write approved memory {}: {e}",
-                        target.display()
-                    );
-                    return false;
+        with_memory_markdown_write_lock(|| {
+            let target = PathBuf::from(&entry.target_file);
+            if approved {
+                let existing = std::fs::read_to_string(&target).unwrap_or_default();
+                if let Some(updated) = upsert_marked_markdown_bullet(
+                    &existing,
+                    &entry.id,
+                    "",
+                    &entry.title,
+                    &entry.content,
+                ) {
+                    if let Err(e) = ha_store::write_file_atomic(&target, &updated) {
+                        eprintln!(
+                            "[ha-runtime] failed to write approved memory {}: {e}",
+                            target.display()
+                        );
+                        return false;
+                    }
+                }
+            } else if let Ok(existing) = std::fs::read_to_string(&target) {
+                if let Some(cleaned) = strip_marked_markdown_block(&existing, &entry.id) {
+                    if let Err(err) = ha_store::write_file_atomic(&target, &cleaned) {
+                        eprintln!(
+                            "[ha-runtime] failed to clean removed memory {}: {err}",
+                            target.display()
+                        );
+                        return false;
+                    }
                 }
             }
-        } else if let Ok(existing) = std::fs::read_to_string(&target) {
-            if let Some(cleaned) = strip_marked_markdown_block(&existing, &entry.id) {
-                if let Err(err) = ha_store::write_file_atomic(&target, &cleaned) {
-                    eprintln!(
-                        "[ha-runtime] failed to clean removed memory {}: {err}",
-                        target.display()
-                    );
-                    return false;
-                }
-            }
-        }
-        true
+            true
+        })
     }
 
     pub fn schedule_rejection_habit_reflection(self: &std::sync::Arc<Self>, debounce_secs: u64) {
