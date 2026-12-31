@@ -23,6 +23,11 @@ pub enum TaskJournalStatusTrigger {
     Failed,
     ManagerAccepted,
     ManagerRejected,
+    ClosedSucceeded,
+    ClosedFailed,
+    ClosedStopped,
+    Stopped,
+    Steered,
 }
 
 /// Normalized `task.approval_resolved` outcome.
@@ -78,6 +83,7 @@ impl TaskJournalStatusFacts {
 pub struct TaskJournalStatusRow {
     pub trigger: TaskJournalStatusTrigger,
     pub stage: Option<TaskStage>,
+    pub stage_not: Option<TaskStage>,
     pub current_allowed: Option<&'static [TaskStatus]>,
     pub caller_can_wait_user: Option<bool>,
     pub approval: Option<ApprovalResolution>,
@@ -92,11 +98,42 @@ const HANDOFF_REQUEUE_FROM: &[TaskStatus] = &[
     TaskStatus::Blocked,
 ];
 
+const STEERED_REQUEUE_FROM: &[TaskStatus] = &[
+    TaskStatus::Created,
+    TaskStatus::Queued,
+    TaskStatus::Running,
+    TaskStatus::Waiting,
+    TaskStatus::Blocked,
+    TaskStatus::ReadyForReview,
+    TaskStatus::Stopped,
+    TaskStatus::Failed,
+];
+
+// @table:protocols id=ha_types.task_journal_closed_outcome_wire object=TaskJournalStatusTrigger direction=inbound
+pub const TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE: &[(&str, TaskJournalStatusTrigger)] = &[
+    ("failed", TaskJournalStatusTrigger::ClosedFailed),
+    ("stopped", TaskJournalStatusTrigger::ClosedStopped),
+    ("succeeded", TaskJournalStatusTrigger::ClosedSucceeded),
+];
+
+pub fn closed_task_journal_trigger(outcome: Option<&str>) -> TaskJournalStatusTrigger {
+    outcome
+        .and_then(|raw| {
+            appsdk_table_engine::find_rule(TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE, |&(wire, _)| {
+                wire == raw
+            })
+            .expect("TASK_JOURNAL_CLOSED_OUTCOME_WIRE_TABLE must be conflict-free")
+            .map(|&(_, trigger)| trigger)
+        })
+        .unwrap_or(TaskJournalStatusTrigger::ClosedSucceeded)
+}
+
 // @table:decisions object=TaskJournalStatus module=task_journal_status
 pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Created,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -105,6 +142,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Resumed,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -113,6 +151,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Handoff,
         stage: Some(TaskStage::ReadyForReview),
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -121,6 +160,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Handoff,
         stage: Some(TaskStage::BlockedEscalated),
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -129,6 +169,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Handoff,
         stage: Some(TaskStage::WaitingUser),
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -137,6 +178,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Handoff,
         stage: Some(TaskStage::Executing),
+        stage_not: None,
         current_allowed: Some(HANDOFF_REQUEUE_FROM),
         caller_can_wait_user: None,
         approval: None,
@@ -145,6 +187,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Handoff,
         stage: Some(TaskStage::Dispatching),
+        stage_not: None,
         current_allowed: Some(HANDOFF_REQUEUE_FROM),
         caller_can_wait_user: None,
         approval: None,
@@ -153,6 +196,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Queued,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -161,6 +205,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Started,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -169,6 +214,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Blocked,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -177,6 +223,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Waiting,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: Some(true),
         approval: None,
@@ -185,6 +232,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Waiting,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: Some(false),
         approval: None,
@@ -193,6 +241,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::ApprovalResolved,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: Some(ApprovalResolution::Rejected),
@@ -201,6 +250,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::ApprovalResolved,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: Some(ApprovalResolution::Approved),
@@ -209,6 +259,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::Failed,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -217,6 +268,7 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::ManagerAccepted,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
@@ -228,10 +280,56 @@ pub const TASK_JOURNAL_STATUS_TABLE: &[TaskJournalStatusRow] = &[
     TaskJournalStatusRow {
         trigger: TaskJournalStatusTrigger::ManagerRejected,
         stage: None,
+        stage_not: None,
         current_allowed: None,
         caller_can_wait_user: None,
         approval: None,
         to: TaskStatus::ReadyForReview,
+    },
+    TaskJournalStatusRow {
+        trigger: TaskJournalStatusTrigger::ClosedSucceeded,
+        stage: None,
+        stage_not: None,
+        current_allowed: None,
+        caller_can_wait_user: None,
+        approval: None,
+        to: TaskStatus::Succeeded,
+    },
+    TaskJournalStatusRow {
+        trigger: TaskJournalStatusTrigger::ClosedFailed,
+        stage: None,
+        stage_not: None,
+        current_allowed: None,
+        caller_can_wait_user: None,
+        approval: None,
+        to: TaskStatus::Failed,
+    },
+    TaskJournalStatusRow {
+        trigger: TaskJournalStatusTrigger::ClosedStopped,
+        stage: None,
+        stage_not: None,
+        current_allowed: None,
+        caller_can_wait_user: None,
+        approval: None,
+        to: TaskStatus::Stopped,
+    },
+    TaskJournalStatusRow {
+        trigger: TaskJournalStatusTrigger::Stopped,
+        stage: None,
+        stage_not: None,
+        current_allowed: None,
+        caller_can_wait_user: None,
+        approval: None,
+        to: TaskStatus::Stopped,
+    },
+    TaskJournalStatusRow {
+        trigger: TaskJournalStatusTrigger::Steered,
+        stage: None,
+        stage_not: Some(TaskStage::Closed),
+        current_allowed: Some(STEERED_REQUEUE_FROM),
+        caller_can_wait_user: None,
+        approval: None,
+        to: TaskStatus::Queued,
     },
 ];
 
@@ -243,6 +341,7 @@ pub fn derive_task_journal_status(facts: TaskJournalStatusFacts) -> Option<TaskS
         |row| {
             row.trigger == facts.trigger
                 && row.stage.is_none_or(|stage| Some(stage) == facts.stage)
+                && row.stage_not.is_none_or(|stage| facts.stage != Some(stage))
                 && row
                     .current_allowed
                     .is_none_or(|allowed| allowed.contains(&facts.current))
@@ -378,6 +477,75 @@ mod tests {
                 TaskJournalStatusTrigger::ApprovalResolved,
                 TaskStatus::Waiting
             )),
+            None
+        );
+    }
+
+    #[test]
+    fn closed_outcomes_and_stopped_derive_terminal_status_from_table() {
+        for (wire, expected_trigger, expected_status) in [
+            (
+                "failed",
+                TaskJournalStatusTrigger::ClosedFailed,
+                TaskStatus::Failed,
+            ),
+            (
+                "stopped",
+                TaskJournalStatusTrigger::ClosedStopped,
+                TaskStatus::Stopped,
+            ),
+            (
+                "succeeded",
+                TaskJournalStatusTrigger::ClosedSucceeded,
+                TaskStatus::Succeeded,
+            ),
+            (
+                "unknown",
+                TaskJournalStatusTrigger::ClosedSucceeded,
+                TaskStatus::Succeeded,
+            ),
+        ] {
+            let trigger = closed_task_journal_trigger(Some(wire));
+            assert_eq!(trigger, expected_trigger);
+            assert_eq!(
+                derive_task_journal_status(facts(trigger, TaskStatus::Running)),
+                Some(expected_status)
+            );
+        }
+        assert_eq!(
+            closed_task_journal_trigger(None),
+            TaskJournalStatusTrigger::ClosedSucceeded
+        );
+        assert_eq!(
+            derive_task_journal_status(facts(
+                TaskJournalStatusTrigger::Stopped,
+                TaskStatus::Running
+            )),
+            Some(TaskStatus::Stopped)
+        );
+    }
+
+    #[test]
+    fn steered_requeues_only_non_terminal_open_statuses() {
+        assert_eq!(
+            derive_task_journal_status(
+                facts(TaskJournalStatusTrigger::Steered, TaskStatus::Running)
+                    .with_stage(Some(TaskStage::Executing))
+            ),
+            Some(TaskStatus::Queued)
+        );
+        assert_eq!(
+            derive_task_journal_status(
+                facts(TaskJournalStatusTrigger::Steered, TaskStatus::Failed)
+                    .with_stage(Some(TaskStage::Closed))
+            ),
+            None
+        );
+        assert_eq!(
+            derive_task_journal_status(
+                facts(TaskJournalStatusTrigger::Steered, TaskStatus::Succeeded)
+                    .with_stage(Some(TaskStage::ReadyForReview))
+            ),
             None
         );
     }

@@ -22,8 +22,11 @@ fn on_some<T>(value: Option<T>, f: impl FnOnce(T)) {
 
 /// Applies the shared journal-status decision table to the snapshot.
 /// The target status always comes from `ha_types::TASK_JOURNAL_STATUS_TABLE`.
-fn apply_journal_status(s: &mut TaskSnapshot, facts: TaskJournalStatusFacts) {
-    on_some(ha_types::derive_task_journal_status(facts), |next| s.status = next);
+fn apply_journal_status(s: &mut TaskSnapshot, facts: TaskJournalStatusFacts) -> bool {
+    let next = ha_types::derive_task_journal_status(facts);
+    let changed = next.is_some();
+    on_some(next, |next| s.status = next);
+    changed
 }
 
 #[derive(Default)]
@@ -1834,13 +1837,8 @@ fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         str_field(d, "deliveryOutcome").and_then(|x| DeliveryOutcome::parse_loose(&x)),
         |parsed| s.delivery_outcome = Some(parsed),
     );
-    let outcome = str_field(d, "outcome").unwrap_or_default();
-    s.status = mux::mux2_lazy(
-        outcome == "failed",
-        TaskStatus::Succeeded,
-        |_| TaskStatus::Failed,
-        |_| mux::mux2(outcome == "stopped", TaskStatus::Stopped, TaskStatus::Succeeded),
-    );
+    let trigger = ha_types::closed_task_journal_trigger(str_field(d, "outcome").as_deref());
+    apply_journal_status(s, TaskJournalStatusFacts::new(trigger, s.status));
     s.stage = Some(TaskStage::Closed);
     s.closed_by = str_field(d, "closedBy").or_else(|| s.creator_id.clone());
     s.closed_at = Some(entry.ts.clone());
@@ -1854,7 +1852,10 @@ fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 fn reduce_stopped(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
-    s.status = TaskStatus::Stopped;
+    apply_journal_status(
+        s,
+        TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Stopped, s.status),
+    );
     s.stage = Some(TaskStage::Closed);
     s.closed_by = str_field(d, "closedBy").or_else(|| s.creator_id.clone());
     s.closed_at = Some(entry.ts.clone());
@@ -1866,16 +1867,15 @@ fn reduce_stopped(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 
 fn reduce_steered(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
     let s = &mut acc.snap;
-    when(
-        s.status != TaskStatus::Succeeded && s.stage != Some(TaskStage::Closed),
-        || {
-            s.status = TaskStatus::Queued;
-            s.stage = Some(TaskStage::Executing);
-            s.error = None;
-            s.proxy_agent = None;
-            clear_wait_and_approval(s);
-        },
-    );
+    let facts = TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Steered, s.status)
+        .with_stage(s.stage);
+    let changed = apply_journal_status(s, facts);
+    when(changed, || {
+        s.stage = Some(TaskStage::Executing);
+        s.error = None;
+        s.proxy_agent = None;
+        clear_wait_and_approval(s);
+    });
 }
 
 fn reduce_metadata_only(_: &mut TaskSnapshotAcc, _: &JournalEntry) {}
