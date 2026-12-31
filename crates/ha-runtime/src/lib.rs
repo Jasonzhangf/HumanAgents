@@ -467,6 +467,7 @@ pub struct KernelRuntime {
     pub(crate) last_healthy_recovery_notify_ms: std::sync::atomic::AtomicU64,
     pub(crate) prefix_warmup_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
+    pub(crate) inference_rt_handle: std::sync::OnceLock<tokio::runtime::Handle>,
     pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<KernelRuntime>>,
 }
 
@@ -758,6 +759,7 @@ impl KernelRuntime {
             last_healthy_recovery_notify_ms: std::sync::atomic::AtomicU64::new(0),
             prefix_warmup_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
+            inference_rt_handle: std::sync::OnceLock::new(),
             self_weak: std::sync::OnceLock::new(),
         });
         if runtime.self_weak.set(Arc::downgrade(&runtime)).is_err() {
@@ -842,6 +844,21 @@ impl KernelRuntime {
     pub fn new_deferred_boot_recovery(config: KernelRuntimeConfig) -> Arc<Self> {
         let (runtime, _tier_profile) = Self::build_unrecovered(config, false, false);
         runtime
+    }
+
+    /// Binds the dedicated inference Tokio runtime handle so task execution and turn-lifecycle
+    /// spawns invoked from control-plane handlers stay isolated from the HTTP/SSE runtime.
+    pub fn bind_inference_runtime(&self, handle: tokio::runtime::Handle) {
+        drop(self.inference_rt_handle.set(handle));
+    }
+
+    /// Returns the dedicated inference runtime handle when bound, falling back to the ambient
+    /// Tokio runtime for single-runtime CLI/test callers.
+    pub fn inference_runtime_handle(&self) -> Option<tokio::runtime::Handle> {
+        self.inference_rt_handle
+            .get()
+            .cloned()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
     }
 
     pub fn is_boot_recovery_ready(&self) -> bool {

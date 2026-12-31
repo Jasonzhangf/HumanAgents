@@ -329,9 +329,9 @@ impl Drop for ActiveTaskGuard {
             self.rt.drain_queue();
         }
         if let Some(ak) = idle_agent_with_queue {
-            if tokio::runtime::Handle::try_current().is_ok() {
+            if let Some(handle) = self.rt.inference_runtime_handle() {
                 let rt = Arc::clone(&self.rt);
-                tokio::spawn(async move {
+                handle.spawn(async move {
                     rt.flush_queued_prompts_if_agent_idle(&ak).await;
                 });
             }
@@ -423,7 +423,7 @@ impl KernelRuntime {
         task_id: &str,
         delay_ms: u64,
     ) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        let Some(handle) = self.inference_runtime_handle() else {
             let queued = {
                 let mut st = self.write_scheduler();
                 let mut mailbox = self.write_mailbox();
@@ -888,7 +888,7 @@ impl KernelRuntime {
                 }
             };
             if !backoff_wakes.is_empty() {
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                if let Some(handle) = self.inference_runtime_handle() {
                     for (wtid, delay) in backoff_wakes {
                         let rt = Arc::clone(self);
                         handle.spawn(async move {
@@ -1085,7 +1085,7 @@ impl KernelRuntime {
                 continue;
             }
             let Some((tid, epoch, abort_rx, done_notify)) = picked_with_abort else { break };
-            let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let Some(handle) = self.inference_runtime_handle() else {
                 let mut st = self.write_scheduler();
                 st.active.remove(&tid);
                 st.abort_txs.remove(&tid);

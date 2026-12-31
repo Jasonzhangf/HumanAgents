@@ -841,8 +841,15 @@ impl KernelRuntime {
                 .insert(task_id.clone(), Arc::clone(&n));
             n
         };
+        let Some(handle) = self.inference_runtime_handle() else {
+            self.write_scheduler()
+                .pending_compaction_notifies
+                .remove(&task_id);
+            notify.notify_waiters();
+            return;
+        };
         let rt = Arc::clone(self);
-        tokio::spawn(async move {
+        handle.spawn(async move {
             let _guard = CompactionJobGuard {
                 rt: Arc::clone(&rt),
                 task_id: task_id.clone(),
