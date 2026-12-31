@@ -308,6 +308,13 @@ stateDiagram-v2
     M_InboxItem_S_Claimed --> M_InboxItem_S_Queued: "InboxItem.Release"
     M_InboxItem_S_Claimed --> M_InboxItem_S_Done: "InboxItem.Complete"
     M_InboxItem_S_Claimed --> M_InboxItem_S_Dismissed: "InboxItem.Dismiss"
+    [*] --> M_LearnedPermission_S_Candidate
+    M_LearnedPermission_S_Candidate --> M_LearnedPermission_S_Active: "LearnedPermission.ApprovePromote"
+    M_LearnedPermission_S_Active --> M_LearnedPermission_S_Active: "LearnedPermission.ApprovePromote"
+    M_LearnedPermission_S_Revoked --> M_LearnedPermission_S_Active: "LearnedPermission.ApprovePromote"
+    M_LearnedPermission_S_Active --> M_LearnedPermission_S_Revoked: "LearnedPermission.HumanRejectTargetMatch"
+    M_LearnedPermission_S_Active --> M_LearnedPermission_S_Revoked: "LearnedPermission.OneStrikeRevoke"
+    M_LearnedPermission_S_Candidate --> M_LearnedPermission_S_Revoked: "LearnedPermission.OneStrikeRevoke"
     [*] --> M_ManagedExecTransition_S_Running
     M_ManagedExecTransition_S_Running --> M_ManagedExecTransition_S_Succeeded: "ManagedExecTransition.Succeeded"
     M_ManagedExecTransition_S_Running --> M_ManagedExecTransition_S_Failed: "ManagedExecTransition.Failed"
@@ -1744,6 +1751,7 @@ flowchart TD
     OBJ_DynamicPlugin[("DynamicPlugin")]
     OBJ_UpgradeInbox[("UpgradeInbox")]
     OBJ_ConnectionRouteState[("ConnectionRouteState")]
+    OBJ_Board[("Board")]
     OBJ_ChainRequest[("ChainRequest")]
     OBJ_Workspace -->|"scopes"| OBJ_Bug
     OBJ_Workspace -->|"scopes"| OBJ_Ticket
@@ -1766,6 +1774,24 @@ flowchart TD
     OBJ_DesignSession -->|"produces"| OBJ_Bug
     OBJ_MemoryEntry -->|"reconciles"| OBJ_Bug
     OBJ_ClusterNodeState -->|"routes"| OBJ_Ticket
+    OBJ_Workspace -->|"owns"| OBJ_Bug
+    OBJ_Workspace -->|"owns"| OBJ_Ticket
+    OBJ_Workspace -->|"owns"| OBJ_Task
+    OBJ_Workspace -->|"owns"| OBJ_DesignSession
+    OBJ_Workspace -->|"owns"| OBJ_PatrolJob
+    OBJ_Bug -->|"owns"| OBJ_Ticket
+    OBJ_Ticket -->|"owns"| OBJ_Task
+    OBJ_Task -->|"owns"| OBJ_Turn
+    OBJ_Task -->|"owns"| OBJ_ReviewReceipt
+    OBJ_Task -->|"owns"| OBJ_Approval
+    OBJ_Task -->|"owns"| OBJ_Board
+    OBJ_PatrolJob -->|"owns"| OBJ_PatrolEvent
+    OBJ_MemoryEntry -->|"owns"| OBJ_MemoryReconcileLedger
+    OBJ_Bug -->|"spawns"| OBJ_Ticket
+    OBJ_Task -->|"tracks_archive"| OBJ_Bug
+    OBJ_Ticket -->|"carried_by"| OBJ_Task
+    OBJ_Task -->|"mints_evidence"| OBJ_ReviewReceipt
+    OBJ_Task -->|"projects_to"| OBJ_Board
     FLOW_C_SharedMainSessionClassifierChip["Circuit: SharedMainSessionClassifierChip"]
     FLOW_C_TaskAncestryWalkerChip["Circuit: TaskAncestryWalkerChip"]
     FLOW_C_TaskAncestryWalkerChip --> OBJ_Task
@@ -1790,6 +1816,7 @@ flowchart TD
     FLOW_C_S10ProviderFailover["Circuit: S10ProviderFailover"]
     FLOW_C_S10ProviderSelect["Circuit: S10ProviderSelect"]
     FLOW_C_S11ProjectBoard["Circuit: S11ProjectBoard"]
+    FLOW_C_S11ProjectBoard --> OBJ_Board
     FLOW_C_S11ExecutionGraph["Circuit: S11ExecutionGraph"]
     FLOW_C_S11MemberDualStatus["Circuit: S11MemberDualStatus"]
     FLOW_C_S11ProjectOverview["Circuit: S11ProjectOverview"]
@@ -1797,6 +1824,7 @@ flowchart TD
     FLOW_C_S11GraphSemanticAbstractionPlan["Circuit: S11GraphSemanticAbstractionPlan"]
     FLOW_C_S11GraphCriticalPathPlan["Circuit: S11GraphCriticalPathPlan"]
     FLOW_C_S11BoardProjection["Circuit: S11BoardProjection"]
+    FLOW_C_S11BoardProjection --> OBJ_Board
     FLOW_C_S11BugViewProjection["Circuit: S11BugViewProjection"]
     FLOW_C_S11BugViewProjection --> OBJ_Bug
     FLOW_C_S11DeadUpstreamAuditProjection["Circuit: S11DeadUpstreamAuditProjection"]
@@ -3715,8 +3743,14 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_SharedTaskCardProjectionChip
     PERM_human_http_api__task__ -->|allows| PCIRC_SharedTaskCardProjectionChip
     PERM_human_http_query__task__ -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PCIRC_S11ProjectBoard["S11ProjectBoard (Pure)"]
+    PERM_any_kernel_tool__board__ -->|allows| PCIRC_S11ProjectBoard
+    PERM_http_client_http_gateway___api_projects__project_id__swarm_ -->|allows| PCIRC_S11ProjectBoard
     PCIRC_S11ExecutionGraph["S11ExecutionGraph (Pure)"]
     PERM____deny -->|allows| PCIRC_S11ExecutionGraph
+    PCIRC_S11BoardProjection["S11BoardProjection (Pure)"]
+    PERM_any_kernel_tool__board__ -->|allows| PCIRC_S11BoardProjection
+    PERM_http_client_http_gateway___api_projects__project_id__swarm_ -->|allows| PCIRC_S11BoardProjection
     PCIRC_S11BugViewProjection["S11BugViewProjection (Pure)"]
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S11BugViewProjection
     PERM_http_client_http_gateway___api_agents__key__debug_context -->|allows| PCIRC_S11BugViewProjection
