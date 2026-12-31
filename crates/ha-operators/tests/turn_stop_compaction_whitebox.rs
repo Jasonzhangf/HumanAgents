@@ -652,3 +652,44 @@ fn retained_tail_pairs_work_without_replaying_checkpoint_arguments_or_results() 
     assert_eq!(tail.messages[0].tool_calls, vec![call("work", "read_file")]);
     assert_eq!(tail.messages[1], result("work", "fresh"));
 }
+
+#[test]
+fn derive_checkpoint_detail_enforces_char_cap_and_preserves_trace_footer() {
+    use ha_operators::checkpoint_op::{derive_checkpoint_detail, MAX_CHECKPOINT_DETAIL_CHARS};
+
+    let huge_result = format!("核验输出：\n{}", "x".repeat(16_000));
+    let facts: Vec<String> = (0..12)
+        .map(|i| format!("已核验事实 {i}：{}", "证据".repeat(40)))
+        .collect();
+    let lookups: Vec<String> = (0..20)
+        .map(|i| format!("seq={} read_file crates/ha-runtime/src/file_{i}.rs", 10 + i))
+        .collect();
+    let comp = CompressedCheckpoint {
+        summary: "大体积详情预算截断测试".into(),
+        purpose: Some("验证详版截断与回查指引保留".into()),
+        process: Some("继续下一步核验".into()),
+        result: Some(huge_result),
+        key_facts: facts,
+        artifacts: vec!["artifact-alpha.rs".into()],
+        file_changes: Vec::new(),
+    };
+
+    let detail = derive_checkpoint_detail(
+        "大体积详情预算截断测试",
+        Some(&comp),
+        &lookups,
+        "ckpt-budget-001",
+        Some(10),
+        Some(99),
+    );
+    assert!(
+        detail.chars().count() <= MAX_CHECKPOINT_DETAIL_CHARS,
+        "detail length {} exceeded cap {}",
+        detail.chars().count(),
+        MAX_CHECKPOINT_DETAIL_CHARS
+    );
+    assert!(detail.contains("### 回查指引"));
+    assert!(detail.contains("checkpoint.op(action=\"trace\", checkpointId=\"ckpt-budget-001\""));
+    assert!(detail.contains("seq=10..99"));
+    assert!(detail.contains("详版正文已按预算截断"));
+}

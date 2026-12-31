@@ -122,6 +122,24 @@ impl KernelRuntime {
         self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Task(task_id));
     }
 
+    fn extract_protected_checkpoint_tail_names(
+        snap: &ha_types::TaskSnapshot,
+    ) -> std::collections::HashSet<String> {
+        let active_id = snap.active_checkpoint_id.as_deref();
+        snap.checkpoints
+            .iter()
+            .filter(|c| active_id.is_some_and(|id| id == c.checkpoint_id))
+            .chain(snap.checkpoint.iter())
+            .filter_map(|c| {
+                c.recovery_state
+                    .as_ref()
+                    .and_then(|r| r.pointer("/compactTail/artifactId"))
+                    .and_then(Value::as_str)
+                    .map(|id| format!("{id}.json"))
+            })
+            .collect()
+    }
+
     fn prune_task_checkpoint_tails(
         &self,
         task_id: &str,
@@ -133,29 +151,31 @@ impl KernelRuntime {
         let Ok(entries) = std::fs::read_dir(&tails_dir) else {
             return 0;
         };
-        let protected_ids: std::collections::HashSet<String> = if keep_active_only {
+        let tail_paths: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        if tail_paths.is_empty() {
+            return 0;
+        }
+        let mut protected_ids: std::collections::HashSet<String> = if keep_active_only {
             self.read_scheduler()
                 .tasks
                 .get(task_id)
-                .map(|snap| {
-                    let active_id = snap.active_checkpoint_id.as_deref();
-                    snap.checkpoints
-                        .iter()
-                        .filter(|c| active_id.is_some_and(|id| id == c.checkpoint_id))
-                        .chain(snap.checkpoint.iter())
-                        .filter_map(|c| {
-                            c.recovery_state
-                                .as_ref()
-                                .and_then(|r| r.pointer("/compactTail/artifactId"))
-                                .and_then(Value::as_str)
-                                .map(|id| format!("{id}.json"))
-                        })
-                        .collect()
-                })
+                .map(|snap| Self::extract_protected_checkpoint_tail_names(snap))
                 .unwrap_or_default()
         } else {
             std::collections::HashSet::new()
         };
+        // After a daemon restart, `slim_cold_task_snapshot` clears `checkpoints` and strips
+        // `recovery_state` in RAM for non-`shared_main` stopped/terminal tasks. Rebuild from WAL
+        // before pruning so active `compactTail` artifacts of reopenable tasks are never deleted.
+        if keep_active_only && protected_ids.is_empty() {
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
+                protected_ids = Self::extract_protected_checkpoint_tail_names(&rebuilt);
+            }
+        }
         let cutoff = if keep_active_only {
             Some(
                 std::time::UNIX_EPOCH
@@ -168,18 +188,14 @@ impl KernelRuntime {
             None
         };
         let mut pruned = 0usize;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
+        for path in tail_paths {
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 if protected_ids.contains(name) {
                     continue;
                 }
             }
             if let Some(cutoff_ts) = cutoff {
-                let Ok(meta) = entry.metadata() else {
+                let Ok(meta) = std::fs::metadata(&path) else {
                     continue;
                 };
                 let Ok(modified) = meta.modified() else {
@@ -392,12 +408,13 @@ impl KernelRuntime {
             }
             if archived {
                 self.prune_external_task_caches(task_id);
-                drop(self.prune_task_checkpoint_tails(
+                self.remove_pending_atomic_checkpoint_save_file(task_id);
+                let _pruned_tails = self.prune_task_checkpoint_tails(
                     task_id,
                     false,
                     chrono::Utc::now().timestamp(),
                     0,
-                ));
+                );
             }
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "archived": archived }));

@@ -13,6 +13,120 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
 
+const MAX_PARENT_HANDOFF_DIGEST_CHARS: usize = 1_200;
+
+fn truncate_chars_compact(s: &str, max_chars: usize) -> String {
+    let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.chars().count() <= max_chars {
+        trimmed
+    } else {
+        let take = max_chars.saturating_sub(1);
+        let mut out: String = trimmed.chars().take(take).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn build_compact_parent_handoff_digest(parent: &TaskSnapshot) -> Option<String> {
+    let active_ckpt = parent
+        .active_checkpoint_id
+        .as_deref()
+        .and_then(|id| parent.checkpoints.iter().find(|c| c.checkpoint_id == id))
+        .or(parent.checkpoint.as_ref())?;
+
+    let facts: Vec<String> = active_ckpt
+        .compressed
+        .as_ref()
+        .map(|c| {
+            c.key_facts
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .take(6)
+                .map(|s| truncate_chars_compact(s, 160))
+                .collect()
+        })
+        .unwrap_or_default();
+    let artifacts: Vec<String> = active_ckpt
+        .compressed
+        .as_ref()
+        .map(|c| {
+            c.artifacts
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .take(4)
+                .map(|s| truncate_chars_compact(s, 140))
+                .collect()
+        })
+        .unwrap_or_default();
+    let lookup_len = active_ckpt.lookup_history.len();
+    let lookups: Vec<String> = active_ckpt
+        .lookup_history
+        .iter()
+        .skip(lookup_len.saturating_sub(6))
+        .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_chars_compact(s, 120))
+                .collect();
+
+    if facts.is_empty() && artifacts.is_empty() && lookups.is_empty() {
+        return None;
+    }
+
+    let open_tag = format!(
+        "<parent-handoff-digest parentTaskId=\"{}\" checkpointId=\"{}\">",
+        parent.task_id, active_ckpt.checkpoint_id
+    );
+    let close_tag = "</parent-handoff-digest>";
+    let trace_line = format!(
+        "按需深查：checkpoint.op(action=\"trace\", taskId=\"{}\", keyword=\"<关键词>\")",
+        parent.task_id
+    );
+
+    let mut body_lines: Vec<String> = Vec::new();
+    if !facts.is_empty() {
+        body_lines.push("已核验事实：".to_string());
+        for f in facts {
+            body_lines.push(format!("- {f}"));
+        }
+    }
+    if !artifacts.is_empty() {
+        body_lines.push("关键产物：".to_string());
+        for a in artifacts {
+            body_lines.push(format!("- {a}"));
+        }
+    }
+    if !lookups.is_empty() {
+        body_lines.push("近期已查记录（避免重复扫盘）：".to_string());
+        for l in lookups {
+            body_lines.push(format!("- {l}"));
+        }
+    }
+
+    let mut kept_lines: Vec<String> = Vec::new();
+    let fixed_chars = open_tag.chars().count()
+        + trace_line.chars().count()
+        + close_tag.chars().count()
+        + 3;
+    let mut used = fixed_chars;
+    for line in body_lines {
+        let line_len = line.chars().count() + 1;
+        if used.saturating_add(line_len) > MAX_PARENT_HANDOFF_DIGEST_CHARS {
+            break;
+        }
+        used = used.saturating_add(line_len);
+        kept_lines.push(line);
+    }
+
+    let mut out = Vec::with_capacity(kept_lines.len() + 3);
+    out.push(open_tag);
+    out.extend(kept_lines);
+    out.push(trace_line);
+    out.push(close_tag.to_string());
+    Some(out.join("\n"))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ShardedSpawnPayload {
@@ -721,6 +835,21 @@ async fn execute_single_swarm_spawn_with_snap(
                 } else {
                     plan.auto_dispatch_on_create
                 };
+                if same_project
+                    && !clone_context_requested
+                    && ctx
+                        .snap
+                        .project_id
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|p| !p.is_empty())
+                    && !plan.task_input.directive.contains("<parent-handoff-digest")
+                {
+                    if let Some(digest) = build_compact_parent_handoff_digest(ctx.snap) {
+                        plan.task_input.directive =
+                            format!("{}\n\n{digest}", plan.task_input.directive);
+                    }
+                }
                 let mut created = ctx
                     .rt
                     .create_task(

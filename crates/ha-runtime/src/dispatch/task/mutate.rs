@@ -760,37 +760,12 @@ pub(super) fn op_task_update_goal(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let mut atomic_compaction_scheduled = false;
         if ctx.in_live_turn_loop && tid == ctx.task_id {
             let next_hint: String = goal.chars().take(160).collect();
-            let mut st = ctx.rt.write_scheduler();
-            match st.pending_atomic_checkpoint_saves.entry(tid.clone()) {
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(std::sync::Arc::new(crate::PendingAtomicCheckpointSave {
-                        reason: Some(format!(
-                            "task_table_update:{}",
-                            goal_id.as_deref().unwrap_or("root")
-                        )),
-                        title_hint: title.clone(),
-                        goal_id: goal_id.clone(),
-                        tags: Vec::new(),
-                        next_goal_hint: (!next_hint.trim().is_empty()).then_some(next_hint),
-                        hint_facts: Vec::new(),
-                        hint_artifacts: Vec::new(),
-                        defer_on_steering: true,
-                        from_goal_update: true,
-                    }));
-                }
-                std::collections::hash_map::Entry::Occupied(mut slot) => {
-                    let existing = std::sync::Arc::make_mut(slot.get_mut());
-                    existing.defer_on_steering = true;
-                    if existing.from_goal_update {
-                        if let Some(ref gid) = goal_id {
-                            existing.goal_id = Some(gid.clone());
-                        }
-                        if !next_hint.trim().is_empty() {
-                            existing.next_goal_hint = Some(next_hint);
-                        }
-                    }
-                }
-            }
+            drop(ctx.rt.upsert_goal_update_pending_atomic_save(
+                &tid,
+                goal_id.clone(),
+                title.clone(),
+                (!next_hint.trim().is_empty()).then_some(next_hint),
+            ));
             atomic_compaction_scheduled = true;
         }
 

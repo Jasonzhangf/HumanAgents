@@ -217,6 +217,11 @@ impl KernelRuntime {
             }
         }
         let waited_ms = started.elapsed().as_millis() as u64;
+        let flush_now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        self.cache_slot_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush_now(flush_now_ms);
         self.broadcast_update(
             "daemon.freeze_complete",
             json!({

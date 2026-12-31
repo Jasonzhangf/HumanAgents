@@ -2280,6 +2280,40 @@ fn derive_checkpoint_title(summary: &str, compressed: Option<&CompressedCheckpoi
     }
 }
 
+/// Hard upper bound (chars) for materialized Tier-3 `detail` text while preserving
+/// the full `### 回查指引` footer for exact journal back-queries.
+pub const MAX_CHECKPOINT_DETAIL_CHARS: usize = 6_000;
+
+const TRACE_FOOTER_MARKER: &str = "\n\n### 回查指引";
+const DETAIL_TRUNCATION_NOTICE: &str =
+    "\n...（详版正文已按预算截断；完整历史请用下方回查命令或 checkpoint.op(action=\"trace\") 精确检索）";
+
+fn cap_checkpoint_detail_preserving_footer(rendered: String) -> String {
+    if rendered.chars().count() <= MAX_CHECKPOINT_DETAIL_CHARS {
+        return rendered;
+    }
+    if let Some(pos) = rendered.find(TRACE_FOOTER_MARKER) {
+        let body = &rendered[..pos];
+        let footer = &rendered[pos..];
+        let reserved = footer
+            .chars()
+            .count()
+            .saturating_add(DETAIL_TRUNCATION_NOTICE.chars().count());
+        let body_budget = MAX_CHECKPOINT_DETAIL_CHARS.saturating_sub(reserved);
+        let prefix: String = body.chars().take(body_budget).collect();
+        let trimmed = prefix
+            .rfind('\n')
+            .filter(|&nl| nl >= prefix.len().saturating_mul(3) / 4)
+            .map(|nl| &prefix[..nl])
+            .unwrap_or(prefix.as_str());
+        return format!("{trimmed}{DETAIL_TRUNCATION_NOTICE}{footer}");
+    }
+    let body_budget =
+        MAX_CHECKPOINT_DETAIL_CHARS.saturating_sub(DETAIL_TRUNCATION_NOTICE.chars().count());
+    let prefix: String = rendered.chars().take(body_budget).collect();
+    format!("{prefix}{DETAIL_TRUNCATION_NOTICE}")
+}
+
 pub fn derive_checkpoint_detail(
     summary: &str,
     compressed: Option<&CompressedCheckpoint>,
@@ -2431,7 +2465,7 @@ pub fn derive_checkpoint_detail(
          - 查兄弟或前任任务流水：`checkpoint.op(action=\"trace\", taskId=\"task-...\", keyword=\"<关键词>\")`（禁止用 shell/python 手翻 `~/.humanagent/tasks/`）\n\
          - 下一轮如需核对已查文件、行号、命令或报错原文，先看上方查询历史与已核验事实并按 `seq` / `keyword` 回查流水，避免重复通读或盲目重搜。"
     ));
-    sections.join("\n\n")
+    cap_checkpoint_detail_preserving_footer(sections.join("\n\n"))
 }
 
 pub fn commit_checkpoint(

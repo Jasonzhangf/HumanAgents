@@ -207,16 +207,26 @@ pub struct PendingContextReset {
     pub reminder_message: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PendingAtomicCheckpointSave {
+    #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
     pub title_hint: Option<String>,
+    #[serde(default)]
     pub goal_id: Option<String>,
+    #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
     pub next_goal_hint: Option<String>,
+    #[serde(default)]
     pub hint_facts: Vec<String>,
+    #[serde(default)]
     pub hint_artifacts: Vec<String>,
+    #[serde(default)]
     pub defer_on_steering: bool,
+    #[serde(default)]
     pub from_goal_update: bool,
 }
 
@@ -410,7 +420,7 @@ pub struct KernelRuntime {
     pub(crate) live_turn_contexts: std::sync::Mutex<HashMap<String, LiveTurnContext>>,
     pub(crate) live_turn_cache_cap: usize,
     pub(crate) cache_slot_pool:
-        std::sync::Mutex<ha_operators::cache_slot_op::CacheSlotPoolState>,
+        std::sync::Mutex<sticky_turn_store::CacheSlotPoolStore>,
     pub(crate) sticky_turn_states:
         std::sync::Mutex<sticky_turn_store::StickyTurnStateStore>,
     pub(crate) cluster_relay_backoff:
@@ -590,6 +600,12 @@ impl KernelRuntime {
                 chrono::Utc::now().timestamp_millis().max(0) as u64,
             ),
         );
+        let cache_slot_pool = std::sync::Mutex::new(
+            sticky_turn_store::CacheSlotPoolStore::load(
+                &config.data_root,
+                chrono::Utc::now().timestamp_millis().max(0) as u64,
+            ),
+        );
         let bedrock_tunables_handle = Arc::new(RwLock::new(initial_bedrock_tunables.clone()));
         let mut plugin_host_inner = plugin_host::PluginHost::new(&config.data_root);
         plugin_host_inner.attach_tunables_handle(Arc::clone(&bedrock_tunables_handle));
@@ -709,9 +725,7 @@ impl KernelRuntime {
             boot_id: format!("boot-{}", uuid::Uuid::new_v4().simple()),
             live_turn_contexts: std::sync::Mutex::new(HashMap::new()),
             live_turn_cache_cap,
-            cache_slot_pool: std::sync::Mutex::new(
-                ha_operators::cache_slot_op::CacheSlotPoolState::default(),
-            ),
+            cache_slot_pool,
             sticky_turn_states,
             cluster_relay_backoff: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             error_storm_tracker: std::sync::Mutex::new(
