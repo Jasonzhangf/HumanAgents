@@ -971,6 +971,15 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Task).with_hot(R::NONE)
         .with_l2("A first decision requires a reason. Replaying the same deliveryEventId and deliveryVersion is idempotent; reason may be omitted on that replay. Replaying an old rejection does not resume a newer or terminal task."),
 
+    kr_mut("task.delegate_selected", R::NONE, perm("kernel", "selected_task_transport_required", "crates/ha-runtime/src/dispatch/selected_task.rs"),
+        "Prepare selected-task delegation from the current kernel task. Refuses until transport is available.",
+        &[
+            req("request_id", Str, "Delegation request identifier."),
+            req("target", Str, "Selected delegation target."),
+            req("prompt", Str, "Prompt for the selected target."),
+        ])
+        .with_group(G::Task),
+
     // 4. Workspace, External Gateway, Policy & Formal Task Closure (4)
     kr_mut("qqbot.send", R::MGR_PATROL, perm("explicit", "configured_channel_only", SRC),
         "Send text, image, or file to paired QQ user.",
