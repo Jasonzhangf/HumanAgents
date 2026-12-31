@@ -59,7 +59,7 @@ fn tokens_indicate_cfg_test(tokens: proc_macro2::TokenStream) -> bool {
             TokenTree::Ident(id) if id == "not" => {
                 // Skip `not(...)` group so `#[cfg(not(test))]` is never treated as test-only.
                 if let Some(TokenTree::Group(_)) = iter.peek() {
-                    let _ = iter.next();
+                    drop(iter.next());
                 }
             }
             TokenTree::Ident(id) if id == "test" => return true,
@@ -92,12 +92,12 @@ fn has_derive_ident(attrs: &[Attribute], target: &str) -> bool {
             return false;
         }
         let mut found = false;
-        let _ = attr.parse_nested_meta(|meta| {
+        drop(attr.parse_nested_meta(|meta| {
             if meta.path.segments.last().is_some_and(|seg| seg.ident == target) {
                 found = true;
             }
             Ok(())
-        });
+        }));
         found
     })
 }

@@ -450,7 +450,11 @@ impl KernelRuntime {
             Ok(saved) => saved,
             Err(e) => {
                 if let Some(ref recovery) = persisted_recovery_for_cleanup {
-                    let _ = self.store.discard_checkpoint_tail(task_id, recovery);
+                    if let Err(cleanup) = self.store.discard_checkpoint_tail(task_id, recovery) {
+                        eprintln!(
+                            "[turn_stop_compaction] failed to discard checkpoint tail for {task_id}: {cleanup}"
+                        );
+                    }
                 }
                 return Err(RetryError {
                     code: "compaction.commit".into(),

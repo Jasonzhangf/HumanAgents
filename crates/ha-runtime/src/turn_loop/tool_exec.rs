@@ -1313,8 +1313,13 @@ impl KernelRuntime {
             let operation = ha_config::lookup_op_contract(&call.name)
                 .map_or(call.name.as_str(), |row| row.name);
             let canonical_args = ha_operators::fsm::canonicalize_tool_arguments(&call.arguments);
+            let persistence_role =
+                ha_operators::fsm::repeat_tool_guard_op::resolve_goal_persistence_role(
+                    role,
+                    snap.policy_subagent_role(),
+                );
             if let Some(reminder) =
-                ha_operators::fsm::repeat_tool_guard_op::evaluate_repeat_tool_call_with_thresholds(
+                ha_operators::fsm::repeat_tool_guard_op::evaluate_repeat_tool_call_for_role_with_thresholds(
                     &mut state.repeat_tool_chain,
                     operation,
                     &canonical_args,
@@ -1327,6 +1332,7 @@ impl KernelRuntime {
                         .turn_loop
                         .repeat_tool_detailed_threshold
                         .min(u32::MAX as usize) as u32,
+                    persistence_role,
                 )
             {
                 repeat_tool_reminder = Some(reminder);
@@ -1619,6 +1625,35 @@ impl KernelRuntime {
         };
         if !turn_ended {
             self.append_inbox_notices(holder, tool_policy.allowed_names, &mut state.inbox, &mut state.messages);
+            if let Some(latest_snap) = self
+                .read_scheduler()
+                .tasks
+                .get(task_id)
+                .cloned()
+                .map(|a| (*a).clone())
+                .or_else(|| self.store.rebuild_task_snapshot(task_id))
+            {
+                if latest_snap.active_goal_patch_seq > state.seen_goal_patch_seq {
+                    if let Some(ptr) =
+                        ha_operators::goal_patch_op::format_warm_tail_goal_patch_pointer(
+                            task_id,
+                            state.folded_goal_patch_seq,
+                            latest_snap.active_goal_patch_seq,
+                            &latest_snap.goal_patches,
+                            state.seen_goal_patch_seq,
+                        )
+                    {
+                        state.messages.push(ha_types::ModelMessage {
+                            role: ha_types::MessageRole::User,
+                            content: ptr,
+                            images: Vec::new(),
+                            tool_calls: Vec::new(),
+                            tool_call_id: None,
+                        });
+                    }
+                    state.seen_goal_patch_seq = latest_snap.active_goal_patch_seq;
+                }
+            }
         }
         let seen_journal_len =
             self.compute_next_seen_journal_len(task_id, state.consumed_journal_len);
@@ -1628,19 +1663,21 @@ impl KernelRuntime {
             || batch_had_durable_mutation
             || prev_tool_calls_used == 0
             || (state.turn_tool_calls_used / 4) != (prev_tool_calls_used / 4);
-        self.save_live_turn_context_step(
-            task_id,
-            &state.inbox,
-            (holder, role, snap.interactive_mode, snap.workspace_cwd.as_deref()),
-            (
-                state.checkpoint_count,
-                seen_journal_len,
-                state.seen_goal_patch_seq,
-                state.folded_goal_patch_seq,
-            ),
-            &state.messages,
-            flush_to_disk,
-        );
+        if !self.read_scheduler().pending_context_resets.contains_key(task_id) {
+            self.save_live_turn_context_step(
+                task_id,
+                &state.inbox,
+                (holder, role, snap.interactive_mode, snap.workspace_cwd.as_deref()),
+                (
+                    state.checkpoint_count,
+                    seen_journal_len,
+                    state.seen_goal_patch_seq,
+                    state.folded_goal_patch_seq,
+                ),
+                &state.messages,
+                flush_to_disk,
+            );
+        }
         ToolBatchOutcome {
             turn_ended,
             state,
@@ -1734,9 +1771,14 @@ impl KernelRuntime {
             readonly_exploration_state = outcome.state.readonly_exploration_state;
             unsaved_progress_state = outcome.state.unsaved_progress_state;
             resource_ledger = outcome.state.resource_ledger;
+            layout.seen_goal_patch_seq = outcome.state.seen_goal_patch_seq;
 
             let mut prompt_opt = outcome.prompt;
-            if !outcome.turn_ended {
+            if outcome.turn_ended {
+                if self.take_pending_context_reset(task_id).is_some() {
+                    self.clear_live_turn_context(task_id);
+                }
+            } else {
                 if let Some(reset) = self.take_pending_context_reset(task_id) {
                     let (new_msgs, new_layout) = self
                         .rebuild_context_after_checkpoint_branch(

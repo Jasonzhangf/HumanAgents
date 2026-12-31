@@ -1062,13 +1062,48 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
     let explicit_compact = compact_flag == Some(true);
     let has_structured_payload = ctx.args.trimmed("title").is_some_and(|s| !s.is_empty())
         && ctx.args.trimmed("conclusion").is_some_and(|s| !s.is_empty());
-    let verified_facts = ctx.args.str_vec("verifiedFacts");
+    let mut verified_facts = ctx.args.str_vec("verifiedFacts");
+    let conc_chars = ctx.args.trimmed("conclusion").map_or(0, |s| s.chars().count());
+    if !verified_facts.iter().any(|f| !f.trim().is_empty())
+        && has_structured_payload
+        && ((span_tool_calls < 5 && conc_chars >= 20) || conc_chars >= 80)
+    {
+        if let Some(conc) = ctx.args.trimmed("conclusion").filter(|s| !s.is_empty()) {
+            verified_facts.push(conc.to_string());
+        }
+    }
     let has_verified_facts = verified_facts.iter().any(|f| !f.trim().is_empty());
     let artifacts = ctx.args.str_vec("artifacts");
     let has_explicit_artifacts = artifacts.iter().any(|a| !a.trim().is_empty());
     let next_goal = ctx.args.trimmed("nextGoal").map(ToString::to_string);
     let raw_tags = ctx.args.str_vec("tags");
     let explicit_goal_id = ctx.args.trimmed("goalId").filter(|s| !s.is_empty());
+    let explicit_keep_recent_steps = ctx.args.opt_u64("keepRecentSteps").map(|n| {
+        (n as usize).min(ha_operators::checkpoint_op::AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS)
+    });
+    let human_input_count = entries
+        .iter()
+        .filter(|e| {
+            e.kind == "task.input"
+                && (e.data.get("isHumanOrigin").and_then(Value::as_bool) == Some(true)
+                    || matches!(
+                        e.data.get("source").and_then(Value::as_str),
+                        Some("user" | "steer" | "user_followup")
+                    ))
+        })
+        .count();
+    let has_steering_followup_input = entries.iter().any(|e| {
+        e.kind == "task.input"
+            && matches!(
+                e.data.get("source").and_then(Value::as_str),
+                Some("steer" | "user_followup")
+            )
+    });
+    let bypass_low_watermark = explicit_keep_recent_steps.is_some()
+        || snap.turn_count > 1
+        || human_input_count >= 2
+        || has_steering_followup_input
+        || (!snap.checkpoints.is_empty() && human_input_count >= 1);
     let latest_tokens = ctx
         .rt
         .latest_task_usage_input_tokens(ctx.task_id, ctx.holder)
@@ -1079,8 +1114,8 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
             })
         })
         .unwrap_or(0);
-    let below_min_compact_watermark = latest_tokens
-        < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_TOKENS
+    let below_min_compact_watermark = !bypass_low_watermark
+        && latest_tokens < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_TOKENS
         && span_tool_calls < ha_operators::checkpoint_op::AGENT_SAVE_MIN_COMPACT_SPAN_STEPS;
     let mode = ha_operators::checkpoint_op::resolve_agent_save_execution_mode_with_facts(
         ctx.in_live_turn_loop,
@@ -1214,11 +1249,12 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
         (!text.is_empty()).then_some(text)
     });
     let live_slice = ctx.pre_save_messages.unwrap_or(&[]);
-    let max_steps = ctx
-        .rt
-        .config
-        .compact_keep_recent_steps
-        .min(ha_operators::checkpoint_op::AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS);
+    let max_steps = explicit_keep_recent_steps.unwrap_or_else(|| {
+        ctx.rt
+            .config
+            .compact_keep_recent_steps
+            .min(ha_operators::checkpoint_op::AGENT_SAVE_DEFAULT_KEEP_RECENT_STEPS)
+    });
     let max_tail_tokens = (ctx.rt.config.context_window_tokens / 4)
         .max(4_096)
         .min(ha_operators::checkpoint_op::AGENT_SAVE_MAX_RETAINED_TAIL_TOKENS);

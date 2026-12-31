@@ -62,7 +62,7 @@ pub fn fold_portfolio_goals(
                 GoalPatchMode::Replace => {
                     global_replace = Some((p.patch_seq, p.text.clone()));
                     global_appends.clear();
-                    items.clear();
+                    items.retain(|it| !is_terminal_portfolio_goal_status(&it.status));
                 }
                 GoalPatchMode::Append => {
                     global_appends.push((p.patch_seq, p.ts.clone(), p.text.clone()));
@@ -778,7 +778,7 @@ pub fn format_goal_update_check_block(trajectory_context: Option<&str>) -> Strin
     let trimmed_ctx = trajectory_context.map(str::trim).unwrap_or("");
     let prefix = if trimmed_ctx.is_empty() { String::new() } else { format!("{trimmed_ctx}\n") };
     format!(
-        "<goal-update-check>\n{prefix}【Steering 比对与汇报后推进铁律】收到用户输入/Steering 后必须按以下三步处理：\n1. 先对比：将当前用户输入与上方【主条款（Root Goal）+ 已生效条款 + 历次 Steering】逐项比对，判断是否冲突以及变更幅度。\n2. 无重大方向变更（默认直行并主动汇报方向）：若与总目标不冲突且无明显歧义，严禁改写主条款（确需持久化局部条款时仅用 `task.op(action=\"update_goal\", mode=\"append\", goal=\"...\")`），直接执行并在本轮回复中清晰报告调整后的执行方向与执行内容；用户不阻止即继续推进并回归完成主条款，若用户介入阻止再按反馈调整。若局部微调存在理解歧义，先用 `ask.user` 与用户确认要做成什么样子再执行。\n3. 重大方向变更（必须二次确认）：仅当确认用户要求推翻/大幅转向主条款时，必须先用 `ask.user` 向用户二次确认；获得明确确认后才允许传 `task.op(action=\"update_goal\", mode=\"replace\", confirmFullGoalPivot=true, goal=\"...\", title=\"...\")` 改写主条款（未传 `confirmFullGoalPivot=true` 时内核自动降级为 `append` 以保护主条款）。\n</goal-update-check>"
+        "<goal-update-check>\n{prefix}【Steering 比对与汇报后推进铁律】收到用户输入/Steering 后必须按以下三步连贯处理（保持历史 KV Cache 100% 命中且不丢失并发任务）：\n1. 先对比归属：将当前用户输入与上方 `<task-portfolio-ledger>` 及【主条款（Root Goal）+ 已生效条款 + 历次 Steering】逐项比对，判断它是对某个在册标签任务 `goal:X` 的补充/变更，还是提出了一个全新的并行话题 `goal:Y`。\n2. 连贯保存与追加更新（Save -> Append-Only Update -> Continue）：\n   - 若切换话题（新 `goal:Y` 或切换到另一 `goal:X`）且当前有未保存阶段进展，先调用 `checkpoint.op(action=\"save\", title=\"...\", conclusion=\"...\", verifiedFacts=[...], nextGoal=\"...\", goalId=\"goal:...\")` 保存当前进度，紧接着在 Checkpoint 之后调用 append-only `task.op(action=\"update_goal\", goalId=\"goal:Y\", mode=\"append\", goalStatus=\"active\", goal=\"...\")` 登记新任务（其余在途 `goal:*` 保持 `active`/`waiting`，严禁无 `goalId` 清空账本）；\n   - 若属既有 `goal:X` 局部修订且与总目标不冲突，仅用 `task.op(action=\"update_goal\", goalId=\"goal:X\", mode=\"append\", goal=\"...\")` 追加细节，直接执行并在本轮回复中汇报调整后的方向与内容；若有歧义先用 `ask.user` 确认。\n3. 重大方向变更（必须二次确认）：仅当确认用户要求推翻/大幅转向主条款时，必须先用 `ask.user` 向用户二次确认；获得明确确认后才允许传 `task.op(action=\"update_goal\", mode=\"replace\", confirmFullGoalPivot=true, goal=\"...\", title=\"...\")` 改写主条款（未传 `confirmFullGoalPivot=true` 时内核自动降级为 `append` 以保护主条款）。\n</goal-update-check>"
     )
 }
 
