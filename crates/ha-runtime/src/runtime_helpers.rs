@@ -361,6 +361,20 @@ impl KernelRuntime {
         if !keep_warm_main_checkpoints {
             snap.checkpoints.clear();
             snap.checkpoints.shrink_to_fit();
+        } else if !snap.checkpoints.is_empty() {
+            let last_idx = snap.checkpoints.len().saturating_sub(1);
+            let active_id = snap.active_checkpoint_id.as_deref();
+            for (idx, ck) in snap.checkpoints.iter_mut().enumerate() {
+                let is_active = match active_id {
+                    Some(id) => id == ck.checkpoint_id,
+                    None => idx == last_idx,
+                };
+                if !is_active {
+                    let owned = std::mem::take(ck);
+                    *ck = ha_operators::projection_op::compact_checkpoint(owned);
+                }
+            }
+            snap.checkpoints.shrink_to_fit();
         }
         snap.images.clear();
         snap.images.shrink_to_fit();
@@ -381,6 +395,11 @@ impl KernelRuntime {
             }
         }
         snap.prose_updates.shrink_to_fit();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_slim_cold_task_snapshot(snap: &mut TaskSnapshot) {
+        Self::slim_cold_task_snapshot(snap);
     }
 
     /// Public HTTP bridge for managed execution backends (such as AGY CLI in `"native"` mode)
@@ -439,5 +458,49 @@ mod tests {
             std::path::Path::new("/playground/.ha-tmp/browser/task-live-shot.png"),
             &prefixes
         ));
+    }
+
+    #[test]
+    fn slim_cold_shared_main_compacts_historical_checkpoints_while_preserving_active() {
+        let mk = |id: &str, detail_len: usize| ha_types::CheckpointData {
+            checkpoint_id: id.into(),
+            title: format!("Title {id}"),
+            summary: format!("Summary {id}"),
+            detail: "x".repeat(detail_len),
+            tags: vec!["goal:A".into()],
+            recovery_state: Some(serde_json::json!({ "compactTail": { "artifactId": format!("tail-{id}") } })),
+            ..Default::default()
+        };
+        let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": "task-shared-main",
+            "title": "Shared Main",
+            "directive": "test",
+            "agentKey": "proj-1:explicit",
+            "sessionId": "main",
+            "currentOwner": "proj-1:explicit",
+            "ownerEpoch": 1,
+            "status": "succeeded",
+            "createdAt": "2026-12-30T00:00:00Z",
+            "updatedAt": "2026-12-30T00:01:00Z"
+        }))
+        .expect("snapshot");
+        let c1 = mk("ckpt-1", 10_000);
+        let c2 = mk("ckpt-2", 10_000);
+        let c3 = mk("ckpt-3", 10_000);
+        snap.active_checkpoint_id = Some("ckpt-3".into());
+        snap.checkpoint = Some(c3.clone());
+        snap.checkpoints = vec![c1, c2, c3];
+
+        KernelRuntime::test_slim_cold_task_snapshot(&mut snap);
+
+        assert_eq!(snap.checkpoints.len(), 3);
+        assert!(snap.checkpoints[0].detail.is_empty(), "historical ckpt-1 detail must be compacted");
+        assert!(snap.checkpoints[0].recovery_state.is_none());
+        assert_eq!(snap.checkpoints[0].summary, "Summary ckpt-1");
+        assert_eq!(snap.checkpoints[0].tags, vec!["goal:A".to_string()]);
+        assert!(snap.checkpoints[1].detail.is_empty(), "historical ckpt-2 detail must be compacted");
+        assert_eq!(snap.checkpoints[2].checkpoint_id, "ckpt-3");
+        assert_eq!(snap.checkpoints[2].detail.len(), 10_000, "active ckpt-3 must stay intact");
+        assert!(snap.checkpoints[2].recovery_state.is_some());
     }
 }
