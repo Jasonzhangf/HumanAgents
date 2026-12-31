@@ -56,9 +56,13 @@ fn close_stop_reason_parse_str_uses_declarative_wire_table() {
         ontology_src.contains("CLOSE_STOP_REASON_WIRE_TABLE"),
         "CloseStopReason::parse_str must be backed by CLOSE_STOP_REASON_WIRE_TABLE"
     );
+    let delegates_to_table_lookup = ontology_src
+        .contains("appsdk_table_engine::find_rule(CLOSE_STOP_REASON_WIRE_TABLE")
+        || ontology_src.contains("find_alias_ci(\n            CLOSE_STOP_REASON_WIRE_TABLE")
+        || ontology_src.contains("find_alias_ci(CLOSE_STOP_REASON_WIRE_TABLE");
     assert!(
-        ontology_src.contains("appsdk_table_engine::find_rule(CLOSE_STOP_REASON_WIRE_TABLE"),
-        "CloseStopReason::parse_str must query CLOSE_STOP_REASON_WIRE_TABLE via appsdk_table_engine::find_rule"
+        delegates_to_table_lookup,
+        "CloseStopReason::parse_str must query CLOSE_STOP_REASON_WIRE_TABLE via appsdk_table_engine or shared table_match alias lookup"
     );
 
     let build_rs = fs::read_to_string(manifest_dir.join("build.rs")).expect("read build.rs");

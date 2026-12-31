@@ -100,12 +100,11 @@ impl InboxPriority {
     }
 
     pub fn from_str_loose(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(INBOX_PRIORITY_ALIAS_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("INBOX_PRIORITY_ALIAS_TABLE must have unique aliases")
-        .map(|&(_, priority)| priority)
+        crate::table_match::find_alias_ci(
+            INBOX_PRIORITY_ALIAS_TABLE,
+            raw,
+            "INBOX_PRIORITY_ALIAS_TABLE must have unique aliases",
+        )
         .unwrap_or(Self::P2)
     }
 }
@@ -124,12 +123,11 @@ pub enum InboxCategory {
 
 impl InboxCategory {
     pub fn from_str_loose(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(INBOX_CATEGORY_ALIAS_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("INBOX_CATEGORY_ALIAS_TABLE must have unique aliases")
-        .map(|&(_, category)| category)
+        crate::table_match::find_alias_ci(
+            INBOX_CATEGORY_ALIAS_TABLE,
+            raw,
+            "INBOX_CATEGORY_ALIAS_TABLE must have unique aliases",
+        )
         .unwrap_or(Self::Task)
     }
 

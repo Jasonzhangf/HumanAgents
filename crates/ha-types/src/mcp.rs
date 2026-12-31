@@ -236,12 +236,11 @@ impl McpEventDeliveryMode {
     }
 
     pub fn from_wire_str(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(MCP_EVENT_DELIVERY_MODE_WIRE_TABLE, |(alias, _)| {
-            alias.eq_ignore_ascii_case(trimmed)
-        })
-        .expect("MCP_EVENT_DELIVERY_MODE_WIRE_TABLE must have unique aliases")
-        .map(|&(_, mode)| mode)
+        crate::table_match::find_alias_ci(
+            MCP_EVENT_DELIVERY_MODE_WIRE_TABLE,
+            raw,
+            "MCP_EVENT_DELIVERY_MODE_WIRE_TABLE must have unique aliases",
+        )
     }
 }
 

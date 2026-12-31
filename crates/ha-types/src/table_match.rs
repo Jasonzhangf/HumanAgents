@@ -93,3 +93,27 @@ where
 {
     unique(table, facts, table_name, pick).unwrap_or_else(|message| std::panic::panic_any(message))
 }
+
+/// Looks up a trimmed, ASCII-case-insensitive wire alias in a unique `(alias, value)` table.
+pub fn find_alias_ci<T: Copy>(
+    table: &[(&str, T)],
+    raw: &str,
+    table_name: &'static str,
+) -> Option<T> {
+    let trimmed = raw.trim();
+    find_rule(table, |(alias, _)| alias.eq_ignore_ascii_case(trimmed))
+        .expect(table_name)
+        .map(|&(_, value)| value)
+}
+
+/// Looks up a trimmed, exact-case wire alias in a unique `(alias, value)` table.
+pub fn find_alias_exact<T: Copy>(
+    table: &[(&str, T)],
+    raw: &str,
+    table_name: &'static str,
+) -> Option<T> {
+    let trimmed = raw.trim();
+    find_rule(table, |(alias, _)| *alias == trimmed)
+        .expect(table_name)
+        .map(|&(_, value)| value)
+}

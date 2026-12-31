@@ -269,12 +269,11 @@ const UPGRADE_INBOX_STATUS_WIRE_TABLE: &[(&str, UpgradeInboxStatus)] = &[
 
 impl UpgradeInboxStatus {
     pub fn parse_wire(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        appsdk_table_engine::find_rule(UPGRADE_INBOX_STATUS_WIRE_TABLE, |&(wire, _)| {
-            wire == trimmed
-        })
-        .expect("UPGRADE_INBOX_STATUS_WIRE_TABLE must have unique wire keys")
-        .map(|&(_, status)| status)
+        crate::table_match::find_alias_exact(
+            UPGRADE_INBOX_STATUS_WIRE_TABLE,
+            raw,
+            "UPGRADE_INBOX_STATUS_WIRE_TABLE must have unique wire keys",
+        )
     }
 
     pub fn is_terminal(self) -> bool {

@@ -79,9 +79,12 @@ fn all_wave4a_files_declare_protocol_tables_for_wire_parsers() {
 
     for (rel, needles) in checks {
         let content = read_crate_file(rel);
+        let uses_table_lookup = content.contains("appsdk_table_engine::find_rule")
+            || content.contains("table_match::find_alias_ci(")
+            || content.contains("table_match::find_alias_exact(");
         assert!(
-            content.contains("appsdk_table_engine::find_rule"),
-            "{rel} must evaluate protocol tables via appsdk_table_engine::find_rule"
+            uses_table_lookup,
+            "{rel} must evaluate protocol tables via appsdk_table_engine or shared table_match alias lookup"
         );
         for needle in *needles {
             assert!(

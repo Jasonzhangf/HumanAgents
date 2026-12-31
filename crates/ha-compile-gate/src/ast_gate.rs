@@ -513,6 +513,23 @@ struct StringMatchVisitor<'a> {
     violations: Vec<String>,
 }
 
+impl StringMatchVisitor<'_> {
+    fn scoped_fn(
+        &mut self,
+        attrs: &[Attribute],
+        ident: &syn::Ident,
+        visit_fn: impl FnOnce(&mut Self),
+    ) {
+        if is_cfg_test(attrs) {
+            return;
+        }
+        let prev = self.current_fn.take();
+        self.current_fn = Some(ident.to_string());
+        visit_fn(self);
+        self.current_fn = prev;
+    }
+}
+
 impl<'ast> Visit<'ast> for StringMatchVisitor<'_> {
     fn visit_item_mod(&mut self, i: &'ast ItemMod) {
         if is_cfg_test(&i.attrs) {
@@ -542,22 +559,14 @@ impl<'ast> Visit<'ast> for StringMatchVisitor<'_> {
         self.current_type = prev;
     }
     fn visit_item_fn(&mut self, i: &'ast ItemFn) {
-        if is_cfg_test(&i.attrs) {
-            return;
-        }
-        let prev = self.current_fn.take();
-        self.current_fn = Some(i.sig.ident.to_string());
-        visit::visit_item_fn(self, i);
-        self.current_fn = prev;
+        self.scoped_fn(&i.attrs, &i.sig.ident, |this| {
+            visit::visit_item_fn(this, i);
+        });
     }
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        if is_cfg_test(&i.attrs) {
-            return;
-        }
-        let prev = self.current_fn.take();
-        self.current_fn = Some(i.sig.ident.to_string());
-        visit::visit_impl_item_fn(self, i);
-        self.current_fn = prev;
+        self.scoped_fn(&i.attrs, &i.sig.ident, |this| {
+            visit::visit_impl_item_fn(this, i);
+        });
     }
     fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
         let str_lit_arms = expr
