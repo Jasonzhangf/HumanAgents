@@ -24,10 +24,21 @@ function run(program, args) {
 
 // --show-output exposes tests that log a skip and return instead of #[ignore].
 function verify(target, required) {
-  const { stdout, stderr } = run('cargo', [
-    'test', '--locked', '--color=never', '-p', ...target,
+  const baseArgs = [
+    '--color=never', '-p', ...target,
     '--', '--test-threads=1', '--format=pretty', '--show-output',
-  ]);
+  ];
+  console.log('+', 'cargo', 'test', '--locked', ...baseArgs);
+  let result = spawnSync('cargo', ['test', '--locked', ...baseArgs], { cwd, env, encoding: 'utf8' });
+  if (result.error) throw result.error;
+  if (result.status !== 0 && /the argument '--locked' cannot be used multiple times/.test(result.stderr)) {
+    result = spawnSync('cargo', ['test', ...baseArgs], { cwd, env, encoding: 'utf8' });
+    if (result.error) throw result.error;
+  }
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  assert.equal(result.status, 0, `cargo failed (${result.signal ?? result.status})`);
+  const { stdout, stderr } = result;
   assert.doesNotMatch(`${stdout}\n${stderr}`, /\bskip(?:ping|ped)?\b/i);
   assert.match(stdout, /^test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored;/m);
   const passed = new Set(Array.from(stdout.matchAll(/^test (\S+) \.\.\. ok$/gm), m => m[1]));
