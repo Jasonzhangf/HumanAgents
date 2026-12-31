@@ -271,9 +271,15 @@ async fn sticky_turn_state_survives_runtime_restart() {
             .unwrap();
         let t1_id = t1.snapshot.task_id;
         wait_for_settled(&rt1, &t1_id).await;
+        let sticky_file = data_root.join("sticky-turn-states.json");
         assert!(
-            data_root.join("sticky-turn-states.json").exists(),
+            sticky_file.exists(),
             "sticky-turn-states.json must be persisted after receiving x-codex-turn-state"
+        );
+        let persisted = std::fs::read_to_string(&sticky_file).expect("read sticky-turn-states.json");
+        assert!(
+            persisted.contains("sticky-persist-1"),
+            "sticky-turn-states.json must persist the received turn state: {persisted}"
         );
         (proj_id, explicit_key)
     };
@@ -315,7 +321,11 @@ async fn sticky_turn_state_survives_runtime_restart() {
     for req in second_run_requests {
         assert_eq!(
             req.headers.get("x-codex-turn-state").map(String::as_str),
-            Some("sticky-persist-1")
+            Some("sticky-persist-1"),
+            "restarted task request must carry persisted sticky state; captured={} headers={:?} body_tail={:?}",
+            reqs.len(),
+            reqs.iter().map(|r| r.headers.get("x-codex-turn-state").cloned()).collect::<Vec<_>>(),
+            req.body.chars().rev().take(160).collect::<String>(),
         );
     }
 

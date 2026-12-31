@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="1965a2b16422d1b7" />
+  <meta name="ha-ui-build-id" content="7db429734680189f" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -11,7 +11,7 @@
 </head>
 <body>
   <input type="file" id="ha-image-file-input" accept="image/*" multiple hidden />
-  <div id="ha-ui-v2-root" aria-live="polite"></div>
+  <div id="ha-ui-v2-root" aria-live="polite"><div id="ha-boot-placeholder" style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0d0f11;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif;box-sizing:border-box;"><div style="width:min(92vw,380px);padding:20px;border-radius:14px;border:1px solid #27272a;background:#14171a;display:grid;gap:10px;"><div style="font-size:16px;font-weight:600;">正在连接 HumanAgent…</div><div id="ha-boot-stage" style="font-size:13px;color:#a1a1aa;line-height:1.5;word-break:break-all;">正在初始化离线界面与网络通道</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;"><button type="button" id="ha-boot-open-conn" style="min-height:36px;padding:0 14px;border-radius:9px;border:1px solid #f4f4f5;background:#f4f4f5;color:#0d0f11;font-size:13px;font-weight:600;cursor:pointer;">ZTerm 公网中继 / 节点设置</button><button type="button" id="ha-boot-retry" style="min-height:36px;padding:0 14px;border-radius:9px;border:1px solid #3f3f46;background:#1f2328;color:#f4f4f5;font-size:13px;cursor:pointer;">重试</button></div></div></div></div>
   <div id="ha-v2-lightbox" class="ha-v2-lightbox" hidden role="dialog" aria-modal="true" aria-label="图片原图预览"><div class="ha-v2-lightbox-bar"><span id="ha-v2-lightbox-title" class="ha-v2-lightbox-title">图片预览</span><div class="ha-v2-lightbox-actions"><a id="ha-v2-lightbox-dl" class="deliv-mini-btn" href="#" download target="_blank" rel="noopener">下载</a><button type="button" id="ha-v2-lightbox-sys" class="deliv-mini-btn">系统打开</button><button type="button" id="ha-v2-lightbox-mob" class="deliv-mini-btn">发到手机</button><button type="button" id="ha-v2-lightbox-close" class="deliv-mini-btn is-primary">关闭 ×</button></div></div><div id="ha-v2-lightbox-stage" class="ha-v2-lightbox-stage"><img id="ha-v2-lightbox-img" src="" alt="预览原图" /></div></div>
   <div id="ha-ota-confirm" class="ha-v2-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="ha-ota-confirm-title">
     <div class="ha-v2-confirm-card" role="document">
@@ -1404,7 +1404,14 @@
       }
     }
 
+    function setBootStage(msg) {
+      const el = document.getElementById('ha-boot-stage');
+      if (el) el.textContent = String(msg || '');
+    }
+
     function bindConnSheetControls() {
+      if (window.__haConnControlsBound) return;
+      window.__haConnControlsBound = true;
       const pill = document.getElementById('ha-conn-pill');
       const sheet = document.getElementById('ha-conn-sheet');
       const closeBtn = document.getElementById('ha-conn-sheet-close');
@@ -5543,10 +5550,20 @@
         sessionStorage.setItem(UI_RELOAD_GUARD_KEY, JSON.stringify({ buildId: buildId || '', at: Date.now() }));
       } catch {}
     };
-    const fetchUiBuildId = async () => {
-      const res = await fetch(UI_MANIFEST_URL, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
-      if (!res.ok) return '';
-      return uiBuildManifestId(await res.json());
+    const fetchUiBuildId = async (timeoutMs = 2000) => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : 0;
+      try {
+        const res = await fetch(UI_MANIFEST_URL, {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache' },
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!res.ok) return '';
+        return uiBuildManifestId(await res.json());
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     };
     const reloadToUiBuild = (buildId) => {
       if (uiBuildReloading) return;
@@ -5584,20 +5601,20 @@
       uiBuildWatcherStarted = true;
       const urlBuild = String(new URLSearchParams(window.location.search || '').get(UI_BUILD_QUERY_KEY) || '');
       const embedded = embeddedUiBuildId();
+      if (isBundledOfflineOrigin()) {
+        activeUiBuildId = embedded || urlBuild;
+        return;
+      }
       const isHttpUi = window.location.protocol === 'http:' || window.location.protocol === 'https:';
       let latest = '';
-      try { latest = await fetchUiBuildId(); } catch {}
-      if (isHttpUi && latest) {
-        const staleEmbedded = Boolean(embedded && embedded !== latest);
-        const unversionedDocument = !embedded;
-        if (staleEmbedded || (unversionedDocument && urlBuild !== latest)) {
+      if (!embedded) {
+        try { latest = await fetchUiBuildId(1800); } catch {}
+        if (isHttpUi && latest && urlBuild !== latest) {
           if (readUiReloadGuard() !== latest) {
             writeUiReloadGuard(latest);
             reloadToUiBuild(latest);
             return;
           }
-        } else if (embedded === latest) {
-          writeUiReloadGuard('');
         }
       }
       activeUiBuildId = embedded || latest || urlBuild;
@@ -5615,6 +5632,9 @@
       const checkWhenVisible = () => {
         if (document.visibilityState === 'visible') void checkUiBuildUpdate();
       };
+      if (embedded && isHttpUi) {
+        void checkUiBuildUpdate();
+      }
       document.addEventListener('visibilitychange', checkWhenVisible);
       window.addEventListener('pageshow', checkWhenVisible);
       window.addEventListener('focus', checkWhenVisible);
@@ -5679,6 +5699,10 @@
       void pollOtaStatusOnce(true);
     }
     async function bootUiV2() {
+      bindConnSheetControls();
+      updateConnUiStatus();
+      document.getElementById('ha-boot-open-conn')?.addEventListener('click', () => openConnSheet());
+      document.getElementById('ha-boot-retry')?.addEventListener('click', () => window.location.reload());
       const bootSearch = window.location.search || '';
       const foParams = new URLSearchParams(bootSearch);
       const foTs = Number(foParams.get(CROSS_ORIGIN_FAILOVER_QUERY_KEY) || 0);
@@ -5697,21 +5721,34 @@
         saveUrl(params.get('daemon'));
       }
       const resolvedDaemonBase = await resolveBootDaemonBase(hasExplicitDaemonParam);
+      setBootStage('正在加载 WASM 核心界面…');
       const wasmUrl = new URL('./ha_ui.wasm', import.meta.url);
       if (activeUiBuildId && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
         wasmUrl.searchParams.set('v', activeUiBuildId);
       }
+      const fetchWasmWithTimeout = async () => {
+        const useTimeout = !isBundledOfflineOrigin() && typeof AbortController !== 'undefined';
+        const controller = useTimeout ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 12000) : 0;
+        try {
+          const res = await fetch(wasmUrl, controller ? { signal: controller.signal } : undefined);
+          if (!res.ok) throw new Error(`HTTP ${res.status} loading ha_ui.wasm`);
+          return res;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
       let instance;
       if (WebAssembly.instantiateStreaming) {
         try {
-          const out = await WebAssembly.instantiateStreaming(fetch(wasmUrl), {});
+          const out = await WebAssembly.instantiateStreaming(fetchWasmWithTimeout(), {});
           instance = out.instance;
         } catch {
-          const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+          const bytes = await (await fetchWasmWithTimeout()).arrayBuffer();
           instance = (await WebAssembly.instantiate(bytes, {})).instance;
         }
       } else {
-        const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+        const bytes = await (await fetchWasmWithTimeout()).arrayBuffer();
         instance = (await WebAssembly.instantiate(bytes, {})).instance;
       }
       wasmExports = instance.exports;
@@ -5912,7 +5949,14 @@
     initSessionSwipeActions();
 
     bootUiV2().catch((err) => {
-      rootEl.innerHTML = `<div style="padding:24px;color:#ffffff;font-family:monospace;">UI V2 WASM 初始化失败: ${String(err)}</div>`;
+      bindConnSheetControls();
+      const msg = String(err?.message || err || '未知错误')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      rootEl.innerHTML = `<div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0d0f11;color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif;box-sizing:border-box;"><div style="width:min(92vw,380px);padding:20px;border-radius:14px;border:1px solid #3f3f46;background:#14171a;display:grid;gap:10px;"><div style="font-size:16px;font-weight:600;">界面初始化失败</div><div style="font-size:13px;color:#a1a1aa;line-height:1.5;word-break:break-all;">${msg}</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;"><button type="button" id="ha-boot-err-conn" style="min-height:36px;padding:0 14px;border-radius:9px;border:1px solid #f4f4f5;background:#f4f4f5;color:#0d0f11;font-size:13px;font-weight:600;cursor:pointer;">打开 ZTerm 公网中继 / 节点设置</button><button type="button" id="ha-boot-err-retry" style="min-height:36px;padding:0 14px;border-radius:9px;border:1px solid #3f3f46;background:#1f2328;color:#f4f4f5;font-size:13px;cursor:pointer;">重试加载</button></div></div></div>`;
+      document.getElementById('ha-boot-err-conn')?.addEventListener('click', () => openConnSheet());
+      document.getElementById('ha-boot-err-retry')?.addEventListener('click', () => window.location.reload());
     });
   </script>
 </body>

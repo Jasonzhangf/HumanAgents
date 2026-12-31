@@ -352,7 +352,7 @@ pub struct ProviderUiOpRule {
     pub kind: ProviderUiOpKind,
 }
 
-// @table:protocols object=ProviderUiOp module=provider_editor
+// @table:protocols id=ha_ui.provider_ui_op_wire object=ProviderUiOp direction=inbound protocol=provider-editor-ui-op
 pub const PROVIDER_UI_OP_TABLE: &[ProviderUiOpRule] = &[
     ProviderUiOpRule { op_name: "toggle_advanced", target_filter: "", kind: ProviderUiOpKind::ToggleAdvanced },
     ProviderUiOpRule { op_name: "toggle_api_key", target_filter: "", kind: ProviderUiOpKind::ToggleApiKey },

@@ -4114,6 +4114,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 arguments: [
                     ("outcome".into(), serde_json::json!("succeeded")),
                     ("summary".into(), serde_json::json!("Edited crates/ha-store/src/lib.rs v1")),
+                    ("note".into(), serde_json::json!("verified externally by store regression fixture")),
                     ("closeoutChecklist".into(), serde_json::json!({
                         "goalsDone": true,
                         "verified": true,
@@ -4247,6 +4248,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 arguments: [
                     ("outcome".into(), serde_json::json!("succeeded")),
                     ("summary".into(), serde_json::json!("Edited crates/ha-store/src/lib.rs v2")),
+                    ("note".into(), serde_json::json!("verified externally by store regression fixture")),
                     ("closeoutChecklist".into(), serde_json::json!({
                         "goalsDone": true,
                         "verified": true,

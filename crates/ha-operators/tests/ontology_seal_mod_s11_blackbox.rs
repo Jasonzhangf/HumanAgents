@@ -60,17 +60,13 @@ fn mod_and_s11_producer_chips_emit_sealed_proofs() {
         let start = src
             .find(&impl_marker)
             .unwrap_or_else(|| panic!("{label}: missing `{impl_marker}`"));
-        let block_end = src[start..]
-            .find("\n}\n")
-            .map(|offset| start + offset)
-            .unwrap_or(src.len());
-        let impl_block = &src[start..block_end];
-        let explicit_mint =
-            impl_block.contains("pub fn mint(") && impl_block.contains("SubjectMintSeal");
-        let macro_mint = impl_block.contains("sealed_mint_fn!(");
+        let impl_body = &src[start..];
+        let has_explicit_mint = impl_body.contains("pub fn mint(")
+            && impl_body.contains("SubjectMintSeal");
+        let has_sealed_mint_macro = impl_body.contains("sealed_mint_fn!(");
         assert!(
-            explicit_mint || macro_mint,
-            "{label}: `{name}` must expose a sealed mint constructor"
+            has_explicit_mint || has_sealed_mint_macro,
+            "{label}: `{name}` must expose sealed mint via `pub fn mint(_seal: SubjectMintSeal, ...)` or `sealed_mint_fn!`"
         );
     }
 

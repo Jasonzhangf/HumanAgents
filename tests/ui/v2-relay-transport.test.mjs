@@ -21,6 +21,10 @@ test('UI V2 host shell includes virtual offline origin, ZTerm Relay transport, h
   assert.match(indexHtml, /notifyNetworkChange/);
   assert.match(indexHtml, /id="ha-conn-sheet"/);
   assert.match(indexHtml, /id="ha-conn-pill"/);
+  assert.match(indexHtml, /id="ha-boot-placeholder"/);
+  assert.match(indexHtml, /id="ha-boot-open-conn"/);
+  assert.match(indexHtml, /const fetchUiBuildId = async \(timeoutMs = 2000\) => \{[\s\S]*?AbortController/);
+  assert.match(indexHtml, /async function bootUiV2\(\) \{\s*bindConnSheetControls\(\);/);
 });
 
 test('UI V2 inline module script parses cleanly and ZTerm Relay directory extractor filters humanagent hosts', () => {

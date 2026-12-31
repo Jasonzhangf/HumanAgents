@@ -56,7 +56,7 @@ fn s6_s10_producer_chips_emit_sealed_proofs_and_all_build_gates_wire_g13c() {
         ops_build.contains("!in_subjects")
             || ops_build.contains("!rel.starts_with(\"subjects/\")")
             || (ops_build.contains("if in_subjects {")
-                && ops_build.contains("check_forbidden_mint_seal_usage")),
+                && ops_build.contains("else {\n                violations.extend(check_forbidden_proof_struct_literals")),
         "ha-operators/build.rs must exempt only subjects/ from G13c"
     );
 

@@ -417,7 +417,7 @@ impl KernelRuntime {
             let is_self_author = from_task_id.is_some_and(|fid| fid == member.task_id);
             let is_closed = member.archived
                 || member.stage == Some(TaskStage::Closed)
-                || member.status == TaskStatus::Failed;
+                || member.status.is_terminal();
             let is_actively_running = active_set.contains(&member.task_id);
             let member_alias = aliases.get(&member.task_id).map(String::as_str);
             let is_explicitly_mentioned =
@@ -448,7 +448,7 @@ impl KernelRuntime {
                         if let Some(leader) = members.iter().find(|m| m.task_id == clean_root) {
                             let leader_closed = leader.archived
                                 || leader.stage == Some(TaskStage::Closed)
-                                || leader.status == TaskStatus::Failed;
+                                || leader.status.is_terminal();
                             if !leader_closed {
                                 let fb_ev_id = format!(
                                     "board:{}:{}:closed-fallback:{}",

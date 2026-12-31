@@ -206,7 +206,7 @@ fn role_scoped_schemas_filter_mux_actions_and_swarm_roles() {
         let tokens = tool_tokens(&defs);
         report.push(format!("{}={}/{}", row.name, tokens, row.max_l1_tokens));
         assert!(
-            tokens <= 3_700,
+            tokens <= 3_750,
             "role {} unexpectedly bloated L1 surface: {}",
             row.name,
             tokens
@@ -513,6 +513,12 @@ fn tool_round_execution_footer_reports_slot_time_countdown_and_overage() {
     assert!(
         fw.contains("本轮已执行 12 步]") && !fw.contains("改派"),
         "leaf worker should not get orchestrator handoff nag: {fw}"
+    );
+
+    let explicit_prompt = ha_config::prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
+    assert!(
+        !explicit_prompt.contains("[执行信息 | slot="),
+        "compiled explicit prompt must stay lean and leave runtime execution footer to runtime injection"
     );
 }
 

@@ -201,23 +201,18 @@ impl KernelRuntime {
         ));
         let session_id = Some(ha_operators::cache_slot_op::build_task_session_id(task_id));
         let slot_now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let slot_is_live = self.get_task(task_id).is_some_and(|task| {
-            !ha_operators::cache_slot_op::should_release_slot_on_state(
-                task.snapshot.stage,
-                task.snapshot.status,
-            )
-        });
-        let cache_key = if slot_is_live {
-            Some(
-                self.cache_slot_pool
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .acquire_or_renew(task_id, project_scope, profile.id, slot_now_ms)
-                    .cache_key,
-            )
-        } else {
-            None
-        };
+        let slot_receipt = self
+            .cache_slot_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .acquire_or_renew(task_id, project_scope, profile.id, slot_now_ms);
+        let cache_key = Some(slot_receipt.cache_key);
+        // Compaction/backfill on a closed or terminal task must keep the preserved prompt_cache_key
+        // for KV-prefix reuse but must not keep leasing an active concurrency slot after the task
+        // has released it; otherwise every closed task leaves a leaked pool slot and starves reuse.
+        if ha_operators::cache_slot_op::should_release_slot_on_state(snap.stage, snap.status) {
+            self.release_cache_slot(task_id);
+        }
 
         let stored_live = if live_messages.is_some() {
             None

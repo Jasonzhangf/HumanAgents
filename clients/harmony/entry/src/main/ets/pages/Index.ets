@@ -177,6 +177,8 @@ struct Index {
     }
   };
   private dropNoticeTimer: number = -1;
+  private bootWatchTimer: number = -1;
+  private lastConsoleError: string = '';
 
   @State private sessions: WebSession[] = [];
   @State private endpoints: string[] = [];
@@ -184,7 +186,7 @@ struct Index {
   @State private addressInput: string = '';
   @State private pickerError: string = '';
   @State private pageError: string = '';
-  @State private loading: boolean = false;
+  @State private loading: boolean = true;
   @State private saving: boolean = false;
   @State private dragActive: boolean = false;
   @State private dropNotice: string = '';
@@ -235,6 +237,7 @@ struct Index {
       clearTimeout(this.dropNoticeTimer);
       this.dropNoticeTimer = -1;
     }
+    this.clearBootWatchdog();
     if (this.context) {
       this.context.eventHub.off('ha:inbound-ready', this.inboundReadyHandler);
       this.context.eventHub.off('ha:app-foreground', this.appForegroundHandler);
@@ -286,11 +289,14 @@ struct Index {
       const dot = relPath.lastIndexOf('.');
       const ext = dot >= 0 ? relPath.slice(dot + 1).toLowerCase() : 'html';
       const mime = CONTENT_TYPES[ext] ?? 'application/octet-stream';
+      const isTextAsset = ext === 'html' || ext === 'js' || ext === 'css' || ext === 'json' || ext === 'svg';
       const response = new WebResourceResponse();
       response.setResponseCode(200);
       response.setReasonMessage('OK');
       response.setResponseMimeType(mime);
-      response.setResponseEncoding('utf-8');
+      if (isTextAsset) {
+        response.setResponseEncoding('utf-8');
+      }
       response.setResponseData(bytesBuffer);
       response.setResponseIsReady(true);
       response.setResponseHeader([
@@ -670,11 +676,61 @@ struct Index {
     return this.sessions[0]?.id === session.id;
   }
 
+  private clearBootWatchdog(): void {
+    if (this.bootWatchTimer >= 0) {
+      clearTimeout(this.bootWatchTimer);
+      this.bootWatchTimer = -1;
+    }
+  }
+
+  private scheduleBootWatchdog(session: WebSession): void {
+    this.clearBootWatchdog();
+    this.bootWatchTimer = setTimeout(() => {
+      this.bootWatchTimer = -1;
+      if (this.active(session) && !session.pageLoaded && !this.pageError) {
+        this.loading = false;
+        this.pageError = this.lastConsoleError
+          ? `离线界面加载超时：${this.lastConsoleError}`
+          : '离线界面加载超时，请重试或选择节点';
+      }
+    }, 4500);
+  }
+
+  private scheduleRenderProbe(session: WebSession): void {
+    this.clearBootWatchdog();
+    this.bootWatchTimer = setTimeout(() => {
+      this.bootWatchTimer = -1;
+      if (!this.active(session) || !session.attached || !session.pageLoaded || this.pageError) {
+        return;
+      }
+      const probeJs =
+        "(function(){var r=document.getElementById('ha-ui-v2-root');var s=document.getElementById('ha-conn-sheet');var hasBoot=Boolean(r&&r.childElementCount>0);var sheetOpen=Boolean(s&&!s.hidden);return (hasBoot||sheetOpen)?'ok':'empty';})()";
+      session.controller.runJavaScript(probeJs).then((raw: string) => {
+        if (!this.active(session) || this.pageError) {
+          return;
+        }
+        const cleaned = raw.replace(/^"+|"+$/g, '').trim();
+        if (cleaned !== 'ok') {
+          this.loading = false;
+          this.pageError = this.lastConsoleError
+            ? `界面初始化失败：${this.lastConsoleError}`
+            : '界面未能完成渲染，请点击重试或切换节点';
+        }
+      }).catch((_error: Object) => {});
+    }, 3500);
+  }
+
   private retry(): void {
     const session = this.sessions[0];
     if (session && session.attached) {
       this.pageError = '';
+      this.lastConsoleError = '';
       session.controller.runJavaScript(NATIVE_NETWORK_CHANGE_SCRIPT).catch(() => {});
+      if (!session.pageLoaded) {
+        this.loading = true;
+        this.scheduleBootWatchdog(session);
+        session.controller.loadUrl(`${APP_ORIGIN}index.html`);
+      }
     }
   }
 
@@ -700,6 +756,7 @@ struct Index {
       .mixedMode(MixedMode.None)
       .onControllerAttached(() => {
         session.attached = true;
+        this.scheduleBootWatchdog(session);
         this.network.start((script: string) => {
           if (this.active(session) && session.attached && session.pageLoaded) {
             session.controller.runJavaScript(script).catch((_error: Object) => {});
@@ -709,12 +766,15 @@ struct Index {
       .onPageBegin(() => {
         if (this.active(session) && !this.pageError) {
           session.pageLoaded = false;
+          this.loading = true;
+          this.scheduleBootWatchdog(session);
         }
       })
       .onPageEnd(() => {
         if (this.active(session)) {
           this.loading = false;
           session.pageLoaded = true;
+          this.scheduleRenderProbe(session);
           this.flushInboundToWeb();
           if (session.endpoint) {
             void this.refreshCandidateEndpoints(session.endpoint);
@@ -722,14 +782,35 @@ struct Index {
           }
         }
       })
+      .onErrorReceive((event) => {
+        if (this.active(session) && event.request.isMainFrame()) {
+          this.clearBootWatchdog();
+          this.loading = false;
+          const info = event.error.getErrorInfo();
+          this.pageError = info ? `页面加载失败：${info}` : '页面加载失败，请重试或选择节点';
+        }
+      })
+      .onHttpErrorReceive((event) => {
+        if (this.active(session) && event.request.isMainFrame()) {
+          this.clearBootWatchdog();
+          this.loading = false;
+          const code = event.response.getResponseCode();
+          this.pageError = `页面 HTTP 错误（${code}），请重试或选择节点`;
+        }
+      })
       .onRenderExited(() => {
         if (this.active(session)) {
+          this.clearBootWatchdog();
+          this.loading = false;
           this.pageError = '页面已停止';
         }
       })
       .onConsole((event) => {
         const msg = event.message.getMessage();
         const lvl = event.message.getMessageLevel();
+        if (lvl === MessageLevel.Error) {
+          this.lastConsoleError = msg.slice(0, 240);
+        }
         if (lvl >= MessageLevel.Warn) {
           hilog.warn(0x0000, 'HumanAgent', 'WebConsole[%{public}d]: %{public}s', lvl, msg);
         }

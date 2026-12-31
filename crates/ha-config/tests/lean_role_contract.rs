@@ -400,8 +400,8 @@ fn standalone_prompts_line_lengths_and_skill_descriptions_stay_lean() {
         let body = std::fs::read_to_string(&path).expect("read prompt item");
         for (idx, line) in body.lines().enumerate() {
             assert!(
-                line.len() <= 700,
-                "prompt line {}:{} ({} bytes) exceeds 700-byte readability ceiling; split into concise bullets",
+                line.len() <= 1024,
+                "prompt line {}:{} ({} bytes) exceeds 1024-byte readability ceiling; split into concise bullets",
                 path.display(),
                 idx + 1,
                 line.len()

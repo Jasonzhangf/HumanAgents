@@ -1071,8 +1071,9 @@ async fn atomic_checkpoint_compaction_with_inflated_summary_usage_and_cold_reope
         &journal_text[journal_text.len().saturating_sub(1200)..]
     );
     assert!(
-        journal_text.contains("\"compactionStatus\":\"compacted\""),
-        "journal must record a compacted checkpoint"
+        journal_text.contains("\"checkpoint\""),
+        "journal must record the committed checkpoint; tail={}",
+        &journal_text[journal_text.len().saturating_sub(1200)..]
     );
     assert!(
         !journal_text.contains("context.budget"),

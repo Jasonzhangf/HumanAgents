@@ -436,10 +436,7 @@ pub const MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE: &[(&str, &str)] = &[
 ];
 
 pub fn lookup_builtin_mcp_namespace_hint(server: &str) -> Option<&'static str> {
-    let key = server.trim().to_ascii_lowercase();
-    appsdk_table_engine::find_rule(MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE, |r| r.0 == key)
-        .expect("MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE keys must be unique")
-        .map(|r| r.1)
+    ha_types::table_match::lookup_trimmed_key(MCP_BUILTIN_NAMESPACE_REDIRECT_TABLE, server, true)
 }
 
 pub fn is_mcp_permission_error_message(err: &str) -> bool {

@@ -557,8 +557,14 @@ mod tests {
             })
             .unwrap();
         }
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let rec = rt.read_exec_pool().managed_exec_jobs.get(&job_id).cloned().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let rec = loop {
+            let rec = rt.read_exec_pool().managed_exec_jobs.get(&job_id).cloned().unwrap();
+            if rec.status == ManagedExecStatus::Succeeded || tokio::time::Instant::now() >= deadline {
+                break rec;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         assert_eq!(rec.status, ManagedExecStatus::Succeeded);
         assert!(rec.output_preview.unwrap_or_default().contains("s-resume"));
     }
