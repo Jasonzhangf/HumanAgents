@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/client-platform-codec-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0278",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    "crates/ha-ui/src/ops/client_bridge_op.rs",
+    "tests/release/client-platform-codec.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-ui --lib client_platform_wire_table_tests",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "sert_eq!(CLIENT_PLATFORM_WIRE_TABLE.len(), cases.len());\n    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope\n\nerror[E0425]: cannot find value `CLIENT_PLATFORM_WIRE_TABLE` in this scope\n   --> crates/ha-ui/src/ops/client_bridge_op.rs:376:21\n    |\n376 |                     CLIENT_PLATFORM_WIRE_TABLE,\n    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^ not found in this scope\n\nwarning: unused import: `WorkspaceEntryRow`\n  --> crates/ha-ui/src/live_sync/mod.rs:26:5\n   |\n26 |     WorkspaceEntryRow, WorkspaceProjectEntry, MobileDeviceSecurityMode, PRootSandboxBindMountState,\n   |     ^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused imports: `ReviewReceipt`, `SubagentRole`, and `TaskCategory`\n  --> crates/ha-ui/src/live_sync/mod.rs:30:16\n   |\n30 | use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};\n   |                ^^^^^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^^\n\nFor more information about this error, try `rustc --explain E0425`.\nwarning: `ha-ui` (lib test) generated 2 warnings\nerror: could not compile `ha-ui` (lib test) due to 2 previous errors; 2 warnings emitted\n",
+    "ran_at": "2026-12-31T06:40:40Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/client-platform-codec.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "rm::Harmony),\n            ];\n            assert_eq!(CLIENT_PLATFORM_WIRE_TABLE.len(), cases.len());\n            for (raw, expected) in cases {\n                assert_eq!(ClientPlatform::parse_loose(raw), expected, \"{raw}\");\n                assert_eq!(\n                    ha_types::table_match::find_alias_ci(\n                        CLIENT_PLATFORM_WIRE_TABLE,\n                        raw,\n                        \"CLIENT_PLATFORM_WIRE_TABLE must have unique aliases\",\n                    ),\n                    Some(expected)\n                );\n            }\n            assert_eq!(ClientPlatform::parse_loose(\"unknown\"), ClientPlatform::Web);\n        }\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/client-platform-codec-20261230/tests/release/client-platform-codec.test.mjs:12:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 84.2695\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:40:40Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-ui --lib client_platform_wire_table_tests",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest ops::client_bridge_op::client_platform_wire_table_tests::client_platform_wire_table_roundtrips_aliases ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 182 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "163 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `AskOptionWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n163 -     Other(Value),\n163 +     Other(()),\n    |\n\nwarning: field `0` is never read\n   --> crates/ha-ui/src/live_sync/wire_dto.rs:356:11\n    |\n356 |     Other(Value),\n    |     ----- ^^^^^\n    |     |\n    |     field in this variant\n    |\n    = note: `ProviderModelWire` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis\nhelp: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field\n    |\n356 -     Other(Value),\n356 +     Other(()),\n    |\n\nwarning: `ha-ui` (lib test) generated 10 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s\n     Running unittests src/lib.rs (target/debug/deps/ha_ui-3b0c697332769a04)\n",
+    "ran_at": "2026-12-31T06:40:53Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/client-platform-codec.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: ClientPlatform aliases are declared in @table:protocols and parsed through table engine\nok 1 - ClientPlatform aliases are declared in @table:protocols and parsed through table engine\n  ---\n  duration_ms: 0.839583\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 90.3255\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T06:40:53Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 629,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 293,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T06:40:57Z",
+  "bug_bound_at": "2026-12-31T06:40:40Z",
+  "verified_at": "2026-12-31T06:40:57Z"
+}
