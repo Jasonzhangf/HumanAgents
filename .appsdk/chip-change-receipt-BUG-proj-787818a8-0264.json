@@ -1,0 +1,81 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/provider-workbench-redesign-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0264",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0264.json",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ha_ui.wasm",
+    "clients/harmony/entry/src/main/resources/rawfile/web/index.html",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ui-version.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/index.html",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-runtime/src/projection.rs",
+    "crates/ha-server/src/routes/tasks.rs",
+    "crates/ha-server/tests/bug_regression_blackbox.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/mod.rs",
+    "crates/ha-ui/src/live_sync/task_detail.rs",
+    "crates/ha-ui/src/live_sync/tests.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/index.html",
+    "docs/ui/v2/ui-version.json",
+    "tests/ui/v2-ui-refresh-contract.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/session-tail cargo test -p ha-ui --lib project_entry_hydrates_tail_only_and_preserves_older_history_on_live_refresh -- --nocapture",
+    "exit_code": 101,
+    "stdout_tail": "\nwarning: `ha-ui` (lib test) generated 10 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.59s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/session-tail/debug/deps/ha_ui-3b0c697332769a04)\n\nrunning 1 test\n\nthread 'live_sync::tests::project_entry_hydrates_tail_only_and_preserves_older_history_on_live_refresh' (285958356) panicked at crates/ha-ui/src/live_sync/tests.rs:2726:9:\nproject entry agent_state must stay slim, got: /api/agents/proj-tail%3Aexplicit/state\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\ntest live_sync::tests::project_entry_hydrates_tail_only_and_preserves_older_history_on_live_refresh ... FAILED\n\nfailures:\n\nfailures:\n    live_sync::tests::project_entry_hydrates_tail_only_and_preserves_older_history_on_live_refresh\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 179 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p ha-ui --lib`\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T04:49:41Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/session-tail cargo test -p ha-server --test bug_regression_blackbox blackbox_project_chat_history_strips_workspace_fingerprint_and_pages_tail -- --nocapture",
+    "exit_code": 101,
+    "stdout_tail": "   Compiling ha-server v0.1.0 (/Volumes/extension/playground/humanagent/provider-workbench-redesign-20261230/crates/ha-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.09s\n     Running tests/bug_regression_blackbox.rs (/Volumes/extension/tmp/humanagent/session-tail/debug/deps/bug_regression_blackbox-f2a5a4be455bb4c3)\n\nrunning 1 test\n[ha-runtime][boot_recovery] checkpoint version mismatch on 1 task(s) (samples: task-ed38f364); tool schema will reset on resume\n\nthread 'blackbox_project_chat_history_strips_workspace_fingerprint_and_pages_tail' (285976049) panicked at crates/ha-server/tests/bug_regression_blackbox.rs:2879:9:\ncompact task in /api/chat/history must strip checkpoint.workspaceFingerprint\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\ntest blackbox_project_chat_history_strips_workspace_fingerprint_and_pages_tail ... FAILED\n\nfailures:\n\nfailures:\n    blackbox_project_chat_history_strips_workspace_fingerprint_and_pages_tail\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.26s\n\nerror: test failed, to rerun pass `-p ha-server --test bug_regression_blackbox`\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T04:49:41Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/session-tail cargo test -p ha-ui",
+    "exit_code": 0,
+    "stdout_tail": "test right_pane_waiting_parity_header_dot_status_pill_tab_dot_and_board_count ... ok\ntest non_self_source_tech_master_worker_belongs_to_shared_explicit_session ... ok\ntest waiting_card_and_capsule_render_wait_detail_countdown_and_clear_on_resume ... ok\ntest inline_running_task_without_runtime_status_clears_stale_idle_poison ... ok\ntest stale_projection_does_not_double_count_finished_task_when_tasks_version_advances ... ok\ntest refresh_live_state_resets_tasks_version_and_projection_after_daemon_restart ... ok\ntest authoritative_projection_supersedes_incomplete_active_tasks_across_all_surfaces ... ok\ntest sse_projection_updates_counts_in_realtime_and_blocks_stale_http_rollback ... ok\n\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n     Running tests/workspace_crud_sidebar_whitebox.rs (/Volumes/extension/tmp/humanagent/session-tail/debug/deps/workspace_crud_sidebar_whitebox-d999c24e75b9c76d)\n\nrunning 2 tests\ntest locked_renamed_project_displays_its_own_name_in_sidebar ... ok\ntest sidebar_project_row_exposes_inline_edit_and_delete_actions ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n   Doc-tests ha_ui\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T04:49:41Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/session-tail cargo test -p ha-server --test bug_regression_blackbox blackbox_project_chat_history_strips_workspace_fingerprint_and_pages_tail -- --nocapture",
+    "exit_code": 0,
+    "stdout_tail": "  --> crates/ha-plugins/src/pi_backend/mod.rs:32:41\n   |\n32 | use cli_args::{build_pi_prompt_payload, PiPromptPayloadInput};\n   |                                         ^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-plugins` (lib) generated 2 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.45s\n     Running tests/bug_regression_blackbox.rs (/Volumes/extension/tmp/humanagent/session-tail/debug/deps/bug_regression_blackbox-f2a5a4be455bb4c3)\n\nrunning 1 test\n[ha-runtime][boot_recovery] checkpoint version mismatch on 1 task(s) (samples: task-112bad4f); tool schema will reset on resume\ntest blackbox_project_chat_history_strips_workspace_fingerprint_and_pages_tail ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.26s\n\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T04:49:41Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T04:49:41Z",
+  "bug_bound_at": "2026-12-31T04:49:41Z",
+  "verified_at": "2026-12-31T04:49:41Z"
+}

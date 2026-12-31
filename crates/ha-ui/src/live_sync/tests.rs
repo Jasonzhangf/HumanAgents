@@ -2689,3 +2689,120 @@
             detail.plan_steps
         );
     }
+
+    #[test]
+    fn project_entry_hydrates_tail_only_and_preserves_older_history_on_live_refresh() {
+        let mut store = UiV2AppStore::demo(1280);
+        clear_demo_seeds_for_live_mode(&mut store);
+        store.live_sync_enabled = true;
+        store.active_project_id = "proj-tail".to_string();
+        store.active_agent_key = "proj-tail:explicit".to_string();
+        store.active_session_id = "main".to_string();
+        store.active_center_tab = "session".to_string();
+        store.drawer.drawer_open = false;
+        store.pending_http_effects.clear();
+
+        on_project_selected(&mut store, "proj-tail", "proj-tail:explicit");
+        let tags: Vec<&str> = store
+            .pending_http_effects
+            .iter()
+            .map(|e| e.tag.as_str())
+            .collect();
+        assert_eq!(
+            tags.first().copied(),
+            Some("chat:proj-tail:explicit"),
+            "chat tail must be queued first on project entry, got: {tags:?}"
+        );
+        let chat_url = &store.pending_http_effects[0].request.url;
+        assert!(
+            chat_url.contains("limit=15"),
+            "initial chat request must fetch bounded tail limit=15: {chat_url}"
+        );
+        let state_ef = store
+            .pending_http_effects
+            .iter()
+            .find(|e| e.tag == "agent_state:proj-tail:explicit")
+            .expect("agent_state effect must be queued");
+        assert!(
+            state_ef.request.url.contains("completedLimit=0")
+                && state_ef.request.url.contains("includeInbox=false")
+                && state_ef.request.url.contains("includeTickets=false"),
+            "project entry agent_state must stay slim, got: {}",
+            state_ef.request.url
+        );
+        assert!(
+            !tags.iter().any(|t| t.starts_with("debug_ctx:")),
+            "debug_ctx must not be eagerly fetched when ContextLayers drawer is closed: {tags:?}"
+        );
+        assert!(
+            !tags.iter().any(|t| t.starts_with("design:")),
+            "design list must not be eagerly fetched on session tab: {tags:?}"
+        );
+        assert!(
+            !tags.iter().any(|t| t.starts_with("swarm_board:")),
+            "swarm_board must not be eagerly fetched on session tab: {tags:?}"
+        );
+
+        let mk_msgs = |from: u64, to: u64| -> Vec<Value> {
+            (from..=to)
+                .map(|seq| {
+                    json!({
+                        "seq": seq,
+                        "kind": "chat.message",
+                        "ts": format!("2026-12-30T10:00:{:02}Z", seq % 60),
+                        "data": { "role": "assistant", "content": format!("msg-{seq}") }
+                    })
+                })
+                .collect()
+        };
+
+        ingest_http_response(
+            &mut store,
+            "chat:proj-tail:explicit",
+            200,
+            "application/json",
+            &json!({ "sessionId": "main", "messages": mk_msgs(101, 115), "hasMoreBefore": true }).to_string(),
+        );
+        let slot_key = ha_types::effective_session_slot_key("proj-tail:explicit", Some("main"));
+        assert_eq!(store.session_turns.get(&slot_key).map(Vec::len), Some(15));
+        assert_eq!(store.chat_oldest_seq.get(&slot_key), Some(&101));
+
+        for (from, to) in [(86, 100), (71, 85), (56, 70)] {
+            ingest_http_response(
+                &mut store,
+                "chat_older:proj-tail:explicit",
+                200,
+                "application/json",
+                &json!({ "sessionId": "main", "messages": mk_msgs(from, to), "hasMoreBefore": true }).to_string(),
+            );
+        }
+        let turns = store.session_turns.get(&slot_key).expect("turns");
+        assert_eq!(turns.len(), 60, "on-demand older history must retain all 60 loaded turns");
+        assert_eq!(turns.first().and_then(|t| t.seq), Some(56));
+        assert_eq!(store.chat_oldest_seq.get(&slot_key), Some(&56));
+
+        ingest_http_response(
+            &mut store,
+            "chat:proj-tail:explicit",
+            200,
+            "application/json",
+            &json!({ "sessionId": "main", "messages": mk_msgs(102, 116), "hasMoreBefore": true }).to_string(),
+        );
+        let turns = store.session_turns.get(&slot_key).expect("turns after live refresh");
+        assert_eq!(turns.len(), 61, "live SSE tail refresh must preserve loaded older turns");
+        assert_eq!(turns.first().and_then(|t| t.seq), Some(56));
+        assert_eq!(turns.last().and_then(|t| t.seq), Some(116));
+        assert_eq!(store.chat_oldest_seq.get(&slot_key), Some(&56));
+
+        on_project_selected(&mut store, "proj-tail", "proj-tail:explicit");
+        let turns = store.session_turns.get(&slot_key).expect("turns after re-entry");
+        assert_eq!(
+            turns.len(),
+            SESSION_INITIAL_TAIL_LIMIT,
+            "re-entering project must trim cached turns back to bottom tail"
+        );
+        assert_eq!(turns.first().and_then(|t| t.seq), Some(102));
+        assert_eq!(turns.last().and_then(|t| t.seq), Some(116));
+        assert_eq!(store.chat_oldest_seq.get(&slot_key), Some(&102));
+        assert_eq!(store.chat_has_more.get(&slot_key), Some(&true));
+    }
