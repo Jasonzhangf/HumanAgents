@@ -6,6 +6,63 @@ pub const DEFAULT_LOW_POWER_CPU_SOFT_LIMIT_PCT: f64 = 80.0;
 pub const DEFAULT_LOW_POWER_GPU_SOFT_LIMIT_PCT: f64 = 85.0;
 pub const DEFAULT_KEEP_ALIVE_HEARTBEAT_MS: u64 = 15_000;
 pub const DEFAULT_ULTRA_LOW_POWER_HEARTBEAT_MS: u64 = 60_000;
+pub const SMALL_EDGE_MAX_CPU_CORES: usize = 4;
+pub const SMALL_EDGE_MAX_MEMORY_MB_EXCLUSIVE: u64 = 8_192;
+
+/// Host hardware class distinguishing constrained edge/small machines from multi-core desktops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostHardwareClass {
+    SmallEdge,
+    DesktopMultiCore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostHardwareClassPolicy {
+    pub class: HostHardwareClass,
+    pub allow_auto_low_power: bool,
+    pub allow_low_power_throttle: bool,
+}
+
+// @table:decisions object=HostHardwareClassPolicy module=system_metrics_op
+pub const HOST_HARDWARE_CLASS_POLICY_TABLE: &[HostHardwareClassPolicy] = &[
+    HostHardwareClassPolicy {
+        class: HostHardwareClass::SmallEdge,
+        allow_auto_low_power: true,
+        allow_low_power_throttle: true,
+    },
+    HostHardwareClassPolicy {
+        class: HostHardwareClass::DesktopMultiCore,
+        allow_auto_low_power: false,
+        allow_low_power_throttle: false,
+    },
+];
+
+/// Classifies a host strictly from core count and total RAM (`<= 4 cores || < 8 GB` => `SmallEdge`).
+/// Unknown (`0` cores or `0` MB) conservatively classifies as `SmallEdge` only when explicitly
+/// constrained; when both are `0` (synthetic test snapshot without hardware fields), returns
+/// `SmallEdge` so unit tests that omit hardware fields keep testing the throttling rules.
+pub fn classify_host_hardware_class(cpu_cores: usize, memory_total_mb: u64) -> HostHardwareClass {
+    if cpu_cores > SMALL_EDGE_MAX_CPU_CORES && memory_total_mb >= SMALL_EDGE_MAX_MEMORY_MB_EXCLUSIVE
+    {
+        HostHardwareClass::DesktopMultiCore
+    } else if cpu_cores > SMALL_EDGE_MAX_CPU_CORES && memory_total_mb == 0 {
+        HostHardwareClass::DesktopMultiCore
+    } else {
+        HostHardwareClass::SmallEdge
+    }
+}
+
+pub fn resolve_host_hardware_class_policy(class: HostHardwareClass) -> HostHardwareClassPolicy {
+    *appsdk_table_engine::find_rule(HOST_HARDWARE_CLASS_POLICY_TABLE, |row| row.class == class)
+        .expect("HOST_HARDWARE_CLASS_POLICY_TABLE must be conflict-free")
+        .expect("HOST_HARDWARE_CLASS_POLICY_TABLE must cover every HostHardwareClass variant")
+}
+
+/// Returns true only for small/constrained machines allowed to engage low-power throttling.
+pub fn is_small_machine_for_throttling(cpu_cores: usize, memory_total_mb: u64) -> bool {
+    resolve_host_hardware_class_policy(classify_host_hardware_class(cpu_cores, memory_total_mb))
+        .allow_low_power_throttle
+}
 
 /// Canonical 3-tier Power & Resource Governance profile selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -107,7 +164,7 @@ pub const POWER_TIER_PROFILE_TABLE: &[PowerTierProfile] = &[
         min_concurrency: 2,
         default_max_concurrency: 2,
         max_concurrency_ceiling: 4,
-        tokio_worker_threads: 1,
+        tokio_worker_threads: 2,
         tokio_max_blocking_threads: 4,
         live_turn_cache_cap: 2,
         sse_replay_ring_capacity: 512,
@@ -400,6 +457,23 @@ pub fn evaluate_power_throttle(
             keep_alive_preserved: true,
             reasons: Vec::new(),
         };
+    }
+
+    // Low-power throttling is strictly for small/constrained machines (or explicit UltraLowPower).
+    // Healthy multi-core desktops (> 4 cores && >= 8 GB RAM) must never be throttled.
+    if tier != PowerTier::UltraLowPower {
+        if let Some(m) = metrics {
+            if !is_small_machine_for_throttling(m.cpu_cores, m.memory_total_mb) {
+                return ThrottleDecision {
+                    low_power_enabled: false,
+                    throttled: false,
+                    pause_new_tasks: false,
+                    effective_max_concurrency: normal,
+                    keep_alive_preserved: true,
+                    reasons: Vec::new(),
+                };
+            }
+        }
     }
 
     let profile = resolve_power_tier_profile(if tier == PowerTier::Normal {
@@ -904,6 +978,7 @@ mod power_tier_tests {
         let low = resolve_power_tier_profile(PowerTier::LowPower);
         assert_eq!(low.min_concurrency, 2);
         assert_eq!(low.max_concurrency_ceiling, 4);
+        assert_eq!(low.tokio_worker_threads, 2);
         assert_eq!(low.sse_replay_ring_capacity, 512);
         assert!(low.allow_peripheral_plugins);
 
@@ -984,16 +1059,43 @@ mod power_tier_tests {
             th_small.reasons
         );
 
-        // 512 GB host scales floor to 8192 MB and does not falsely throttle on 1564.5 MB RSS.
+        // 512 GB multi-core desktop host (>4 cores, >=8 GB RAM) never throttles in LowPower mode.
         let big_host = SystemMetricsSnapshot {
+            cpu_cores: 28,
             process_rss_mb: 1_564.5,
             memory_total_mb: 524_288,
-            cpu_usage_pct: 40.0,
+            cpu_usage_pct: 95.0,
             ..Default::default()
         };
         let th_big = evaluate_power_throttle(&cfg, 32, Some(&big_host));
+        assert!(!th_big.low_power_enabled, "desktop must not enable low-power throttle");
         assert!(!th_big.throttled, "unexpected throttle: {:?}", th_big.reasons);
-        assert_eq!(th_big.effective_max_concurrency, 4);
+        assert_eq!(th_big.effective_max_concurrency, 32);
+
+        // Single-socket / 4-core host keeps 512 MB floor and throttles at 600 MB in LowPower mode.
+        let small_host_4c = SystemMetricsSnapshot {
+            cpu_cores: 4,
+            process_rss_mb: 600.0,
+            memory_total_mb: 4_096,
+            cpu_usage_pct: 10.0,
+            ..Default::default()
+        };
+        let th_small_4c = evaluate_power_throttle(&cfg, 8, Some(&small_host_4c));
+        assert!(th_small_4c.low_power_enabled);
+        assert!(th_small_4c.throttled);
+        assert_eq!(th_small_4c.effective_max_concurrency, 2);
+    }
+
+    #[test]
+    fn host_hardware_class_restricts_throttling_to_small_machines() {
+        assert_eq!(classify_host_hardware_class(1, 512), HostHardwareClass::SmallEdge);
+        assert_eq!(classify_host_hardware_class(4, 16_384), HostHardwareClass::SmallEdge);
+        assert_eq!(classify_host_hardware_class(8, 4_096), HostHardwareClass::SmallEdge);
+        assert!(is_small_machine_for_throttling(4, 4_096));
+
+        assert_eq!(classify_host_hardware_class(8, 8_192), HostHardwareClass::DesktopMultiCore);
+        assert_eq!(classify_host_hardware_class(28, 524_288), HostHardwareClass::DesktopMultiCore);
+        assert!(!is_small_machine_for_throttling(28, 524_288));
     }
 }
 

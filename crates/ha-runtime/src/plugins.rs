@@ -1436,26 +1436,41 @@ impl KernelRuntime {
     /// throttling and purges expired internal `.ha-tmp` spills (>= 600s).
     pub fn apply_disconnected_local_self_protection(&self, reason: &str) -> serde_json::Value {
         let (removed_files, freed_bytes) = self.cleanup_expired_runtime_temp_spills(600);
-        let tier = ha_operators::system_metrics_op::PowerTier::LowPower;
-        let next_pm = {
-            let mut cur = self.read_config().power_mode.clone();
-            cur.enabled = true;
-            cur.tier = Some(tier);
-            cur.sanitized()
-        };
-        let pm_path = self.config.data_root.join("power-mode.json");
-        if let Ok(body) = serde_json::to_string_pretty(&next_pm) {
-            if let Err(err) = ha_store::write_file_atomic(&pm_path, &body) {
-                eprintln!("[ha-runtime][self_protection] persist power-mode.json failed: {err}");
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let mem_mb = crate::detect_host_memory_mb();
+        let allow_auto_low_power =
+            ha_operators::system_metrics_op::resolve_host_hardware_class_policy(
+                ha_operators::system_metrics_op::classify_host_hardware_class(cores, mem_mb),
+            )
+            .allow_auto_low_power;
+        let active_tier = if allow_auto_low_power {
+            let tier = ha_operators::system_metrics_op::PowerTier::LowPower;
+            let next_pm = {
+                let mut cur = self.read_config().power_mode.clone();
+                cur.enabled = true;
+                cur.tier = Some(tier);
+                cur.sanitized()
+            };
+            let pm_path = self.config.data_root.join("power-mode.json");
+            if let Ok(body) = serde_json::to_string_pretty(&next_pm) {
+                if let Err(err) = ha_store::write_file_atomic(&pm_path, &body) {
+                    eprintln!("[ha-runtime][self_protection] persist power-mode.json failed: {err}");
+                }
             }
-        }
-        {
-            let mut st = self.write_config();
-            st.power_mode = next_pm;
-        }
+            {
+                let mut st = self.write_config();
+                st.power_mode = next_pm;
+            }
+            tier.as_str()
+        } else {
+            self.power_tier().as_str()
+        };
         let receipt = serde_json::json!({
             "selfProtected": true,
-            "powerTier": "low_power",
+            "powerTier": active_tier,
+            "throttlingApplied": allow_auto_low_power,
             "removedTempFiles": removed_files,
             "freedTempBytes": freed_bytes,
             "reason": reason,

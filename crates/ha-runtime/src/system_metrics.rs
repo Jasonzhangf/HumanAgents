@@ -138,6 +138,28 @@ pub(crate) fn load_initial_power_mode(
     }
     let mut cfg = cfg.sanitized();
     cfg.cpu_soft_limit_pct = normalize_low_power_cpu_limit_pct(cfg.cpu_soft_limit_pct);
+    // Healthy multi-core desktops must never remain stuck in stale disk `low_power` across restarts.
+    if cli_force_low_power.is_none()
+        && cli_force_ultra_low_power.is_none()
+        && !cfg_default_enabled
+        && !cfg_ultra_low_power
+        && cfg.effective_tier() == PowerTier::LowPower
+    {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let mem_mb = crate::detect_host_memory_mb();
+        if !ha_operators::system_metrics_op::is_small_machine_for_throttling(cores, mem_mb) {
+            cfg.enabled = false;
+            cfg.tier = Some(PowerTier::Normal);
+            cfg.pause_background_patrols = false;
+            if let Ok(body) = serde_json::to_string_pretty(&cfg) {
+                if let Err(err) = write_file_atomic(&power_mode_path(data_root), &body) {
+                    eprintln!("[ha-runtime][power_mode] normalize desktop power-mode.json failed: {err}");
+                }
+            }
+        }
+    }
     cfg
 }
 
@@ -968,28 +990,30 @@ mod tests {
         }
         .sanitized();
 
-        // 32 cores at 45.9% total capacity usage (even with load-1m 48) must not throttle.
-        let multicore_half_idle = SystemMetricsSnapshot {
+        // 4-core small edge host at 45.9% total capacity usage (even with load-1m 48) must not throttle.
+        let small_half_idle = SystemMetricsSnapshot {
             cpu_usage_pct: 45.9,
-            cpu_cores: 32,
+            cpu_cores: 4,
+            memory_total_mb: 4_096,
             load_avg_1m: Some(48.0),
             ..Default::default()
         };
-        let th = evaluate_power_throttle(&pm, 32, Some(&multicore_half_idle));
+        let th = evaluate_power_throttle(&pm, 8, Some(&small_half_idle));
         assert!(
             th.reasons.iter().all(|r| !r.starts_with("cpu_usage_exceeded")),
             "unexpected CPU throttle: {:?}",
             th.reasons
         );
 
-        // Total compute capacity above 90% does throttle.
-        let saturated = SystemMetricsSnapshot {
+        // Total compute capacity above 90% throttles on a small edge host.
+        let saturated_small = SystemMetricsSnapshot {
             cpu_usage_pct: 91.0,
-            cpu_cores: 32,
-            load_avg_1m: Some(30.0),
+            cpu_cores: 4,
+            memory_total_mb: 4_096,
+            load_avg_1m: Some(8.0),
             ..Default::default()
         };
-        let th_hot = evaluate_power_throttle(&pm, 32, Some(&saturated));
+        let th_hot = evaluate_power_throttle(&pm, 8, Some(&saturated_small));
         assert!(
             th_hot
                 .reasons
@@ -1000,23 +1024,38 @@ mod tests {
         );
         assert_eq!(th_hot.effective_max_concurrency, 2);
 
+        // Healthy multi-core desktop host (>4 cores, >=8 GB) must never throttle even at 95% CPU.
+        let saturated_desktop = SystemMetricsSnapshot {
+            cpu_usage_pct: 95.0,
+            cpu_cores: 32,
+            memory_total_mb: 65_536,
+            load_avg_1m: Some(30.0),
+            ..Default::default()
+        };
+        let th_desktop = evaluate_power_throttle(&pm, 32, Some(&saturated_desktop));
+        assert!(!th_desktop.low_power_enabled);
+        assert!(!th_desktop.throttled);
+        assert_eq!(th_desktop.effective_max_concurrency, 32);
+
         // Exactly 90% is not "> 90%".
         let boundary = SystemMetricsSnapshot {
             cpu_usage_pct: 90.0,
-            cpu_cores: 32,
+            cpu_cores: 4,
+            memory_total_mb: 4_096,
             ..Default::default()
         };
-        let th_boundary = evaluate_power_throttle(&pm, 32, Some(&boundary));
+        let th_boundary = evaluate_power_throttle(&pm, 8, Some(&boundary));
         assert!(
             th_boundary.reasons.iter().all(|r| !r.starts_with("cpu_usage_exceeded")),
             "unexpected reasons: {:?}",
             th_boundary.reasons
         );
 
-        // GPU utilization (e.g. macOS ioreg 98%) must not trigger throttling.
+        // GPU utilization (e.g. macOS ioreg 98%) must not trigger throttling even on small hosts.
         let gpu_busy = SystemMetricsSnapshot {
             cpu_usage_pct: 20.0,
-            cpu_cores: 32,
+            cpu_cores: 4,
+            memory_total_mb: 4_096,
             gpus: vec![GpuMetric {
                 name: "Apple GPU".into(),
                 utilization_pct: Some(98.0),
@@ -1028,7 +1067,7 @@ mod tests {
         };
         let th_gpu = evaluate_power_throttle(
             &pm,
-            32,
+            8,
             throttle_metrics_view(Some(&gpu_busy)).as_ref(),
         );
         assert!(
@@ -1037,5 +1076,67 @@ mod tests {
             th_gpu.reasons
         );
         assert!(!th_gpu.throttled, "unexpected throttle: {:?}", th_gpu.reasons);
+    }
+
+    #[test]
+    fn desktop_host_never_starves_threads_or_persists_auto_low_power() {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let mem_mb = crate::detect_host_memory_mb();
+        if ha_operators::system_metrics_op::is_small_machine_for_throttling(cores, mem_mb) {
+            return;
+        }
+        let (_label, workers, _blocking, _cap) = crate::adaptive_host_profile(true);
+        assert!(workers >= 4, "desktop must never drop to 1 tokio worker, got {workers}");
+
+        let dir = std::path::PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/pm-desktop-norm-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = json!({
+            "enabled": true,
+            "tier": "low_power",
+            "maxConcurrentTasks": 2,
+            "memorySoftLimitMb": 512,
+            "cpuSoftLimitPct": 80.0,
+            "gpuSoftLimitPct": 85.0,
+            "keepAliveHeartbeatMs": 15000,
+            "pauseBackgroundPatrols": true
+        });
+        std::fs::write(power_mode_path(&dir), serde_json::to_string(&stale).unwrap()).unwrap();
+        let loaded = load_initial_power_mode(
+            &dir,
+            InitialPowerModeOverrides {
+                default_enabled: false,
+                ultra_low_power: false,
+                max_concurrency: None,
+                memory_soft_limit_mb: None,
+                cpu_soft_limit_pct: None,
+                gpu_soft_limit_pct: None,
+                cli_force_low_power: None,
+                cli_force_ultra_low_power: None,
+            },
+        );
+        assert!(!loaded.enabled);
+        assert_eq!(loaded.effective_tier(), PowerTier::Normal);
+        let persisted: PowerModeConfig =
+            serde_json::from_str(&std::fs::read_to_string(power_mode_path(&dir)).unwrap()).unwrap();
+        assert!(!persisted.enabled);
+        assert_eq!(persisted.effective_tier(), PowerTier::Normal);
+
+        let rt = crate::KernelRuntime::new(
+            ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+                data_root: Some(dir.clone()),
+                provider: Some("fake".into()),
+                ..Default::default()
+            })),
+            true,
+        );
+        let receipt = rt.apply_disconnected_local_self_protection("test_desktop_overload");
+        assert_eq!(receipt["throttlingApplied"], false);
+        assert_eq!(rt.power_tier(), PowerTier::Normal);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

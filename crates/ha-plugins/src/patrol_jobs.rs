@@ -1273,7 +1273,7 @@ impl DefaultPatrolPlugin {
                 let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY;
                 directive = if is_direct_ceo_resource_crisis {
                     format!(
-                        "[单机/多机资源越阈或节点离线 · 直达全局 CEO 紧急处置 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n你作为统管本机与多机集群稳定的全局 CEO（`{ceo_key}`），已被零 Token 探针事件直接唤醒，请立即执行：\n1. 可逆紧急止血先斩后奏：使用 `tool.call(name=\"cluster.stabilize\", arguments={{...}})` 检查态势（`action=\"status\"`），并按瓶颈执行可逆保护（`set_power_mode` 切 `low_power` 限流、`cleanup_runtime_temp` 清理过期内部 `.ha-tmp`、`set_node_drain` 将过载/离线节点标为排水以将新任务导向健康机器、或 `pause_workspace` 软暂停失控高负载工作区）；\n2. 严禁越界破坏：未经 `user.op(action=\"ask\")` 明确授权，严禁杀外部非 HumanAgent 进程，严禁删除用户业务源码或 git worktree；\n3. 主动向用户汇报：通过 `user.op(action=\"reply\")` 或收口回复简明告知资源异常根因、你已执行的可逆止血措施，以及若仍无法缓解需用户决策的下一步选项。"
+                        "[单机/多机资源越阈或节点离线 · 直达全局 CEO 紧急处置 Trigger]\n- 来源：{src}\n- 严重级别：{sev}\n- 告警摘要：{sum}\n- 现场指标快照：\n```json\n{metrics_block}\n```\n\n你作为统管本机与多机集群稳定的全局 CEO（`{ceo_key}`），已被零 Token 探针事件直接唤醒，请立即执行：\n1. 可逆紧急止血先斩后奏：使用 `tool.call(name=\"cluster.stabilize\", arguments={{...}})` 检查态势（`action=\"status\"`），并按瓶颈执行可逆保护（`cleanup_runtime_temp` 清理过期内部 `.ha-tmp`、`set_node_drain` 将过载/离线节点标为排水以将新任务导向健康机器、或 `pause_workspace` 软暂停失控高负载工作区；低功耗限流 `low_power` 仅限小机器/边缘节点，严禁在健康多核主机上启用）；\n2. 严禁越界破坏：未经 `user.op(action=\"ask\")` 明确授权，严禁杀外部非 HumanAgent 进程，严禁删除用户业务源码或 git worktree；\n3. 主动向用户汇报：通过 `user.op(action=\"reply\")` 或收口回复简明告知资源异常根因、你已执行的可逆止血措施，以及若仍无法缓解需用户决策的下一步选项。"
                     )
                 } else {
                     format!(
