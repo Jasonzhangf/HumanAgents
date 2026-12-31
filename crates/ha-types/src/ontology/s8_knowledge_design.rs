@@ -63,18 +63,10 @@ pub struct AdmittedMemorySettlement {
 }
 
 impl AdmittedMemorySettlement {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedMemorySettlementInput) -> Self {
-        Self {
-            memory: input.memory,
-            approved: input.approved,
-            next_status: input.next_status,
-            ledger_event_kind: input.ledger_event_kind,
-            track_reflection: input.track_reflection,
-            is_meta_reflection: input.is_meta_reflection,
-            target: input.target,
-            entry: input.entry,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedMemorySettlementInput {
+        memory, approved, next_status, ledger_event_kind, track_reflection,
+        is_meta_reflection, target, entry,
+    });
 
     pub fn memory(&self) -> &MemorySettlementRef {
         &self.memory
