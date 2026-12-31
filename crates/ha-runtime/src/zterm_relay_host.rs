@@ -426,7 +426,36 @@ fn handle_relay_peer_signal(
                     body_utf8,
                 };
                 let resp = rt_clone.execute_local_http_tunnel_request_ext(&req).await;
-                let is_base64 = resp.body_base64.is_some();
+                let accepts_gzip = req.headers.iter().any(|(k, v)| {
+                    k.eq_ignore_ascii_case("accept-encoding")
+                        && v.to_ascii_lowercase().contains("gzip")
+                });
+                let mut content_encoding: Option<&'static str> = None;
+                let mut is_base64 = resp.body_base64.is_some();
+                let mut body_utf8 = resp.body_utf8.unwrap_or_default();
+                let mut body_base64 = resp.body_base64;
+                if !is_base64
+                    && accepts_gzip
+                    && body_utf8.len() > 2048
+                    && resp.content_type.to_ascii_lowercase().contains("json")
+                {
+                    use std::io::Write;
+                    let mut enc = flate2::write::GzEncoder::new(
+                        Vec::new(),
+                        flate2::Compression::fast(),
+                    );
+                    if enc.write_all(body_utf8.as_bytes()).is_ok() {
+                        if let Ok(gz) = enc.finish() {
+                            let b64 = ha_types::base64_encode(&gz);
+                            if b64.len() < body_utf8.len() {
+                                body_base64 = Some(b64);
+                                body_utf8.clear();
+                                is_base64 = true;
+                                content_encoding = Some("gzip");
+                            }
+                        }
+                    }
+                }
                 let mut msg = json!({
                     "type": "ha-http-resp",
                     "requestId": resp.request_id,
@@ -434,9 +463,12 @@ fn handle_relay_peer_signal(
                     "contentType": resp.content_type,
                     "headers": resp.headers,
                     "isBase64": is_base64,
-                    "body": resp.body_utf8.unwrap_or_default(),
+                    "body": body_utf8,
                 });
-                if let Some(b64) = resp.body_base64 {
+                if let Some(ce) = content_encoding {
+                    msg["contentEncoding"] = Value::String(ce.to_string());
+                }
+                if let Some(b64) = body_base64 {
                     msg["bodyBase64"] = Value::String(b64);
                 }
                 let env = json!({

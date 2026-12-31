@@ -1044,13 +1044,10 @@ pub fn ingest_http_response(
                 push_get_effect(
                     store,
                     "runtime_status",
-                    "api/runtime/status?includeTasks=true&limit=150",
+                    "api/runtime/status?includeTasks=false",
                 );
-                push_get_effect(
-                    store,
-                    "state_snapshot",
-                    "api/state/snapshot?activeLimit=150",
-                );
+                let snap_url = state_snapshot_url(store, 60);
+                push_get_effect(store, "state_snapshot", &snap_url);
                 let ak = store.active_agent_key.clone();
                 queue_session_hydration(store, &ak);
                 on_some(store.active_drill_task_id.clone(), |drilled_tid| {
@@ -1335,7 +1332,7 @@ pub fn ingest_http_response(
     });
     when(
         tag.starts_with("op:workspace.") || tag.starts_with("op:project."),
-        || push_get_effect(store, "workspaces", "api/workspaces"),
+        || push_get_effect(store, "workspaces", "api/workspaces?summary=true"),
     );
     when(tag.starts_with("op:bug."), || {
         when(tag == "op:bug.dispatch_batch", || {
@@ -1359,11 +1356,8 @@ pub fn ingest_http_response(
             ));
         });
         push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
-        push_get_effect(
-            store,
-            "runtime_status",
-            "api/runtime/status?includeTasks=true&limit=150",
-        );
+        let snap_url = state_snapshot_url(store, 60);
+        push_get_effect(store, "state_snapshot", &snap_url);
     });
     when(tag.starts_with("op:design."), || {
         let pid = store.active_project_id.clone();
@@ -1411,7 +1405,7 @@ pub fn ingest_http_response(
             },
         );
         push_get_effect(store, "meta", "api/meta");
-        push_get_effect(store, "workspaces", "api/workspaces");
+        push_get_effect(store, "workspaces", "api/workspaces?summary=true");
         push_get_effect(store, "upgrade_inbox", "api/query/upgrade/inbox_list");
     });
     when(tag == "op:runtime.set_bedrock_tunables", || {
@@ -1495,7 +1489,7 @@ pub fn ingest_http_response(
             push_get_effect(
                 store,
                 "runtime_status",
-                "api/runtime/status?includeTasks=true&limit=150",
+                "api/runtime/status?includeTasks=false",
             );
         });
     });
@@ -1513,7 +1507,7 @@ pub fn ingest_http_response(
         push_get_effect(
             store,
             &format!("chat:{ak}"),
-            &chat_history_url(&ak, sid_opt.as_deref(), SESSION_INITIAL_TAIL_LIMIT),
+            &chat_history_incremental_url(store, &ak, sid_opt.as_deref(), SESSION_INITIAL_TAIL_LIMIT),
         );
     });
     let has_create_prefix = tag.starts_with("op:agent.session_create:");
@@ -1581,13 +1575,10 @@ pub fn ingest_http_response(
         push_get_effect(
             store,
             &format!("agent_sessions:{ak}"),
-            &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+            &format!("agent/sessions?agentKey={enc}&limit=15&includeArchived=false"),
         );
-        push_get_effect(
-            store,
-            "runtime_status",
-            "api/runtime/status?includeTasks=true&limit=150",
-        );
+        let snap_url = state_snapshot_url(store, 60);
+        push_get_effect(store, "state_snapshot", &snap_url);
         push_get_effect(store, "approvals", "api/approvals/inbox");
         queue_session_hydration(store, &ak);
         when(store.global_search_open, || {
@@ -1733,11 +1724,8 @@ pub fn ingest_http_response(
             || tag.starts_with("op:approval_inbox.")
             || tag.starts_with("op:runtime."),
         || {
-            push_get_effect(
-                store,
-                "runtime_status",
-                "api/runtime/status?includeTasks=true&limit=150",
-            );
+            let snap_url = state_snapshot_url(store, 60);
+            push_get_effect(store, "state_snapshot", &snap_url);
             push_get_effect(store, "approvals", "api/approvals/inbox");
             push_get_effect(store, "startup_gate", "runtime/startup_gate");
             let ak = store.active_agent_key.clone();
@@ -2178,38 +2166,24 @@ pub fn ingest_sse_event(
         let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
         let is_snapshot_event = event_name == "snapshot";
         when(is_snapshot_event, || {
-            push_get_effect(
-                store,
-                "state_snapshot",
-                "api/state/snapshot?activeLimit=150",
-            );
+            let snap_url = state_snapshot_url(store, 60);
+            push_get_effect(store, "state_snapshot", &snap_url);
             push_get_effect(
                 store,
                 "runtime_status",
-                "api/runtime/status?includeTasks=true&limit=150",
+                "api/runtime/status?includeTasks=false",
             );
             push_get_effect(store, "approvals", "api/approvals/inbox");
             let ak = store.active_agent_key.clone();
             let sid = store.active_session_id.clone();
-            push_get_effect(
-                store,
-                &format!("chat:{ak}"),
-                &chat_history_url(&ak, Some(&sid), SESSION_INITIAL_TAIL_LIMIT),
-            );
+            let chat_url = chat_history_incremental_url(store, &ak, Some(&sid), SESSION_INITIAL_TAIL_LIMIT);
+            push_get_effect(store, &format!("chat:{ak}"), &chat_url);
             queue_active_session_live_journal(store);
         });
         let is_intake = !is_snapshot_event && kind.starts_with("intake.");
         when(is_intake, || {
-            push_get_effect(
-                store,
-                "state_snapshot",
-                "api/state/snapshot?activeLimit=150",
-            );
-            push_get_effect(
-                store,
-                "runtime_status",
-                "api/runtime/status?includeTasks=true&limit=150",
-            );
+            let snap_url = state_snapshot_url(store, 60);
+            push_get_effect(store, "state_snapshot", &snap_url);
             let d = val.get("data").unwrap_or(&val);
             let stage = str_or(d, "stage", "status").unwrap_or("");
             let ak = store.active_agent_key.clone();
@@ -2222,11 +2196,8 @@ pub fn ingest_sse_event(
                 || {
                     let enc = urlencode_component(&ak);
                     let sid = store.active_session_id.clone();
-                    push_get_effect(
-                        store,
-                        &format!("chat:{ak}"),
-                        &chat_history_url(&ak, Some(&sid), SESSION_INITIAL_TAIL_LIMIT),
-                    );
+                    let chat_url = chat_history_incremental_url(store, &ak, Some(&sid), SESSION_INITIAL_TAIL_LIMIT);
+                    push_get_effect(store, &format!("chat:{ak}"), &chat_url);
                     when(stage == "queued", || {
                         let sid_q = format!("&sessionId={}", urlencode_component(&sid));
                         push_get_effect(
@@ -2262,12 +2233,8 @@ pub fn ingest_sse_event(
                 .map(str::to_string)
                 .or_else(|| ev_tid.is_none().then(|| top_live.first().cloned()).flatten());
             on_some(target_tid, |tid| {
-                let enc_tid = urlencode_component(&tid);
-                push_get_effect(
-                    store,
-                    &format!("live_journal:{tid}"),
-                    &format!("api/tasks/{enc_tid}"),
-                );
+                let url = live_task_journal_url(store, &tid);
+                push_get_effect(store, &format!("live_journal:{tid}"), &url);
             });
             let needs_snapshot = kind == "task.auto_recovery"
                 || ev_tid.is_some_and(|id| {
@@ -2278,11 +2245,8 @@ pub fn ingest_sse_event(
                         .is_none_or(|t| !store.is_task_actually_working(t))
                 });
             when(needs_snapshot, || {
-                push_get_effect(
-                    store,
-                    "state_snapshot",
-                    "api/state/snapshot?activeLimit=150",
-                );
+                let snap_url = state_snapshot_url(store, 60);
+                push_get_effect(store, "state_snapshot", &snap_url);
             });
         });
         let is_session_updated = !is_snapshot_event && kind == "session.updated";
@@ -2295,11 +2259,11 @@ pub fn ingest_sse_event(
                 push_get_effect(
                     store,
                     &format!("agent_sessions:{ak}"),
-                    &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+                    &format!("agent/sessions?agentKey={enc}&limit=15&includeArchived=false"),
                 );
             });
             when(!had_ev_ak, || {
-                push_get_effect(store, "agent_sessions", "agent/sessions?limit=30&includeArchived=true");
+                push_get_effect(store, "agent_sessions", "agent/sessions?limit=15&includeArchived=false");
             });
         });
         let is_chat = !is_snapshot_event && !is_intake && !is_session_updated && kind.starts_with("chat.");
@@ -2316,7 +2280,7 @@ pub fn ingest_sse_event(
                     push_get_effect(
                         store,
                         &format!("agent_sessions:{other_ak}"),
-                        &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+                        &format!("agent/sessions?agentKey={enc}&limit=15&includeArchived=false"),
                     );
                 },
             );
@@ -2332,7 +2296,7 @@ pub fn ingest_sse_event(
                     push_get_effect(
                         store,
                         &format!("agent_sessions:{ak}"),
-                        &format!("agent/sessions?agentKey={enc}&limit=30&includeArchived=true"),
+                        &format!("agent/sessions?agentKey={enc}&limit=15&includeArchived=false"),
                     );
                 });
                 when(matches_active_sid && kind.starts_with("chat.queue"), || {
@@ -2345,21 +2309,15 @@ pub fn ingest_sse_event(
                     );
                 });
                 when(matches_active_sid && !kind.starts_with("chat.queue"), || {
-                    push_get_effect(
+                    let chat_url = chat_history_incremental_url(
                         store,
-                        &format!("chat:{ak}"),
-                        &chat_history_url(&ak, Some(&store.active_session_id), SESSION_INITIAL_TAIL_LIMIT),
+                        &ak,
+                        Some(&store.active_session_id),
+                        SESSION_INITIAL_TAIL_LIMIT,
                     );
-                    push_get_effect(
-                        store,
-                        "state_snapshot",
-                        "api/state/snapshot?activeLimit=150",
-                    );
-                    push_get_effect(
-                        store,
-                        "runtime_status",
-                        "api/runtime/status?includeTasks=true&limit=150",
-                    );
+                    push_get_effect(store, &format!("chat:{ak}"), &chat_url);
+                    let snap_url = state_snapshot_url(store, 60);
+                    push_get_effect(store, "state_snapshot", &snap_url);
                     queue_active_session_live_journal(store);
                 });
             });
@@ -2371,20 +2329,10 @@ pub fn ingest_sse_event(
                     || is_anomaly_event
                     || crate::wire_tables::is_lifecycle_refresh_task_sse_kind(kind),
                 || {
-                    push_get_effect(
-                        store,
-                        "state_snapshot",
-                        "api/state/snapshot?activeLimit=150",
-                    );
+                    let snap_url = state_snapshot_url(store, 60);
+                    push_get_effect(store, "state_snapshot", &snap_url);
                 },
             );
-            when(inline_task_id.is_none(), || {
-                push_get_effect(
-                    store,
-                    "runtime_status",
-                    "api/runtime/status?includeTasks=true&limit=150",
-                );
-            });
             let ev_tid = inline_task_id
                 .as_deref()
                 .or_else(|| str_or(&val, "taskId", "task_id"))
@@ -2400,12 +2348,8 @@ pub fn ingest_sse_event(
                     .map(str::to_string)
                     .or_else(|| ev_tid.is_none().then(|| top_live.first().cloned()).flatten()),
                 |tid| {
-                    let enc_tid = urlencode_component(&tid);
-                    push_get_effect(
-                        store,
-                        &format!("live_journal:{tid}"),
-                        &format!("api/tasks/{enc_tid}"),
-                    );
+                    let url = live_task_journal_url(store, &tid);
+                    push_get_effect(store, &format!("live_journal:{tid}"), &url);
                 },
             );
             let ak = store.active_agent_key.clone();
@@ -2422,11 +2366,13 @@ pub fn ingest_sse_event(
                         || pending_for_ak,
                 || {
                     let sid = store.active_session_id.clone();
-                    push_get_effect(
+                    let chat_url = chat_history_incremental_url(
                         store,
-                        &format!("chat:{ak}"),
-                        &chat_history_url(&ak, Some(&sid), SESSION_INITIAL_TAIL_LIMIT),
+                        &ak,
+                        Some(&sid),
+                        SESSION_INITIAL_TAIL_LIMIT,
                     );
+                    push_get_effect(store, &format!("chat:{ak}"), &chat_url);
                 },
             );
             let has_decision_field = val
@@ -2455,16 +2401,8 @@ pub fn ingest_sse_event(
                 push_get_effect(store, "approvals", "api/approvals/inbox");
             });
             when(sync_plan.refresh_snapshot, || {
-                push_get_effect(
-                    store,
-                    "state_snapshot",
-                    "api/state/snapshot?activeLimit=150",
-                );
-                push_get_effect(
-                    store,
-                    "runtime_status",
-                    "api/runtime/status?includeTasks=true&limit=150",
-                );
+                let snap_url = state_snapshot_url(store, 60);
+                push_get_effect(store, "state_snapshot", &snap_url);
             });
             on_some(store.active_drill_task_id.clone(), |drilled_tid| {
                 when(ev_tid.is_none() || ev_tid == Some(drilled_tid.as_str()), || {
@@ -2481,15 +2419,25 @@ pub fn ingest_sse_event(
         when(tail_ok && kind.starts_with("approval."), || {
             push_get_effect(store, "approvals", "api/approvals/inbox");
         });
-        when(tail_ok && kind.starts_with("bug."), || {
-            push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
-        });
-        when(tail_ok && kind.starts_with("memory."), || {
-            push_get_effect(store, "memory", "api/memory/pending");
-        });
+        when(
+            tail_ok
+                && kind.starts_with("bug.")
+                && (store.active_center_tab == "bugs" || store.drawer.active_panel_tab == "bugs"),
+            || {
+                push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
+            },
+        );
+        when(
+            tail_ok
+                && kind.starts_with("memory.")
+                && (store.active_center_tab == "memory" || store.drawer.active_panel_tab == "memory"),
+            || {
+                push_get_effect(store, "memory", "api/memory/pending");
+            },
+        );
         when(
             tail_ok && (kind.starts_with("workspace.") || kind.starts_with("project.")),
-            || push_get_effect(store, "workspaces", "api/workspaces"),
+            || push_get_effect(store, "workspaces", "api/workspaces?summary=true"),
         );
         when(
             tail_ok && (kind.starts_with("provider.") || kind == "providers.updated"),

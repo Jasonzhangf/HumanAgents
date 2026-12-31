@@ -384,6 +384,14 @@ fn inbound_create_error_response(err: KernelError) -> Response {
 #[derive(Deserialize, Default)]
 pub struct GetTaskQuery {
     view: Option<String>,
+    #[serde(rename = "journalSinceSeq")]
+    journal_since_seq: Option<u64>,
+    #[serde(rename = "journalLimit")]
+    journal_limit: Option<usize>,
+    #[serde(rename = "includeTrace")]
+    include_trace: Option<bool>,
+    #[serde(rename = "taskCompact")]
+    task_compact: Option<bool>,
 }
 
 pub async fn get_task(
@@ -393,6 +401,10 @@ pub async fn get_task(
 ) -> Response {
     let rt = std::sync::Arc::clone(&st.runtime);
     let compact_only = q.view.as_deref() == Some("compact");
+    let task_compact = q.task_compact.unwrap_or(false);
+    let include_trace = q.include_trace.unwrap_or(true);
+    let journal_limit = q.journal_limit.unwrap_or(200).clamp(1, 500);
+    let journal_since_seq = q.journal_since_seq;
     let res = tokio::task::spawn_blocking(move || {
         if compact_only {
             let t = rt.get_task(&id)?;
@@ -401,10 +413,37 @@ pub async fn get_task(
                 "tasksVersion": rt.tasks_version(),
             })));
         }
-        let t = rt.get_task_full(&id)?;
-        Some(rt.project_task_journal_tail(&id, 200).map(|journal| {
-            let trace = rt.read_task_trace_tail(&id, 200);
-            json!({ "task": t, "journal": journal, "trace": trace })
+        let task_json = if task_compact {
+            let t = rt.get_task(&id)?;
+            compact_projected_task(t)
+        } else {
+            let t = rt.get_task_full(&id)?;
+            json!(t)
+        };
+        Some(rt.project_task_journal_tail(&id, journal_limit).map(|mut journal| {
+            let journal_latest_seq = journal.last().map(|e| e.seq).unwrap_or(0);
+            let mut journal_incremental = false;
+            if let Some(since) = journal_since_seq.filter(|s| *s > 0) {
+                if journal_latest_seq >= since {
+                    let earliest_seq = journal.first().map(|e| e.seq).unwrap_or(journal_latest_seq);
+                    if journal.is_empty() || earliest_seq <= since.saturating_add(1) {
+                        journal.retain(|e| e.seq > since);
+                        journal_incremental = true;
+                    }
+                }
+            }
+            let trace = if include_trace {
+                rt.read_task_trace_tail(&id, 200)
+            } else {
+                Vec::new()
+            };
+            json!({
+                "task": task_json,
+                "journal": journal,
+                "journalIncremental": journal_incremental,
+                "journalLatestSeq": journal_latest_seq,
+                "trace": trace,
+            })
         }))
     })
     .await
@@ -434,6 +473,10 @@ pub struct AgentStateQuery {
     include_inbox: Option<bool>,
     #[serde(rename = "includeTickets")]
     include_tickets: Option<bool>,
+    #[serde(rename = "includeBoard")]
+    include_board: Option<bool>,
+    #[serde(rename = "includeScope")]
+    include_scope: Option<bool>,
 }
 
 fn is_closed_ticket_json(v: &Value) -> bool {
@@ -669,7 +712,9 @@ pub async fn get_agent_state(
     let tickets_offset = q.tickets_offset.unwrap_or(0);
     let include_inbox = q.include_inbox.unwrap_or(true);
     let include_tickets = q.include_tickets.unwrap_or(true);
-    if q.since_version == Some(tasks_version) && tickets_offset == 0 && include_inbox && include_tickets {
+    let include_board = q.include_board.unwrap_or(true);
+    let include_scope = q.include_scope.unwrap_or(true);
+    if q.since_version == Some(tasks_version) && tickets_offset == 0 {
         return Json(json!({
             "ok": true,
             "unchanged": true,
@@ -688,7 +733,11 @@ pub async fn get_agent_state(
         } else {
             Some(proj_id)
         };
-        let unified = rt.unified_state_snapshot_opts(&key, pid_opt, include_tickets);
+        let unified = if include_tickets || include_board || include_scope {
+            Some(rt.unified_state_snapshot_opts(&key, pid_opt, include_tickets))
+        } else {
+            None
+        };
         let (sliced_tasks, completed_total, has_more_completed) =
             rt.list_tasks_for_agent_sliced(Some(&key), false, completed_limit, None);
         let tasks: Vec<Value> = sliced_tasks
@@ -716,7 +765,8 @@ pub async fn get_agent_state(
             bool,
         ) = if include_tickets {
             let all_tickets = unified
-                .get("tickets")
+                .as_ref()
+                .and_then(|u| u.get("tickets"))
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
@@ -771,13 +821,29 @@ pub async fn get_agent_state(
             "ok": true,
             "unchanged": false,
             "agentKey": key,
-            "board": unified.get("board").cloned().unwrap_or_else(|| json!({})),
+            "board": if include_board {
+                unified
+                    .as_ref()
+                    .and_then(|u| u.get("board"))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}))
+            } else {
+                json!({})
+            },
             "tickets": tickets_out,
             "ticketsTotal": total_tickets,
             "closedTicketsTotal": closed_total,
             "ticketsOffset": tickets_offset,
             "ticketsHasMore": tickets_has_more,
-            "scope": unified.get("scope").cloned().unwrap_or_else(|| json!({})),
+            "scope": if include_scope {
+                unified
+                    .as_ref()
+                    .and_then(|u| u.get("scope"))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}))
+            } else {
+                json!({})
+            },
             "inbox": inbox,
             "allowedPaths": perm_view.registered_allowed_paths,
             "linkedGitWorktrees": perm_view.linked_git_worktrees,
@@ -1039,6 +1105,8 @@ pub struct ChatHistoryQuery {
     active_tasks_only: Option<bool>,
     #[serde(rename = "taskLimit")]
     task_limit: Option<usize>,
+    #[serde(rename = "includeTasks")]
+    include_tasks: Option<bool>,
 }
 
 fn serialize_chat_entry_preserving_content(entry: &ha_types::JournalEntry) -> Value {
@@ -1089,7 +1157,20 @@ pub async fn get_chat_history(
         let raw_msgs = &folded.tail_entries;
         let limit = q.limit.unwrap_or(60).clamp(1, 200);
         let active_only = q.active_tasks_only.unwrap_or(false);
-        let mut raw_tasks = if q.before_seq.is_some() {
+        let latest_seq = folded.latest_seq;
+        let first_seq = folded.first_seq;
+        let latest_rollback_seq = folded.latest_rollback_seq;
+        let can_incremental = q.before_seq.is_none()
+            && q.since_seq
+                .map(|since| {
+                    since > 0
+                        && latest_rollback_seq <= since
+                        && latest_seq >= since
+                        && (raw_msgs.is_empty() || first_seq <= since + 1)
+                })
+                .unwrap_or(false);
+        let should_include_tasks = q.include_tasks.unwrap_or(!can_incremental);
+        let mut raw_tasks = if q.before_seq.is_some() || !should_include_tasks {
             Vec::new()
         } else if active_only {
             rt.list_tasks_for_agent_sliced(Some(&eff_agent_key), true, Some(0), None)
@@ -1112,9 +1193,6 @@ pub async fn get_chat_history(
         if let Some(lim) = q.task_limit {
             raw_tasks.truncate(lim);
         }
-        let latest_seq = folded.latest_seq;
-        let first_seq = folded.first_seq;
-        let latest_rollback_seq = folded.latest_rollback_seq;
         let context_budget = if q.before_seq.is_none() {
             let own_latest = select_latest_own_task_for_context(&rt, &eff_agent_key, Some(&resolved_session_id));
             Some(compute_agent_context_budget(
@@ -1139,9 +1217,11 @@ pub async fn get_chat_history(
         let session_policy = ha_types::lookup_chat_session_role_policy_by_key(&eff_agent_key);
         let session_policy_json = serde_json::to_value(session_policy).unwrap_or_else(|_| json!({}));
         let etag = format!(
-            "\"chat-{eff_agent_key}-{resolved_session_id}-{external_ingress_session_id}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}\"",
+            "\"chat-{eff_agent_key}-{resolved_session_id}-{external_ingress_session_id}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}\"",
             sessions_list.len(),
             q.before_seq.unwrap_or(0),
+            q.since_seq.unwrap_or(0),
+            should_include_tasks,
             limit,
             folded.total_effective_len,
             folded.first_seq,
@@ -1157,16 +1237,6 @@ pub async fn get_chat_history(
         if etag_matches(&headers_clone, &etag) {
             return (None, etag);
         }
-
-        let can_incremental = q.before_seq.is_none()
-            && q.since_seq
-                .map(|since| {
-                    since > 0
-                        && latest_rollback_seq <= since
-                        && latest_seq >= since
-                        && (raw_msgs.is_empty() || first_seq <= since + 1)
-                })
-                .unwrap_or(false);
 
         let (incremental, messages, has_more_before, oldest_seq): (bool, Vec<Value>, bool, u64) =
             if let Some(before) = q.before_seq {
@@ -1505,6 +1575,132 @@ mod tests {
             Some(large_html.as_str())
         );
         assert_eq!(out["data"]["hideFallbackContent"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn incremental_task_agent_and_chat_queries_return_minimal_deltas() {
+        let dir = std::path::Path::new(ha_types::test_tmp_root()).join(format!(
+            "ha-server-inc-sync-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = Arc::new(ha_runtime::KernelRuntime::new(cfg, true));
+        let created = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Inc sync task".into(),
+                    directive: "check incremental endpoints".into(),
+                    agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                    ..Default::default()
+                },
+                false,
+                ha_runtime::CreateTrustLevel::External,
+            )
+            .unwrap();
+        let tid = created.snapshot.task_id.clone();
+        let st = AppState {
+            runtime: Arc::clone(&rt),
+            ui_root: None,
+            auth: Arc::new(crate::auth::AllowAllPolicy),
+            ui_cache: Arc::new(crate::routes::ui::UiStaticCache::default()),
+        };
+
+        // 1. get_task: initial compact + no trace returns journalLatestSeq
+        let resp1 = get_task(
+            State(st.clone()),
+            AxumPath(tid.clone()),
+            Query(GetTaskQuery {
+                journal_limit: Some(40),
+                include_trace: Some(false),
+                task_compact: Some(true),
+                ..Default::default()
+            }),
+        )
+        .await;
+        let b1 = axum::body::to_bytes(resp1.into_body(), 1024 * 1024).await.unwrap();
+        let v1: Value = serde_json::from_slice(&b1).unwrap();
+        assert_eq!(v1["trace"], json!([]));
+        assert!(v1["task"].get("checkpoint").is_none());
+        let latest_jseq = v1["journalLatestSeq"].as_u64().unwrap_or(0);
+        if latest_jseq > 0 {
+            let resp2 = get_task(
+                State(st.clone()),
+                AxumPath(tid.clone()),
+                Query(GetTaskQuery {
+                    journal_since_seq: Some(latest_jseq),
+                    journal_limit: Some(40),
+                    include_trace: Some(false),
+                    task_compact: Some(true),
+                    ..Default::default()
+                }),
+            )
+            .await;
+            let b2 = axum::body::to_bytes(resp2.into_body(), 1024 * 1024).await.unwrap();
+            let v2: Value = serde_json::from_slice(&b2).unwrap();
+            assert_eq!(v2["journalIncremental"], true);
+            assert_eq!(v2["journal"], json!([]));
+        }
+
+        // 2. get_agent_state: slim omits board/scope and short-circuits on matching sinceVersion
+        let Json(ag1) = get_agent_state(
+            State(st.clone()),
+            AxumPath(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+            Query(AgentStateQuery {
+                completed_limit: Some(0),
+                include_inbox: Some(false),
+                include_tickets: Some(false),
+                include_board: Some(false),
+                include_scope: Some(false),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(ag1["board"], json!({}));
+        assert_eq!(ag1["scope"], json!({}));
+        let tv = ag1["tasksVersion"].as_u64().unwrap();
+        let Json(ag2) = get_agent_state(
+            State(st.clone()),
+            AxumPath(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+            Query(AgentStateQuery {
+                completed_limit: Some(0),
+                include_inbox: Some(false),
+                include_tickets: Some(false),
+                include_board: Some(false),
+                include_scope: Some(false),
+                since_version: Some(tv),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(ag2["unchanged"], true);
+
+        // 3. get_chat_history: includeTasks=false skips task list payload
+        let ch_resp = get_chat_history(
+            State(st),
+            HeaderMap::new(),
+            Query(ChatHistoryQuery {
+                agent_key: Some(ha_types::DEFAULT_CEO_AGENT_KEY.into()),
+                session_id: Some("main".into()),
+                since_seq: None,
+                before_seq: None,
+                limit: Some(15),
+                active_tasks_only: Some(true),
+                task_limit: Some(12),
+                include_tasks: Some(false),
+            }),
+        )
+        .await;
+        let ch_bytes = axum::body::to_bytes(ch_resp.into_body(), 1024 * 1024).await.unwrap();
+        let ch_val: Value = serde_json::from_slice(&ch_bytes).unwrap();
+        assert_eq!(ch_val["tasks"], json!([]));
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

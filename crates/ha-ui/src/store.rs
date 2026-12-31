@@ -1853,11 +1853,14 @@ pub struct UiV2AppStore {
     pub editing_turn_draft: String,
     pub more_menu_turn_id: Option<String>,
     pub chat_oldest_seq: BTreeMap<String, u64>,
+    pub chat_latest_seq: BTreeMap<String, u64>,
     pub chat_has_more: BTreeMap<String, bool>,
     pub chat_loading_slots: BTreeSet<String>,
     pub chat_loaded_slots: BTreeSet<String>,
     pub chat_error_slots: BTreeMap<String, String>,
     pub task_details: BTreeMap<String, TaskDetailView>,
+    pub task_journal_latest_seq: BTreeMap<String, u64>,
+    pub agent_state_hydrated_version: BTreeMap<String, u64>,
     pub task_live_reasoning_stream: BTreeMap<String, String>,
     pub task_anomalies: BTreeMap<String, String>,
     pub active_intakes: Vec<ActiveIntakeEntry>,
@@ -2113,11 +2116,14 @@ impl UiV2AppStore {
             editing_turn_draft: String::new(),
             more_menu_turn_id: None,
             chat_oldest_seq: BTreeMap::new(),
+            chat_latest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
             chat_loading_slots: BTreeSet::new(),
             chat_loaded_slots: BTreeSet::new(),
             chat_error_slots: BTreeMap::new(),
             task_details: BTreeMap::new(),
+            task_journal_latest_seq: BTreeMap::new(),
+            agent_state_hydrated_version: BTreeMap::new(),
             task_live_reasoning_stream: BTreeMap::new(),
             task_anomalies: BTreeMap::new(),
             active_intakes: Vec::new(),
@@ -2625,11 +2631,14 @@ impl UiV2AppStore {
             editing_turn_draft: String::new(),
             more_menu_turn_id: None,
             chat_oldest_seq: BTreeMap::new(),
+            chat_latest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
             chat_loading_slots: BTreeSet::new(),
             chat_loaded_slots: BTreeSet::new(),
             chat_error_slots: BTreeMap::new(),
             task_details: BTreeMap::new(),
+            task_journal_latest_seq: BTreeMap::new(),
+            agent_state_hydrated_version: BTreeMap::new(),
             task_live_reasoning_stream: BTreeMap::new(),
             task_anomalies: BTreeMap::new(),
             active_intakes: Vec::new(),
@@ -4405,6 +4414,7 @@ impl UiV2AppStore {
                             if matches!(kind, DrawerKind::ModelPicker | DrawerKind::ComposerInject) {
                                 self.provider_ui_picker_target_worker = false;
                                 self.sync_active_provider_model_from_scope();
+                                live_sync::queue_providers_if_needed(self);
                             }
                             live_sync::on_composer_inject_opened(self);
                         }
@@ -5408,16 +5418,17 @@ impl UiV2AppStore {
             }
             UiV2Action::ComposerInput { text } => {
                 let trimmed = text.trim_start();
-                self.slash_menu_open = trimmed.starts_with('/')
+                let slash_open = trimmed.starts_with('/')
                     && !trimmed.chars().any(char::is_whitespace)
                     && !trimmed[1..].contains('/');
+                self.slash_menu_open = slash_open;
                 let trailing_tok = text
                     .rsplit_once(char::is_whitespace)
                     .map(|(_, tok)| tok)
                     .unwrap_or(text.as_str());
                 let skill_open = trailing_tok.starts_with('$') && !trailing_tok[1..].contains('/');
                 self.skill_menu_open = skill_open;
-                if skill_open && self.slash_skills.is_empty() {
+                if (skill_open || slash_open) && self.slash_skills.is_empty() {
                     live_sync::queue_skills_hydration(self);
                 }
                 self.composer_draft = text;
@@ -6106,6 +6117,9 @@ impl UiV2AppStore {
             }
             UiV2Action::RefreshLiveState => {
                 self.sse_store.reset_for_reconnect();
+                self.chat_latest_seq.clear();
+                self.task_journal_latest_seq.clear();
+                self.agent_state_hydrated_version.clear();
                 self.authoritative_projection = None;
                 self.authoritative_projection_version = 0;
                 live_sync::queue_full_hydration(self);
@@ -6259,6 +6273,7 @@ impl UiV2AppStore {
                 if !pid.is_empty() {
                     if !self.expanded_history_projects.remove(pid) {
                         self.expanded_history_projects.insert(pid.to_string());
+                        live_sync::queue_archived_sessions_for_project(self, pid);
                     }
                     self.ui_state_user_mutated_prefs = true;
                     live_sync::on_ui_state_changed(self);
