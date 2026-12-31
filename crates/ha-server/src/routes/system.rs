@@ -317,9 +317,28 @@ pub async fn get_system_ui_schema() -> Json<Value> {
     Json(build_system_ui_schema_value())
 }
 
+fn strip_workspace_project_ledgers(payload: &mut Value) {
+    fn strip_projects(projects: Option<&mut Vec<Value>>) {
+        let Some(projects) = projects else { return };
+        for proj in projects {
+            if let Some(obj) = proj.as_object_mut() {
+                obj.insert("tickets".into(), json!([]));
+                obj.insert("bugs".into(), json!([]));
+            }
+        }
+    }
+    strip_projects(payload.get_mut("globalProjects").and_then(Value::as_array_mut));
+    if let Some(workspaces) = payload.get_mut("workspaces").and_then(Value::as_array_mut) {
+        for ws in workspaces {
+            strip_projects(ws.get_mut("projects").and_then(Value::as_array_mut));
+        }
+    }
+}
+
 pub async fn get_workspaces(State(st): State<AppState>) -> Json<Value> {
     let mut payload = json!(st.runtime.list_workspaces());
     enrich_workspace_agent_scopes(&mut payload);
+    strip_workspace_project_ledgers(&mut payload);
     Json(payload)
 }
 
@@ -1065,6 +1084,22 @@ mod tests {
                 eprintln!("[ha-server][system] cleanup failed: {err}");
             }
         }
+    }
+
+    #[test]
+    fn strip_workspace_project_ledgers_clears_nested_tickets_and_bugs() {
+        let mut payload = json!({
+            "globalProjects": [{ "id": "global", "tickets": ["t1"], "bugs": ["b1"], "agents": [] }],
+            "workspaces": [{
+                "id": "ws-1",
+                "projects": [{ "id": "proj-1", "tickets": ["t2", "t3"], "bugs": ["b2"], "agents": [] }]
+            }]
+        });
+        strip_workspace_project_ledgers(&mut payload);
+        assert_eq!(payload["globalProjects"][0]["tickets"], json!([]));
+        assert_eq!(payload["globalProjects"][0]["bugs"], json!([]));
+        assert_eq!(payload["workspaces"][0]["projects"][0]["tickets"], json!([]));
+        assert_eq!(payload["workspaces"][0]["projects"][0]["bugs"], json!([]));
     }
 }
 

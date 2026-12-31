@@ -1260,7 +1260,28 @@ pub(crate) fn hydrate_patrol_events(store: &mut UiV2AppStore, val: &Value) {
     }
 }
 
-pub(crate) fn hydrate_agent_state(store: &mut UiV2AppStore, _agent_key: &str, val: &Value) {
+pub(crate) fn hydrate_agent_state(store: &mut UiV2AppStore, agent_key: &str, val: &Value) {
+    let trimmed_key = agent_key.trim();
+    on_some(
+        val.get("tasksVersion")
+            .or_else(|| val.get("tasks_version"))
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0 && !trimmed_key.is_empty()),
+        |ver| {
+            let prev = store
+                .agent_state_hydrated_version
+                .get(trimmed_key)
+                .copied()
+                .unwrap_or(0);
+            store
+                .agent_state_hydrated_version
+                .insert(trimmed_key.to_string(), prev.max(ver));
+        },
+    );
+    let Some(()) = (val.get("unchanged").and_then(Value::as_bool) != Some(true)).then_some(())
+    else {
+        return;
+    };
     on_some(val.get("contextBudget"), |cb| { apply_context_budget_value(store, cb); });
     on_some(val.get("sandboxMode").and_then(Value::as_str), |sb| { store.agent_sandbox_mode = sb.to_string();
         store.provider_model.turbo_enabled = sb.eq_ignore_ascii_case("turbo"); });

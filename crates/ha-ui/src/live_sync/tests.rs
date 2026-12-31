@@ -546,11 +546,11 @@
         assert!(with_sid.contains("sessionId=main"));
         assert!(with_sid.contains("limit=15"));
         assert!(with_sid.contains("activeTasksOnly=true"));
-        assert!(with_sid.contains("taskLimit=40"));
+        assert!(with_sid.contains("taskLimit=12"));
 
         let without_sid = chat_history_url("proj-48522357:explicit", None, 15);
         assert!(without_sid.contains("activeTasksOnly=true"));
-        assert!(without_sid.contains("taskLimit=40"));
+        assert!(without_sid.contains("taskLimit=12"));
         assert!(!without_sid.contains("sessionId="));
     }
 
@@ -2805,4 +2805,335 @@
         assert_eq!(turns.last().and_then(|t| t.seq), Some(116));
         assert_eq!(store.chat_oldest_seq.get(&slot_key), Some(&102));
         assert_eq!(store.chat_has_more.get(&slot_key), Some(&true));
+    }
+
+    #[test]
+    fn boot_hydration_is_slim_and_defers_non_critical_panels() {
+        let mut store = UiV2AppStore::new(1360);
+        enable_live_sync_and_queue_hydration(&mut store, Some("http://127.0.0.1:10086"), None, None);
+        let tags: Vec<&str> = store.pending_http_effects.iter().map(|e| e.tag.as_str()).collect();
+        let urls: Vec<&str> = store.pending_http_effects.iter().map(|e| e.request.url.as_str()).collect();
+        for forbidden in [
+            "bugs",
+            "memory",
+            "providers_config",
+            "nodes",
+            "nodes_metrics",
+            "skills",
+            "mcp_servers",
+            "mcp_candidates",
+            "plugin_list",
+            "plugin_receipts",
+            "upgrade_inbox",
+            "cordis_graph",
+            "bedrock_health",
+            "bedrock_tunables",
+            "safety_guard",
+            "daemon_permissions",
+            "qqbot_status",
+        ] {
+            assert!(
+                !tags.contains(&forbidden),
+                "boot hydration must defer `{forbidden}` until user opens it; got tags={tags:?}"
+            );
+        }
+        assert!(urls.iter().any(|u| u.contains("/api/workspaces?summary=true")), "urls={urls:?}");
+        assert!(urls.iter().any(|u| u.contains("/api/runtime/status?includeTasks=false")), "urls={urls:?}");
+        assert!(urls.iter().any(|u| u.contains("limit=15&includeArchived=false")), "urls={urls:?}");
+        assert!(urls.iter().any(|u| u.contains("activeLimit=60")), "urls={urls:?}");
+    }
+
+    #[test]
+    fn state_snapshot_uses_since_version_and_short_circuits_unchanged() {
+        let mut store = UiV2AppStore::new(1360);
+        enable_live_sync_and_queue_hydration(&mut store, Some("http://127.0.0.1:10086"), None, None);
+        store.pending_http_effects.clear();
+        ingest_http_response(
+            &mut store,
+            "state_snapshot",
+            200,
+            "application/json",
+            &json!({
+                "ok": true,
+                "unchanged": false,
+                "tasksVersion": 42,
+                "activeTasks": [{
+                    "taskId": "task-inc-1",
+                    "title": "Active Task",
+                    "status": "running",
+                    "agentKey": "global:ceo",
+                    "ownerEpoch": 1
+                }],
+                "activeIntakes": []
+            })
+            .to_string(),
+        );
+        assert_eq!(store.sse_store.last_tasks_version(), 42);
+        assert!(store.sse_store.get_task("task-inc-1").is_some());
+        assert!(state_snapshot_url(&store, 60).contains("sinceVersion=42"));
+
+        ingest_http_response(
+            &mut store,
+            "state_snapshot",
+            200,
+            "application/json",
+            &json!({ "ok": true, "unchanged": true, "tasksVersion": 42 }).to_string(),
+        );
+        assert!(
+            store.sse_store.get_task("task-inc-1").is_some(),
+            "unchanged snapshot must not wipe cached tasks"
+        );
+    }
+
+    #[test]
+    fn agent_state_tracks_since_version_per_agent_key() {
+        let mut store = UiV2AppStore::new(1360);
+        enable_live_sync_and_queue_hydration(&mut store, Some("http://127.0.0.1:10086"), None, None);
+        store.pending_http_effects.clear();
+        // Global tasks version is already 50 from snapshot
+        store.sse_store.reconcile_active_tasks(Some(50), Vec::new());
+
+        let first_a = agent_state_slim_url(&store, "proj-a:explicit");
+        assert!(
+            !first_a.contains("sinceVersion="),
+            "first visit to proj-a must omit sinceVersion even when global tasksVersion=50; got {first_a}"
+        );
+        assert!(first_a.contains("includeBoard=false"));
+        assert!(first_a.contains("includeScope=false"));
+
+        ingest_http_response(
+            &mut store,
+            "agent_state:proj-a:explicit",
+            200,
+            "application/json",
+            &json!({
+                "ok": true,
+                "unchanged": false,
+                "agentKey": "proj-a:explicit",
+                "tasksVersion": 50,
+                "sandboxMode": "turbo",
+                "allowedPaths": ["/tmp/proj-a"]
+            })
+            .to_string(),
+        );
+        assert_eq!(store.agent_state_hydrated_version.get("proj-a:explicit"), Some(&50));
+        assert_eq!(store.agent_sandbox_mode, "turbo");
+        assert!(agent_state_slim_url(&store, "proj-a:explicit").contains("sinceVersion=50"));
+
+        // Switching to a brand new project must still fetch full slim state without sinceVersion
+        let first_b = agent_state_slim_url(&store, "proj-b:explicit");
+        assert!(
+            !first_b.contains("sinceVersion="),
+            "first visit to proj-b must omit sinceVersion; got {first_b}"
+        );
+
+        // Unchanged response for proj-a preserves previously hydrated fields
+        ingest_http_response(
+            &mut store,
+            "agent_state:proj-a:explicit",
+            200,
+            "application/json",
+            &json!({
+                "ok": true,
+                "unchanged": true,
+                "agentKey": "proj-a:explicit",
+                "tasksVersion": 50
+            })
+            .to_string(),
+        );
+        assert_eq!(store.agent_sandbox_mode, "turbo");
+        assert_eq!(store.allowed_paths, vec!["/tmp/proj-a".to_string()]);
+    }
+
+    #[test]
+    fn chat_history_incremental_appends_delta_and_replaces_optimistic_bubble() {
+        let mut store = UiV2AppStore::new(1360);
+        enable_live_sync_and_queue_hydration(&mut store, Some("http://127.0.0.1:10086"), None, None);
+        store.active_agent_key = "global:ceo".to_string();
+        store.active_session_id = "main".to_string();
+        store.pending_http_effects.clear();
+
+        let slot_key = ha_types::effective_session_slot_key("global:ceo", Some("main"));
+        ingest_http_response(
+            &mut store,
+            "chat:global:ceo",
+            200,
+            "application/json",
+            &json!({
+                "sessionId": "main",
+                "incremental": false,
+                "latestSeq": 20,
+                "hasMoreBefore": true,
+                "messages": [
+                    { "seq": 19, "ts": "2026-12-31T10:00:00Z", "data": { "role": "user", "content": "hi" } },
+                    { "seq": 20, "ts": "2026-12-31T10:00:05Z", "data": { "role": "assistant", "content": "hello" } }
+                ],
+                "tasks": []
+            })
+            .to_string(),
+        );
+        assert_eq!(store.chat_latest_seq.get(&slot_key), Some(&20));
+        assert_eq!(store.chat_oldest_seq.get(&slot_key), Some(&19));
+        assert_eq!(store.chat_has_more.get(&slot_key), Some(&true));
+
+        let next_url = chat_history_incremental_url(&store, "global:ceo", Some("main"), 15);
+        assert!(next_url.contains("sinceSeq=20"), "got {next_url}");
+        assert!(next_url.contains("includeTasks=false"), "got {next_url}");
+
+        // Inject an optimistic bubble as submit_prompt does
+        store.session_turns.get_mut(&slot_key).unwrap().push(ConversationTurnEntry {
+            turn_id: "turn-user-99".to_string(),
+            seq: None,
+            user_prompt: "follow up".to_string(),
+            timestamp_label: "刚刚".to_string(),
+            tool_traces: Vec::new(),
+            assistant_markdown: String::new(),
+            deliverables: Vec::new(),
+            pending_ask: None,
+            conclusion_outcome: None,
+            conclusion_title: String::new(),
+            conclusion_summary: String::new(),
+        });
+
+        ingest_http_response(
+            &mut store,
+            "chat:global:ceo",
+            200,
+            "application/json",
+            &json!({
+                "sessionId": "main",
+                "incremental": true,
+                "latestSeq": 22,
+                "hasMoreBefore": false,
+                "messages": [
+                    { "seq": 21, "ts": "2026-12-31T10:01:00Z", "data": { "role": "user", "content": "follow up" } },
+                    { "seq": 22, "ts": "2026-12-31T10:01:05Z", "data": { "role": "assistant", "content": "done" } }
+                ],
+                "tasks": []
+            })
+            .to_string(),
+        );
+        let turns = store.session_turns.get(&slot_key).unwrap();
+        assert_eq!(turns.len(), 4, "optimistic turn-user-99 must be replaced, not duplicated: {turns:?}");
+        assert!(!turns.iter().any(|t| t.turn_id.starts_with("turn-user-")));
+        assert_eq!(store.chat_latest_seq.get(&slot_key), Some(&22));
+        assert_eq!(store.chat_oldest_seq.get(&slot_key), Some(&19));
+        assert_eq!(store.chat_has_more.get(&slot_key), Some(&true));
+    }
+
+    #[test]
+    fn live_task_journal_uses_incremental_seq_and_merges_steps() {
+        let mut store = UiV2AppStore::new(1360);
+        enable_live_sync_and_queue_hydration(&mut store, Some("http://127.0.0.1:10086"), None, None);
+        store.pending_http_effects.clear();
+
+        let initial_url = live_task_journal_url(&store, "task-j1");
+        assert!(initial_url.contains("journalLimit=40"));
+        assert!(initial_url.contains("includeTrace=false"));
+        assert!(initial_url.contains("taskCompact=true"));
+        assert!(!initial_url.contains("journalSinceSeq="));
+
+        ingest_http_response(
+            &mut store,
+            "live_journal:task-j1",
+            200,
+            "application/json",
+            &json!({
+                "task": { "taskId": "task-j1", "title": "J1", "status": "running", "ownerEpoch": 1 },
+                "journalIncremental": false,
+                "journalLatestSeq": 5,
+                "journal": [
+                    { "seq": 5, "ts": "2026-12-31T10:00:00Z", "kind": "tool.call", "data": { "callId": "c1", "name": "read_file", "arguments": { "path": "a.rs" } } }
+                ],
+                "trace": []
+            })
+            .to_string(),
+        );
+        assert_eq!(store.task_journal_latest_seq.get("task-j1"), Some(&5));
+        assert!(live_task_journal_url(&store, "task-j1").contains("journalSinceSeq=5"));
+        assert_eq!(store.task_details["task-j1"].live_steps.len(), 1);
+
+        ingest_http_response(
+            &mut store,
+            "live_journal:task-j1",
+            200,
+            "application/json",
+            &json!({
+                "task": { "taskId": "task-j1", "title": "J1", "status": "running", "ownerEpoch": 1 },
+                "journalIncremental": true,
+                "journalLatestSeq": 6,
+                "journal": [
+                    { "seq": 6, "ts": "2026-12-31T10:00:02Z", "kind": "tool.result", "data": { "callId": "c1", "name": "read_file", "ok": true, "output": "ok" } }
+                ],
+                "trace": []
+            })
+            .to_string(),
+        );
+        assert_eq!(store.task_journal_latest_seq.get("task-j1"), Some(&6));
+        assert_eq!(store.task_details["task-j1"].live_steps.len(), 1);
+        assert_eq!(store.task_details["task-j1"].live_steps[0].status, "ok");
+    }
+
+    #[test]
+    fn lazy_triggers_fetch_panels_providers_archived_sessions_and_skills_on_demand() {
+        use crate::store::UiV2Action;
+        let mut store = UiV2AppStore::new(1360);
+        enable_live_sync_and_queue_hydration(&mut store, Some("http://127.0.0.1:10086"), None, None);
+        store.projects.push(WorkspaceProjectEntry {
+            id: "proj-lz".to_string(),
+            name: "Lazy".to_string(),
+            raw_name: "Lazy".to_string(),
+            workspace_id: "ws-lz".to_string(),
+            workspace_group: "ws".to_string(),
+            host_id: "local".to_string(),
+            cwd: "/tmp/lazy".to_string(),
+            pinned: false,
+            paused: false,
+            high_concurrency: false,
+            max_concurrency: 2,
+            berserk_mode: false,
+            auto_dispatch_bugs_enabled: false,
+            auto_dispatch_idle_threshold: 10,
+            auto_dispatch_cooldown_secs: 60,
+            running_count: 0,
+            alert_count: 0,
+            explicit_agent_key: "proj-lz:explicit".to_string(),
+            is_self_source: false,
+            agents: Vec::new(),
+        });
+
+        for (panel, expected_tag) in [
+            ("bugs", "bugs"),
+            ("memory", "memory"),
+            ("nodes", "nodes"),
+            ("providers", "providers_config"),
+        ] {
+            store.pending_http_effects.clear();
+            on_panel_opened(&mut store, panel);
+            assert!(
+                store.pending_http_effects.iter().any(|e| e.tag == expected_tag),
+                "opening panel `{panel}` must lazily fetch `{expected_tag}`"
+            );
+        }
+
+        store.pending_http_effects.clear();
+        store.provider_pool.clear();
+        let _ = store.apply_action(UiV2Action::Route {
+            action_key: "nav.drawer.model_picker".to_string(),
+        });
+        assert!(store.pending_http_effects.iter().any(|e| e.tag == "providers_config"));
+
+        store.pending_http_effects.clear();
+        let _ = store.apply_action(UiV2Action::ToggleProjectHistoryExpand {
+            project_id: "proj-lz".to_string(),
+        });
+        assert!(store
+            .pending_http_effects
+            .iter()
+            .any(|e| e.request.url.contains("includeArchived=true")));
+
+        store.pending_http_effects.clear();
+        store.slash_skills.clear();
+        let _ = store.apply_action(UiV2Action::ComposerInput { text: "/".to_string() });
+        assert!(store.pending_http_effects.iter().any(|e| e.tag == "skills"));
     }
