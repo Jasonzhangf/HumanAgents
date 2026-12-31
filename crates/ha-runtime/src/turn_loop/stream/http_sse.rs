@@ -37,10 +37,12 @@ fn restore_messages_for_paused_auto_summary(
     pre_budget_messages: Option<Vec<ModelMessage>>,
     original_messages: &[ModelMessage],
     resume_message: Option<&ModelMessage>,
+    boot_recovery_message: Option<&ModelMessage>,
     reminder: Option<ModelMessage>,
 ) {
     *req_messages = pre_budget_messages.unwrap_or_else(|| original_messages.to_vec());
     req_messages.extend(resume_message.cloned());
+    req_messages.extend(boot_recovery_message.cloned());
     req_messages.extend(reminder);
 }
 
@@ -404,6 +406,7 @@ impl KernelRuntime {
                                     pending_rotation = None;
                                     active_atomic_save = None;
                                     req.messages.extend(layout.resume_message().cloned());
+                                    req.messages.extend(layout.boot_recovery_message().cloned());
                                     req.messages.extend(reminder);
                                 }
                                 super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
@@ -414,6 +417,7 @@ impl KernelRuntime {
                                             pre_budget_messages,
                                             &messages,
                                             layout.resume_message(),
+                                            layout.boot_recovery_message(),
                                             reminder,
                                         );
                                         let restored_est = ha_operators::wasm_chips::budget::estimate_messages_tokens_wasm(
@@ -1275,8 +1279,10 @@ impl KernelRuntime {
                         if let Err(err) = self
                             .run_semantic_compaction_for_task(
                                 task_id,
+                                ha_operators::checkpoint_op::CompactionLifecycleTrigger::PendingAtomicSave,
                                 Some(&atomic_save),
                                 Some(messages),
+                                Some(layout.frozen_len),
                                 turn_file_changes,
                                 Some(abort_rx),
                             )
@@ -1878,6 +1884,7 @@ mod tests {
             Some(original.clone()),
             &original,
             Some(&resume),
+            None,
             Some(reminder.clone()),
         );
 

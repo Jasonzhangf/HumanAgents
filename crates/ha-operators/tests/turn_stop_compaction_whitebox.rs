@@ -304,3 +304,218 @@ fn commit_with_outcomes_promotes_closed_pending_checkpoint_to_compacted() {
     .expect("idempotent reuse after compacted");
     assert_eq!(sink.snap.lock().expect("snap lock").checkpoints.len(), 2);
 }
+
+#[test]
+fn synthetic_wrapper_prefix_table_strips_stacked_wrappers_from_retained_tail() {
+    use ha_operators::checkpoint_op::{
+        is_dynamic_tail_wrapper, is_strip_from_retained_tail_wrapper,
+        slice_agent_save_retained_tail, SYNTHETIC_WRAPPER_PREFIX_TABLE,
+    };
+    use ha_types::{MessageRole, ModelMessage, ToolCall};
+
+    for prefix in [
+        "<checkpoint-pointer active=\"ckpt-1\">",
+        "<project-swarm-concurrency mode=\"parallel\">",
+        "<task-execution-scope sandboxMode=\"turbo\">",
+        "<manager-scope-diagnosis anomalies=\"0\">",
+        "<checkpoint-resume checkpointId=\"ckpt-1\" retainedSteps=\"2\">",
+        "<boot-recovery-notice restartKind=\"planned_ota\">",
+    ] {
+        assert!(is_dynamic_tail_wrapper(prefix), "must stop warm lock: {prefix}");
+        assert!(is_strip_from_retained_tail_wrapper(prefix), "must strip from tail: {prefix}");
+    }
+    assert!(!SYNTHETIC_WRAPPER_PREFIX_TABLE.is_empty());
+    assert!(!is_dynamic_tail_wrapper("<active-goal-anchor>\ngoal\n</active-goal-anchor>"));
+    assert!(is_strip_from_retained_tail_wrapper("<active-goal-anchor>\ngoal\n</active-goal-anchor>"));
+
+    let messages = vec![
+        ModelMessage { role: MessageRole::System, content: "sys".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage { role: MessageRole::User, content: "<checkpoint-pointer active=\"old\">old</checkpoint-pointer>".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage { role: MessageRole::User, content: "<project-swarm-concurrency mode=\"parallel\">old</project-swarm-concurrency>".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage { role: MessageRole::User, content: "<task-execution-scope sandboxMode=\"turbo\">old</task-execution-scope>".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage { role: MessageRole::User, content: "<manager-scope-diagnosis anomalies=\"0\">old</manager-scope-diagnosis>".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage { role: MessageRole::User, content: "<boot-recovery-notice restartKind=\"planned_ota\">old</boot-recovery-notice>".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage { role: MessageRole::User, content: "real user task".into(), images: vec![], tool_calls: vec![], tool_call_id: None },
+        ModelMessage {
+            role: MessageRole::Assistant,
+            content: String::new(),
+            images: vec![],
+            tool_calls: vec![ToolCall { call_id: "c1".into(), name: "read_file".into(), arguments: BTreeMap::new() }],
+            tool_call_id: None,
+        },
+        ModelMessage { role: MessageRole::Tool, content: "file body".into(), images: vec![], tool_calls: vec![], tool_call_id: Some("c1".into()) },
+    ];
+    let retained = slice_agent_save_retained_tail(&messages, 1, messages.len(), 3, 10_000, None, "real user task");
+    assert_eq!(retained.messages.len(), 3, "only real user+assistant+tool kept: {:?}", retained.messages);
+    assert_eq!(retained.messages[0].content, "real user task");
+    assert!(retained.messages.iter().all(|m| !is_strip_from_retained_tail_wrapper(&m.content)));
+}
+
+#[test]
+fn checkpoint_compaction_lifecycle_table_is_total_and_prevents_self_fold() {
+    use ha_operators::checkpoint_op::{
+        evaluate_compaction_lifecycle_policy, evaluate_reopen_handoff_kind,
+        resolve_previous_checkpoint_id_before, CompactionFoldBoundaryPolicy,
+        CompactionLifecycleTrigger, CompactionTailRetention, ReopenHandoffKind,
+        CHECKPOINT_COMPACTION_LIFECYCLE_TABLE,
+    };
+
+    assert_eq!(CHECKPOINT_COMPACTION_LIFECYCLE_TABLE.len(), 28);
+    let triggers = [
+        CompactionLifecycleTrigger::AgentSave,
+        CompactionLifecycleTrigger::AutoRotation,
+        CompactionLifecycleTrigger::PendingAtomicSave,
+        CompactionLifecycleTrigger::UiStop,
+        CompactionLifecycleTrigger::Steered,
+        CompactionLifecycleTrigger::TurnEnd,
+        CompactionLifecycleTrigger::TaskClose,
+    ];
+    for trigger in triggers {
+        for outcome in ["continued", "stopped", "failed", "succeeded"] {
+            let row = evaluate_compaction_lifecycle_policy(trigger, outcome);
+            if matches!(trigger, CompactionLifecycleTrigger::TaskClose) && outcome == "succeeded" {
+                assert_eq!(row.tail_retention, CompactionTailRetention::DropOnCompletedClose);
+            } else {
+                assert_eq!(row.tail_retention, CompactionTailRetention::KeepRecentLiveSteps);
+            }
+            if matches!(
+                trigger,
+                CompactionLifecycleTrigger::PendingAtomicSave
+                    | CompactionLifecycleTrigger::UiStop
+                    | CompactionLifecycleTrigger::Steered
+                    | CompactionLifecycleTrigger::TurnEnd
+                    | CompactionLifecycleTrigger::TaskClose
+            ) {
+                assert_eq!(
+                    row.fold_boundary,
+                    CompactionFoldBoundaryPolicy::FoldStrictlyBeforeNewCheckpoint
+                );
+            } else {
+                assert_eq!(row.fold_boundary, CompactionFoldBoundaryPolicy::KeepUnchanged);
+            }
+        }
+    }
+
+    assert_eq!(evaluate_reopen_handoff_kind("continued"), ReopenHandoffKind::ActiveContinuation);
+    assert_eq!(evaluate_reopen_handoff_kind("stopped"), ReopenHandoffKind::InterruptedResume);
+    assert_eq!(evaluate_reopen_handoff_kind("failed"), ReopenHandoffKind::InterruptedResume);
+    assert_eq!(evaluate_reopen_handoff_kind("succeeded"), ReopenHandoffKind::CompletedDeliveryReference);
+
+    let c1 = sample_ckpt("ckpt-1", CheckpointKind::TurnTerminal, CheckpointCompactionStatus::MechanicalOnly, &[], &[]);
+    let mut c2 = sample_ckpt("ckpt-2", CheckpointKind::AgentSave, CheckpointCompactionStatus::Compacted, &[], &[]);
+    c2.parent_checkpoint_id = Some("ckpt-1".into());
+    assert_eq!(resolve_previous_checkpoint_id_before(&[c1.clone()], "ckpt-1"), None);
+    assert_eq!(resolve_previous_checkpoint_id_before(&[c1, c2], "ckpt-2"), Some("ckpt-1"));
+}
+
+#[test]
+fn boot_recovery_notice_and_interrupted_resume_tables_behave_once_per_restart() {
+    use ha_operators::checkpoint_op::ReopenHandoffKind;
+    use ha_operators::context_op::{
+        build_boot_recovery_notice, build_compaction_resume_instruction_with_kind,
+        unconsumed_boot_recovery_check, BootRecoveryResumeMode, BOOT_RECOVERY_NOTICE_PRESENTED_EVENT,
+        BOOT_RECOVERY_NOTICE_TABLE,
+    };
+
+    assert_eq!(BOOT_RECOVERY_NOTICE_TABLE.len(), 4);
+    let cold_ota = build_boot_recovery_notice(true, true, BootRecoveryResumeMode::ColdCheckpointResume, 42)
+        .expect("notice for planned cold resume");
+    assert!(cold_ota.contains("restartKind=\"planned_ota\""));
+    assert!(cold_ota.contains("resumeMode=\"cold_checkpoint\""));
+    assert!(cold_ota.contains("计划内 OTA 重启"));
+    assert!(build_boot_recovery_notice(false, true, BootRecoveryResumeMode::WarmLivePreserved, 42).is_none());
+
+    let startup = JournalEntry {
+        seq: 42,
+        ts: "2026-12-30T16:40:00Z".into(),
+        kind: "task.startup_self_check".into(),
+        data: BTreeMap::from([("plannedRestart".into(), Value::Bool(true))]),
+    };
+    assert_eq!(unconsumed_boot_recovery_check(&[startup.clone()]), Some((42, true)));
+    let ack = JournalEntry {
+        seq: 43,
+        ts: "2026-12-30T16:40:05Z".into(),
+        kind: BOOT_RECOVERY_NOTICE_PRESENTED_EVENT.into(),
+        data: BTreeMap::from([("startupSeq".into(), Value::from(42))]),
+    };
+    assert_eq!(unconsumed_boot_recovery_check(&[startup, ack]), None);
+
+    let interrupted_resume = build_compaction_resume_instruction_with_kind(
+        "ckpt-stop",
+        4,
+        ReopenHandoffKind::InterruptedResume,
+    );
+    assert!(interrupted_resume.contains("原始主干目标尚未完成"));
+    assert!(!interrupted_resume.contains("无关则忽略"));
+}
+
+#[test]
+fn goal_persistence_policy_and_runtime_nudges_contain_zero_surrender_guidance() {
+    use ha_operators::fsm::error_catalog::{format_agent_error, AgentErrorCode};
+    use ha_operators::fsm::repeat_tool_guard_op::{
+        evaluate_goal_persistence_policy, evaluate_worker_readonly_exploration_streak,
+        GoalPersistenceRole, ObstacleClass, ReadonlyExplorationState,
+        GOAL_PERSISTENCE_POLICY_TABLE, ROLE_STEP_REMINDER_POLICY_TABLE,
+    };
+    use ha_operators::wasm_chips::hygiene::HA_SPIN_REASON_TEMPLATE;
+    use ha_types::SubagentRole;
+
+    let forbidden = [
+        "turn.end(outcome=\"failed\"",
+        "停止继续扫盘并明确返回阻塞",
+        "请直接改用 task.close",
+        "不要继续原地拉长",
+        "不要原地单线程长跑",
+    ];
+    assert_eq!(GOAL_PERSISTENCE_POLICY_TABLE.len(), 15);
+    for obstacle in [
+        ObstacleClass::SidePolishOrUnrequestedDetail,
+        ObstacleClass::SameRouteRepeatedFailure,
+        ObstacleClass::CoreGoalTechnicalObstacle,
+    ] {
+        for role in [
+            GoalPersistenceRole::Explicit,
+            GoalPersistenceRole::Implicit,
+            GoalPersistenceRole::Ceo,
+            GoalPersistenceRole::TechMaster,
+            GoalPersistenceRole::Worker,
+        ] {
+            let row = evaluate_goal_persistence_policy(obstacle, role);
+            for pat in forbidden {
+                assert!(!row.guidance.contains(pat), "surrender guidance leaked: {}", row.guidance);
+            }
+        }
+    }
+    for (_, _, msg) in ROLE_STEP_REMINDER_POLICY_TABLE {
+        for pat in forbidden {
+            assert!(!msg.contains(pat), "surrender role reminder leaked: {msg}");
+        }
+    }
+    for pat in forbidden {
+        assert!(!HA_SPIN_REASON_TEMPLATE.contains(pat), "surrender spin template leaked");
+    }
+    let gate_err = format_agent_error(AgentErrorCode::DeliveryOutcomeNotDelivered, "test");
+    for pat in forbidden {
+        assert!(!gate_err.contains(pat), "surrender error catalog leaked: {gate_err}");
+    }
+
+    let mut state = ReadonlyExplorationState::default();
+    let mut nudges = Vec::new();
+    for _ in 0..30 {
+        if let Some(n) = evaluate_worker_readonly_exploration_streak(
+            &mut state,
+            Some(SubagentRole::Worker),
+            false,
+            "read_file",
+            true,
+        ) {
+            nudges.push(n);
+        }
+    }
+    assert!(!nudges.is_empty());
+    for n in nudges {
+        for pat in forbidden {
+            assert!(!n.contains(pat), "surrender readonly nudge leaked: {n}");
+        }
+    }
+}

@@ -394,6 +394,7 @@ fn atomic_save_step_budget_retains_latest_10_paired_steps_excluding_save_trigger
         token_cursor: TokenCursor::default(),
         retained_steps: 0,
         resume_prompt: None,
+        boot_recovery_notice: None,
         latest_instruction: "Root directive: finish refactor safely".into(),
     };
 

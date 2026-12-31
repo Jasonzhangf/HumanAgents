@@ -263,6 +263,7 @@ pub struct TurnLayout {
     pub token_cursor: TokenCursor,
     pub retained_steps: usize,
     pub resume_prompt: Option<(String, ModelMessage)>,
+    pub boot_recovery_notice: Option<(u64, ModelMessage)>,
     pub latest_instruction: String,
 }
 
@@ -281,6 +282,10 @@ impl TurnLayout {
         self.resume_prompt.as_ref().map(|(_, message)| message)
     }
 
+    pub fn boot_recovery_message(&self) -> Option<&ModelMessage> {
+        self.boot_recovery_notice.as_ref().map(|(_, message)| message)
+    }
+
     pub fn request_tokens(
         &self,
         budget: &Budget,
@@ -289,11 +294,16 @@ impl TurnLayout {
     ) -> usize {
         // Both prompts are transient. Neither may shift live delivery positions.
         let resume = budget.tokens_with_prompt(&[], self.resume_message()) - budget.tokens(&[]);
-        budget.tokens_with_prompt(messages, prompt) + resume
+        let boot = budget.tokens_with_prompt(&[], self.boot_recovery_message()) - budget.tokens(&[]);
+        budget.tokens_with_prompt(messages, prompt) + resume + boot
     }
 
     pub fn take_pending_resume_checkpoint_id(&mut self) -> Option<String> {
         self.resume_prompt.take().map(|(id, _)| id)
+    }
+
+    pub fn take_pending_boot_recovery_seq(&mut self) -> Option<u64> {
+        self.boot_recovery_notice.take().map(|(seq, _)| seq)
     }
 
     pub fn fold_history<'a>(

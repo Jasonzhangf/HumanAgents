@@ -164,7 +164,7 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         category: AgentErrorCategory::CouplingGate,
         title: "结构化交付结果未达已验证交付",
         why: "当前任务或工单的结构化交付结果不是 verified_delivered，不可按 outcome=\"succeeded\" 结案",
-        next_step: "若是关闭未完成/仅排查/待复测的子任务，请直接改用 task.close(taskId=..., outcome=\"stopped\"|\"failed\", summary=\"...\")（勿再重复传 succeeded）；若已完成且已向用户交付，可直接关闭自身主会话 task.close(taskId=\"\", outcome=\"succeeded\", summary=\"...\", userReply=\"...\") 自动级联收口已交付子任务；若需人工拍板，请调用 ask.user",
+        next_step: "请先补齐缺失的实现或真实运行验证，拿到有效证据后再以 verified_delivered 结案；若当前为多子任务主会话且全部活跃目标已完成交付，可直接关闭自身主会话 task.close(taskId=\"\", outcome=\"succeeded\", summary=\"...\", userReply=\"...\")；若需人工拍板，请调用 ask.user",
     },
     AgentErrorSpec {
         code: AgentErrorCode::LiveChildrenBlockClose,

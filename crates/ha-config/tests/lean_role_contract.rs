@@ -299,7 +299,7 @@ fn compiled_role_prompts_respect_byte_budgets_and_have_no_ssot_duplication() {
             "Mandatory Closeout Summary",
             "python3 -m http.server",
             "In-Flight DAG Reconciliation",
-            "4-Way",
+            "Exit Routing",
         ] {
             assert_eq!(
                 prompt.matches(marker).count(),

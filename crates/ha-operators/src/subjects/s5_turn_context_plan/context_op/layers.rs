@@ -203,14 +203,19 @@ pub fn completion_boundary_for_session(
 /// Ending a live transcript after a failure or pause does not finish its assignment.
 /// The last replacement or formal completion determines which result can be resumed.
 pub fn active_handoff(entries: &[ha_types::JournalEntry]) -> Option<&str> {
-    use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
+    use crate::checkpoint_op::{evaluate_reopen_handoff_kind, ReopenHandoffKind};
     enum Effect { ReplaceCheckpoint, ReplaceBranchedTarget, Finish }
     const HANDOFF: &[(&str, fn(&str) -> bool, Effect)] = &[
         ("task.closed", |_| true, Effect::Finish),
         ("checkpoint.branched", |_| true, Effect::ReplaceBranchedTarget),
-        ("checkpoint", |outcome| outcome == "continued", Effect::ReplaceCheckpoint),
-        ("checkpoint", |outcome| appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |r| r.0 == outcome).expect("unique table rule")
-            .is_some_and(|r| !r.1), Effect::Finish),
+        ("checkpoint", |outcome| outcome != "rollback" && matches!(
+            evaluate_reopen_handoff_kind(outcome),
+            ReopenHandoffKind::ActiveContinuation | ReopenHandoffKind::InterruptedResume
+        ), Effect::ReplaceCheckpoint),
+        ("checkpoint", |outcome| outcome != "rollback" && matches!(
+            evaluate_reopen_handoff_kind(outcome),
+            ReopenHandoffKind::CompletedDeliveryReference
+        ), Effect::Finish),
     ];
     for entry in entries.iter().rev() {
         let outcome = entry.data.get("outcome").and_then(|v| v.as_str()).unwrap_or_default();

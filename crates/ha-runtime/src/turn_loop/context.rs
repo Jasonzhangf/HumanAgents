@@ -748,6 +748,15 @@ impl KernelRuntime {
         if let Some(id) = layout.take_pending_resume_checkpoint_id() {
             self.store.confirm_checkpoint_prompt(task_id, &id).map_err(|err| err.to_string())?;
         }
+        if let Some(startup_seq) = layout.take_pending_boot_recovery_seq() {
+            self.store
+                .append(
+                    &self.store.journal_path(task_id),
+                    ha_operators::context_op::BOOT_RECOVERY_NOTICE_PRESENTED_EVENT,
+                    BTreeMap::from([("startupSeq".into(), serde_json::json!(startup_seq))]),
+                )
+                .map_err(|err| err.to_string())?;
+        }
         Ok(())
     }
 
@@ -1550,6 +1559,33 @@ impl KernelRuntime {
         let mut assembled = s5_turn_context_tail_projection_plan()
             .run(&tail_ctx, TurnContextTailRequest { include_manager_diagnosis: include_diag })
             .map_err(KernelError::Invalid)?;
+
+        if let Some((startup_seq, is_planned_restart)) =
+            ha_operators::context_op::unconsumed_boot_recovery_check(&journal_entries)
+        {
+            let resume_mode = if resumed_live {
+                ha_operators::context_op::BootRecoveryResumeMode::WarmLivePreserved
+            } else {
+                ha_operators::context_op::BootRecoveryResumeMode::ColdCheckpointResume
+            };
+            if let Some(content) = ha_operators::context_op::build_boot_recovery_notice(
+                true,
+                is_planned_restart,
+                resume_mode,
+                startup_seq,
+            ) {
+                assembled.layout.boot_recovery_notice = Some((
+                    startup_seq,
+                    ModelMessage {
+                        role: MessageRole::User,
+                        content,
+                        images: Vec::new(),
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                    },
+                ));
+            }
+        }
 
         if let Some((ref ckpt_id, ref compat)) = active_ckpt_compat {
             if matches!(compat, ha_types::CheckpointVersionCompat::Mismatch { .. }) {

@@ -165,7 +165,7 @@ pub fn format_review_circuit_breaker_error(
             format_agent_error(
                 AgentErrorCode::OperationFailed,
                 &format!(
-                    "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限）：禁止继续自动重派子任务自旋。请立即调用 turn.end(outcome=\"failed\", summary=\"...\") 或 ask.agent(question=\"...\") 交回上级裁决。",
+                    "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限）：禁止继续自动重派相同子任务自旋。请先自行核查审查指出的根因并切换实现方案，或调用 ask.agent(question=\"...\") 请求上级协助裁决。",
                     MAX_REVIEW_REJECT_ROUNDS
                 ),
             )
