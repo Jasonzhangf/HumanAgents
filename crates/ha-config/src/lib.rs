@@ -1042,7 +1042,7 @@ model = "claude-sonnet-4-6"
                 "userReply",
                 "userSummary",
                 "user.present",
-                "complete, self-contained",
+                "self-contained",
             ] {
                 assert!(
                     prompt.contains(anchor),

@@ -47,3 +47,4 @@ Each feature file uses an H1 title, one intro paragraph, and exactly four H2 sec
 - [UI V2 WASM shell](./ui-v2-wasm-shell.md) covers `/v2/` pure-Rust WASM UI serving, inline HITL approval cards, approvals drawer, sidebar panels, rich GFM/Mermaid rendering, and headless Chromium empirical verification.
 - [Permission and project boundaries](./permission-and-project-boundaries.md) covers cross-project comm/timer denial with side-effect readback and global patrol singleton enforcement.
 - [Multi-surface journeys](./multi-surface-journeys.md) covers end-to-end journeys spanning CLI onboarding/compaction, HTTP/SSE runtime mutations, process restarts, and V2 WASM WebUI projection.
+- [Code intel (P4-A code.op expansion)](./code-intel.md) covers the 13 canonical `nn-code` subcommands, `withTrace`/`compact`/`last`/`runId` parameters, native batch serialization, and macOS Seatbelt read-only enforcement.

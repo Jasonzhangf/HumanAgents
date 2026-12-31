@@ -207,6 +207,12 @@ impl KernelRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .acquire_or_renew(task_id, project_scope, profile.id, slot_now_ms);
         let cache_key = Some(slot_receipt.cache_key);
+        // Compaction/backfill on a closed or terminal task must keep the preserved prompt_cache_key
+        // for KV-prefix reuse but must not keep leasing an active concurrency slot after the task
+        // has released it; otherwise every closed task leaves a leaked pool slot and starves reuse.
+        if ha_operators::cache_slot_op::should_release_slot_on_state(snap.stage, snap.status) {
+            self.release_cache_slot(task_id);
+        }
 
         let stored_live = if live_messages.is_some() {
             None

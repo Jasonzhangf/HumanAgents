@@ -69,9 +69,6 @@ const PROVIDER_TRANSPORT_TABLE: &[(&'static str, ProviderTransportMode)] = &[
 ];
 
 pub fn resolve_provider_transport_mode(kind: &str) -> ProviderTransportMode {
-    let trimmed = kind.trim();
-    appsdk_table_engine::find_rule(PROVIDER_TRANSPORT_TABLE, |r| r.0 == trimmed)
-        .expect("unambiguous provider transport")
-        .map(|r| r.1)
+    ha_types::table_match::lookup_trimmed_key(PROVIDER_TRANSPORT_TABLE, kind, false)
         .unwrap_or(ProviderTransportMode::HttpEndpoint)
 }

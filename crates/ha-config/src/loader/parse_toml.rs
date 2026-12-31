@@ -11,9 +11,7 @@ const CANONICAL_PROVIDER_ID_ALIAS_TABLE: &[(&str, &str)] = &[
 /// Normalizes legacy built-in provider aliases (`anthropic` -> `rcc-anthropic`, `rcc` -> `rcc-responses`).
 pub fn canonical_provider_id(raw: &str) -> &str {
     let trimmed = raw.trim();
-    appsdk_table_engine::find_rule(CANONICAL_PROVIDER_ID_ALIAS_TABLE, |row| row.0 == trimmed)
-        .expect("CANONICAL_PROVIDER_ID_ALIAS_TABLE must have unique aliases")
-        .map(|row| row.1)
+    ha_types::table_match::lookup_trimmed_key(CANONICAL_PROVIDER_ID_ALIAS_TABLE, trimmed, false)
         .unwrap_or(trimmed)
 }
 

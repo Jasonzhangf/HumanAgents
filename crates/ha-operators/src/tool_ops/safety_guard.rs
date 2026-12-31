@@ -11,7 +11,7 @@ fn eval_flag_policy<O: Copy, const N: usize>(
 ) -> O {
     FlagRowPolicy { rules: table }
         .decide(facts)
-        .unwrap_or_else(|e| std::panic::panic_any(format!("{table_name} must be disjoint and exhaustive: {e}")))
+        .expect(table_name)
 }
 
 // @table:protocols id=safety_guard.protected_charter_path object=ProtectedCharterPath module=safety_guard direction=inbound protocol=safety-guard-charter-path
@@ -423,8 +423,7 @@ fn is_assigned_temp_workspace_write(
     temp_root: &Path,
     locked_root: &Path,
 ) -> bool {
-    locked_root != Path::new("/")
-        && workspace != temp_root
+    workspace != temp_root
         && path_starts_with_root(temp_root, locked_root)
         && path_starts_with_root(workspace, temp_root)
         && path_starts_with_root(workspace, locked_root)

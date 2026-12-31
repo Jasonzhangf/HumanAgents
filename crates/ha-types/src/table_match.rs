@@ -124,8 +124,29 @@ pub fn find_label_by_value<T: Copy + PartialEq>(
     value: T,
     table_name: &'static str,
 ) -> &'static str {
-    find_rule(table, |(_, entry)| *entry == value)
-        .unwrap_or_else(|_| std::panic::panic_any(format!("{table_name} must have unique values")))
-        .unwrap_or_else(|| std::panic::panic_any(format!("{table_name} missing label")))
-        .0
+    let mut matched = None;
+    for &(label, entry) in table {
+        if entry == value {
+            assert!(matched.is_none(), "{table_name} must have unique values");
+            matched = Some(label);
+        }
+    }
+    matched.expect(table_name)
+}
+
+/// Trimmed exact lookup for a `(key, value)` alias table; optional ASCII case folding
+/// keeps built-in namespace hints and provider aliases on one shared implementation.
+pub fn lookup_trimmed_key<T: Copy>(
+    table: &[(&'static str, T)],
+    raw: &str,
+    ascii_lowercase: bool,
+) -> Option<T> {
+    let key = if ascii_lowercase {
+        raw.trim().to_ascii_lowercase()
+    } else {
+        raw.trim().to_string()
+    };
+    find_rule(table, |(candidate, _)| *candidate == key.as_str())
+        .expect("alias table keys must be unique")
+        .map(|row| row.1)
 }
