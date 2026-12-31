@@ -100,6 +100,32 @@ fn anthropic_tool_sse(call_id: &str, wire_name: &str, args: Value) -> String {
     )
 }
 
+fn responses_text_sse(text: &str, resp_id: &str) -> String {
+    format!(
+        "event: response.output_text.delta\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({ "type": "response.output_text.delta", "delta": text }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "id": resp_id,
+                "status": "completed",
+                "usage": { "input_tokens": 20, "output_tokens": 10, "total_tokens": 30 }
+            }
+        })
+    )
+}
+
+fn is_semantic_compaction(body: &Value) -> bool {
+    body.to_string().contains("你是 HumanAgent 语义压缩器")
+}
+
+fn semantic_compaction_sse() -> String {
+    responses_text_sse(
+        r#"{"title":"Compacted Summary","summary":"Compacted summary","conclusion":"Compacted summary","detail":"Compacted summary","verifiedFacts":[],"artifacts":[],"nextGoal":""}"#,
+        "resp-compact",
+    )
+}
+
 async fn spawn_mock_model_server(
     handler: impl Fn(usize, &CapturedHttpRequest) -> String + Send + Sync + 'static,
 ) -> (
@@ -225,6 +251,9 @@ async fn blackbox_explicit_multi_turn_idle_busy_idle_keeps_static_tools_and_kv_p
 
     let call_counter = Arc::new(AtomicUsize::new(0));
     let (base_url, captured, srv) = spawn_mock_model_server(move |_idx, req| {
+        if is_semantic_compaction(&req.body) {
+            return semantic_compaction_sse();
+        }
         let body_str = req.body.to_string();
         if !body_str.contains("EXPLICIT-KV-TEST-GOAL") {
             // Keep any incidental background/other task paused cleanly with empty wait.
@@ -377,7 +406,10 @@ async fn blackbox_explicit_multi_turn_idle_busy_idle_keeps_static_tools_and_kv_p
         .lock()
         .unwrap()
         .iter()
-        .filter(|r| r.body.to_string().contains("EXPLICIT-KV-TEST-GOAL"))
+        .filter(|r| {
+            r.body.to_string().contains("EXPLICIT-KV-TEST-GOAL")
+                && !is_semantic_compaction(&r.body)
+        })
         .cloned()
         .collect();
     assert_eq!(reqs.len(), 6, "expected 2 HTTP steps per turn across 3 turns");
@@ -396,15 +428,17 @@ async fn blackbox_explicit_multi_turn_idle_busy_idle_keeps_static_tools_and_kv_p
         }
     }
 
-    // Strict intra-turn & warm-resume prefix growth across all 6 requests:
+    // Strict intra-turn prefix growth across each turn's two requests. Turn boundaries
+    // may fold/rebuild context after semantic compaction, while tools and cache key stay pinned.
     let inputs: Vec<&Vec<Value>> = reqs
         .iter()
         .map(|r| r.body["input"].as_array().unwrap())
         .collect();
-    for pair in inputs.windows(2) {
+    for turn in 0..3 {
+        let pair = &inputs[turn * 2..turn * 2 + 2];
         assert!(
             pair[1].starts_with(pair[0]),
-            "KV prefix broken between consecutive Explicit requests!\nprev_len={} next_len={}",
+            "KV prefix broken inside Explicit turn #{turn}!\nprev_len={} next_len={}",
             pair[0].len(),
             pair[1].len()
         );
@@ -437,6 +471,9 @@ async fn blackbox_parallel_workers_isolate_cache_keys_and_hit_intra_worker_prefi
     std::fs::write(ws_dir.join("b.txt"), "BBB").unwrap();
 
     let (base_url, captured, srv) = spawn_mock_model_server(move |_idx, req| {
+        if is_semantic_compaction(&req.body) {
+            return semantic_compaction_sse();
+        }
         let s = req.body.to_string();
         let is_w1 = s.contains("WORKER-SLICE-ALPHA");
         let prefix = if is_w1 { "w1" } else { "w2" };
@@ -535,11 +572,17 @@ async fn blackbox_parallel_workers_isolate_cache_keys_and_hit_intra_worker_prefi
     let all = captured.lock().unwrap().clone();
     let w1_reqs: Vec<_> = all
         .iter()
-        .filter(|r| r.body.to_string().contains("WORKER-SLICE-ALPHA"))
+        .filter(|r| {
+            r.body.to_string().contains("WORKER-SLICE-ALPHA")
+                && !is_semantic_compaction(&r.body)
+        })
         .collect();
     let w2_reqs: Vec<_> = all
         .iter()
-        .filter(|r| r.body.to_string().contains("WORKER-SLICE-BETA"))
+        .filter(|r| {
+            r.body.to_string().contains("WORKER-SLICE-BETA")
+                && !is_semantic_compaction(&r.body)
+        })
         .collect();
     assert_eq!(w1_reqs.len(), 2);
     assert_eq!(w2_reqs.len(), 2);
@@ -1251,6 +1294,9 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
     let (primary_url, primary_captured, primary_srv) =
         spawn_mock_model_server_with_headers(move |_idx, req| {
             let s = req.body.to_string();
+            if is_semantic_compaction(&req.body) {
+                return (200, vec![], semantic_compaction_sse());
+            }
             let cur = mode_primary.load(Ordering::SeqCst);
             if s.contains("STICKY-W1") && cur == 0 {
                 // First request on slot s0: set sticky-alpha and enter Waiting for wakeup test
@@ -1352,7 +1398,10 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
         .await;
 
     let (backup_url, backup_captured, backup_srv) =
-        spawn_mock_model_server_with_headers(move |_idx, _req| {
+        spawn_mock_model_server_with_headers(move |_idx, req| {
+            if is_semantic_compaction(&req.body) {
+                return (200, vec![], semantic_compaction_sse());
+            }
             (
                 200,
                 vec![],
@@ -1608,8 +1657,20 @@ async fn blackbox_sticky_turn_state_survives_wakeup_handoff_and_clears_on_error_
     let w7_id = w7.snapshot.task_id;
     wait_for_settled(&rt, &w7_id).await;
 
-    let prim = primary_captured.lock().unwrap().clone();
-    let back = backup_captured.lock().unwrap().clone();
+    let prim: Vec<_> = primary_captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| !is_semantic_compaction(&r.body))
+        .cloned()
+        .collect();
+    let back: Vec<_> = backup_captured
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| !is_semantic_compaction(&r.body))
+        .cloned()
+        .collect();
 
     let expected_slot = ha_operators::cache_slot_op::build_slot_prompt_cache_key(&proj_id, "explicit", 0);
     assert_eq!(prim.len(), 9, "expected exact 9 primary HTTP requests across sticky lifecycle");
