@@ -342,14 +342,8 @@ pub fn on_composer_inject_opened(store: &mut UiV2AppStore) {
 pub fn queue_session_search(store: &mut UiV2AppStore) {
     let Some(()) = store.live_sync_enabled.then_some(()) else { return; };
     let q_enc = urlencode_component(store.global_search_query.trim());
-    let kind_lc = store.global_search_kind.trim().to_ascii_lowercase();
-    let state_param = pipeline_runtime::operators::mux::priority_mux(
-        [
-            (kind_lc == "active", "active"),
-            (matches!(kind_lc.as_str(), "history" | "archived"), "history"),
-        ],
-        "all",
-    );
+    let state_param =
+        crate::wire_tables::normalize_global_search_kind_wire(&store.global_search_kind);
     let include_body = mux2_lazy(
         store.global_search_include_body,
         || "true",
@@ -900,7 +894,7 @@ pub(crate) fn queue_usage_stats_refresh(store: &mut UiV2AppStore) {
         return;
     };
     let range = pipeline_runtime::operators::mux::mux2(
-        matches!(store.stats_range.as_str(), "last_week" | "cycle" | "history"),
+        crate::wire_tables::is_non_today_stats_range(store.stats_range.as_str()),
         store.stats_range.as_str(),
         "today",
     );
@@ -917,10 +911,10 @@ pub(crate) fn queue_usage_stats_refresh(store: &mut UiV2AppStore) {
 
 pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
-    let is_runtime = matches!(panel_tab, "board" | "graph" | "overview");
+    let is_runtime = crate::wire_tables::is_runtime_overview_panel_tab(panel_tab);
     let is_design = panel_tab == "design";
     let is_bugs = panel_tab == "bugs";
-    let is_agent_panel = matches!(panel_tab, "tickets" | "inbox" | "members");
+    let is_agent_panel = crate::wire_tables::is_agent_collab_panel_tab(panel_tab);
     let is_patrol = panel_tab == "patrol";
     let is_memory = panel_tab == "memory";
     let is_browser = panel_tab == "browser";

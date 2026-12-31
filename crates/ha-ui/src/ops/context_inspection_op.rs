@@ -363,23 +363,11 @@ pub fn parse_debug_context(val: &Value) -> DebugContextSnapshot {
 }
 
 fn layer_scope(role: &str) -> (&'static str, &'static str) {
-    match role {
-        "system" | "tools" | "persona" => ("lifetime", "PREFIX"),
-        "directive" | "memory" => ("task", "TASK"),
-        "checkpoints" | "pointer" => ("history", "HISTORY"),
-        "live" => ("turn", "TURN"),
-        _ => ("other", "OTHER"),
-    }
+    crate::wire_tables::lookup_context_layer_scope(role)
 }
 
 fn group_meta(key: &str) -> (&'static str, &'static str, &'static str) {
-    match key {
-        "lifetime" => ("PREFIX", "会话固定前缀", "会话期间固定 · 跨请求复用 / Prompt Cache 前缀"),
-        "task" => ("TASK", "任务上下文", "任务生命周期内稳定，任务变更时更新"),
-        "history" => ("HISTORY", "持久化历史", "append-only Checkpoints 与尾部指针"),
-        "turn" => ("TURN", "当前轮动态", "每轮请求重建，不属于固定缓存前缀"),
-        _ => ("OTHER", "其他分层", ""),
-    }
+    crate::wire_tables::lookup_context_group_meta(key)
 }
 
 fn truncate_inline(raw: &str, max_chars: usize) -> String {
@@ -721,13 +709,7 @@ fn format_chars(n: u64) -> String {
 }
 
 fn role_label(role: &str) -> &'static str {
-    match role.to_ascii_lowercase().as_str() {
-        "system" => "系统",
-        "user" => "用户",
-        "assistant" => "助手",
-        "tool" => "工具",
-        _ => "其他",
-    }
+    crate::wire_tables::lookup_context_message_role_meta(role).0
 }
 
 fn friendly_preview(raw: &str) -> String {
@@ -775,14 +757,7 @@ fn render_live_context(ctx: &DebugContextLiveContext) -> String {
     }
     out.push_str(r#"<div class="ctx-live-list">"#);
     for msg in &ctx.messages {
-        let role_lower = msg.role.to_ascii_lowercase();
-        let role_cls = match role_lower.as_str() {
-            "system" => "ctx-role-system",
-            "user" => "ctx-role-user",
-            "assistant" => "ctx-role-assistant",
-            "tool" => "ctx-role-tool",
-            _ => "ctx-role-msg",
-        };
+        let role_cls = crate::wire_tables::lookup_context_message_role_meta(&msg.role).1;
         let raw_preview = if msg.preview.trim().is_empty() {
             msg.content.as_str()
         } else {

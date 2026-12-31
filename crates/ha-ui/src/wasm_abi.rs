@@ -522,16 +522,18 @@ fn form_factor_name(proj: ShellProjection) -> &'static str {
 }
 
 fn render_named_surface(store: &UiV2AppStore, surface: &str) -> Result<String, String> {
-    match surface.trim() {
-        "shell" | "c1" => render_app_shell_chip(store),
-        "spaces" | "c2" => render_space_index_chip(store),
-        "stream" | "c3" => render_borderless_stream_chip(store),
-        "composer" | "c4" => render_composer_dock_chip(store),
-        "inject" | "c4_drawer" => Ok(render_composer_inject_drawer_chip(store)),
-        "pulse" | "c5" => render_ceo_pulse_ckpt_chip(store),
-        "panels" | "c6" => render_project_global_panels_chip(store),
-        "settings" | "c7" => render_dual_layer_settings_chip(store),
-        other => Err(format!("未知 UI V2 芯片挂载面 `{other}`")),
+    use crate::wire_tables::{parse_named_ui_surface, NamedUiSurface};
+    let clean = surface.trim();
+    match parse_named_ui_surface(clean) {
+        Some(NamedUiSurface::Shell) => render_app_shell_chip(store),
+        Some(NamedUiSurface::Spaces) => render_space_index_chip(store),
+        Some(NamedUiSurface::Stream) => render_borderless_stream_chip(store),
+        Some(NamedUiSurface::Composer) => render_composer_dock_chip(store),
+        Some(NamedUiSurface::Inject) => Ok(render_composer_inject_drawer_chip(store)),
+        Some(NamedUiSurface::Pulse) => render_ceo_pulse_ckpt_chip(store),
+        Some(NamedUiSurface::Panels) => render_project_global_panels_chip(store),
+        Some(NamedUiSurface::Settings) => render_dual_layer_settings_chip(store),
+        None => Err(format!("未知 UI V2 芯片挂载面 `{clean}`")),
     }
 }
 
@@ -599,8 +601,9 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
             return err_response(&rt.store, "missing `cmd` field".to_string());
         };
 
-        match cmd {
-            "boot" => {
+        use crate::wire_tables::{parse_dot_semantic_wire, parse_wasm_ui_command_kind, WasmUiCommandKind};
+        match parse_wasm_ui_command_kind(cmd) {
+            Some(WasmUiCommandKind::Boot) => {
                 let width = val
                     .get("viewport_width_px")
                     .and_then(Value::as_u64)
@@ -651,7 +654,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     error: None,
                 }
             }
-            "navigate" => {
+            Some(WasmUiCommandKind::Navigate) => {
                 let action_key = val
                     .get("action_key")
                     .and_then(Value::as_str)
@@ -684,7 +687,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     Err(err) => err_response(&rt.store, err),
                 }
             }
-            "dispatch_action" => {
+            Some(WasmUiCommandKind::DispatchAction) => {
                 rt.store.update_clock_ms(val.get("now_ms").and_then(Value::as_i64));
                 let Some(act_val) = val.get("action") else {
                     return err_response(&rt.store, "missing `action` object".to_string());
@@ -742,7 +745,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     Err(err) => err_response(&rt.store, err),
                 }
             }
-            "render_shell_diff" => {
+            Some(WasmUiCommandKind::RenderShellDiff) => {
                 let rt_ref = &mut *rt;
                 match compute_shell_diff_json(&rt_ref.store, &mut rt_ref.slot_hashes) {
                 Ok(diff_json) => {
@@ -766,7 +769,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                 Err(err) => err_response(&rt_ref.store, err),
                 }
             },
-            "render_shell" => match render_app_shell_chip(&rt.store) {
+            Some(WasmUiCommandKind::RenderShell) => match render_app_shell_chip(&rt.store) {
                 Ok(html) => {
                     let proj = rt.store.drawer.project();
                     WasmUiResponse {
@@ -784,7 +787,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                 }
                 Err(err) => err_response(&rt.store, err),
             },
-            "render_surface" => {
+            Some(WasmUiCommandKind::RenderSurface) => {
                 let surface = val
                     .get("surface")
                     .and_then(Value::as_str)
@@ -808,7 +811,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     Err(err) => err_response(&rt.store, err),
                 }
             }
-            "render_markdown" => {
+            Some(WasmUiCommandKind::RenderMarkdown) => {
                 let md = val.get("markdown").and_then(Value::as_str).unwrap_or("");
                 let html = render_safe_markdown_html(md);
                 let proj = rt.store.drawer.project();
@@ -823,7 +826,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     error: None,
                 }
             }
-            "normalize_endpoint" => {
+            Some(WasmUiCommandKind::NormalizeEndpoint) => {
                 let raw_input = val.get("raw_input").and_then(Value::as_str).unwrap_or("");
                 match normalize_daemon_endpoint(raw_input) {
                     Ok(url) => {
@@ -845,18 +848,16 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     Err(err) => err_response(&rt.store, err),
                 }
             }
-            "render_icon" => {
+            Some(WasmUiCommandKind::RenderIcon) => {
                 let icon_key = val.get("icon_key").and_then(Value::as_str).unwrap_or("");
                 let size_px = val
                     .get("size_px")
                     .and_then(Value::as_u64)
                     .and_then(|n| u16::try_from(n).ok())
                     .unwrap_or(18);
-                let dot = match val.get("dot").and_then(Value::as_str).unwrap_or("none") {
-                    "normal" => DotSemantic::Normal,
-                    "abnormal" => DotSemantic::Abnormal,
-                    _ => DotSemantic::None,
-                };
+                let dot = parse_dot_semantic_wire(
+                    val.get("dot").and_then(Value::as_str).unwrap_or("none"),
+                );
                 let row = lookup_icon_by_key(icon_key)
                     .unwrap_or_else(|| lookup_icon_glyph(IconId::AppMark));
                 let svg = render_icon_svg(row.id, size_px, dot);
@@ -873,7 +874,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     error: None,
                 }
             }
-            other => err_response(&rt.store, format!("unknown command `{other}`")),
+            None => err_response(&rt.store, format!("unknown command `{cmd}`")),
         }
     });
     resp.to_json_string()

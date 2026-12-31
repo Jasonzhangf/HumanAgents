@@ -74,13 +74,7 @@ fn clean_effort(raw: &str) -> Option<String> {
 }
 
 fn built_in_role_effort(role_key: &str) -> Option<String> {
-    match role_key {
-        "explicit" | "implicit" | "ceo" | "tech_master" | "planner" => Some("high".to_string()),
-        "worker" | "auditor" | "reviewer" | "task_review" | "memory_review" => {
-            Some("medium".to_string())
-        }
-        _ => None,
-    }
+    crate::wire_tables::lookup_built_in_role_effort(role_key).map(str::to_string)
 }
 
 fn is_role_slot_empty(slot: &RoleRoutingSlot) -> bool {
@@ -564,7 +558,7 @@ pub struct ProviderMutationOutcome {
 
 fn normalize_effort_input(raw: &str) -> String {
     let eff = raw.trim().to_ascii_lowercase();
-    if eff == "default" || eff == "inherit" {
+    if crate::wire_tables::is_inherit_effort_sentinel(&eff) {
         String::new()
     } else {
         eff
@@ -591,26 +585,29 @@ fn sync_agent_key_for_global_or_ceo(store: &UiV2AppStore) -> String {
 }
 
 fn apply_fallback_to_slot(slot: &mut RoleRoutingSlot, val: &str) {
-    let trimmed = val.trim();
-    if trimmed == "disabled" {
-        slot.failover_strategy = "disabled".to_string();
-        slot.fallback_provider.clear();
-        slot.fallback_model.clear();
-    } else if trimmed == "none" || trimmed.is_empty() {
-        slot.failover_strategy.clear();
-        slot.fallback_provider.clear();
-        slot.fallback_model.clear();
-    } else {
-        let mut parts = trimmed.splitn(2, '|');
-        let fb_p = parts.next().unwrap_or("").trim();
-        let fb_m = parts.next().unwrap_or("").trim();
-        slot.failover_strategy = if fb_p.is_empty() {
-            String::new()
-        } else {
-            "on_failure".to_string()
-        };
-        slot.fallback_provider = fb_p.to_string();
-        slot.fallback_model = fb_m.to_string();
+    match crate::wire_tables::classify_fallback_input_directive(val) {
+        crate::wire_tables::FallbackInputDirective::Disabled => {
+            slot.failover_strategy = "disabled".to_string();
+            slot.fallback_provider.clear();
+            slot.fallback_model.clear();
+        }
+        crate::wire_tables::FallbackInputDirective::Clear => {
+            slot.failover_strategy.clear();
+            slot.fallback_provider.clear();
+            slot.fallback_model.clear();
+        }
+        crate::wire_tables::FallbackInputDirective::Target(trimmed) => {
+            let mut parts = trimmed.splitn(2, '|');
+            let fb_p = parts.next().unwrap_or("").trim();
+            let fb_m = parts.next().unwrap_or("").trim();
+            slot.failover_strategy = if fb_p.is_empty() {
+                String::new()
+            } else {
+                "on_failure".to_string()
+            };
+            slot.fallback_provider = fb_p.to_string();
+            slot.fallback_model = fb_m.to_string();
+        }
     }
 }
 
@@ -743,52 +740,56 @@ pub fn apply_provider_route_mutation(
                 };
                 let rk = role.trim();
                 outcome.close_open_cell = true;
-                if sc == "ceo" {
-                    if let Some(slot) = store.role_routing.get_mut("ceo") {
-                        slot.provider.clear();
-                        slot.model.clear();
-                        if is_role_slot_empty(slot) {
-                            store.role_routing.remove("ceo");
-                        }
-                    }
-                    outcome.persist = ProviderPersistPlan::CeoOverride {
-                        sync_agent_key: None,
-                    };
-                } else if sc == "global" {
-                    if rk == "default" {
-                        store.default_provider_id.clear();
-                        store.default_model_id.clear();
-                    } else if let Some(slot) = store.role_routing.get_mut(rk) {
-                        slot.provider.clear();
-                        slot.model.clear();
-                        if is_role_slot_empty(slot) {
-                            store.role_routing.remove(rk);
-                        }
-                    }
-                    outcome.persist = ProviderPersistPlan::GlobalDefaults {
-                        include_global_defaults: rk == "default",
-                        role_only: (rk != "default" && !rk.is_empty()).then(|| rk.to_string()),
-                        sync_agent_key: None,
-                    };
-                } else {
-                    if let Some(ov) = store.project_provider_overrides.get_mut(sc) {
-                        if rk == "default" {
-                            ov.default_provider.clear();
-                            ov.default_model.clear();
-                        } else if let Some(slot) = ov.subagent_defaults.get_mut(rk) {
+                match crate::wire_tables::classify_provider_route_scope(sc) {
+                    crate::wire_tables::ProviderRouteScopeTarget::Ceo => {
+                        if let Some(slot) = store.role_routing.get_mut("ceo") {
                             slot.provider.clear();
                             slot.model.clear();
                             if is_role_slot_empty(slot) {
-                                ov.subagent_defaults.remove(rk);
+                                store.role_routing.remove("ceo");
                             }
                         }
+                        outcome.persist = ProviderPersistPlan::CeoOverride {
+                            sync_agent_key: None,
+                        };
                     }
-                    let now_empty = prune_project_override_if_empty(store, sc);
-                    outcome.persist = ProviderPersistPlan::ProjectOverride {
-                        project_id: sc.to_string(),
-                        clear: now_empty,
-                        sync_agent_key: None,
-                    };
+                    crate::wire_tables::ProviderRouteScopeTarget::Global => {
+                        if rk == "default" {
+                            store.default_provider_id.clear();
+                            store.default_model_id.clear();
+                        } else if let Some(slot) = store.role_routing.get_mut(rk) {
+                            slot.provider.clear();
+                            slot.model.clear();
+                            if is_role_slot_empty(slot) {
+                                store.role_routing.remove(rk);
+                            }
+                        }
+                        outcome.persist = ProviderPersistPlan::GlobalDefaults {
+                            include_global_defaults: rk == "default",
+                            role_only: (rk != "default" && !rk.is_empty()).then(|| rk.to_string()),
+                            sync_agent_key: None,
+                        };
+                    }
+                    crate::wire_tables::ProviderRouteScopeTarget::Project(proj_sc) => {
+                        if let Some(ov) = store.project_provider_overrides.get_mut(proj_sc) {
+                            if rk == "default" {
+                                ov.default_provider.clear();
+                                ov.default_model.clear();
+                            } else if let Some(slot) = ov.subagent_defaults.get_mut(rk) {
+                                slot.provider.clear();
+                                slot.model.clear();
+                                if is_role_slot_empty(slot) {
+                                    ov.subagent_defaults.remove(rk);
+                                }
+                            }
+                        }
+                        let now_empty = prune_project_override_if_empty(store, proj_sc);
+                        outcome.persist = ProviderPersistPlan::ProjectOverride {
+                            project_id: proj_sc.to_string(),
+                            clear: now_empty,
+                            sync_agent_key: None,
+                        };
+                    }
                 }
                 outcome.notice = Some(format!("已自动保存 {sc} · {rk}"));
             }
@@ -892,47 +893,51 @@ pub fn apply_provider_route_mutation(
                     };
                     let rk = role.trim();
                     outcome.close_open_cell = true;
-                    if sc == "ceo" {
-                        let slot = store.role_routing.entry("ceo".to_string()).or_default();
-                        slot.provider = pid.to_string();
-                        slot.model = effective_model.clone();
-                        outcome.persist = ProviderPersistPlan::CeoOverride {
-                            sync_agent_key: None,
-                        };
-                    } else if sc == "global" {
-                        if rk == "default" {
-                            store.default_provider_id = pid.to_string();
-                            if !effective_model.is_empty() {
-                                store.default_model_id = effective_model.clone();
+                    match crate::wire_tables::classify_provider_route_scope(sc) {
+                        crate::wire_tables::ProviderRouteScopeTarget::Ceo => {
+                            let slot = store.role_routing.entry("ceo".to_string()).or_default();
+                            slot.provider = pid.to_string();
+                            slot.model = effective_model.clone();
+                            outcome.persist = ProviderPersistPlan::CeoOverride {
+                                sync_agent_key: None,
+                            };
+                        }
+                        crate::wire_tables::ProviderRouteScopeTarget::Global => {
+                            if rk == "default" {
+                                store.default_provider_id = pid.to_string();
+                                if !effective_model.is_empty() {
+                                    store.default_model_id = effective_model.clone();
+                                }
+                            } else if !rk.is_empty() {
+                                let slot = store.role_routing.entry(rk.to_string()).or_default();
+                                slot.provider = pid.to_string();
+                                slot.model = raw_m.to_string();
                             }
-                        } else if !rk.is_empty() {
-                            let slot = store.role_routing.entry(rk.to_string()).or_default();
-                            slot.provider = pid.to_string();
-                            slot.model = raw_m.to_string();
+                            outcome.persist = ProviderPersistPlan::GlobalDefaults {
+                                include_global_defaults: rk == "default",
+                                role_only: (rk != "default" && !rk.is_empty()).then(|| rk.to_string()),
+                                sync_agent_key: None,
+                            };
                         }
-                        outcome.persist = ProviderPersistPlan::GlobalDefaults {
-                            include_global_defaults: rk == "default",
-                            role_only: (rk != "default" && !rk.is_empty()).then(|| rk.to_string()),
-                            sync_agent_key: None,
-                        };
-                    } else {
-                        let ov = store
-                            .project_provider_overrides
-                            .entry(sc.to_string())
-                            .or_default();
-                        if rk == "default" {
-                            ov.default_provider = pid.to_string();
-                            ov.default_model = raw_m.to_string();
-                        } else if !rk.is_empty() {
-                            let slot = ov.subagent_defaults.entry(rk.to_string()).or_default();
-                            slot.provider = pid.to_string();
-                            slot.model = raw_m.to_string();
+                        crate::wire_tables::ProviderRouteScopeTarget::Project(proj_sc) => {
+                            let ov = store
+                                .project_provider_overrides
+                                .entry(proj_sc.to_string())
+                                .or_default();
+                            if rk == "default" {
+                                ov.default_provider = pid.to_string();
+                                ov.default_model = raw_m.to_string();
+                            } else if !rk.is_empty() {
+                                let slot = ov.subagent_defaults.entry(rk.to_string()).or_default();
+                                slot.provider = pid.to_string();
+                                slot.model = raw_m.to_string();
+                            }
+                            outcome.persist = ProviderPersistPlan::ProjectOverride {
+                                project_id: proj_sc.to_string(),
+                                clear: false,
+                                sync_agent_key: None,
+                            };
                         }
-                        outcome.persist = ProviderPersistPlan::ProjectOverride {
-                            project_id: sc.to_string(),
-                            clear: false,
-                            sync_agent_key: None,
-                        };
                     }
                     outcome.notice = Some(if sc == "global" && rk == "default" {
                         if effective_model.is_empty() {
@@ -1018,32 +1023,36 @@ pub fn apply_provider_route_mutation(
                     };
                     let rk = role.trim();
                     outcome.close_open_cell = true;
-                    if sc == "ceo" {
-                        let slot = store.role_routing.entry("ceo".to_string()).or_default();
-                        slot.effort = eff;
-                        outcome.persist = ProviderPersistPlan::CeoOverride {
-                            sync_agent_key: None,
-                        };
-                    } else if sc == "global" {
-                        let slot = store.role_routing.entry(rk.to_string()).or_default();
-                        slot.effort = eff;
-                        outcome.persist = ProviderPersistPlan::GlobalDefaults {
-                            include_global_defaults: false,
-                            role_only: (!rk.is_empty()).then(|| rk.to_string()),
-                            sync_agent_key: None,
-                        };
-                    } else {
-                        let ov = store
-                            .project_provider_overrides
-                            .entry(sc.to_string())
-                            .or_default();
-                        let slot = ov.subagent_defaults.entry(rk.to_string()).or_default();
-                        slot.effort = eff;
-                        outcome.persist = ProviderPersistPlan::ProjectOverride {
-                            project_id: sc.to_string(),
-                            clear: false,
-                            sync_agent_key: None,
-                        };
+                    match crate::wire_tables::classify_provider_route_scope(sc) {
+                        crate::wire_tables::ProviderRouteScopeTarget::Ceo => {
+                            let slot = store.role_routing.entry("ceo".to_string()).or_default();
+                            slot.effort = eff;
+                            outcome.persist = ProviderPersistPlan::CeoOverride {
+                                sync_agent_key: None,
+                            };
+                        }
+                        crate::wire_tables::ProviderRouteScopeTarget::Global => {
+                            let slot = store.role_routing.entry(rk.to_string()).or_default();
+                            slot.effort = eff;
+                            outcome.persist = ProviderPersistPlan::GlobalDefaults {
+                                include_global_defaults: false,
+                                role_only: (!rk.is_empty()).then(|| rk.to_string()),
+                                sync_agent_key: None,
+                            };
+                        }
+                        crate::wire_tables::ProviderRouteScopeTarget::Project(proj_sc) => {
+                            let ov = store
+                                .project_provider_overrides
+                                .entry(proj_sc.to_string())
+                                .or_default();
+                            let slot = ov.subagent_defaults.entry(rk.to_string()).or_default();
+                            slot.effort = eff;
+                            outcome.persist = ProviderPersistPlan::ProjectOverride {
+                                project_id: proj_sc.to_string(),
+                                clear: false,
+                                sync_agent_key: None,
+                            };
+                        }
                     }
                     outcome.notice = Some(format!("已自动保存 {sc} · {rk}"));
                 }
@@ -1225,74 +1234,84 @@ pub fn apply_provider_route_mutation(
             };
             let rk_trim = rk.trim();
             outcome.close_open_cell = true;
-            if sc_trim == "ceo" {
-                let slot = store.role_routing.entry("ceo".to_string()).or_default();
-                apply_fallback_to_slot(slot, &value);
-                outcome.persist = ProviderPersistPlan::CeoOverride {
-                    sync_agent_key: None,
-                };
-            } else if sc_trim == "global" {
-                if rk_trim == "default" {
-                    let t = value.trim();
-                    if t == "disabled" || t == "none" || t.is_empty() {
-                        store.default_fallback_provider.clear();
-                        store.default_fallback_model.clear();
-                    } else {
-                        let mut parts = t.splitn(2, '|');
-                        store.default_fallback_provider =
-                            parts.next().unwrap_or("").trim().to_string();
-                        store.default_fallback_model =
-                            parts.next().unwrap_or("").trim().to_string();
-                    }
-                } else if !rk_trim.is_empty() {
-                    let slot = store.role_routing.entry(rk_trim.to_string()).or_default();
+            match crate::wire_tables::classify_provider_route_scope(sc_trim) {
+                crate::wire_tables::ProviderRouteScopeTarget::Ceo => {
+                    let slot = store.role_routing.entry("ceo".to_string()).or_default();
                     apply_fallback_to_slot(slot, &value);
+                    outcome.persist = ProviderPersistPlan::CeoOverride {
+                        sync_agent_key: None,
+                    };
                 }
-                outcome.persist = ProviderPersistPlan::GlobalDefaults {
-                    include_global_defaults: rk_trim == "default",
-                    role_only: (rk_trim != "default" && !rk_trim.is_empty())
-                        .then(|| rk_trim.to_string()),
-                    sync_agent_key: None,
-                };
-            } else {
-                let ov = store
-                    .project_provider_overrides
-                    .entry(sc_trim.to_string())
-                    .or_default();
-                if rk_trim == "default" {
-                    let t = value.trim();
-                    if t == "disabled" {
-                        ov.default_failover_strategy = "disabled".to_string();
-                        ov.default_fallback_provider.clear();
-                        ov.default_fallback_model.clear();
-                    } else if t == "none" || t.is_empty() {
-                        ov.default_failover_strategy.clear();
-                        ov.default_fallback_provider.clear();
-                        ov.default_fallback_model.clear();
-                    } else {
-                        let mut parts = t.splitn(2, '|');
-                        let fb_p = parts.next().unwrap_or("").trim();
-                        let fb_m = parts.next().unwrap_or("").trim();
-                        ov.default_failover_strategy = if fb_p.is_empty() {
-                            String::new()
-                        } else {
-                            "on_failure".to_string()
-                        };
-                        ov.default_fallback_provider = fb_p.to_string();
-                        ov.default_fallback_model = fb_m.to_string();
+                crate::wire_tables::ProviderRouteScopeTarget::Global => {
+                    if rk_trim == "default" {
+                        match crate::wire_tables::classify_fallback_input_directive(&value) {
+                            crate::wire_tables::FallbackInputDirective::Disabled
+                            | crate::wire_tables::FallbackInputDirective::Clear => {
+                                store.default_fallback_provider.clear();
+                                store.default_fallback_model.clear();
+                            }
+                            crate::wire_tables::FallbackInputDirective::Target(t) => {
+                                let mut parts = t.splitn(2, '|');
+                                store.default_fallback_provider =
+                                    parts.next().unwrap_or("").trim().to_string();
+                                store.default_fallback_model =
+                                    parts.next().unwrap_or("").trim().to_string();
+                            }
+                        }
+                    } else if !rk_trim.is_empty() {
+                        let slot = store.role_routing.entry(rk_trim.to_string()).or_default();
+                        apply_fallback_to_slot(slot, &value);
                     }
-                } else if !rk_trim.is_empty() {
-                    let slot = ov
-                        .subagent_defaults
-                        .entry(rk_trim.to_string())
+                    outcome.persist = ProviderPersistPlan::GlobalDefaults {
+                        include_global_defaults: rk_trim == "default",
+                        role_only: (rk_trim != "default" && !rk_trim.is_empty())
+                            .then(|| rk_trim.to_string()),
+                        sync_agent_key: None,
+                    };
+                }
+                crate::wire_tables::ProviderRouteScopeTarget::Project(proj_sc) => {
+                    let ov = store
+                        .project_provider_overrides
+                        .entry(proj_sc.to_string())
                         .or_default();
-                    apply_fallback_to_slot(slot, &value);
+                    if rk_trim == "default" {
+                        match crate::wire_tables::classify_fallback_input_directive(&value) {
+                            crate::wire_tables::FallbackInputDirective::Disabled => {
+                                ov.default_failover_strategy = "disabled".to_string();
+                                ov.default_fallback_provider.clear();
+                                ov.default_fallback_model.clear();
+                            }
+                            crate::wire_tables::FallbackInputDirective::Clear => {
+                                ov.default_failover_strategy.clear();
+                                ov.default_fallback_provider.clear();
+                                ov.default_fallback_model.clear();
+                            }
+                            crate::wire_tables::FallbackInputDirective::Target(t) => {
+                                let mut parts = t.splitn(2, '|');
+                                let fb_p = parts.next().unwrap_or("").trim();
+                                let fb_m = parts.next().unwrap_or("").trim();
+                                ov.default_failover_strategy = if fb_p.is_empty() {
+                                    String::new()
+                                } else {
+                                    "on_failure".to_string()
+                                };
+                                ov.default_fallback_provider = fb_p.to_string();
+                                ov.default_fallback_model = fb_m.to_string();
+                            }
+                        }
+                    } else if !rk_trim.is_empty() {
+                        let slot = ov
+                            .subagent_defaults
+                            .entry(rk_trim.to_string())
+                            .or_default();
+                        apply_fallback_to_slot(slot, &value);
+                    }
+                    outcome.persist = ProviderPersistPlan::ProjectOverride {
+                        project_id: proj_sc.to_string(),
+                        clear: false,
+                        sync_agent_key: None,
+                    };
                 }
-                outcome.persist = ProviderPersistPlan::ProjectOverride {
-                    project_id: sc_trim.to_string(),
-                    clear: false,
-                    sync_agent_key: None,
-                };
             }
             outcome.notice = Some(format!("已自动保存 {sc_trim} · {rk_trim}"));
         }

@@ -508,11 +508,9 @@ pub fn resolve_ui_static_path(raw_path: &str, preview_enabled: bool) -> UiStatic
     if !preview_enabled && raw_path.starts_with("v3/") {
         return UiStaticResolution::NotFound;
     }
-    let resolved_path = match raw_path {
-        "v2/" => "v2/index.html".to_string(),
-        "v3/" => "v3/index.html".to_string(),
-        other => other.to_string(),
-    };
+    let resolved_path = ha_operators::server_wire_op::resolve_ui_versioned_root_index(raw_path)
+        .unwrap_or(raw_path)
+        .to_string();
     let is_static_ext = resolved_path.ends_with(".js")
         || resolved_path.ends_with(".mjs")
         || resolved_path.ends_with(".css")

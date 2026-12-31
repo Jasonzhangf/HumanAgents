@@ -172,10 +172,9 @@ pub fn extract_external_projects(workspaces_json: &Value) -> Vec<ExternalProject
             .and_then(|v| v.as_array())
             .and_then(|arr| {
                 arr.iter().find(|a| {
-                    matches!(
-                        a.get("role").and_then(|r| r.as_str()),
-                        Some("explicit") | Some("ceo")
-                    )
+                    a.get("role")
+                        .and_then(|r| r.as_str())
+                        .is_some_and(ha_operators::server_wire_op::is_cli_interactive_agent_role)
                 })
             });
         let explicit_agent_key = explicit_agent
@@ -268,7 +267,7 @@ pub fn resolve_project_target(
     } else {
         None
     };
-    if matches!(lower.as_str(), "ceo" | "global" | "全局") {
+    if ha_operators::server_wire_op::is_cli_global_project_alias(lower.as_str()) {
         if let Some(p) = projects
             .iter()
             .find(|p| ha_types::is_global_project(&p.project_id))
@@ -460,7 +459,7 @@ fn collect_bug_dispatch_ids(args: &[String]) -> Vec<String> {
     let mut i = 2;
     while i < args.len() {
         let a = args[i].as_str();
-        if matches!(a, "--url" | "--port" | "--project" | "-p" | "--actor" | "--timeout" | "--id") {
+        if ha_operators::server_wire_op::is_cli_bug_dispatch_value_flag(a) {
             i += 2;
             continue;
         }
@@ -740,7 +739,7 @@ fn bug_create_handler<'a>(ctx: CliExecCtx<'a>) -> CliFuture<'a> {
                 tokio::time::sleep(Duration::from_millis(1000)).await;
                 if let Ok(Some(b)) = fetch_bug_by_id(ctx.client, ctx.base_url, &bug_id, created_project_id.as_deref()).await {
                     let st = b.get("status").and_then(Value::as_str).unwrap_or("");
-                    if matches!(st, "resolved" | "closed") {
+                    if ha_operators::server_wire_op::is_cli_resolved_bug_status(st) {
                         waited_reply = b
                             .get("resolution")
                             .and_then(Value::as_str)
@@ -831,7 +830,9 @@ fn build_bug_update_fields(
     let mut fields = serde_json::Map::new();
     let note = read_flag(args, "--note");
     let resolution = read_flag(args, "--resolution").or_else(|| {
-        if !explicit_discard && matches!(default_status, Some("closed" | "resolved")) {
+        if !explicit_discard
+            && default_status.is_some_and(ha_operators::server_wire_op::is_cli_resolved_bug_status)
+        {
             note.as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())

@@ -659,8 +659,9 @@ pub fn run_daemon_subcommand(
 ) -> Result<Value, String> {
     let exe =
         std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
-    match sub {
-        "install" => {
+    use ha_operators::server_wire_op::{parse_daemon_cli_action, DaemonCliAction};
+    match parse_daemon_cli_action(sub) {
+        Some(DaemonCliAction::Install) => {
             let ident = ensure_node_identity(data_root, node_id_ov, role_ov, port)?;
             // Reset setup_completed = false on install so the post-install permission checklist pops up automatically.
             let mut perm_setup = read_permissions_setup(data_root);
@@ -844,7 +845,7 @@ pub fn run_daemon_subcommand(
                 Err(format!("unsupported OS for daemon install: {}", std::env::consts::OS))
             }
         }
-        "restart" => {
+        Some(DaemonCliAction::Restart) => {
             if cfg!(target_os = "macos") {
                 let uid = current_uid();
                 let domain = format!("gui/{uid}");
@@ -940,7 +941,7 @@ pub fn run_daemon_subcommand(
                 Err("unsupported OS".into())
             }
         }
-        "uninstall" => {
+        Some(DaemonCliAction::Uninstall) => {
             if cfg!(target_os = "macos") {
                 let plist = macos_plist_path();
                 let uid = current_uid();
@@ -981,8 +982,8 @@ pub fn run_daemon_subcommand(
                 Err("unsupported OS".into())
             }
         }
-        "releases" => Ok(list_daemon_releases(data_root)),
-        "rollback" => {
+        Some(DaemonCliAction::Releases) => Ok(list_daemon_releases(data_root)),
+        Some(DaemonCliAction::Rollback) => {
             let rb = rollback_daemon_release_with_ui(
                 data_root,
                 Some(ui_root),
@@ -996,7 +997,7 @@ pub fn run_daemon_subcommand(
                 "restart": restarted,
             }))
         }
-        "status" => {
+        Some(DaemonCliAction::Status) => {
             let ident = read_node_identity(data_root);
             let installed = if cfg!(target_os = "macos") {
                 macos_plist_path().exists()
@@ -1018,8 +1019,8 @@ pub fn run_daemon_subcommand(
                 "health": health,
             }))
         }
-        other => Err(format!(
-            "unknown daemon subcommand: {other} (expected install|status|restart|uninstall|releases|rollback|upgrade)"
+        None => Err(format!(
+            "unknown daemon subcommand: {sub} (expected install|status|restart|uninstall|releases|rollback|upgrade)"
         )),
     }
 }

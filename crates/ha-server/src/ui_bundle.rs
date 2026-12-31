@@ -28,7 +28,7 @@ pub fn validate_bundle_asset_rel(rel: &str) -> Result<(), String> {
         return Err(format!("asset path `{rel}` must be a relative POSIX path"));
     }
     for segment in rel.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
+        if ha_operators::server_wire_op::is_non_canonical_bundle_segment(segment) {
             return Err(format!(
                 "asset path `{rel}` contains a non-canonical segment"
             ));

@@ -1065,7 +1065,7 @@ pub fn on_generic_backend_op(
         );
     });
     when(
-        resource == "chat_queue" && matches!(op, "steer" | "delete" | "edit"),
+        resource == "chat_queue" && crate::wire_tables::is_chat_queue_mutation_op(op),
         || {
             let item_id = target_id.trim();
             when(!item_id.is_empty(), || {
@@ -1602,7 +1602,7 @@ pub fn on_generic_backend_op(
         });
     });
     when(
-        resource == "design" && matches!(op, "continue" | "interject"),
+        resource == "design" && crate::wire_tables::is_design_guidance_op(op),
         || {
             let text = arg1.trim();
             let (real_op, extra) = mux2_lazy(
@@ -1627,7 +1627,7 @@ pub fn on_generic_backend_op(
         },
     );
     when(
-        resource == "design" && matches!(op, "stop" | "finalize" | "delete"),
+        resource == "design" && crate::wire_tables::is_design_lifecycle_op(op),
         || {
             notify_push_op(
                 store,
@@ -2026,8 +2026,7 @@ pub fn on_generic_backend_op(
         });
     });
     when(
-        resource == "provider"
-            && matches!(op, "oauth_start" | "oauth_import_local" | "oauth_disconnect"),
+        resource == "provider" && crate::wire_tables::is_provider_oauth_op(op),
         || {
             let pid = mux2_lazy(
                 target_id.trim().is_empty(),
@@ -2262,13 +2261,7 @@ pub fn on_generic_backend_op(
                 .find(|it| it.request_id == req_id)
                 .map(|it| it.category == "low_risk_plugin")
                 .unwrap_or(true);
-            let explicit_flag = pipeline_runtime::operators::mux::priority_mux(
-                [
-                    (matches!(arg1.trim(), "true" | "1"), Some(true)),
-                    (matches!(arg1.trim(), "false" | "0"), Some(false)),
-                ],
-                None,
-            );
+            let explicit_flag = crate::wire_tables::parse_bool_flag_wire(arg1);
             let draft_flag = store
                 .upgrade_auto_promote_draft
                 .get(req_id)
@@ -2471,7 +2464,7 @@ pub fn on_generic_backend_op(
                 push_get_effect(store, "a11y_status", "api/android/a11y/status");
             });
         });
-        when(matches!(op, "back" | "home" | "recents"), || {
+        when(crate::wire_tables::is_android_global_nav_op(op), || {
             store.mobile_exec.a11y_last_action_msg = format!("正在执行 {op}...");
             when(store.live_sync_enabled, || {
                 let body = format!(

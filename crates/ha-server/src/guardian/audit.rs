@@ -198,7 +198,7 @@ pub fn read_ceo_url_from_config(data_root: &Path) -> Option<String> {
         let trimmed = line.split('#').next().unwrap_or("").trim();
         if let Some((k, v)) = trimmed.split_once('=') {
             let key = k.trim();
-            if key == "ceoUrl" || key == "ceo_url" {
+            if ha_operators::server_wire_op::is_guardian_ceo_url_config_key(key) {
                 let val = v.trim().trim_matches('"').trim_matches('\'').trim();
                 if !val.is_empty() {
                     return Some(val.trim_end_matches('/').to_string());

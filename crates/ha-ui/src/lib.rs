@@ -9,6 +9,7 @@ pub mod provider_editor;
 pub mod provider_routing;
 pub(crate) mod store;
 pub mod wasm_abi;
+pub mod wire_tables;
 
 pub use chips::borderless_stream_chip::{
     resolve_compact_card_child_badge, resolve_compact_card_scroll_class,

@@ -51,17 +51,17 @@
     "exit_code": 0,
     "stdout_tail": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s\n\n",
     "stderr_tail": "",
-    "ran_at": "2026-12-31T12:10:45Z"
+    "ran_at": "2026-12-31T12:14:26Z"
   },
   "blackbox_green": {
     "cmd": "export PATH=\"$HOME/.cargo/bin:/Users/fanzhang/.cargo/bin:$PATH\"; [ -d /Users/fanzhang/.rustup ] && export RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo; [ -d /Volumes/extension/tmp/humanagent/target-wave1-gate ] && export CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-wave1-gate; cargo test --quiet -p ha-store --test wave2_batch1_store_g15_blackbox",
     "exit_code": 0,
-    "stdout_tail": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s\n\n",
+    "stdout_tail": "\nrunning 1 test\n.\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n\n",
     "stderr_tail": "",
-    "ran_at": "2026-12-31T12:10:52Z"
+    "ran_at": "2026-12-31T12:14:31Z"
   },
   "netlist_summary": {
-    "files_scanned": 631,
+    "files_scanned": 633,
     "circuits": 120,
     "chips": 262,
     "registered_chips": 126,
@@ -71,7 +71,7 @@
     "transitions": 523,
     "permissions": 334,
     "sealed_refs": 8,
-    "indexed_files": 299,
+    "indexed_files": 301,
     "reused_step_fns": 2,
     "single_chip_circuits": 0,
     "empty_cold_circuits": 0,
@@ -81,7 +81,7 @@
     "zero_branch_errors": 0,
     "spec_warnings": 0
   },
-  "updated_at": "2026-12-31T12:10:56Z",
+  "updated_at": "2026-12-31T12:14:35Z",
   "bug_bound_at": "2026-12-31T09:15:59Z",
-  "verified_at": "2026-12-31T12:10:56Z"
+  "verified_at": "2026-12-31T12:14:35Z"
 }

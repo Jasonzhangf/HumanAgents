@@ -1816,10 +1816,8 @@ fn render_live_inline_turn_html(
                 (),
                 |_| {
                     let err_body = error_text_opt.unwrap_or("执行失败");
-                    let is_auto_recoverable = matches!(
-                        recovery_class,
-                        Some("recoverable_infra" | "recoverable_with_provider_switch")
-                    );
+                    let is_auto_recoverable = recovery_class
+                        .is_some_and(crate::wire_tables::is_auto_recoverable_error_class);
                     let child_lbl = mux::mux2(
                         is_auto_recoverable,
                         "等待主任务恢复",

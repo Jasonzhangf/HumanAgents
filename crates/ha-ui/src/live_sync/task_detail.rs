@@ -1071,7 +1071,7 @@ pub(crate) fn hydrate_chat_send_ack(store: &mut UiV2AppStore, val: &Value) {
             store.queued_prompts.push(qtext); }); });
     when(ack_tid.is_some()
         || val.get("queuedItem").is_some()
-        || matches!(decision_kind, Some("answer" | "queued")), || { store.pending_submission = None; });
+        || decision_kind.is_some_and(crate::wire_tables::is_settled_chat_send_decision_kind), || { store.pending_submission = None; });
     when(store.live_sync_enabled, || { push_get_effect(
             store,
             "state_snapshot",

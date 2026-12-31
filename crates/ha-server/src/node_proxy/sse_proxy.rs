@@ -338,7 +338,7 @@ pub async fn proxy_to_node(
     // upstream automatically fails over between direct routes and the ZTerm Relay tunnel,
     // and automatically re-probes/recovers preferred routes in the background.
     if method == axum::http::Method::GET
-        && (clean_rest == "api/events" || clean_rest == "acp/events")
+        && ha_operators::server_wire_op::is_node_sse_events_path(&clean_rest)
     {
         let zt_machines = st.runtime.zterm_list_machines().await;
         let plan = st.runtime.plan_routes_for_node(&node_id, Some(&zt_machines));
