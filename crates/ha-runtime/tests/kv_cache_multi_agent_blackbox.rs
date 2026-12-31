@@ -1017,6 +1017,17 @@ async fn blackbox_slot_pool_reuse_on_close_and_tree_conversation_id_layering() {
                 }
                 let body: Value = serde_json::from_slice(&buf[hend..(hend + content_len).min(buf.len())])
                     .unwrap_or_else(|_| json!({}));
+                if is_semantic_compaction(&body) {
+                    let sse = semantic_compaction_sse();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    drop(socket.write_all(resp.as_bytes()).await);
+                    drop(socket.shutdown().await);
+                    return;
+                }
                 let s = body.to_string();
                 captured.lock().unwrap().push(CapturedHttpRequest { path, headers, body });
 
