@@ -149,12 +149,13 @@ const S6: OntologySubjectRow = subject("S6_ESCALATION_INTAKE", OntologyLayer::L2
 const S7: OntologySubjectRow = subject("S7_PATROL_TELEMETRY", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs", "patrol jobs, timers, watchdogs and system telemetry");
 const S8: OntologySubjectRow = subject("S8_KNOWLEDGE_DESIGN", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s8_knowledge_design/mod.rs", "memory, design sessions and code/error knowledge");
 const S9: OntologySubjectRow = subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s9_edge_channels.rs", "cluster nodes, gateways, browser and remote edge channels");
+const S11: OntologySubjectRow = subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s11_projection/mod.rs", "read-model projection for board lanes, project center summaries and bug views");
 
 // @table:decisions module=objects object=OntologySubject
 pub static ONTOLOGY_SUBJECTS_TABLE: &[OntologySubjectRow] = &[
     S1, S2, S3, S4, S5, S6, S7, S8, S9,
     subject("S10_PROVIDER_ROUTING", OntologyLayer::L0Base, "crates/ha-operators/src/subjects/s10_provider_routing/mod.rs", "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy"),
-    subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s11_projection/mod.rs", "read-model projection for board lanes, project center summaries and bug views"),
+    S11,
 ];
 
 // @table:objects module=objects object=OntologyObject
@@ -193,6 +194,7 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("DynamicPlugin", S9, "pluginId", "~/.humanagent/plugins/{state.json,<plugin_id>/versions/<ver>/plugin.manifest.json,rehearsals/<receipt_id>.json}", "PluginHost dual-version Sidecar supervisor, rehearsal routing & lifecycle FSM", "crates/ha-runtime/src/plugin_host/registry.rs", true),
     obj("UpgradeInbox", S9, "requestId", "~/.humanagent/upgrade_inbox.json", "Human-gated upgrade request inbox, dedup intake, read-only triage & Gate 1 approval", "crates/ha-runtime/src/upgrade_inbox.rs", true),
     obj("ConnectionRouteState", S9, "nodeId", "~/.humanagent/connection-routes.json", "GET /api/query/connection_route/status, GET /api/nodes routeSummary & Settings Cluster tab", "crates/ha-runtime/src/cluster/transport.rs", true),
+    obj("Board", S11, "boardId", "~/.humanagent/swarm-boards/<root_task_id>.jsonl", "BoardLane, GET /api/query/board/read", "crates/ha-runtime/src/swarm_board.rs", false),
 ];
 
 // @table:relations module=relations object=OntologyRelation
@@ -218,6 +220,26 @@ pub static ONTOLOGY_RELATIONS_TABLE: &[OntologyRelationRow] = &[
     rel("DesignSession", "produces", "Bug", "0..*", "downward", "explicit_convert_to_bug_only", "design_session_produces_bug"),
     rel("MemoryEntry", "reconciles", "Bug", "0..*", "downward", "human_adjudication_only", "memory_entry_reconciles_bug"),
     rel("ClusterNodeState", "routes", "Ticket", "0..*", "bidirectional", "durable_outbox_cross_machine_relay", "cluster_node_routes_ticket"),
+    // Downward ownership edges (`Ownership::load` requires relation="owns", direction="downward", start=0)
+    rel("Workspace", "owns", "Bug", "0..*", "downward", "project_scoped_ownership", "workspace_owns_bug"),
+    rel("Workspace", "owns", "Ticket", "0..*", "downward", "project_scoped_ownership", "workspace_owns_ticket"),
+    rel("Workspace", "owns", "Task", "0..*", "downward", "project_scoped_ownership", "workspace_owns_task"),
+    rel("Workspace", "owns", "DesignSession", "0..*", "downward", "project_scoped_ownership", "workspace_owns_design_session"),
+    rel("Workspace", "owns", "PatrolJob", "0..*", "downward", "project_scoped_ownership", "workspace_owns_patrol_job"),
+    rel("Bug", "owns", "Ticket", "0..*", "downward", "bug_owns_spawned_tickets", "bug_owns_ticket"),
+    rel("Ticket", "owns", "Task", "0..*", "downward", "ticket_owns_bound_tasks", "ticket_owns_task"),
+    rel("Task", "owns", "Turn", "0..*", "downward", "task_owns_execution_turns", "task_owns_turn"),
+    rel("Task", "owns", "ReviewReceipt", "0..*", "downward", "task_owns_review_receipts", "task_owns_review_receipt"),
+    rel("Task", "owns", "Approval", "0..1", "downward", "task_owns_pending_approval", "task_owns_approval"),
+    rel("Task", "owns", "Board", "0..1", "downward", "task_owns_swarm_board", "task_owns_board"),
+    rel("PatrolJob", "owns", "PatrolEvent", "0..*", "downward", "patrol_job_owns_events", "patrol_job_owns_patrol_event"),
+    rel("MemoryEntry", "owns", "MemoryReconcileLedger", "0..*", "downward", "memory_entry_owns_conflicts", "memory_entry_owns_memory_reconcile_ledger"),
+    // Cross-object coupling relation projections
+    rel("Bug", "spawns", "Ticket", "0..*", "downward", "bug_spawns_ticket_projection", "bug_spawns_ticket"),
+    rel("Task", "tracks_archive", "Bug", "0..*", "downward", "durable_task_created_bug_ids", "task_tracks_archive_bug"),
+    rel("Ticket", "carried_by", "Task", "0..*", "downward", "durable_outbox_cross_machine_relay", "ticket_carried_by_task"),
+    rel("Task", "mints_evidence", "ReviewReceipt", "0..*", "downward", "immutable_standalone_md_review_receipt", "task_mints_evidence_review_receipt"),
+    rel("Task", "projects_to", "Board", "0..1", "downward", "swarm_board_projection", "task_projects_to_board"),
 ];
 
 const fn rel_rule(
@@ -236,39 +258,15 @@ const fn rel_rule(
     }
 }
 
-const HA_EXTRA_RELATION_SPECS: &[(&str, &str, &str, &str, &str)] = &[
-    // Downward ownership edges (`Ownership::load` requires relation="owns", direction="downward", start=0)
-    ("Workspace", "owns", "Bug", "0..*", "downward"),
-    ("Workspace", "owns", "Ticket", "0..*", "downward"),
-    ("Workspace", "owns", "Task", "0..*", "downward"),
-    ("Workspace", "owns", "DesignSession", "0..*", "downward"),
-    ("Workspace", "owns", "PatrolJob", "0..*", "downward"),
-    ("Bug", "owns", "Ticket", "0..*", "downward"),
-    ("Ticket", "owns", "Task", "0..*", "downward"),
-    ("Task", "owns", "Turn", "0..*", "downward"),
-    ("Task", "owns", "ReviewReceipt", "0..*", "downward"),
-    ("Task", "owns", "Approval", "0..1", "downward"),
-    ("Task", "owns", "Board", "0..1", "downward"),
-    ("PatrolJob", "owns", "PatrolEvent", "0..*", "downward"),
-    ("MemoryEntry", "owns", "MemoryReconcileLedger", "0..*", "downward"),
-    // Cross-object coupling relation projections
-    ("Bug", "spawns", "Ticket", "0..*", "downward"),
-    ("Task", "tracks_archive", "Bug", "0..*", "downward"),
-    ("Ticket", "carried_by", "Task", "0..*", "downward"),
-    ("Task", "mints_evidence", "ReviewReceipt", "0..*", "downward"),
-    ("Task", "projects_to", "Board", "0..1", "downward"),
-];
-
-const HA_OBJECT_RULES_LEN: usize = ONTOLOGY_OBJECTS_TABLE.len() + 1;
-const HA_RELATION_RULES_LEN: usize =
-    ONTOLOGY_RELATIONS_TABLE.len() + HA_EXTRA_RELATION_SPECS.len();
+const HA_OBJECT_RULES_LEN: usize = ONTOLOGY_OBJECTS_TABLE.len();
+const HA_RELATION_RULES_LEN: usize = ONTOLOGY_RELATIONS_TABLE.len();
 
 const fn compile_ha_object_rules() -> [ObjectRule; HA_OBJECT_RULES_LEN] {
     let mut out = [const {
         ObjectRule::new(
             "Board",
             "boardId",
-            "~/.humanagent/tasks/<id>/board.jsonl",
+            "~/.humanagent/swarm-boards/<root_task_id>.jsonl",
             "BoardLane, GET /api/query/board/read",
             "crates/ha-runtime/src/swarm_board.rs",
             false,
@@ -299,13 +297,6 @@ const fn compile_ha_relation_rules() -> [RelationRule; HA_RELATION_RULES_LEN] {
         out[i] = rel_rule(r.from, r.relation, r.to, r.cardinality, r.direction);
         i += 1;
     }
-    let mut j = 0;
-    while j < HA_EXTRA_RELATION_SPECS.len() {
-        let (from, relation, to, cardinality, direction) = HA_EXTRA_RELATION_SPECS[j];
-        out[ONTOLOGY_RELATIONS_TABLE.len() + j] =
-            rel_rule(from, relation, to, cardinality, direction);
-        j += 1;
-    }
     out
 }
 
@@ -313,11 +304,11 @@ const HA_OBJECT_RULES_BUF: [ObjectRule; HA_OBJECT_RULES_LEN] = compile_ha_object
 const HA_RELATION_RULES_BUF: [RelationRule; HA_RELATION_RULES_LEN] = compile_ha_relation_rules();
 
 /// Single authoritative `pipeline_runtime::ontology::ObjectRule` catalog projected at compile time
-/// directly from `ONTOLOGY_OBJECTS_TABLE` plus the derived read-only `Board` projection target.
+/// directly from `ONTOLOGY_OBJECTS_TABLE`; there is no bypass entry vector.
 pub const HA_OBJECT_RULES: &[ObjectRule] = &HA_OBJECT_RULES_BUF;
 
 /// Single authoritative `pipeline_runtime::ontology::RelationRule` catalog projected at compile time
-/// directly from `ONTOLOGY_RELATIONS_TABLE` plus downward `owns` and cross-object coupling edges.
+/// directly from `ONTOLOGY_RELATIONS_TABLE`; there is no bypass entry vector.
 pub const HA_RELATION_RULES: &[RelationRule] = &HA_RELATION_RULES_BUF;
 
 /// Returns the single compiled `pipeline_runtime::ontology::Ontology` catalog for HumanAgent.
