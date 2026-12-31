@@ -4,7 +4,7 @@
 //! ceremony DTO wrappers.
 
 use std::sync::Arc;
-use super::{non_empty, DeadUpstreamAuditProjection, ProjectScopeId, SubjectMintSeal};
+use super::{non_empty, DeadUpstreamAuditProjection, ProjectScopeId};
 use crate::{DispatchPurpose, TaskKind, TaskSnapshot, TaskStatus};
 use std::collections::{HashMap, HashSet};
 
@@ -97,19 +97,17 @@ pub struct AdmittedTaskCreate {
 }
 
 impl AdmittedTaskCreate {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedTaskCreateInput) -> Self {
-        Self {
-            task: input.task,
-            route: input.route,
-            agent_key: input.agent_key,
-            initial_owner: input.initial_owner,
-            task_kind: input.task_kind,
-            canonical_dispatch_kind: input.canonical_dispatch_kind,
-            reviewed_delivery_version: input.reviewed_delivery_version,
-            worktree_path: input.worktree_path,
-            auto_dispatch: input.auto_dispatch,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedTaskCreateInput {
+        task,
+        route,
+        agent_key,
+        initial_owner,
+        task_kind,
+        canonical_dispatch_kind,
+        reviewed_delivery_version,
+        worktree_path,
+        auto_dispatch,
+    });
 
     pub fn task(&self) -> &TaskExecutionRef {
         &self.task
@@ -147,19 +145,17 @@ impl AdmittedTaskCreate {
         self.auto_dispatch
     }
 
-    pub fn into_parts(self) -> TaskCreateParts {
-        TaskCreateParts {
-            task: self.task,
-            route: self.route,
-            agent_key: self.agent_key,
-            initial_owner: self.initial_owner,
-            task_kind: self.task_kind,
-            canonical_dispatch_kind: self.canonical_dispatch_kind,
-            reviewed_delivery_version: self.reviewed_delivery_version,
-            worktree_path: self.worktree_path,
-            auto_dispatch: self.auto_dispatch,
-        }
-    }
+    crate::sealed_into_parts_fn!(TaskCreateParts {
+        task,
+        route,
+        agent_key,
+        initial_owner,
+        task_kind,
+        canonical_dispatch_kind,
+        reviewed_delivery_version,
+        worktree_path,
+        auto_dispatch,
+    });
 }
 
 /// Wakeup disposition selected by `S4_TASK_WAKEUP`.
@@ -203,16 +199,14 @@ pub struct AdmittedTaskWakeup {
 }
 
 impl AdmittedTaskWakeup {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedTaskWakeupInput) -> Self {
-        Self {
-            task: input.task,
-            route: input.route,
-            source: input.source,
-            delivery_event_id: input.delivery_event_id,
-            reopen_reason: input.reopen_reason,
-            progress_note: input.progress_note,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedTaskWakeupInput {
+        task,
+        route,
+        source,
+        delivery_event_id,
+        reopen_reason,
+        progress_note,
+    });
 
     pub fn task(&self) -> Option<&TaskExecutionRef> {
         self.task.as_ref()
@@ -238,16 +232,14 @@ impl AdmittedTaskWakeup {
         self.progress_note.as_deref()
     }
 
-    pub fn into_parts(self) -> TaskWakeupParts {
-        TaskWakeupParts {
-            task: self.task,
-            route: self.route,
-            source: self.source,
-            delivery_event_id: self.delivery_event_id,
-            reopen_reason: self.reopen_reason,
-            progress_note: self.progress_note,
-        }
-    }
+    crate::sealed_into_parts_fn!(TaskWakeupParts {
+        task,
+        route,
+        source,
+        delivery_event_id,
+        reopen_reason,
+        progress_note,
+    });
 }
 
 /// Delivery or mutation mode selected by `S4_TASK_MUTATION`.
@@ -305,21 +297,19 @@ pub struct AdmittedTaskMutation {
 }
 
 impl AdmittedTaskMutation {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedTaskMutationInput) -> Self {
-        Self {
-            task: input.task,
-            mode: input.mode,
-            aligned_directive: input.aligned_directive,
-            title: input.title,
-            progress_note: input.progress_note,
-            followup_title: input.followup_title,
-            dedupe_followup_task_id: input.dedupe_followup_task_id,
-            patch_stage: input.patch_stage,
-            unarchive_before_patch: input.unarchive_before_patch,
-            reopen_before_patch: input.reopen_before_patch,
-            edited_in_queue: input.edited_in_queue,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedTaskMutationInput {
+        task,
+        mode,
+        aligned_directive,
+        title,
+        progress_note,
+        followup_title,
+        dedupe_followup_task_id,
+        patch_stage,
+        unarchive_before_patch,
+        reopen_before_patch,
+        edited_in_queue,
+    });
 
     pub fn task(&self) -> &TaskExecutionRef {
         &self.task
@@ -365,21 +355,19 @@ impl AdmittedTaskMutation {
         self.edited_in_queue
     }
 
-    pub fn into_parts(self) -> TaskMutationParts {
-        TaskMutationParts {
-            task: self.task,
-            mode: self.mode,
-            aligned_directive: self.aligned_directive,
-            title: self.title,
-            progress_note: self.progress_note,
-            followup_title: self.followup_title,
-            dedupe_followup_task_id: self.dedupe_followup_task_id,
-            patch_stage: self.patch_stage,
-            unarchive_before_patch: self.unarchive_before_patch,
-            reopen_before_patch: self.reopen_before_patch,
-            edited_in_queue: self.edited_in_queue,
-        }
-    }
+    crate::sealed_into_parts_fn!(TaskMutationParts {
+        task,
+        mode,
+        aligned_directive,
+        title,
+        progress_note,
+        followup_title,
+        dedupe_followup_task_id,
+        patch_stage,
+        unarchive_before_patch,
+        reopen_before_patch,
+        edited_in_queue,
+    });
 }
 
 /// Cold read-only runtime state and prompt template injected into `S4_DEAD_UPSTREAM_AUDIT_DISPATCH` via `&Context`.

@@ -124,9 +124,13 @@ fn mod_and_s11_proof_structs_have_private_fields_and_mint_constructors() {
         let start = src
             .find(&impl_marker)
             .unwrap_or_else(|| panic!("{label}: missing `{impl_marker}`"));
+        let impl_section = &src[start..];
+        let has_manual_mint = impl_section.contains("pub fn mint(")
+            && impl_section.contains("SubjectMintSeal");
+        let has_macro_mint = impl_section.contains("sealed_mint_fn!(");
         assert!(
-            src[start..].contains("pub fn mint(") && src[start..].contains("SubjectMintSeal"),
-            "{label}: `{name}` must expose `pub fn mint(_seal: SubjectMintSeal, ...)`"
+            has_manual_mint || has_macro_mint,
+            "{label}: `{name}` must expose sealed `mint` directly or via `sealed_mint_fn!`"
         );
     }
 

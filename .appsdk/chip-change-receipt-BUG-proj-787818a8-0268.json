@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/fix-ontology-reuse-verify-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0268",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    "crates/ha-types/src/ontology/mod.rs",
+    "crates/ha-types/src/ontology/s11_projection.rs",
+    "crates/ha-types/src/ontology/s4_execution.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/fix-ontology-reuse-target cargo test -p ha-types --test ontology_sealed_proof_reuse_whitebox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest ontology_sealed_mint_and_into_parts_use_shared_macros ... FAILED\n\nfailures:\n\n---- ontology_sealed_mint_and_into_parts_use_shared_macros stdout ----\n\nthread 'ontology_sealed_mint_and_into_parts_use_shared_macros' (286172347) panicked at crates/ha-types/tests/ontology_sealed_proof_reuse_whitebox.rs:51:13:\nsrc/ontology/mod.rs must use shared macro: sealed_mint_fn!(AdmittedWorkspaceCreateInput\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    ontology_sealed_mint_and_into_parts_use_shared_macros\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "ing zmij v1.0.23\n   Compiling serde_json v1.0.154\n   Compiling serde v1.0.229\n   Compiling memchr v2.8.3\n   Compiling itoa v1.0.19\n   Compiling thiserror v2.0.21\n   Compiling bytes v1.12.2\n   Compiling syn v3.0.10\n   Compiling syn v2.0.119\n   Compiling serde_derive v1.0.229\n   Compiling thiserror-impl v2.0.21\n   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/playground/humanagent/fix-ontology-reuse-verify-20261230/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/fix-ontology-reuse-verify-20261230/crates/ha-types)\n   Compiling appsdk-table-engine v0.1.0 (https://github.com/Jasonzhangf/routecodex.git?rev=c1a255e95c34f57a87df61ed36e4897f766c4b09#c1a255e9)\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b#17ebfba4)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 26.26s\n     Running tests/ontology_sealed_proof_reuse_whitebox.rs (/Volumes/extension/tmp/humanagent/fix-ontology-reuse-target/debug/deps/ontology_sealed_proof_reuse_whitebox-faed23bddde62fe6)\nerror: test failed, to rerun pass `-p ha-types --test ontology_sealed_proof_reuse_whitebox`\n",
+    "ran_at": "2026-12-31T04:43:26Z"
+  },
+  "blackbox_repro": {
+    "cmd": "appsdk verify .",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "/ha-types/src/ontology/s4_execution.rs:368): near-duplicate function skeleton `into_parts` (57 tokens) and `into_parts` (69 tokens): 5-gram jaccard=1.00 | remediation: Extract shared logic or reuse an existing operator (`appsdk catalog search into_parts`); if splitting a chip, use `chip-change-gate record-split` / `verify-split`. || [REUSE_CODE_DUPLICATE fp=6a5ea4dd3e1c3c4f] crates/ha-types/src/ontology/s4_execution.rs:100 (related: crates/ha-types/src/ontology/s4_execution.rs:308): near-duplicate function skeleton `mint` (57 tokens) and `mint` (69 tokens): 5-gram jaccard=1.00 | remediation: Extract shared logic or reuse an existing operator (`appsdk catalog search mint`); if splitting a chip, use `chip-change-gate record-split` / `verify-split`. || [REUSE_CODE_DUPLICATE fp=b95598fbdb2edc1e] crates/ha-types/src/ontology/s4_execution.rs:150 (related: crates/ha-types/src/ontology/s4_execution.rs:368): near-duplicate function skeleton `into_parts` (57 tokens) and `into_parts` (69 tokens): 5-gram jaccard=1.00 | remediation: Extract shared logic or reuse an existing operator (`appsdk catalog search into_parts`); if splitting a chip, use `chip-change-gate record-split` / `verify-split`.\n",
+    "ran_at": "2026-12-31T04:43:37Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/fix-ontology-reuse-target cargo test -p ha-types --test ontology_sealed_proof_reuse_whitebox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest ontology_sealed_mint_and_into_parts_use_shared_macros ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/fix-ontology-reuse-verify-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.38s\n     Running tests/ontology_sealed_proof_reuse_whitebox.rs (/Volumes/extension/tmp/humanagent/fix-ontology-reuse-target/debug/deps/ontology_sealed_proof_reuse_whitebox-faed23bddde62fe6)\n",
+    "ran_at": "2026-12-31T04:44:57Z"
+  },
+  "blackbox_green": {
+    "cmd": "appsdk verify .",
+    "exit_code": 0,
+    "stdout_tail": "st telemetry_inbox_and_sse_hygiene_blackbox --test dsh_high_priority_borrowings_blackbox --test active_turn_timeout_and_conclusion_race_blackbox && cargo test -p ha-runtime --test ontology_gates gate_bug_ && cargo test -p ha-runtime --test kv_cache_multi_agent_blackbox && cargo test -p ha-server --test bug_regression_blackbox && cargo test -p ha-server --test pdp_pep_permission_blackbox && cargo test -p ha-server --test step4_sse_resume_blackbox --test durable_runtime_empirical_blackbox && pnpm run verify:self-proof && pnpm run test:ui:syntax && pnpm run test:ui:behavior && pnpm run test:ui:design && node --test tests/ui/v2-sidebar-role-taxonomy-blackbox.test.mjs tests/ui/v2-transient-retry-error-blackbox.test.mjs\",\"blackbox_test_status\":\"configured\",\"config\":\"crates/ha-config\",\"evidence_scope\":\"project_layout\",\"operators\":\"crates/ha-operators\",\"project_id\":\"humanagent\",\"project_root\":\".\",\"requirements_version\":35,\"reuse_baseline_count\":365,\"reuse_findings_count\":0,\"reuse_status\":\"clean\",\"reuse_waiver_count\":0,\"skeleton\":\"crates/ha-runtime\",\"status\":\"ok\",\"verification_feature_count\":9,\"verification_skill\":\".agents/skills/verify-humanagent\",\"verification_skill_status\":\"configured\"}\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T04:45:07Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T04:45:11Z",
+  "bug_bound_at": "2026-12-31T04:43:41Z",
+  "verified_at": "2026-12-31T04:45:11Z"
+}

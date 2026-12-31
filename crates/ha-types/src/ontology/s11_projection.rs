@@ -332,53 +332,49 @@ pub struct ValidatedBoardProjectionScope {
 }
 
 impl ValidatedBoardProjectionScope {
-    pub fn mint(_seal: SubjectMintSeal, input: ValidatedBoardProjectionScopeInput) -> Self {
-        Self {
-            mode: input.mode,
-            scope: input.scope,
-            scoped_project: input.scoped_project,
-            can_query_foreign_project_scope: input.can_query_foreign_project_scope,
-            can_see_foreign_projects: input.can_see_foreign_projects,
-            section: input.section,
-            need_overview: input.need_overview,
-            need_board: input.need_board,
-            need_members: input.need_members,
-            need_graph: input.need_graph,
-            root_task_id: input.root_task_id,
-            viewer_agent_key: input.viewer_agent_key,
-            boot_check: input.boot_check,
-            include_tickets: input.include_tickets,
-            history_limit: input.history_limit,
-            history_offset: input.history_offset,
-            done_limit: input.done_limit,
-            done_offset: input.done_offset,
-            deliverables_limit: input.deliverables_limit,
-        }
-    }
+    crate::sealed_mint_fn!(ValidatedBoardProjectionScopeInput {
+        mode,
+        scope,
+        scoped_project,
+        can_query_foreign_project_scope,
+        can_see_foreign_projects,
+        section,
+        need_overview,
+        need_board,
+        need_members,
+        need_graph,
+        root_task_id,
+        viewer_agent_key,
+        boot_check,
+        include_tickets,
+        history_limit,
+        history_offset,
+        done_limit,
+        done_offset,
+        deliverables_limit,
+    });
 
-    pub fn into_parts(self) -> ValidatedBoardProjectionScopeInput {
-        ValidatedBoardProjectionScopeInput {
-            mode: self.mode,
-            scope: self.scope,
-            scoped_project: self.scoped_project,
-            can_query_foreign_project_scope: self.can_query_foreign_project_scope,
-            can_see_foreign_projects: self.can_see_foreign_projects,
-            section: self.section,
-            need_overview: self.need_overview,
-            need_board: self.need_board,
-            need_members: self.need_members,
-            need_graph: self.need_graph,
-            root_task_id: self.root_task_id,
-            viewer_agent_key: self.viewer_agent_key,
-            boot_check: self.boot_check,
-            include_tickets: self.include_tickets,
-            history_limit: self.history_limit,
-            history_offset: self.history_offset,
-            done_limit: self.done_limit,
-            done_offset: self.done_offset,
-            deliverables_limit: self.deliverables_limit,
-        }
-    }
+    crate::sealed_into_parts_fn!(ValidatedBoardProjectionScopeInput {
+        mode,
+        scope,
+        scoped_project,
+        can_query_foreign_project_scope,
+        can_see_foreign_projects,
+        section,
+        need_overview,
+        need_board,
+        need_members,
+        need_graph,
+        root_task_id,
+        viewer_agent_key,
+        boot_check,
+        include_tickets,
+        history_limit,
+        history_offset,
+        done_limit,
+        done_offset,
+        deliverables_limit,
+    });
 }
 
 /// Purely derived per-task board projection metadata emitted inside `AdmittedBoardProjection`.
@@ -491,39 +487,37 @@ pub struct AdmittedBoardProjection {
 }
 
 impl AdmittedBoardProjection {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedBoardProjectionInput) -> Self {
-        Self {
-            mode: input.mode,
-            scope: input.scope,
-            scoped_project: input.scoped_project,
-            can_query_foreign_project_scope: input.can_query_foreign_project_scope,
-            can_see_foreign_projects: input.can_see_foreign_projects,
-            section: input.section,
-            need_overview: input.need_overview,
-            need_board: input.need_board,
-            need_members: input.need_members,
-            need_graph: input.need_graph,
-            root_task_id: input.root_task_id,
-            viewer_agent_key: input.viewer_agent_key,
-            boot_check: input.boot_check,
-            include_tickets: input.include_tickets,
-            tasks_version: input.tasks_version,
-            history_limit: input.history_limit,
-            history_offset: input.history_offset,
-            done_limit: input.done_limit,
-            done_offset: input.done_offset,
-            deliverables_limit: input.deliverables_limit,
-            goal_stage: input.goal_stage,
-            authoritative_status: input.authoritative_status,
-            global_live_count: input.global_live_count,
-            global_waiting_count: input.global_waiting_count,
-            active_project_count: input.active_project_count,
-            lane_counts: input.lane_counts,
-            center_counts: input.center_counts,
-            in_flight_ticket_ids: input.in_flight_ticket_ids,
-            projected_tasks: input.projected_tasks,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedBoardProjectionInput {
+        mode,
+        scope,
+        scoped_project,
+        can_query_foreign_project_scope,
+        can_see_foreign_projects,
+        section,
+        need_overview,
+        need_board,
+        need_members,
+        need_graph,
+        root_task_id,
+        viewer_agent_key,
+        boot_check,
+        include_tickets,
+        tasks_version,
+        history_limit,
+        history_offset,
+        done_limit,
+        done_offset,
+        deliverables_limit,
+        goal_stage,
+        authoritative_status,
+        global_live_count,
+        global_waiting_count,
+        active_project_count,
+        lane_counts,
+        center_counts,
+        in_flight_ticket_ids,
+        projected_tasks,
+    });
 
     pub fn mode(&self) -> BoardProjectionMode { self.mode }
     pub fn scope(&self) -> &BoardScopeRef { &self.scope }
@@ -559,39 +553,37 @@ impl AdmittedBoardProjection {
         self.authoritative_status
     }
 
-    pub fn into_parts(self) -> AdmittedBoardProjectionInput {
-        AdmittedBoardProjectionInput {
-            mode: self.mode,
-            scope: self.scope,
-            scoped_project: self.scoped_project,
-            can_query_foreign_project_scope: self.can_query_foreign_project_scope,
-            can_see_foreign_projects: self.can_see_foreign_projects,
-            section: self.section,
-            need_overview: self.need_overview,
-            need_board: self.need_board,
-            need_members: self.need_members,
-            need_graph: self.need_graph,
-            root_task_id: self.root_task_id,
-            viewer_agent_key: self.viewer_agent_key,
-            boot_check: self.boot_check,
-            include_tickets: self.include_tickets,
-            tasks_version: self.tasks_version,
-            history_limit: self.history_limit,
-            history_offset: self.history_offset,
-            done_limit: self.done_limit,
-            done_offset: self.done_offset,
-            deliverables_limit: self.deliverables_limit,
-            goal_stage: self.goal_stage,
-            authoritative_status: self.authoritative_status,
-            global_live_count: self.global_live_count,
-            global_waiting_count: self.global_waiting_count,
-            active_project_count: self.active_project_count,
-            lane_counts: self.lane_counts,
-            center_counts: self.center_counts,
-            in_flight_ticket_ids: self.in_flight_ticket_ids,
-            projected_tasks: self.projected_tasks,
-        }
-    }
+    crate::sealed_into_parts_fn!(AdmittedBoardProjectionInput {
+        mode,
+        scope,
+        scoped_project,
+        can_query_foreign_project_scope,
+        can_see_foreign_projects,
+        section,
+        need_overview,
+        need_board,
+        need_members,
+        need_graph,
+        root_task_id,
+        viewer_agent_key,
+        boot_check,
+        include_tickets,
+        tasks_version,
+        history_limit,
+        history_offset,
+        done_limit,
+        done_offset,
+        deliverables_limit,
+        goal_stage,
+        authoritative_status,
+        global_live_count,
+        global_waiting_count,
+        active_project_count,
+        lane_counts,
+        center_counts,
+        in_flight_ticket_ids,
+        projected_tasks,
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -670,29 +662,25 @@ pub struct ValidatedBugViewInputs {
 }
 
 impl ValidatedBugViewInputs {
-    pub fn mint(_seal: SubjectMintSeal, input: ValidatedBugViewInput) -> Self {
-        Self {
-            project: input.project,
-            kind_filter: input.kind_filter,
-            include_closed: input.include_closed,
-            status_group: input.status_group,
-            query: input.query,
-            limit: input.limit,
-            offset: input.offset,
-        }
-    }
+    crate::sealed_mint_fn!(ValidatedBugViewInput {
+        project,
+        kind_filter,
+        include_closed,
+        status_group,
+        query,
+        limit,
+        offset,
+    });
 
-    pub fn into_parts(self) -> ValidatedBugViewInput {
-        ValidatedBugViewInput {
-            project: self.project,
-            kind_filter: self.kind_filter,
-            include_closed: self.include_closed,
-            status_group: self.status_group,
-            query: self.query,
-            limit: self.limit,
-            offset: self.offset,
-        }
-    }
+    crate::sealed_into_parts_fn!(ValidatedBugViewInput {
+        project,
+        kind_filter,
+        include_closed,
+        status_group,
+        query,
+        limit,
+        offset,
+    });
 }
 
 /// Read-model representation of one `BugOp` capability derived from `BugRecord`.
@@ -763,19 +751,17 @@ pub struct AdmittedBugViewProjection {
 }
 
 impl AdmittedBugViewProjection {
-    pub fn mint(_seal: SubjectMintSeal, input: AdmittedBugViewProjectionInput) -> Self {
-        Self {
-            project: input.project,
-            kind_filter: input.kind_filter,
-            include_closed: input.include_closed,
-            query: input.query,
-            total_matched: input.total_matched,
-            has_more: input.has_more,
-            counts: input.counts,
-            items: input.items,
-            dispatch_gates: input.dispatch_gates,
-        }
-    }
+    crate::sealed_mint_fn!(AdmittedBugViewProjectionInput {
+        project,
+        kind_filter,
+        include_closed,
+        query,
+        total_matched,
+        has_more,
+        counts,
+        items,
+        dispatch_gates,
+    });
 
     pub fn project(&self) -> Option<&ProjectScopeId> { self.project.as_ref() }
     pub fn kind_filter(&self) -> Option<&BugKind> { self.kind_filter.as_ref() }
@@ -787,19 +773,17 @@ impl AdmittedBugViewProjection {
     pub fn items(&self) -> &[ProjectedBugViewItem] { &self.items }
     pub fn dispatch_gates(&self) -> &[ProjectedBugDispatchGateStatus] { &self.dispatch_gates }
 
-    pub fn into_parts(self) -> AdmittedBugViewProjectionInput {
-        AdmittedBugViewProjectionInput {
-            project: self.project,
-            kind_filter: self.kind_filter,
-            include_closed: self.include_closed,
-            query: self.query,
-            total_matched: self.total_matched,
-            has_more: self.has_more,
-            counts: self.counts,
-            items: self.items,
-            dispatch_gates: self.dispatch_gates,
-        }
-    }
+    crate::sealed_into_parts_fn!(AdmittedBugViewProjectionInput {
+        project,
+        kind_filter,
+        include_closed,
+        query,
+        total_matched,
+        has_more,
+        counts,
+        items,
+        dispatch_gates,
+    });
 }
 
 /// Cold read-only runtime state injected into `S11_DEAD_UPSTREAM_AUDIT_PROJECTION` via `&Context`.

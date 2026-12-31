@@ -65,9 +65,12 @@ fn s4_and_s5_proof_structs_use_mint_seal_and_into_parts() {
             ][..],
         ),
     ] {
+        let seal_src =
+            fs::read_to_string(repo_root().join("crates/ha-types/src/ontology/seal.rs")).unwrap();
+        let macro_mint_sealed = seal_src.contains("pub fn mint(_seal: $crate::ontology::SubjectMintSeal");
         assert!(
-            src.contains("SubjectMintSeal"),
-            "{file_label} must reference SubjectMintSeal"
+            src.contains("SubjectMintSeal") || (src.contains("sealed_mint_fn!(") && macro_mint_sealed),
+            "{file_label} must enforce SubjectMintSeal directly or via sealed_mint_fn!"
         );
         for name in structs {
             let impl_marker = format!("impl {name}");
@@ -76,12 +79,14 @@ fn s4_and_s5_proof_structs_use_mint_seal_and_into_parts() {
                 .unwrap_or_else(|| panic!("{file_label} missing `{impl_marker}`"));
             let section = &src[start..];
             assert!(
-                section.contains("pub fn mint(_seal: SubjectMintSeal"),
-                "{file_label} `{name}` must expose `pub fn mint(_seal: SubjectMintSeal, ...)`"
+                section.contains("pub fn mint(_seal: SubjectMintSeal")
+                    || (section.contains("sealed_mint_fn!(") && macro_mint_sealed),
+                "{file_label} `{name}` must expose `pub fn mint(_seal: SubjectMintSeal, ...)` directly or via `sealed_mint_fn!`"
             );
             assert!(
-                section.contains("pub fn into_parts(self)"),
-                "{file_label} `{name}` must expose `pub fn into_parts(self)`"
+                section.contains("pub fn into_parts(self)")
+                    || section.contains("sealed_into_parts_fn!("),
+                "{file_label} `{name}` must expose `pub fn into_parts(self)` directly or via `sealed_into_parts_fn!`"
             );
         }
     }
