@@ -1,0 +1,72 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/wave2a-egress-g14-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0254",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0254.json",
+    "crates/ha-operators/src/subjects/s4_execution/close_turn.rs",
+    "crates/ha-operators/tests/ontology_egress_g14_blackbox.rs",
+    "crates/ha-runtime/src/bugs.rs",
+    "crates/ha-runtime/src/task_lifecycle/dead_upstream.rs",
+    "crates/ha-runtime/src/task_lifecycle/mod.rs",
+    "crates/ha-types/build.rs",
+    "crates/ha-types/src/ontology/mod.rs",
+    "crates/ha-types/src/ontology/s11_projection.rs",
+    "crates/ha-types/tests/ontology_egress_g14_whitebox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave2a-egress-target cargo test -p ha-types --test ontology_egress_g14_whitebox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest ontology_id_types_support_explicit_egress_surface ... ok\ntest g14_ratchets_are_burned_to_zero_and_boxed_ports_are_sealed ... FAILED\n\nfailures:\n\n---- g14_ratchets_are_burned_to_zero_and_boxed_ports_are_sealed stdout ----\n\nthread 'g14_ratchets_are_burned_to_zero_and_boxed_ports_are_sealed' (284572953) panicked at crates/ha-types/tests/ontology_egress_g14_whitebox.rs:71:5:\nALLOWED_G14_DEREF_TYPES must be burned down to &[]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    g14_ratchets_are_burned_to_zero_and_boxed_ports_are_sealed\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/wave2a-egress-g14-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.92s\n     Running tests/ontology_egress_g14_whitebox.rs (/Volumes/extension/tmp/humanagent/wave2a-egress-target/debug/deps/ontology_egress_g14_whitebox-e0e398c60a3380ae)\nerror: test failed, to rerun pass `-p ha-types --test ontology_egress_g14_whitebox`\n",
+    "ran_at": "2026-12-31T03:38:09Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave2a-egress-target cargo test -p ha-operators --test ontology_egress_g14_blackbox --offline",
+    "exit_code": 101,
+    "stdout_tail": "rc/ontology/mod.rs:312: `impl_ontology_str_ref!(BugArchiveRef, ...)` implicit egress unwrap is forbidden; expose an explicit boundary accessor instead.\nCOMPILE_GATE_VIOLATION [G14]: src/ontology/mod.rs:403: `impl_ontology_str_ref!(TicketCommitmentRef, ...)` implicit egress unwrap is forbidden; expose an explicit boundary accessor instead.\nCOMPILE_GATE_VIOLATION [G14]: src/ontology/mod.rs:664: implicit `Deref` egress unwrap on ontology type `CloseTurnRequest` is forbidden; expose an explicit boundary accessor instead.\nCOMPILE_GATE_VIOLATION [G14]: src/ontology/s11_projection.rs:507: implicit `Deref` egress unwrap on ontology type `DeadUpstreamAuditProjection` is forbidden; expose an explicit boundary accessor instead.\nCOMPILE_GATE_VIOLATION [G14]: src/ontology/s11_projection.rs:515: implicit `DerefMut` egress unwrap on ontology type `DeadUpstreamAuditProjection` is forbidden; expose an explicit boundary accessor instead.\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    ontology_directory_has_zero_g14_egress_violations_with_empty_allowlists\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "egatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.46s\n     Running tests/ontology_egress_g14_blackbox.rs (/Volumes/extension/tmp/humanagent/wave2a-egress-target/debug/deps/ontology_egress_g14_blackbox-4e9772bbfd94ac43)\nerror: test failed, to rerun pass `-p ha-operators --test ontology_egress_g14_blackbox`\n",
+    "ran_at": "2026-12-31T03:38:09Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave2a-egress-target cargo test -p ha-types --test ontology_egress_g14_whitebox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest ontology_id_types_support_explicit_egress_surface ... ok\ntest g14_ratchets_are_burned_to_zero_and_boxed_ports_are_sealed ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.40s\n     Running tests/ontology_egress_g14_whitebox.rs (/Volumes/extension/tmp/humanagent/wave2a-egress-target/debug/deps/ontology_egress_g14_whitebox-e0e398c60a3380ae)\n",
+    "ran_at": "2026-12-31T03:45:13Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave2a-egress-target cargo test -p ha-operators --test ontology_egress_g14_blackbox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest s4_close_turn_and_s11_dead_upstream_preserve_explicit_egress_behavior ... ok\ntest ontology_directory_has_zero_g14_egress_violations_with_empty_allowlists ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n\n",
+    "stderr_tail": "ncePlan {\n   |                 -------------- variants in this enum\n...\n39 |     DenyDelegatedChildren,\n   |     ^^^^^^^^^^^^^^^^^^^^^\n40 |     Deny(EngineeringAcceptanceFailureKind),\n   |     ^^^^\n   |\n   = note: `AcceptancePlan` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: variant `DenyOutsideRestrictedScope` is never constructed\n   --> crates/ha-operators/src/tool_ops/fs_sandbox/tables.rs:392:5\n    |\n388 | pub(crate) enum WorkspaceBoundaryVerdict {\n    |                 ------------------------ variant in this enum\n...\n392 |     DenyOutsideRestrictedScope,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `WorkspaceBoundaryVerdict` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-operators` (lib) generated 44 warnings (run `cargo fix --lib -p ha-operators` to apply 39 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s\n     Running tests/ontology_egress_g14_blackbox.rs (/Volumes/extension/tmp/humanagent/wave2a-egress-target/debug/deps/ontology_egress_g14_blackbox-4e9772bbfd94ac43)\n",
+    "ran_at": "2026-12-31T03:45:13Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 627,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 290,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T03:45:18Z",
+  "bug_bound_at": "2026-12-31T03:38:09Z",
+  "verified_at": "2026-12-31T03:45:18Z"
+}

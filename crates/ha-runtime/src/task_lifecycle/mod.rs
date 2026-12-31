@@ -1448,7 +1448,7 @@ pub async fn mutate_task_via_chip(
                 .as_deref()
                 .ok_or_else(|| "missing aligned directive for steer".to_string())?;
             let steered = rt
-                .steer_task(task_ref, dir_text, Vec::new())
+                .steer_task(task_ref.as_str(), dir_text, Vec::new())
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -1461,11 +1461,11 @@ pub async fn mutate_task_via_chip(
         }
         TaskMutationMode::PatchInPlace => {
             if admitted.unarchive_before_patch {
-                rt.set_task_archived(task_ref, false)
+                rt.set_task_archived(task_ref.as_str(), false)
                     .map_err(|e| e.to_string())?;
             }
             if admitted.reopen_before_patch {
-                rt.reopen_task_by_actor(task_ref, caller_agent_key)
+                rt.reopen_task_by_actor(task_ref.as_str(), caller_agent_key)
                     .map_err(|e| e.to_string())?;
             }
             let mut upd = BTreeMap::new();
@@ -1481,7 +1481,7 @@ pub async fn mutate_task_via_chip(
             if let Some(ref s) = admitted.patch_stage {
                 upd.insert("stage".into(), Value::String(s.clone()));
             }
-            rt.persist_task_update(task_ref, upd)
+            rt.persist_task_update(task_ref.as_str(), upd)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
                 "updated": true,

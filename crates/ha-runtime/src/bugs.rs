@@ -271,8 +271,8 @@ impl KernelRuntime {
                     .map_err(KernelError::Invalid)?;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let rec = BugRecord {
-                    bug_id: bug_ref.into(),
-                    project_id: admitted.project.into(),
+                    bug_id: bug_ref.as_str().to_string(),
+                    project_id: admitted.project.as_str().to_string(),
                     kind: admitted.kind,
                     title: admitted.title,
                     description: admitted.description,
