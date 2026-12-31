@@ -9,19 +9,43 @@ use ha_runtime::EffectivePermissionInput;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+static NODE_IDENTITY_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, Option<String>>>,
+> = std::sync::OnceLock::new();
+
+fn cached_node_identity_id(data_root: &std::path::Path) -> Option<String> {
+    let cache = NODE_IDENTITY_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(data_root) {
+            return hit.clone();
+        }
+    }
+    let loaded = crate::daemon::read_node_identity(data_root).map(|n| n.node_id);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(data_root.to_path_buf(), loaded.clone());
+    }
+    loaded
+}
+
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
-    let cluster = st.runtime.cluster_status();
-    let node = crate::daemon::read_node_identity(st.runtime.data_root());
-    let task_count = st.runtime.non_archived_task_count();
-    Json(json!({
-        "ok": true,
-        "engine": "rust",
-        "tasks": task_count,
-        "nodeId": node.as_ref().map(|n| n.node_id.clone()).unwrap_or(cluster.local_node_id),
-        "role": cluster.role,
-        "leaseEpoch": cluster.lease_epoch,
-        "activeCeoNodeId": cluster.active_ceo_node_id,
-    }))
+    let rt = std::sync::Arc::clone(&st.runtime);
+    let body = tokio::task::spawn_blocking(move || {
+        let cluster = rt.cluster_status();
+        let node_id = cached_node_identity_id(rt.data_root()).unwrap_or(cluster.local_node_id);
+        let task_count = rt.non_archived_task_count();
+        json!({
+            "ok": true,
+            "engine": "rust",
+            "tasks": task_count,
+            "nodeId": node_id,
+            "role": cluster.role,
+            "leaseEpoch": cluster.lease_epoch,
+            "activeCeoNodeId": cluster.active_ceo_node_id,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "health check worker failed" }));
+    Json(body)
 }
 
 
