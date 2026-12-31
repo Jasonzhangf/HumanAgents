@@ -399,6 +399,18 @@ async fn end_to_end_compaction_sends_full_checkpoints_and_backfills_before_tier2
     //    while legacy checkpoints are NOT rewritten during daily compaction (`edited_count == 0`).
     let snap_after = rt.store.rebuild_task_snapshot(&tid).expect("snap after");
     assert_eq!(snap_after.checkpoints.len(), 3);
+    for (checkpoint_id, marker) in [
+        (&id1, "LEGACY-FULL-EVIDENCE-1"),
+        (&id2, "LEGACY-FULL-EVIDENCE-2"),
+        (&saved.checkpoint_id, "NEW-CKPT-FULL-DETAIL"),
+    ] {
+        let retained = snap_after
+            .checkpoints
+            .iter()
+            .find(|checkpoint| &checkpoint.checkpoint_id == checkpoint_id)
+            .expect("checkpoint retained in rebuilt WAL snapshot");
+        assert!(retained.detail.contains(marker), "Tier-3 detail lost: {marker}");
+    }
     let saved_audit = audit_checkpoint_three_tier(&saved);
     assert!(
         saved_audit.is_complete,
@@ -422,13 +434,23 @@ async fn end_to_end_compaction_sends_full_checkpoints_and_backfills_before_tier2
         &journal_entries,
         &ha_operators::context_op::layers::HISTORY,
     );
-    assert_eq!(history_msgs.len(), 3);
-    for msg in &history_msgs[1..] {
-        assert!(
-            !msg.content.contains("<task-target-spec"),
-            "non-pointer <checkpoint-entry> must not duplicate <task-target-spec>: {}",
-            msg.content
-        );
+    // Semantic compaction retains Tier-3 evidence in WAL/read-trace, but only the
+    // post-compaction spine belongs in current model input.
+    assert_eq!(history_msgs.len(), 1);
+    assert!(history_msgs[0]
+        .content
+        .contains(&format!("<checkpoint-entry id=\"{}\"", saved.checkpoint_id)));
+    assert_eq!(saved.compaction_status, CheckpointCompactionStatus::Compacted);
+    for (idx, msg) in history_msgs.iter().enumerate() {
+        assert!(!msg.content.contains("LEGACY-FULL-EVIDENCE-1"));
+        assert!(!msg.content.contains("LEGACY-FULL-EVIDENCE-2"));
+        if idx > 0 {
+            assert!(
+                !msg.content.contains("<task-target-spec"),
+                "non-pointer <checkpoint-entry> must not duplicate <task-target-spec>: {}",
+                msg.content
+            );
+        }
         assert!(
             msg.content.chars().count() < 2_000,
             "Tier-2 append-only entry must stay compact, got {} chars: {}",
@@ -436,16 +458,31 @@ async fn end_to_end_compaction_sends_full_checkpoints_and_backfills_before_tier2
             msg.content
         );
     }
-    // Folding boundary=1 turns the oldest checkpoint into Tier-1 reference header without full detail.
+    // A committed boundary inside the superseded prefix must not resurrect legacy bodies.
+    let superseded_boundary_msgs =
+        ha_operators::context_op::history::render_append_only_checkpoint_messages(
+            &snap_after.checkpoints,
+            snap_after.active_checkpoint_id.as_deref(),
+            1,
+            &journal_entries,
+            &ha_operators::context_op::layers::HISTORY,
+        );
+    assert_eq!(superseded_boundary_msgs, history_msgs);
+
+    // Folding boundary=1 on the current spine turns its oldest checkpoint into a
+    // Tier-1 reference header without full detail; superseded checkpoints stay in WAL.
+    let current_spine = [saved.clone()];
     let folded_msgs = ha_operators::context_op::history::render_append_only_checkpoint_messages(
-        &snap_after.checkpoints,
-        snap_after.active_checkpoint_id.as_deref(),
+        &current_spine,
+        Some(&saved.checkpoint_id),
         1,
         &journal_entries,
         &ha_operators::context_op::layers::HISTORY,
     );
     assert!(folded_msgs[0].content.contains("<historical-checkpoints-reference>"));
     assert!(!folded_msgs[0].content.contains("LEGACY-FULL-EVIDENCE-1"));
+    assert!(!folded_msgs[0].content.contains("LEGACY-FULL-EVIDENCE-2"));
+    assert!(!folded_msgs[0].content.contains("NEW-CKPT-FULL-DETAIL"));
 }
 
 #[tokio::test]
