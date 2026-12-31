@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/wave3b-snapshot-journal-status-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0256",
+  "root_cause_layer": "fsm_transition",
+  "covered_files": [
+    "crates/ha-store/src/snapshot.rs",
+    "crates/ha-types/src/task_journal_status.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave3b-target cargo test -p ha-types --test journal_status_mediation_whitebox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest journal_status_table_covers_closed_stopped_and_steered_statuses ... FAILED\n\nfailures:\n\n---- journal_status_table_covers_closed_stopped_and_steered_statuses stdout ----\n\nthread 'journal_status_table_covers_closed_stopped_and_steered_statuses' (284711384) panicked at crates/ha-types/tests/journal_status_mediation_whitebox.rs:15:9:\nshared Task journal status table must mediate ClosedSucceeded\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    journal_status_table_covers_closed_stopped_and_steered_statuses\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-types v0.1.0 (/Volumes/extension/playground/humanagent/wave3b-snapshot-journal-status-20261230/crates/ha-types)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.07s\n     Running tests/journal_status_mediation_whitebox.rs (/Volumes/extension/tmp/humanagent/wave3b-target/debug/deps/journal_status_mediation_whitebox-fd13db96d8bbf09b)\nerror: test failed, to rerun pass `-p ha-types --test journal_status_mediation_whitebox`\n",
+    "ran_at": "2026-12-31T03:42:52Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave3b-target cargo test -p ha-store --test journal_status_mediation_blackbox --offline",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest snapshot_reducers_delegate_task_status_to_shared_table ... FAILED\ntest steered_does_not_requeue_closed_or_succeeded_task ... ok\ntest closed_outcomes_fold_through_shared_status_table ... ok\n\nfailures:\n\n---- snapshot_reducers_delegate_task_status_to_shared_table stdout ----\n\nthread 'snapshot_reducers_delegate_task_status_to_shared_table' (284713813) panicked at crates/ha-store/tests/journal_status_mediation_blackbox.rs:35:9:\nsnapshot reducer must route through shared journal status table: closed_task_journal_trigger\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    snapshot_reducers_delegate_task_status_to_shared_table\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s\n\n",
+    "stderr_tail": "   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/wave3b-snapshot-journal-status-20261230/crates/ha-store)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.32s\n     Running tests/journal_status_mediation_blackbox.rs (/Volumes/extension/tmp/humanagent/wave3b-target/debug/deps/journal_status_mediation_blackbox-3246deeb177ea2f2)\nerror: test failed, to rerun pass `-p ha-store --test journal_status_mediation_blackbox`\n",
+    "ran_at": "2026-12-31T03:42:58Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave3b-target cargo test -p ha-types --test journal_status_mediation_whitebox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest journal_status_table_covers_closed_stopped_and_steered_statuses ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s\n     Running tests/journal_status_mediation_whitebox.rs (/Volumes/extension/tmp/humanagent/wave3b-target/debug/deps/journal_status_mediation_whitebox-fd13db96d8bbf09b)\n",
+    "ran_at": "2026-12-31T03:44:11Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/wave3b-target cargo test -p ha-store --test journal_status_mediation_blackbox --offline",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest snapshot_reducers_delegate_task_status_to_shared_table ... ok\ntest steered_does_not_requeue_closed_or_succeeded_task ... ok\ntest closed_outcomes_fold_through_shared_status_table ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/journal_status_mediation_blackbox.rs (/Volumes/extension/tmp/humanagent/wave3b-target/debug/deps/journal_status_mediation_blackbox-3246deeb177ea2f2)\n",
+    "ran_at": "2026-12-31T03:44:12Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 627,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 291,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T03:44:16Z",
+  "bug_bound_at": "2026-12-31T03:44:11Z",
+  "verified_at": "2026-12-31T03:44:16Z"
+}
