@@ -9,6 +9,34 @@ user-invocable: true
 
 Verifies HumanAgent's **Durable Multi-Agent Runtime** (`humanagent-rs` daemon, CLI, PDP/PEP project isolation, Append-Only WAL boot recovery, Cold Archive `.pack.jsonl.idx` transparent readback, and V2 Rust/WASM UI projection) strictly through isolated public entry points. Always follow the `Launch -> Doctor -> Drive -> Evidence -> Cleanup` loop.
 
+## Terminal compaction (real daemon, scripted Responses SSE)
+
+From the repository root on the verification Mac, run:
+
+```sh
+python3 .agents/skills/verify-humanagent/scripts/terminal-compaction.py ~/.local/bin/humanagent-rs
+```
+
+Substitute the absolute candidate binary path to verify before release. Append `end`, `end-save`, `close-save`, `close-identical`, `ui` or `ui-race` to isolate a failure. Use the full run for acceptance. Each case launches its own daemon, checks health, creates a workspace, and drives session `main` with isolated HOME and data under `/Volumes/extension/tmp/humanagent`. The script terminates only its child daemon and removes its temporary directory. Capture stdout/stderr and exit status. Exit zero requires all selected cases to pass.
+
+After the candidate commit is immutable and its binary is built, retain independently reviewable evidence with this full-run command (replace the binary path; use a new evidence directory on each run):
+
+```sh
+python3 .agents/skills/verify-humanagent/scripts/terminal-compaction.py /absolute/path/to/candidate/humanagent-rs \
+  --candidate-commit IMMUTABLE_INTEGRATED_COMMIT \
+  --evidence-dir /Volumes/extension/tmp/humanagent/bug0241-candidate-proof
+```
+
+`--evidence-dir` must be a new directory below `/Volumes/extension/tmp/humanagent/`, outside the repository. Pass the actual immutable integrated commit to `--candidate-commit`; each case's `result.json` records that exact supplied source identity and `binaryVersion` from the isolated daemon's `X-HA-Daemon-Version` health response header (this is a receipt, not independent binary-to-source attestation). The harness does not invoke the unsupported binary `--version` option. Run the same command from an extracted immutable Git archive root; it needs no Git metadata or source-identity lookup. With no case names, it still runs all six cases. Each case retains `health.json` (HTTP status, response headers and body), `requests.json` (provider request bodies and task projections at resumed request arrival), `settled-task.json`, `result.json`, `server.log`, `http-stop.json` for HTTP stop cases, and the isolated runtime `data/` including WAL and chat records. The copy occurs after child-daemon exit on success or verification failure. The scratch runtime still gets removed. Without this option, cleanup behavior is unchanged. A failed case's result and available artifacts are diagnostic evidence, not acceptance. No daemon/build is needed for `--help`.
+
+The resumed-input assertion rejects embedded checkpoint-control JSON matching the seeded save and `turn.end` payloads and raw semantic JSON matching this probe's summary schema and values. It does not reject unrelated JSON. Fresh prose facts, artifacts and summary must still be present; obsolete markers must be absent.
+
+- Only the tool-free semantic request receives JSON. Obsolete facts and artifacts belong to the previous archive, not the staged save. The staged save omits verified facts to request atomic compaction rather than direct reset. Its distinct artifact must survive.
+- `turn.end` must persist the distinct `userSummary` as an assistant chat record for the same task. Tool arguments are not delivery evidence. For `end` (no staged save) and `end-save` (staged save), wait for semantic settlement and delivery, then reopen that task in `main`. No extra request may precede reopen. At the first resumed tools request, the same compacted checkpoint must be active. Its input must contain the fresh summary, facts and artifacts (including the staged artifact when present), without obsolete facts or artifacts.
+- Both close cases issue save and `task.close` in one model response; one uses identical summaries.
+- UI stop uses the HTTP `stop_agent` operation, then explicitly reopens the stopped task with `op=reopen` (a second chat can create another task). Neither `ui` nor `ui-race` clicks a frontend control; a frontend-click claim requires a separate browser/UI test. The first resumed model request is held without SSE while the probe checks the active compacted checkpoint and fresh input. A pending tip, serialized JSON fact or replay of obsolete markers fails the probe. This verifies the settled reopen path, not a forced pending race.
+- `ui-race` samples the stopped pending tip before reopen, posts `op=reopen` while holding the semantic model response, fails if any observable tools request arrives before release, then releases the response. The first observable tools request must already show the compacted checkpoint as active and compacted with the same pending tip as parent, and its input must carry the fresh facts, artifacts, and summary without any previous archive markers. This checks the reopen barrier, not merely eventual settle.
+
 ## Repository tooling verification
 
 For hook, chip gate, scanner, or affected-CI changes, use the separate [repository tooling recipe](features/repository-tooling.md). It runs the real Bash hooks and CI selector without starting a daemon or changing the Git index. Hook wiring tests do not replace canonical Feature lifecycle and exact-tree proof tests. The [tooling contract](../../../docs/implementation/repository-chip-tooling-contract.md) defines the supported message-file and candidate identity boundaries.

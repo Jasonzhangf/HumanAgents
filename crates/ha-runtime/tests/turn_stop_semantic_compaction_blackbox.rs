@@ -301,12 +301,21 @@ async fn staged_save_turn_end_reopens_with_fresh_semantics_in_first_model_input(
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     };
     srv.abort();
-    drop(std::fs::remove_dir_all(&dir));
     let missing: Vec<_> = comp.key_facts.iter().chain(&comp.artifacts)
         .chain(std::iter::once(&comp.summary))
         .filter(|field| !input.contains(field.as_str())).collect();
     assert!(missing.is_empty(), "stored but missing from first reopened input: {missing:?}");
     // KeepUnchanged lifecycle preserves the prior KV prefix; fresh compacted fields must still be present.
+    let chat_raw: String = std::fs::read_dir(dir.join("chat"))
+        .expect("chat dir")
+        .flatten()
+        .map(|ent| std::fs::read_to_string(ent.path()).unwrap_or_default())
+        .collect();
+    assert!(chat_raw.contains("Stopped after recording progress 241."),
+        "userSummary must remain persisted to chat independently of raw terminal exchange");
+    assert!(!input.contains(r#""name":"turn.end""#), "replayed raw terminal call: {input}");
+    assert!(!input.contains(r#""call_id":"finish""#), "replayed terminal call/result pair: {input}");
+    drop(std::fs::remove_dir_all(&dir));
 }
 
 #[tokio::test]
