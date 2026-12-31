@@ -1171,7 +1171,10 @@ pub async fn get_chat_history(
 
         let (incremental, messages, has_more_before, oldest_seq): (bool, Vec<Value>, bool, u64) =
             if let Some(before) = q.before_seq {
-                let older_owned = if folded.total_effective_len > 200 && before <= first_seq {
+                let in_window_count = raw_msgs.iter().filter(|m| m.seq < before).count();
+                let older_owned = if folded.total_effective_len > raw_msgs.len()
+                    && (before <= first_seq || in_window_count < limit)
+                {
                     Some(rt.read_chat_history_before_seq_for_session(
                         Some(&eff_agent_key),
                         Some(&resolved_session_id),

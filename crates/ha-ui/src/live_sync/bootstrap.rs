@@ -614,6 +614,42 @@ pub(crate) fn chat_history_url(
     )
 }
 
+pub(crate) fn trim_session_slot_to_tail(
+    store: &mut UiV2AppStore,
+    agent_key: &str,
+    session_id: Option<&str>,
+) {
+    let resolved_sid = ha_types::normalize_session_id(session_id);
+    let slot_key = ha_types::effective_session_slot_key(agent_key, Some(&resolved_sid));
+    let mut trimmed_turns: Option<Vec<ConversationTurnEntry>> = None;
+    on_some(store.session_turns.get_mut(&slot_key), |existing| {
+        when(existing.len() > SESSION_INITIAL_TAIL_LIMIT, || {
+            let drop_n = existing.len() - SESSION_INITIAL_TAIL_LIMIT;
+            existing.drain(0..drop_n);
+            trimmed_turns = Some(existing.clone());
+        });
+    });
+    on_some(trimmed_turns, |turns| {
+        on_some(turns.iter().filter_map(|t| t.seq).next(), |new_min| {
+            store.chat_oldest_seq.insert(slot_key.clone(), new_min);
+        });
+        store.chat_has_more.insert(slot_key.clone(), true);
+        when(ha_types::is_main_session_id(&resolved_sid), || {
+            let is_ceo_agent = agent_key == store.ceo_agent_key || agent_key == "global:ceo";
+            when(is_ceo_agent, || {
+                store.ceo_turns = turns.clone();
+            });
+            when(!is_ceo_agent, || {
+                on_some(agent_key.split_once(':'), |(proj_id, role_part)| {
+                    when(role_part == "explicit", || {
+                        store.project_turns.insert(proj_id.to_string(), turns.clone());
+                    });
+                });
+            });
+        });
+    });
+}
+
 pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
     let Some(()) = (!(!store.live_sync_enabled || agent_key.trim().is_empty())).then_some(()) else { return; };
     let enc = urlencode_component(agent_key.trim());
@@ -630,12 +666,14 @@ pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
     push_get_effect(
         store,
         &format!("agent_state:{agent_key}"),
-        &format!("api/agents/{enc}/state"),
+        &format!("api/agents/{enc}/state?completedLimit=0&includeInbox=false&includeTickets=false"),
     );
-    push_get_effect(
-        store,
-        &format!("debug_ctx:{agent_key}"),
-        &format!("api/agents/{enc}/debug-context"),
+    when(
+        store.drawer.drawer_open
+            && store.drawer.drawer_kind == crate::ops::DrawerKind::ContextLayers,
+        || {
+            refresh_debug_context(store, None);
+        },
     );
     let queue_url = mux_opt_lazy(
         sid_opt.as_deref(),
@@ -826,20 +864,32 @@ pub fn queue_swarm_board_for_root_task(store: &mut UiV2AppStore, root_task_id: &
 
 pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_agent_key: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let sid_opt = (explicit_agent_key == store.active_agent_key
+        && !store.active_session_id.trim().is_empty())
+    .then(|| store.active_session_id.clone());
+    trim_session_slot_to_tail(store, explicit_agent_key, sid_opt.as_deref());
     queue_session_hydration(store, explicit_agent_key);
     queue_mcp_hydration(store);
     queue_skills_hydration(store);
-    let enc_pid = urlencode_component(project_id);
-    push_get_effect(
-        store,
-        &format!("design:{project_id}"),
-        &format!("design/list?projectId={enc_pid}"),
-    );
-    queue_project_swarm_board(store);
+    when(store.active_center_tab == "design", || {
+        let enc_pid = urlencode_component(project_id);
+        push_get_effect(
+            store,
+            &format!("design:{project_id}"),
+            &format!("design/list?projectId={enc_pid}"),
+        );
+    });
+    when(store.active_center_tab == "board", || {
+        queue_project_swarm_board(store);
+    });
 }
 
 pub fn on_session_selected(store: &mut UiV2AppStore, agent_key: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let sid_opt = (agent_key == store.active_agent_key
+        && !store.active_session_id.trim().is_empty())
+    .then(|| store.active_session_id.clone());
+    trim_session_slot_to_tail(store, agent_key, sid_opt.as_deref());
     queue_session_hydration(store, agent_key);
 }
 

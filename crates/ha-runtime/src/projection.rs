@@ -118,6 +118,9 @@ pub fn compact_snapshot_for_list_preserving_active_plan(snap: &mut ha_types::Tas
         })
         .collect();
     ha_operators::projection_op::compact_snapshot_for_list(snap);
+    if let Some(ckpt) = snap.checkpoint.as_mut() {
+        ckpt.workspace_fingerprint = None;
+    }
     snap.plan_steps = active_plan_steps;
 }
 
@@ -1994,20 +1997,72 @@ impl KernelRuntime {
                 }
             }
         }
-        let raw = self.store.replay(&path);
-        let ctx = ChatJournalFoldPlanContext {
-            raw_entries: &raw,
-            policy: &DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE,
+        const CHAT_TAIL_FAST_MAX_BYTES: u64 = 512 * 1024;
+        const CHAT_TAIL_FAST_MAX_ENTRIES: usize = 256;
+        let file_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let fast_folded = if file_len > CHAT_TAIL_FAST_MAX_BYTES {
+            let tail_raw = self.store.replay_tail(
+                &path,
+                CHAT_TAIL_FAST_MAX_ENTRIES,
+                CHAT_TAIL_FAST_MAX_BYTES,
+            );
+            let has_rollback = tail_raw.iter().any(|e| e.kind == "chat.rollback");
+            let has_reset_boundary = tail_raw.iter().any(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "chat.clear" | "chat.session_new" | "chat.compact"
+                )
+            });
+            if !tail_raw.is_empty() && !has_rollback {
+                let ctx = ChatJournalFoldPlanContext {
+                    raw_entries: &tail_raw,
+                    policy: &DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE,
+                };
+                let mut candidate = s11_chat_journal_fold_and_dedupe_plan()
+                    .run(
+                        &ctx,
+                        ChatJournalFoldPlanRequest {
+                            before_seq_cutoff: None,
+                            apply_tail_window: true,
+                        },
+                    )
+                    .expect("S11ChatJournalFoldAndDedupePlan is infallible");
+                if !candidate.tail_entries.is_empty() {
+                    if !has_reset_boundary {
+                        candidate.total_effective_len = candidate.total_effective_len.max(
+                            DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE.folded_tail_window + 1,
+                        );
+                    }
+                    Some(candidate)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
         };
-        let folded = s11_chat_journal_fold_and_dedupe_plan()
-            .run(
-                &ctx,
-                ChatJournalFoldPlanRequest {
-                    before_seq_cutoff: None,
-                    apply_tail_window: true,
-                },
-            )
-            .expect("S11ChatJournalFoldAndDedupePlan is infallible");
+        let folded = match fast_folded {
+            Some(f) => f,
+            None => {
+                let raw = self.store.replay(&path);
+                let ctx = ChatJournalFoldPlanContext {
+                    raw_entries: &raw,
+                    policy: &DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE,
+                };
+                let out = s11_chat_journal_fold_and_dedupe_plan()
+                    .run(
+                        &ctx,
+                        ChatJournalFoldPlanRequest {
+                            before_seq_cutoff: None,
+                            apply_tail_window: true,
+                        },
+                    )
+                    .expect("S11ChatJournalFoldAndDedupePlan is infallible");
+                out
+            }
+        };
         let snap = Arc::new(folded);
         {
             let mut guard = self

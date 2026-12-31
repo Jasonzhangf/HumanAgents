@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="5698137d2a829f87" />
+  <meta name="ha-ui-build-id" content="a3e6856694aebe1b" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -131,8 +131,11 @@
     let endpointHealthFailures = 0;
     let streamStickyBottom = true;
     let forcePinBottomNext = false;
+    let pendingInitialBottomPin = true;
     let olderChatLoading = false;
     let pendingPrependAnchor = null;
+    let lastOlderChatTriggeredAt = 0;
+    let olderChatFallbackTimer = 0;
     let streamResizeObserver = null;
     let streamResizeFeed = null;
     let lastUserScrollInputAt = 0;
@@ -141,11 +144,53 @@
     let lastObservedStreamScrollTop = 0;
     const STREAM_REATTACH_BOTTOM_PX = 12;
     const STREAM_UPWARD_GRACE_MS = 500;
+    function clearOlderChatFallbackTimer() {
+      if (olderChatFallbackTimer) {
+        clearTimeout(olderChatFallbackTimer);
+        olderChatFallbackTimer = 0;
+      }
+    }
     function disengageStreamAutoScroll() {
       streamStickyBottom = false;
       forcePinBottomNext = false;
+      pendingInitialBottomPin = false;
       lastUserUpwardScrollAt = Date.now();
       lastUserScrollInputAt = lastUserUpwardScrollAt;
+    }
+    function scheduleInitialBottomSettle() {
+      const raf = typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame
+        : (fn) => setTimeout(fn, 16);
+      raf(() => {
+        const el = document.getElementById('ha-stream-scroll');
+        if (!el || el.querySelector('[data-drill-view]')) return;
+        if (streamStickyBottom && !scrollState.touching.stream && (Date.now() - lastUserUpwardScrollAt > STREAM_UPWARD_GRACE_MS)) {
+          setProgrammaticScrollTop(el, el.scrollHeight, 'stream');
+          lastObservedStreamScrollTop = el.scrollTop;
+        }
+      });
+    }
+    function triggerLoadOlderChat(streamEl) {
+      if (olderChatLoading) return false;
+      const el = streamEl || document.getElementById('ha-stream-scroll');
+      if (!el || !el.querySelector('button[data-ui-act="load-older-chat"]')) return false;
+      olderChatLoading = true;
+      streamStickyBottom = false;
+      forcePinBottomNext = false;
+      pendingInitialBottomPin = false;
+      lastOlderChatTriggeredAt = Date.now();
+      pendingPrependAnchor = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+      clearOlderChatFallbackTimer();
+      olderChatFallbackTimer = setTimeout(() => {
+        olderChatFallbackTimer = 0;
+        olderChatLoading = false;
+        pendingPrependAnchor = null;
+      }, 12000);
+      dispatchAction({ act: 'load_older_chat' }, true);
+      return true;
     }
     let currentActiveAgentKey = '';
     const SCROLL_SETTLE_MS = 700;
@@ -2236,23 +2281,39 @@
                 const { prevScrollHeight, prevScrollTop } = pendingPrependAnchor;
                 pendingPrependAnchor = null;
                 olderChatLoading = false;
+                clearOlderChatFallbackTimer();
                 const nextTop = prevScrollTop + Math.max(0, scrollTarget.scrollHeight - prevScrollHeight);
                 setProgrammaticScrollTop(scrollTarget, nextTop, 'stream');
+                lastObservedStreamScrollTop = scrollTarget.scrollTop;
+                lastOlderChatTriggeredAt = Date.now();
               } else if (nextIsDrill && !inDrillView) {
                 setProgrammaticScrollTop(scrollTarget, 0, 'stream');
               } else if (nextIsPanelStage) {
                 // Panel stages (Board/History/Graph) reuse #ha-stream-scroll; reset the
                 // previous session's scrollTop so the panel is never left above the viewport.
                 streamStickyBottom = false;
+                pendingInitialBottomPin = false;
                 setProgrammaticScrollTop(scrollTarget, 0, 'stream');
               } else if (curIsPanelStage && !nextIsPanelStage) {
                 streamStickyBottom = true;
                 setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
+                if (scrollTarget.querySelector('.stream-turn-block')) {
+                  pendingInitialBottomPin = false;
+                  scheduleInitialBottomSettle();
+                }
               } else if (!nextIsDrill && inDrillView) {
                 streamStickyBottom = true;
                 setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
-              } else if (wasAtBottom && !nextIsDrill) {
+                if (scrollTarget.querySelector('.stream-turn-block')) {
+                  pendingInitialBottomPin = false;
+                  scheduleInitialBottomSettle();
+                }
+              } else if ((wasAtBottom || pendingInitialBottomPin) && !nextIsDrill) {
                 setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
+                if (scrollTarget.querySelector('.stream-turn-block')) {
+                  pendingInitialBottomPin = false;
+                  scheduleInitialBottomSettle();
+                }
               } else {
                 restoreScrollTopAfterSwap(scrollTarget, streamTop, 'stream', streamScrollTsBefore);
               }
@@ -2522,12 +2583,16 @@
                   const { prevScrollHeight, prevScrollTop } = pendingPrependAnchor;
                   pendingPrependAnchor = null;
                   olderChatLoading = false;
+                  clearOlderChatFallbackTimer();
                   const nextTop = prevScrollTop + Math.max(0, scrollTarget.scrollHeight - prevScrollHeight);
                   setProgrammaticScrollTop(scrollTarget, nextTop, 'stream');
+                  lastObservedStreamScrollTop = scrollTarget.scrollTop;
+                  lastOlderChatTriggeredAt = Date.now();
                 } else if (nextIsDrill && !inDrillView) {
                   setProgrammaticScrollTop(scrollTarget, 0, 'stream');
                 } else if (nextIsPanelStage) {
                   streamStickyBottom = false;
+                  pendingInitialBottomPin = false;
                   if (!curIsPanelStage || curStageTab !== nextStageTab) {
                     setProgrammaticScrollTop(scrollTarget, 0, 'stream');
                   } else {
@@ -2536,11 +2601,23 @@
                 } else if (curIsPanelStage && !nextIsPanelStage) {
                   streamStickyBottom = true;
                   setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
+                  if (scrollTarget.querySelector('.stream-turn-block')) {
+                    pendingInitialBottomPin = false;
+                    scheduleInitialBottomSettle();
+                  }
                 } else if (!nextIsDrill && inDrillView) {
                   streamStickyBottom = true;
                   setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
-                } else if (wasAtBottom && !nextIsDrill) {
+                  if (scrollTarget.querySelector('.stream-turn-block')) {
+                    pendingInitialBottomPin = false;
+                    scheduleInitialBottomSettle();
+                  }
+                } else if ((wasAtBottom || pendingInitialBottomPin) && !nextIsDrill) {
                   setProgrammaticScrollTop(scrollTarget, scrollTarget.scrollHeight, 'stream');
+                  if (scrollTarget.querySelector('.stream-turn-block')) {
+                    pendingInitialBottomPin = false;
+                    scheduleInitialBottomSettle();
+                  }
                 } else {
                   restoreScrollTopAfterSwap(scrollTarget, streamTop, 'stream', streamScrollTsBefore);
                 }
@@ -3345,11 +3422,24 @@
       if (
         action
         && (
-          action.act === 'submit_prompt'
-          || action.act === 'select_project'
+          action.act === 'select_project'
           || action.act === 'select_session'
           || action.act === 'select_chat_session'
           || action.act === 'create_chat_session'
+          || action.act === 'apply_boot_url_route'
+        )
+      ) {
+        streamStickyBottom = true;
+        forcePinBottomNext = true;
+        pendingInitialBottomPin = true;
+        olderChatLoading = false;
+        pendingPrependAnchor = null;
+        lastUserUpwardScrollAt = 0;
+        clearOlderChatFallbackTimer();
+      } else if (
+        action
+        && (
+          action.act === 'submit_prompt'
           || action.act === 'jump_to_bottom'
           || action.act === 'exit_drill'
         )
@@ -3357,8 +3447,24 @@
         streamStickyBottom = true;
         forcePinBottomNext = true;
       }
-      if (action && action.act === 'ingest_http_response' && String(action.tag || '').startsWith('chat_older:')) {
-        olderChatLoading = false;
+      if (action && action.act === 'ingest_http_response') {
+        const respTag = String(action.tag || '');
+        if (respTag.startsWith('chat:') && Number(action.status) === 200 && pendingInitialBottomPin) {
+          forcePinBottomNext = true;
+        }
+        if (respTag.startsWith('chat_older:')) {
+          clearOlderChatFallbackTimer();
+          if (Number(action.status) !== 200) {
+            olderChatLoading = false;
+            pendingPrependAnchor = null;
+          } else {
+            olderChatFallbackTimer = setTimeout(() => {
+              olderChatFallbackTimer = 0;
+              olderChatLoading = false;
+              pendingPrependAnchor = null;
+            }, 300);
+          }
+        }
       }
       const isBackgroundAction = Boolean(
         action && (
@@ -3493,16 +3599,15 @@
           }
           if (
             !streamStickyBottom
-            && st <= 120
+            && !pendingInitialBottomPin
             && !olderChatLoading
+            && sh > ch + 40
+            && st <= 120
+            && (deltaTop < 0 || (now - lastUserUpwardScrollAt < 1200))
+            && (now - lastOlderChatTriggeredAt >= 450)
             && el.querySelector('button[data-ui-act="load-older-chat"]')
           ) {
-            olderChatLoading = true;
-            pendingPrependAnchor = {
-              prevScrollHeight: sh,
-              prevScrollTop: st,
-            };
-            dispatchAction({ act: 'load_older_chat' }, true);
+            triggerLoadOlderChat(el);
           }
         });
       }, { passive: true });
@@ -4857,10 +4962,14 @@
           }
           return void dispatchAction({ act: 'refresh_live_state' });
         }
+        if (ds.uiAct === 'load-older-chat') {
+          blurDrawerInputOnUserCommit();
+          triggerLoadOlderChat(document.getElementById('ha-stream-scroll'));
+          return;
+        }
         const map = {
           'close-overlays': { act: 'close_overlays' },
           'exit-drill': { act: 'exit_drill' },
-          'load-older-chat': { act: 'load_older_chat' },
           'retry-chat-history': { act: 'retry_chat_history' },
           'clear-images': { act: 'clear_images' },
           'refresh-live': { act: 'refresh_live_state' },
