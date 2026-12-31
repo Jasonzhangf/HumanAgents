@@ -65,11 +65,14 @@ fn protected_charter_files_and_file_write_precedence() {
     let inside_ws = ws.join("notes.txt");
     let outside_ws = temp_root.join("ha-safety-guard-outside.txt");
     let mut temp_cfg = SafetyGuardConfig::default();
-    if let Some(parent) = temp_root.parent() {
-        let parent_str = parent.to_string_lossy().to_string();
-        if !temp_cfg.write_locked_dirs.contains(&parent_str) {
-            temp_cfg.write_locked_dirs.push(parent_str);
-        }
+    let locked_root = temp_root
+        .parent()
+        .filter(|parent| *parent != Path::new("/"))
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| temp_root.clone());
+    let locked_root_str = locked_root.to_string_lossy().to_string();
+    if !temp_cfg.write_locked_dirs.contains(&locked_root_str) {
+        temp_cfg.write_locked_dirs.push(locked_root_str);
     }
     assert!(
         detect_dangerous_file_write_with_workspace(&inside_ws, &ws, &temp_cfg).is_none(),
