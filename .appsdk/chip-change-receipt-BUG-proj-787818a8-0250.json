@@ -1,0 +1,80 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/provider-workbench-redesign-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0250",
+  "root_cause_layer": "ontology",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0250.json",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ha_ui.wasm",
+    "clients/harmony/entry/src/main/resources/rawfile/web/index.html",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ui-version.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/index.html",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-ui/build.rs",
+    "crates/ha-ui/src/chips/dual_layer_settings_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/generic_ops.rs",
+    "crates/ha-ui/src/live_sync/wire_dto.rs",
+    "crates/ha-ui/src/provider_editor.rs",
+    "crates/ha-ui/src/store.rs",
+    "crates/ha-ui/tests/provider_ontology_mediation_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/index.html",
+    "docs/ui/v2/ui-version.json"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-provider-ontology cargo test -p ha-ui --test provider_ontology_mediation_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "d_state stdout ----\n\nthread 'provider_editor_exports_declarative_tables_and_sealed_state' (284075177) panicked at crates/ha-ui/tests/provider_ontology_mediation_whitebox.rs:92:9:\nprovider_editor.rs must declare `pub struct ProviderId(`\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- legacy_provider_bypass_paths_are_ablated stdout ----\n\nthread 'legacy_provider_bypass_paths_are_ablated' (284075176) panicked at crates/ha-ui/tests/provider_ontology_mediation_whitebox.rs:34:9:\nlegacy bypass `fn render_pool_tab(` must be ablated from dual_layer_settings_chip.rs\n\n---- build_rs_enforces_g4_provider_workbench_complete_mediation stdout ----\n\nthread 'build_rs_enforces_g4_provider_workbench_complete_mediation' (284075175) panicked at crates/ha-ui/tests/provider_ontology_mediation_whitebox.rs:51:5:\ncrates/ha-ui/build.rs must enforce [G4] Provider Workbench complete mediation gate\n\n\nfailures:\n    build_rs_enforces_g4_provider_workbench_complete_mediation\n    legacy_provider_bypass_paths_are_ablated\n    provider_editor_exports_declarative_tables_and_sealed_state\n\ntest result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "ll_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 28 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 3m 35s\n     Running tests/provider_ontology_mediation_whitebox.rs (/Volumes/extension/tmp/humanagent/target-provider-ontology/debug/deps/provider_ontology_mediation_whitebox-e55e18f7ca268213)\nerror: test failed, to rerun pass `-p ha-ui --test provider_ontology_mediation_whitebox`\n",
+    "ran_at": "2026-12-31T03:21:05Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node -e \"const fs=require('fs');const html=fs.readFileSync('docs/ui/v2/index.html','utf8');if(html.includes(\\\"f === 'provider-upsert'\\\")){console.error('legacy provider-upsert bypass still present');process.exit(1);}\"",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "legacy provider-upsert bypass still present\n",
+    "ran_at": "2026-12-31T03:21:06Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-provider-ontology cargo test -p ha-ui --test provider_ontology_mediation_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest build_rs_enforces_g4_provider_workbench_complete_mediation ... ok\ntest provider_editor_exports_declarative_tables_and_sealed_state ... ok\ntest legacy_provider_bypass_paths_are_ablated ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "d\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running tests/provider_ontology_mediation_whitebox.rs (/Volumes/extension/tmp/humanagent/target-provider-ontology/debug/deps/provider_ontology_mediation_whitebox-e55e18f7ca268213)\n",
+    "ran_at": "2026-12-31T03:30:09Z"
+  },
+  "blackbox_green": {
+    "cmd": "node -e \"const fs=require('fs');const html=fs.readFileSync('docs/ui/v2/index.html','utf8');if(html.includes(\\\"f === 'provider-upsert'\\\")){console.error('legacy provider-upsert bypass still present');process.exit(1);}\"",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T03:30:09Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 625,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 35,
+    "relations": 21,
+    "transitions": 517,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 286,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T03:30:14Z",
+  "bug_bound_at": "2026-12-31T03:21:06Z",
+  "verified_at": "2026-12-31T03:30:14Z"
+}

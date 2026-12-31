@@ -2220,7 +2220,11 @@ pub(crate) fn hydrate_provider_config_pool(store: &mut UiV2AppStore, val: &Value
             .filter_map(parse_provider_pool_entry)
             .collect();
         store.provider_pool = pool;
-        crate::provider_editor::ensure_provider_editor_selected(store);
+        store.provider_workbench.ensure_selected(
+            &store.provider_pool,
+            &store.default_provider_id,
+            &store.active_center_tab,
+        );
     }
 }
 
