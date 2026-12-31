@@ -53,3 +53,12 @@ test('V2 live transport watcher reports SSE/health state and fails over to a rea
   assert.match(INDEX, /startLiveConnectionWatchdog\(\);/);
   assert.match(INDEX, /es\.onopen = \(\) => \{/);
 });
+
+test('V2 prevents cross-IP failover reload ping-pong, hardens UI reload guard, and keys model rows', () => {
+  assert.match(INDEX, /function isLoopbackOrigin\(/);
+  assert.match(INDEX, /CROSS_ORIGIN_FAILOVER_QUERY_KEY = '_ha_fo'/);
+  assert.match(INDEX, /probeEndpointAlive\(currentBase,/);
+  assert.match(INDEX, /if \(sseRetryAttempt >= 3\) void resolveBestTransport\('sse_error'\)/);
+  assert.match(INDEX, /Date\.now\(\) - at < 300000/);
+  assert.match(INDEX, /MORPH_KEY_ATTRS = \[[^\]]*'data-model-row'/);
+});

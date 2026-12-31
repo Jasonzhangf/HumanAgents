@@ -1,0 +1,81 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/provider-workbench-redesign-20261230",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0260",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    ".appsdk/bug-ledger-ids.json",
+    ".appsdk/chip-change-receipt-BUG-proj-787818a8-0260.json",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ha_ui.wasm",
+    "clients/harmony/entry/src/main/resources/rawfile/web/index.html",
+    "clients/harmony/entry/src/main/resources/rawfile/web/styles.css",
+    "clients/harmony/entry/src/main/resources/rawfile/web/ui-version.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/index.html",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/styles.css",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-server/src/routes/system.rs",
+    "crates/ha-ui/src/chips/dual_layer_settings_chip.rs",
+    "crates/ha-ui/src/provider_editor.rs",
+    "crates/ha-ui/tests/provider_workbench_whitebox.rs",
+    "crates/ha-ui/tokens/ui-v2.styles.base.css",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/index.html",
+    "docs/ui/v2/styles.css",
+    "docs/ui/v2/ui-version.json",
+    "tests/ui/v2-ui-refresh-contract.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-provider-fix cargo test -p ha-ui --test provider_workbench_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 4 tests\ntest provider_workbench_opens_full_width_center_stage_and_closes_narrow_drawer ... ok\ntest provider_workbench_prepends_new_models_and_supports_remove_filtered ... FAILED\ntest provider_workbench_discovers_prunes_default_model_and_emits_exact_models_array ... ok\ntest provider_workbench_tracks_per_model_live_probe_results_independently ... ok\n\nfailures:\n\n---- provider_workbench_prepends_new_models_and_supports_remove_filtered stdout ----\n\nthread 'provider_workbench_prepends_new_models_and_supports_remove_filtered' (285051353) panicked at crates/ha-ui/tests/provider_workbench_whitebox.rs:310:5:\nnewly discovered models must be prepended to the top of the model list\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    provider_workbench_prepends_new_models_and_supports_remove_filtered\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "0:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 26.36s\n     Running tests/provider_workbench_whitebox.rs (/Volumes/extension/tmp/humanagent/target-provider-fix/debug/deps/provider_workbench_whitebox-6d2a70b775a26763)\nerror: test failed, to rerun pass `-p ha-ui --test provider_workbench_whitebox`\n",
+    "ran_at": "2026-12-31T03:56:12Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/v2-ui-refresh-contract.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": " true });\n    \n          rootEl.addEventListener('scroll', (ev) => {\n            if (openSessionSwipeKey && slotForEventTarget(ev.target) === 'left') {\n              closeOpenSessionSwipe();\n            }\n          }, { passive: true, capture: true });\n        }\n        initSessionSwipeActions();\n    \n        bootUiV2().catch((err) => {\n          rootEl.innerHTML = `<div style=\"padding:24px;color:#ffffff;font-family:monospace;\">UI V2 WASM 初始化失败: ${String(err)}</div>`;\n        });\n      </script>\n    </body>\n    </html>\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/playground/humanagent/provider-workbench-redesign-20261230/tests/ui/v2-ui-refresh-contract.test.mjs:58:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 3\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 118.855584\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T03:56:12Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-provider-fix cargo test -p ha-ui --test provider_workbench_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest provider_workbench_opens_full_width_center_stage_and_closes_narrow_drawer ... ok\ntest provider_workbench_discovers_prunes_default_model_and_emits_exact_models_array ... ok\ntest provider_workbench_prepends_new_models_and_supports_remove_filtered ... ok\ntest provider_workbench_tracks_per_model_live_probe_results_independently ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n",
+    "stderr_tail": "tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:130:8\n    |\n130 | pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], a...\n    |        ^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `emit_pill_tab_strip` is never used\n   --> crates/ha-ui/src/micro_chips/pill_tab_strip.rs:145:4\n    |\n145 | fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_...\n    |    ^^^^^^^^^^^^^^^^^^^\n\nwarning: field `id` is never read\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:104:9\n    |\n103 | pub struct V2ModelEffortProfileRule {\n    |            ------------------------ field in this struct\n104 |     pub id: &'static str,\n    |         ^^\n    |\n    = note: `V2ModelEffortProfileRule` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n\nwarning: `ha-ui` (lib) generated 26 warnings (run `cargo fix --lib -p ha-ui` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s\n     Running tests/provider_workbench_whitebox.rs (/Volumes/extension/tmp/humanagent/target-provider-fix/debug/deps/provider_workbench_whitebox-6d2a70b775a26763)\n",
+    "ran_at": "2026-12-31T03:59:26Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/v2-ui-refresh-contract.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: shipped V2 document embeds the same build identity as ui-version.json\nok 1 - shipped V2 document embeds the same build identity as ui-version.json\n  ---\n  duration_ms: 6.257375\n  type: 'test'\n  ...\n# Subtest: V2 refresh runtime keeps embedded identity convergence, OTA reconciliation, and restart detection\nok 2 - V2 refresh runtime keeps embedded identity convergence, OTA reconciliation, and restart detection\n  ---\n  duration_ms: 0.460666\n  type: 'test'\n  ...\n# Subtest: V2 live transport watcher reports SSE/health state and fails over to a reachable endpoint\nok 3 - V2 live transport watcher reports SSE/health state and fails over to a reachable endpoint\n  ---\n  duration_ms: 0.195958\n  type: 'test'\n  ...\n# Subtest: V2 prevents cross-IP failover reload ping-pong, hardens UI reload guard, and keys model rows\nok 4 - V2 prevents cross-IP failover reload ping-pong, hardens UI reload guard, and keys model rows\n  ---\n  duration_ms: 0.245125\n  type: 'test'\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 4\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 107.026625\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-31T03:59:26Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 628,
+    "circuits": 120,
+    "chips": 262,
+    "registered_chips": 126,
+    "circuit_pure_files": 170,
+    "objects": 36,
+    "relations": 39,
+    "transitions": 523,
+    "permissions": 333,
+    "sealed_refs": 8,
+    "indexed_files": 292,
+    "reused_step_fns": 2,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-31T03:59:30Z",
+  "bug_bound_at": "2026-12-31T03:56:12Z",
+  "verified_at": "2026-12-31T03:59:30Z"
+}

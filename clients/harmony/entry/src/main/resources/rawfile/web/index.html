@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="8db79f2add02c27f" />
+  <meta name="ha-ui-build-id" content="5698137d2a829f87" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -1182,6 +1182,30 @@
       return true;
     }
 
+    const CROSS_ORIGIN_FAILOVER_QUERY_KEY = '_ha_fo';
+    const CROSS_ORIGIN_FAILOVER_GUARD_KEY = 'ha.crossOriginFailoverAt';
+    function isLoopbackOrigin(base) {
+      try {
+        const host = String(new URL(base).hostname || '').toLowerCase();
+        return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+      } catch {
+        return false;
+      }
+    }
+    function readCrossOriginFailoverAt() {
+      try {
+        const ss = Number(window.sessionStorage?.getItem(CROSS_ORIGIN_FAILOVER_GUARD_KEY) || 0);
+        const ls = Number(window.localStorage?.getItem('ha.endpointFailoverAt') || 0);
+        return Math.max(ss, ls);
+      } catch {
+        return 0;
+      }
+    }
+    function recordCrossOriginFailoverAt(ts) {
+      const val = String(ts);
+      try { window.localStorage?.setItem('ha.endpointFailoverAt', val); } catch {}
+      try { window.sessionStorage?.setItem(CROSS_ORIGIN_FAILOVER_GUARD_KEY, val); } catch {}
+    }
     async function resolveBestTransport(reason) {
       if (endpointFailoverInFlight) return;
       endpointFailoverInFlight = true;
@@ -1197,20 +1221,39 @@
             void ZTermRelayClient.refreshDirectory();
           }
         }
-        const pool = readKnownEndpointCandidates();
-        const winner = pool.length ? await raceEndpointHealth(pool, 1600) : '';
+        const currentBase = pageEndpointBase();
+        if (!isBundledOfflineOrigin() && currentBase) {
+          const currentAlive = await probeEndpointAlive(currentBase, 3500);
+          if (currentAlive) {
+            if (activeTransportMode !== classifyDirectTransportKind(currentBase) || activeDirectEndpoint !== currentBase || !activeSse || activeSse.readyState === 2) {
+              switchToDirectTransport(currentBase);
+            }
+            return;
+          }
+          if (isLoopbackOrigin(currentBase)) {
+            if (switchToRelayTransport()) return;
+            activeTransportMode = 'offline';
+            reportLiveConnection(false);
+            updateConnUiStatus();
+            return;
+          }
+        }
+        const pool = readKnownEndpointCandidates().filter((ep) => isBundledOfflineOrigin() || ep !== currentBase);
+        const winner = pool.length ? await raceEndpointHealth(pool, 1800) : '';
         if (winner) {
           if (activeTransportMode !== classifyDirectTransportKind(winner) || activeDirectEndpoint !== winner || !activeSse || activeSse.readyState === 2) {
-            if (!isBundledOfflineOrigin() && winner !== pageEndpointBase()) {
+            if (!isBundledOfflineOrigin() && winner !== currentBase) {
               try {
-                const last = Number(window.localStorage?.getItem('ha.endpointFailoverAt') || 0);
-                if (Date.now() - last >= 12000) {
-                  window.localStorage?.setItem('ha.endpointFailoverAt', String(Date.now()));
+                const now = Date.now();
+                const last = readCrossOriginFailoverAt();
+                if (now - last >= 60000) {
+                  recordCrossOriginFailoverAt(now);
                   const target = new URL(window.location.href);
                   const next = new URL(winner);
                   target.protocol = next.protocol;
                   target.host = next.host;
                   target.searchParams.set('daemon', winner);
+                  target.searchParams.set(CROSS_ORIGIN_FAILOVER_QUERY_KEY, String(now));
                   window.location.replace(target.toString());
                   return;
                 }
@@ -1810,7 +1853,7 @@
     // live tick caused the top bar and sidebar to flicker and reset their scroll
     // position. Keep existing nodes (and their scroll/focus identity) and patch only
     // changed attributes/text/children.
-    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh', 'data-board-root', 'data-board-back', 'data-board-node', 'data-board-jump-node', 'data-board-clear-node', 'data-board-proj', 'data-board-comm-filter', 'data-dag-node-id'];
+    const MORPH_KEY_ATTRS = ['data-morph-key', 'data-model-row', 'data-select-session', 'data-select-project', 'data-select-chat-session', 'data-revive-chat-session', 'data-session-swipe-key', 'data-live-plan-task', 'data-toggle-fold', 'data-goto-panel', 'data-set-agent-mode', 'data-session-subview', 'data-focus-worker', 'data-open-drawer', 'data-route', 'data-drill-task', 'data-ui-act', 'data-s-layer', 'data-server-tab', 'data-bop', 'data-android-cmd', 'data-pick-host', 'data-pick-conn', 'data-search-hit-session', 'data-mobile-exec-tab', 'data-browse-dir', 'data-quick-add-ws', 'data-stats-range', 'data-stats-scope', 'data-stats-tab', 'data-stats-refresh', 'data-board-root', 'data-board-back', 'data-board-node', 'data-board-jump-node', 'data-board-clear-node', 'data-board-proj', 'data-board-comm-filter', 'data-dag-node-id'];
     let globalSearchDebounceTimer = 0;
     function inferShellTier(widthPx) {
       const w = Number(widthPx) || window.innerWidth || 1280;
@@ -3080,7 +3123,7 @@
         es.onmessage = onFrame('message');
         es.onerror = () => {
           sseDisconnectPending = true;
-          void resolveBestTransport('sse_error');
+          if (sseRetryAttempt >= 3) void resolveBestTransport('sse_error');
           if (es.readyState === 2 && activeSse === es) {
             activeSse = null;
             if (!sseReconnectTimer && activeTransportMode !== 'zterm-relay') {
@@ -5329,7 +5372,7 @@
         if (!raw || !raw.startsWith('{')) return '';
         const parsed = JSON.parse(raw);
         const at = Number(parsed && parsed.at) || 0;
-        return Date.now() - at < 8000 ? String(parsed.buildId || '') : '';
+        return Date.now() - at < 300000 ? String(parsed.buildId || '') : '';
       } catch { return ''; }
     };
     const writeUiReloadGuard = (buildId) => {
@@ -5474,6 +5517,16 @@
     }
     async function bootUiV2() {
       const bootSearch = window.location.search || '';
+      const foParams = new URLSearchParams(bootSearch);
+      const foTs = Number(foParams.get(CROSS_ORIGIN_FAILOVER_QUERY_KEY) || 0);
+      if (foTs > 0) {
+        recordCrossOriginFailoverAt(foTs);
+        try {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete(CROSS_ORIGIN_FAILOVER_QUERY_KEY);
+          window.history.replaceState({ haRoute: true }, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash || ''}`);
+        } catch {}
+      }
       await startUiBuildWatcher();
       const params = new URLSearchParams(bootSearch);
       const hasExplicitDaemonParam = params.has('daemon');
