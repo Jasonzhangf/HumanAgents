@@ -510,32 +510,25 @@ pub struct StructuredCheckpointSummary {
 }
 
 impl StructuredCheckpointSummary {
-    /// Tier 2 folded summary (~150-500 chars), preferring explicit `summary` over `conclusion`.
-    pub fn tier2_summary(&self) -> Option<&str> {
-        self.summary
-            .as_deref()
+    fn tier_text<'a>(primary: Option<&'a str>, conclusion: Option<&'a str>) -> Option<&'a str> {
+        primary
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| {
-                self.conclusion
-                    .as_deref()
+                conclusion
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             })
     }
 
+    /// Tier 2 folded summary (~150-500 chars), preferring explicit `summary` over `conclusion`.
+    pub fn tier2_summary(&self) -> Option<&str> {
+        Self::tier_text(self.summary.as_deref(), self.conclusion.as_deref())
+    }
+
     /// Tier 3 full detail text, preferring explicit `detail` over `conclusion`.
     pub fn tier3_detail(&self) -> Option<&str> {
-        self.detail
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.conclusion
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
+        Self::tier_text(self.detail.as_deref(), self.conclusion.as_deref())
     }
 }
 
