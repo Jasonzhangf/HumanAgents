@@ -280,6 +280,12 @@ if [ -n "$PLUGIN_ID" ]; then
   cp "$PLUGIN_BIN" "$TMP_BIN"
   chmod 755 "$TMP_BIN"
   mv -f "$TMP_BIN" "$STAGE_DIR/$PLUGIN_ID"
+  if [ "$(uname -s)" = "Darwin" ]; then
+    # shellcheck source=lib/macos-codesign.sh
+    . "$ROOT_DIR/scripts/lib/macos-codesign.sh"
+    ha_codesign_macos_binary "$STAGE_DIR/$PLUGIN_ID" "ai.humanagent.plugin.${PLUGIN_ID}" "${HUMANAGENT_MAC_SIGN_IDENTITY:-}"
+    echo "==> Signed macOS plugin binary (non-ad-hoc): $STAGE_DIR/$PLUGIN_ID"
+  fi
 
   MANIFEST_OUT="$STAGE_DIR/plugin.manifest.json"
   python3 - "$PLUGIN_ID" "$PLUGIN_VERSION" "$PLUGIN_MANIFEST" "$MANIFEST_OUT" <<'PY'
@@ -402,6 +408,16 @@ UI_DIR="$ROOT_DIR/docs/ui"
 if [ ! -x "$BIN_PATH" ]; then
   echo "ERROR: built release binary missing or not executable at $BIN_PATH" >&2
   exit 1
+fi
+if [ "$(uname -s)" = "Darwin" ]; then
+  # shellcheck source=lib/macos-codesign.sh
+  . "$ROOT_DIR/scripts/lib/macos-codesign.sh"
+  ENT_PLIST=""
+  if [ -f "$DATA_ROOT/daemon-entitlements.plist" ]; then
+    ENT_PLIST="$DATA_ROOT/daemon-entitlements.plist"
+  fi
+  ha_codesign_macos_binary "$BIN_PATH" "ai.humanagent.daemon" "${HUMANAGENT_MAC_SIGN_IDENTITY:-}" "" "$ENT_PLIST"
+  echo "==> Signed macOS daemon binary (non-ad-hoc): $BIN_PATH"
 fi
 echo "==> Resolved built binary: $BIN_PATH ($(stat -f '%z' "$BIN_PATH" 2>/dev/null || stat -c '%s' "$BIN_PATH") bytes)"
 
