@@ -89,8 +89,12 @@ const INBOX_PRIORITY_ALIAS_TABLE: &[(&str, InboxPriority)] = &[
     ("p0", InboxPriority::P0),
     ("critical", InboxPriority::P0),
     ("urgent", InboxPriority::P0),
+    ("blocker", InboxPriority::P0),
     ("p1", InboxPriority::P1),
     ("high", InboxPriority::P1),
+    ("p2", InboxPriority::P2),
+    ("medium", InboxPriority::P2),
+    ("normal", InboxPriority::P2),
     ("p3", InboxPriority::P3),
     ("low", InboxPriority::P3),
 ];
@@ -116,13 +120,16 @@ impl InboxPriority {
         }
     }
 
-    pub fn from_str_loose(raw: &str) -> Self {
+    pub fn parse_loose(raw: &str) -> Option<Self> {
         crate::table_match::find_alias_ci(
             INBOX_PRIORITY_ALIAS_TABLE,
             raw,
             "INBOX_PRIORITY_ALIAS_TABLE must have unique aliases",
         )
-        .unwrap_or(Self::P2)
+    }
+
+    pub fn from_str_loose(raw: &str) -> Self {
+        Self::parse_loose(raw).unwrap_or(Self::P2)
     }
 }
 
