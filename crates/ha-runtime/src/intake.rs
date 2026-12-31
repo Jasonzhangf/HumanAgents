@@ -1157,7 +1157,7 @@ impl KernelRuntime {
                             event_kind: ha_operators::subjects::s5_turn_context_plan::context_op::layers::FOLD_EVENT,
                             payload: write_spec.entry_data,
                         },
-                        Some(0),
+                        None,
                     )
                     .map_err(|e| KernelError::Invalid(e.to_string()))?;
                 }
