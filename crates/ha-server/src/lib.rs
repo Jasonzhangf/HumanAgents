@@ -158,6 +158,7 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[(&'static str, HttpRouteMount)] = &[
     http_route("/api/tasks/{id}/kernel-tool", || post(routes::api::post_task_kernel_tool)),
     http_route("/api/tasks/{id}/steer", || post(routes::api::steer_task)),
     http_route("/api/tasks/{id}/journal", || get(routes::api::get_journal)),
+    http_route("/api/checkpoints/backfill-three-tier", || post(routes::api::post_backfill_three_tier_checkpoints)),
     http_route("/api/chat", || post(routes::api::post_chat)),
     http_route("/api/chat/history", || get(routes::api::get_chat_history)),
     http_route("/api/chat/sessions/search", || get(routes::api::get_chat_sessions_search)),
