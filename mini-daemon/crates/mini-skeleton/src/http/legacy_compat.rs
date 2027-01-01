@@ -444,6 +444,9 @@ mod tests {
         }
         assert_eq!(rs["engine"], "rust");
         assert_eq!(rs["busyInputMode"], "steer");
+        assert_eq!(rs["maxConcurrent"], rt.scheduler.global_limit);
+        assert_eq!(rs["maxConcurrentTasks"], rt.scheduler.global_limit);
+        assert_eq!(rs["maxConcurrent"], 32);
 
         // runtime/ui_state save + query roundtrip
         let saved = json!({ "selectedProject": "demo", "sidebarOpen": true });

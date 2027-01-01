@@ -88,6 +88,21 @@ pub struct ToolExecContext {
     pub hooks: Arc<dyn ToolRuntimeHooks>,
 }
 
+/// Metadata payload accepted by `swarm.spawn` / `ToolRuntimeHooks::spawn_child_task_with_meta`.
+#[derive(Debug, Clone)]
+pub struct SpawnChildRequest {
+    pub parent_task_id: String,
+    pub title: String,
+    pub directive: String,
+    pub project_id: Option<String>,
+    pub owner: Option<String>,
+    pub subagent_role: Option<String>,
+    pub task_kind: Option<String>,
+    pub bug_ids: Vec<String>,
+    pub workspace_cwd: Option<String>,
+    pub session_id: Option<String>,
+}
+
 /// Narrow callback trait breaking circular dependency between `tools.rs` and `MiniRuntime`.
 pub trait ToolRuntimeHooks: Send + Sync {
     fn spawn_child_task(
@@ -98,6 +113,18 @@ pub trait ToolRuntimeHooks: Send + Sync {
         project_id: Option<String>,
         owner: Option<String>,
     ) -> Result<Value, String>;
+    fn spawn_child_task_with_meta(&self, req: SpawnChildRequest) -> Result<Value, String> {
+        if req.directive.trim().is_empty() {
+            return Err("swarm.spawn requires a non-empty `directive`".to_string());
+        }
+        self.spawn_child_task(
+            &req.parent_task_id,
+            req.title,
+            req.directive,
+            req.project_id,
+            req.owner,
+        )
+    }
     fn send_task_message(&self, target_task_id: &str, message: &str, steer: bool) -> Result<Value, String>;
     fn stop_task(&self, target_task_id: &str, reason: &str) -> Result<Value, String>;
     fn query_children(&self, parent_task_id: &str) -> Value;
@@ -168,9 +195,36 @@ pub async fn execute_tool_v2(
         "swarm.spawn" => {
             let title = args.get("title").and_then(Value::as_str).unwrap_or("Child Task").to_string();
             let directive = args.get("directive").or_else(|| args.get("prompt")).and_then(Value::as_str).unwrap_or("").to_string();
+            if directive.trim().is_empty() {
+                return ToolDispatchResult::err(json!({ "error": "swarm.spawn requires a non-empty `directive`" }));
+            }
             let project_id = args.get("projectId").and_then(Value::as_str).map(ToOwned::to_owned).or_else(|| ctx.project_id.clone());
-            let owner = args.get("owner").and_then(Value::as_str).map(ToOwned::to_owned);
-            wrap_hook_res(ctx.hooks.spawn_child_task(&ctx.task_id, title, directive, project_id, owner))
+            let owner = args
+                .get("owner")
+                .or_else(|| args.get("agentKey"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let subagent_role = args.get("subagentRole").and_then(Value::as_str).map(ToOwned::to_owned);
+            let task_kind = args.get("taskKind").and_then(Value::as_str).map(ToOwned::to_owned);
+            let bug_ids = args
+                .get("bugIds")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+                .unwrap_or_default();
+            let workspace_cwd = args.get("workspaceCwd").and_then(Value::as_str).map(ToOwned::to_owned);
+            let session_id = args.get("sessionId").and_then(Value::as_str).map(ToOwned::to_owned);
+            wrap_hook_res(ctx.hooks.spawn_child_task_with_meta(SpawnChildRequest {
+                parent_task_id: ctx.task_id.clone(),
+                title,
+                directive,
+                project_id,
+                owner,
+                subagent_role,
+                task_kind,
+                bug_ids,
+                workspace_cwd,
+                session_id,
+            }))
         }
         "swarm.send" => {
             let Some(target) = args.get("taskId").or_else(|| args.get("target")).and_then(Value::as_str) else {
@@ -431,10 +485,15 @@ async fn exec_managed_command(args: &Value, ctx: &ToolExecContext) -> ToolDispat
     };
     persist_job(&ctx.data_root, &ctx.exec_jobs, &job);
 
+    let enriched_path = build_enriched_path(
+        std::env::var("HOME").ok().as_deref(),
+        std::env::var("PATH").ok().as_deref(),
+    );
     let child = match Command::new("sh")
         .arg("-c")
         .arg(cmd_str)
         .current_dir(&cwd)
+        .env("PATH", enriched_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -657,11 +716,34 @@ pub fn build_bug_record(id: String, args: &Value) -> BugRecord {
     }
 }
 
+/// Build a deduplicated `PATH` prepending standard user & Homebrew tool directories.
+pub(crate) fn build_enriched_path(home: Option<&str>, inherited: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut push_unique = |entry: &str| {
+        let trimmed = entry.trim();
+        if !trimmed.is_empty() && !parts.iter().any(|p| p == trimmed) {
+            parts.push(trimmed.to_string());
+        }
+    };
+    if let Some(h) = home.filter(|s| !s.trim().is_empty()) {
+        push_unique(&format!("{h}/.local/bin"));
+        push_unique(&format!("{h}/.cargo/bin"));
+    }
+    push_unique("/opt/homebrew/bin");
+    push_unique("/usr/local/bin");
+    if let Some(existing) = inherited {
+        for seg in existing.split(':') {
+            push_unique(seg);
+        }
+    }
+    parts.join(":")
+}
+
 /// Helper mapping legacy task status strings safely.
+/// Never returns `TaskStatus::Running` — only `queue_pump` may transition tasks to `Running`.
 pub fn parse_task_status_hint(op: &str) -> Option<TaskStatus> {
     match op {
-        "enqueue" | "reopen" | "resume" => Some(TaskStatus::Queued),
-        "dispatch" | "start" => Some(TaskStatus::Running),
+        "enqueue" | "reopen" | "resume" | "dispatch" | "start" => Some(TaskStatus::Queued),
         "wait" | "yield" => Some(TaskStatus::Waiting),
         "block" => Some(TaskStatus::Blocked),
         "review" => Some(TaskStatus::ReadyForReview),
@@ -669,5 +751,60 @@ pub fn parse_task_status_hint(op: &str) -> Option<TaskStatus> {
         "stop" => Some(TaskStatus::Stopped),
         "fail" => Some(TaskStatus::Failed),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_task_status_hint_never_returns_running() {
+        for op in ["dispatch", "start", "enqueue", "reopen", "resume"] {
+            assert_eq!(parse_task_status_hint(op), Some(TaskStatus::Queued));
+        }
+    }
+
+    #[test]
+    fn build_enriched_path_prepends_local_and_cargo_bin_without_dupes() {
+        let p = build_enriched_path(Some("/Users/demo"), Some("/usr/bin:/bin:/opt/homebrew/bin"));
+        let segs: Vec<&str> = p.split(':').collect();
+        assert_eq!(segs[0], "/Users/demo/.local/bin");
+        assert_eq!(segs[1], "/Users/demo/.cargo/bin");
+        assert_eq!(segs[2], "/opt/homebrew/bin");
+        assert_eq!(segs[3], "/usr/local/bin");
+        assert!(segs.contains(&"/usr/bin"));
+        assert!(segs.contains(&"/bin"));
+        assert_eq!(segs.iter().filter(|s| **s == "/opt/homebrew/bin").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn exec_command_finds_home_local_bin_with_minimal_path() {
+        let fake_home = PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("mini-skeleton-path-{}", crate::util::now_ms()));
+        let local_bin = fake_home.join(".local/bin");
+        fs::create_dir_all(&local_bin).expect("create local bin");
+        let marker = local_bin.join("ha-path-probe-bin");
+        fs::write(&marker, "#!/bin/sh\necho PROBE_OK\n").expect("write probe script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&marker).expect("meta").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&marker, perms).expect("chmod");
+        }
+        let enriched = build_enriched_path(fake_home.to_str(), Some("/usr/bin:/bin"));
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg("ha-path-probe-bin")
+            .env("PATH", enriched)
+            .output()
+            .await
+            .expect("run probe");
+        assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "PROBE_OK");
+        if let Err(e) = fs::remove_dir_all(&fake_home) {
+            eprintln!("cleanup warning: {e}");
+        }
     }
 }
