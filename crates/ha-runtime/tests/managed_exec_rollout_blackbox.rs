@@ -392,7 +392,7 @@ async fn ask_agent_avoids_duplicate_inbox_when_explicit_waiting_and_wakes_parent
 }
 
 #[tokio::test]
-async fn swarm_spawn_wave_barrier_defers_succeeded_siblings_until_last_or_failure() {
+async fn swarm_spawn_wakes_parent_immediately_on_first_child_settlement_without_barrier() {
     let (_tmp, rt, proj_id) = make_rt("ha-wave-barrier-");
     let explicit_key = format!("{proj_id}:explicit");
     let implicit_key = format!("{proj_id}:implicit");
@@ -500,24 +500,24 @@ async fn swarm_spawn_wave_barrier_defers_succeeded_siblings_until_last_or_failur
         .unwrap();
     rt.finalize_turn(&s1, None);
 
-    // Parent must have recorded Shard A's outcome WITHOUT being woken/queued yet.
+    // Wave barrier was intentionally removed: parent wakes on the first child settlement.
     let parent_raw =
         std::fs::read_to_string(rt.store.journal_path(&parent_tid)).unwrap_or_default();
     assert!(
         parent_raw.contains("Shard A") || parent_raw.contains(&s1),
-        "parent journal must buffer Shard A outcome"
+        "parent journal must record Shard A outcome"
     );
     let parent_after_s1 = rt.get_task(&parent_tid).unwrap();
     assert!(
-        !matches!(
+        matches!(
             parent_after_s1.snapshot.status,
             ha_types::TaskStatus::Queued | ha_types::TaskStatus::Running
         ),
-        "parent must NOT be woken while Shard B is still live (got {:?})",
+        "parent must wake immediately when Shard A settles (got {:?})",
         parent_after_s1.snapshot.status
     );
 
-    // Now fail Shard B -> parent MUST wake immediately.
+    // Failing Shard B must keep the parent live without introducing any wave barrier.
     rt.store
         .append(
             &rt.store.journal_path(&s2),
@@ -552,7 +552,7 @@ async fn swarm_spawn_wave_barrier_defers_succeeded_siblings_until_last_or_failur
             parent_after_s2.snapshot.status,
             ha_types::TaskStatus::Queued | ha_types::TaskStatus::Running
         ),
-        "parent must wake immediately when Shard B settles/fails (got {:?})",
+        "parent must stay awake/queued after Shard B fails (got {:?})",
         parent_after_s2.snapshot.status
     );
 }
