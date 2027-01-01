@@ -568,6 +568,63 @@ pub fn reconcile_auto_permissions(data_root: &Path) -> Value {
     })
 }
 
+fn shell_single_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+fn build_macos_launchd_kickstart_cmd(uid: &str, plist_path: &Path) -> String {
+    let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
+    let plist_q = shell_single_quote(&plist_path.to_string_lossy());
+    format!(
+        "sleep 0.7; launchctl bootstrap gui/{uid} {plist_q} >/dev/null 2>&1 || true; launchctl kickstart -k {target} >/dev/null 2>&1 || true"
+    )
+}
+
+fn parse_data_root_from_args(args: &[std::ffi::OsString], fallback: PathBuf) -> PathBuf {
+    let mut i = 0;
+    while i < args.len() {
+        let s = args[i].to_string_lossy();
+        if s == "--data-root" {
+            if let Some(next) = args.get(i + 1) {
+                let p = PathBuf::from(next);
+                if !p.as_os_str().is_empty() {
+                    return p;
+                }
+            }
+        } else if let Some(rest) = s.strip_prefix("--data-root=") {
+            if !rest.is_empty() {
+                return PathBuf::from(rest);
+            }
+        }
+        i += 1;
+    }
+    fallback
+}
+
+fn resolve_macos_self_restart_binary(
+    data_root: &Path,
+    current_exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let current_link = releases_dir(data_root).join("current");
+    if current_link.is_file() {
+        return Some(current_link);
+    }
+    current_exe
+}
+
+fn build_macos_standalone_respawn_args(
+    bin: &Path,
+    forwarded_args: &[std::ffi::OsString],
+) -> Vec<std::ffi::OsString> {
+    let mut argv = Vec::with_capacity(forwarded_args.len() + 4);
+    argv.push(std::ffi::OsString::from("-c"));
+    argv.push(std::ffi::OsString::from("sleep 0.7; exec \"$@\""));
+    argv.push(std::ffi::OsString::from("_"));
+    argv.push(bin.as_os_str().to_os_string());
+    argv.extend(forwarded_args.iter().cloned());
+    argv
+}
+
 pub fn trigger_daemon_self_restart() -> Value {
     if cfg!(target_os = "macos") {
         let under_launchd = std::env::var("XPC_SERVICE_NAME")
@@ -582,12 +639,9 @@ pub fn trigger_daemon_self_restart() -> Value {
         );
         if plan.kickstart_launchd {
             let uid = current_uid();
-            let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
-            // Detach kickstart so launchd re-launches the new release AFTER this process exits
-            // and releases runtime.lock instead of racing the live holder.
-            let cmd = format!(
-                "sleep 0.7; launchctl kickstart -k {target} >/dev/null 2>&1 || true"
-            );
+            // Detach bootstrap+kickstart so launchd loads/re-launches the new release AFTER this
+            // process exits and releases runtime.lock instead of racing the live holder.
+            let cmd = build_macos_launchd_kickstart_cmd(&uid, &plist_path);
             if let Err(err) = Command::new("/bin/sh")
                 .args(["-c", &cmd])
                 .stdin(std::process::Stdio::null())
@@ -596,6 +650,63 @@ pub fn trigger_daemon_self_restart() -> Value {
                 .spawn()
             {
                 eprintln!("[ha-server][daemon] detached launchctl kickstart spawn failed: {err}");
+            }
+        } else if !under_launchd && plan.exit_self {
+            // Standalone macOS daemon with no LaunchAgent plist: spawn a detached successor
+            // running the newly activated `releases/current` binary so exiting never strands 10086.
+            let forwarded_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            let data_root =
+                parse_data_root_from_args(&forwarded_args, home_dir().join(".humanagent"));
+            let current_exe = std::env::current_exe().ok();
+            match resolve_macos_self_restart_binary(&data_root, current_exe) {
+                Some(bin) => {
+                    let log_path = data_root.join("daemon.err.log");
+                    let (stdout_cfg, stderr_cfg) = match std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&log_path)
+                    {
+                        Ok(out_f) => match out_f.try_clone() {
+                            Ok(err_f) => (
+                                std::process::Stdio::from(out_f),
+                                std::process::Stdio::from(err_f),
+                            ),
+                            Err(err) => {
+                                eprintln!(
+                                    "[ha-server][daemon] clone {} failed: {err}",
+                                    log_path.display()
+                                );
+                                (std::process::Stdio::from(out_f), std::process::Stdio::null())
+                            }
+                        },
+                        Err(err) => {
+                            eprintln!(
+                                "[ha-server][daemon] open {} failed: {err}",
+                                log_path.display()
+                            );
+                            (std::process::Stdio::null(), std::process::Stdio::null())
+                        }
+                    };
+                    let mut cmd = Command::new("/bin/sh");
+                    cmd.args(build_macos_standalone_respawn_args(&bin, &forwarded_args))
+                        .stdin(std::process::Stdio::null())
+                        .stdout(stdout_cfg)
+                        .stderr(stderr_cfg);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::CommandExt;
+                        cmd.process_group(0);
+                    }
+                    if let Err(err) = cmd.spawn() {
+                        eprintln!(
+                            "[ha-server][daemon] detached standalone respawn failed for {}: {err}",
+                            bin.display()
+                        );
+                    }
+                }
+                None => {
+                    eprintln!("[ha-server][daemon] detached standalone respawn skipped: no binary resolved");
+                }
             }
         }
         if plan.exit_self {
@@ -792,4 +903,56 @@ pub fn render_linux_systemd_unit(
         data_root.display(),
         ui_root.display()
     )
+}
+
+#[cfg(test)]
+mod macos_self_restart_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn launchd_kickstart_cmd_bootstraps_before_kickstart() {
+        let cmd = build_macos_launchd_kickstart_cmd(
+            "501",
+            Path::new("/Users/test's/Library/LaunchAgents/ai.humanagent.daemon.plist"),
+        );
+        assert!(cmd.contains("launchctl bootstrap gui/501 '/Users/test'\\''s/Library/LaunchAgents/ai.humanagent.daemon.plist'"));
+        assert!(cmd.contains("launchctl kickstart -k gui/501/ai.humanagent.daemon"));
+        assert!(cmd.find("bootstrap").unwrap() < cmd.find("kickstart").unwrap());
+    }
+
+    #[test]
+    fn standalone_respawn_prefers_releases_current_and_preserves_args() {
+        let tmp = PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/ha-respawn-test-{}",
+            std::process::id()
+        ));
+        let rel_dir = releases_dir(&tmp);
+        std::fs::create_dir_all(&rel_dir).unwrap();
+        let current = rel_dir.join("current");
+        std::fs::write(&current, b"bin").unwrap();
+
+        let chosen = resolve_macos_self_restart_binary(&tmp, Some(PathBuf::from("/old/exe")));
+        assert_eq!(chosen, Some(current.clone()));
+
+        let forwarded = vec![
+            OsString::from("serve"),
+            OsString::from("--port"),
+            OsString::from("10086"),
+            OsString::from("--data-root"),
+            tmp.as_os_str().to_os_string(),
+        ];
+        assert_eq!(
+            parse_data_root_from_args(&forwarded, PathBuf::from("/fallback")),
+            tmp
+        );
+        let argv = build_macos_standalone_respawn_args(&current, &forwarded);
+        assert_eq!(argv[0], OsString::from("-c"));
+        assert_eq!(argv[1], OsString::from("sleep 0.7; exec \"$@\""));
+        assert_eq!(argv[2], OsString::from("_"));
+        assert_eq!(argv[3], current.as_os_str().to_os_string());
+        assert_eq!(&argv[4..], forwarded.as_slice());
+
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 }
