@@ -1,0 +1,332 @@
+//! Background `queue_pump` scheduler automatically dispatching `Queued` non-archived
+//! tasks through `MiniRuntime::run_multi_turn`, reconciling outcomes in memory without
+//! polluting `tasks/<id>/snapshot.json`, and waking handoff follow-ups immediately.
+
+use crate::projection::is_task_archived;
+use crate::runtime::MiniRuntime;
+use crate::turn_loop::MultiTurnRequest;
+use crate::util::{log_warn, now_ms, now_rfc3339};
+use mini_config::{EventScope, TaskErrorInfo, TaskSnapshot, TaskStage, TaskStatus};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use tokio::time::{interval, Duration};
+
+const MAX_AUTO_RETRIES: u32 = 3;
+const BACKOFF_MS: &[u64] = &[5_000, 15_000, 45_000];
+const DEFAULT_MAX_STEPS: usize = 24;
+const RECONCILE_TICK_SECS: u64 = 2;
+
+fn is_inference_paused(data_root: &std::path::Path) -> bool {
+    let p = data_root.join("inference-pause.json");
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("paused").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
+    let agent_key = if let Some(k) = task
+        .extra
+        .get("agentKey")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        k.to_string()
+    } else if !task.current_owner.is_empty() {
+        task.current_owner.clone()
+    } else if let Some(proj) = task.project_id.as_deref() {
+        format!("{proj}:explicit")
+    } else {
+        "global:ceo".to_string()
+    };
+    let role = task
+        .extra
+        .get("subagentRole")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            agent_key
+                .rsplit(':')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("explicit")
+                .to_string()
+        });
+    (agent_key, role)
+}
+
+fn publish_task_state(rt: &MiniRuntime, task: &TaskSnapshot) {
+    let ver = rt.bump_tasks_version();
+    if let Err(err) = rt.sse.publish(
+        "task.updated",
+        EventScope::from_project_agent(task.project_id.as_deref(), Some(&task.current_owner)),
+        &json!({
+            "taskId": task.task_id,
+            "status": task.status,
+            "stage": task.stage,
+            "ownerEpoch": task.owner_epoch,
+            "tasksVersion": ver,
+        }),
+    ) {
+        log_warn("queue_pump publish task.updated", err);
+    }
+}
+
+fn append_lifecycle_event(rt: &MiniRuntime, task_id: &str, kind: &str, data: BTreeMap<String, Value>) {
+    if let Err(err) = rt.store.append_journal_entry(task_id, kind, data) {
+        log_warn(&format!("queue_pump append {kind} for {task_id}"), err);
+    }
+}
+
+/// Check if a task is eligible for automatic dispatch right now.
+fn is_dispatch_eligible(task: &TaskSnapshot, now: u64, cooldowns: &BTreeMap<String, u64>) -> bool {
+    if task.status != TaskStatus::Queued || task.quarantined || is_task_archived(task) {
+        return false;
+    }
+    if task.directive.trim().is_empty() {
+        return false;
+    }
+    if let Some(until) = cooldowns.get(&task.task_id) {
+        if now < *until {
+            return false;
+        }
+    }
+    true
+}
+
+async fn run_one_dispatched_task(
+    rt: Arc<MiniRuntime>,
+    mut task: TaskSnapshot,
+    cooldowns: Arc<Mutex<BTreeMap<String, u64>>>,
+) {
+    let task_id = task.task_id.clone();
+    let (agent_key, role) = infer_agent_and_role(&task);
+    let workspace_root = task
+        .extra
+        .get("workspaceCwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(rt.data_root().to_path_buf()));
+
+    task.status = TaskStatus::Running;
+    task.stage = TaskStage::Executing;
+    task.current_owner = agent_key.clone();
+    task.owner_epoch = task.owner_epoch.saturating_add(1);
+    task.updated_at = now_rfc3339();
+    rt.store.update_task_in_memory(task.clone());
+    append_lifecycle_event(
+        &rt,
+        &task_id,
+        "task.started",
+        BTreeMap::from([("holder".to_string(), json!(agent_key))]),
+    );
+    publish_task_state(&rt, &task);
+
+    let req = MultiTurnRequest {
+        task_id: task_id.clone(),
+        agent_key,
+        role,
+        project_id: task.project_id.clone(),
+        message: task.directive.clone(),
+        workspace_root,
+        max_steps: DEFAULT_MAX_STEPS,
+        delay_ms: None,
+        estimated_context_tokens: None,
+        context_window_tokens: None,
+        scripted_steps: Vec::new(),
+    };
+
+    match rt.run_multi_turn(req).await {
+        Ok(outcome) => {
+            cooldowns.lock().await.remove(&task_id);
+            let mut latest = rt
+                .store
+                .snapshot()
+                .tasks
+                .get(&task_id)
+                .cloned()
+                .unwrap_or(task);
+            // Respect explicit tool-driven transitions (`task.handoff`, `task.close`, etc.).
+            if latest.status == TaskStatus::Running {
+                latest.updated_at = now_rfc3339();
+                if outcome.stopped {
+                    latest.status = TaskStatus::Stopped;
+                    latest.stage = TaskStage::Closed;
+                    append_lifecycle_event(&rt, &task_id, "task.stopped", BTreeMap::new());
+                } else if outcome.awaiting_human {
+                    latest.status = TaskStatus::Waiting;
+                    latest.stage = TaskStage::WaitingUser;
+                    append_lifecycle_event(&rt, &task_id, "task.waiting", BTreeMap::new());
+                } else {
+                    latest.status = TaskStatus::Succeeded;
+                    latest.stage = TaskStage::Closed;
+                    if !outcome.final_reply.is_empty() {
+                        latest
+                            .extra
+                            .insert("summary".to_string(), Value::String(outcome.final_reply));
+                    }
+                    append_lifecycle_event(
+                        &rt,
+                        &task_id,
+                        "task.closed",
+                        BTreeMap::from([("outcome".to_string(), json!("succeeded"))]),
+                    );
+                }
+                rt.store.update_task_in_memory(latest.clone());
+                publish_task_state(&rt, &latest);
+            }
+        }
+        Err(err) => {
+            log_warn(&format!("queue_pump task {task_id} failed"), &err.message);
+            let mut latest = rt
+                .store
+                .snapshot()
+                .tasks
+                .get(&task_id)
+                .cloned()
+                .unwrap_or(task);
+            latest.retry_count = latest.retry_count.saturating_add(1);
+            latest.updated_at = now_rfc3339();
+            latest.last_error = Some(TaskErrorInfo {
+                code: err.code.to_string(),
+                message: err.message.clone(),
+                retryable: true,
+                recovery_class: Some(mini_config::ErrorRecoveryClass::RecoverableInfra),
+                extra: BTreeMap::new(),
+            });
+            if latest.retry_count < MAX_AUTO_RETRIES {
+                let idx = (latest.retry_count.saturating_sub(1) as usize).min(BACKOFF_MS.len() - 1);
+                cooldowns
+                    .lock()
+                    .await
+                    .insert(task_id.clone(), now_ms().saturating_add(BACKOFF_MS[idx]));
+                latest.status = TaskStatus::Queued;
+                latest.stage = TaskStage::Dispatching;
+            } else {
+                cooldowns.lock().await.remove(&task_id);
+                latest.status = TaskStatus::Blocked;
+                latest.stage = TaskStage::BlockedEscalated;
+                append_lifecycle_event(
+                    &rt,
+                    &task_id,
+                    "task.blocked",
+                    BTreeMap::from([("reason".to_string(), json!(err.message))]),
+                );
+            }
+            rt.store.update_task_in_memory(latest.clone());
+            publish_task_state(&rt, &latest);
+        }
+    }
+    rt.queue_notify.notify_one();
+}
+
+/// Spawn the background reconciliation loop dispatching queued tasks within scheduler bounds.
+pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
+    let cooldowns: Arc<Mutex<BTreeMap<String, u64>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_secs(RECONCILE_TICK_SECS));
+        loop {
+            tokio::select! {
+                _ = rt.queue_notify.notified() => {}
+                _ = ticker.tick() => {}
+            }
+            if !rt.boot_ready.load(Ordering::SeqCst)
+                || rt.restarting_freeze.load(Ordering::SeqCst)
+                || is_inference_paused(rt.data_root())
+            {
+                continue;
+            }
+            let active_now = rt.scheduler.active_count();
+            if active_now >= rt.scheduler.global_limit {
+                continue;
+            }
+            let slots = rt.scheduler.global_limit.saturating_sub(active_now);
+            let now = now_ms();
+            let cd = cooldowns.lock().await.clone();
+            let snap = rt.store.snapshot();
+            let mut eligible: Vec<TaskSnapshot> = snap
+                .tasks
+                .values()
+                .filter(|t| !rt.scheduler.is_active(&t.task_id) && is_dispatch_eligible(t, now, &cd))
+                .cloned()
+                .collect();
+            eligible.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            for task in eligible.into_iter().take(slots) {
+                let rt_c = Arc::clone(&rt);
+                let cd_c = Arc::clone(&cooldowns);
+                tokio::spawn(run_one_dispatched_task(rt_c, task, cd_c));
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dag_executor::ProviderMode;
+    use crate::runtime::MiniRuntimeConfig;
+
+    #[tokio::test]
+    async fn queue_pump_dispatches_queued_and_skips_archived() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "qp-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir root");
+        let cfg = MiniRuntimeConfig {
+            data_root: root.clone(),
+            ui_root: None,
+            provider_mode: ProviderMode::FakeEcho,
+            plugins_search_dir: None,
+            auto_load_plugins: false,
+            watch_declarative: false,
+            enable_queue_pump: true,
+        };
+        let rt = MiniRuntime::boot(cfg).await.expect("boot");
+
+        let mut archived = rt
+            .create_task("archived".into(), "do not run".into(), None, None)
+            .expect("create archived");
+        archived
+            .extra
+            .insert("archived".to_string(), Value::Bool(true));
+        archived.stage = TaskStage::Closed;
+        rt.store.update_task_in_memory(archived.clone());
+
+        let live = rt
+            .create_task("live".into(), "hello queue".into(), None, None)
+            .expect("create live");
+
+        let mut done = false;
+        for _ in 0..40 {
+            if let Some(t) = rt.store.snapshot().tasks.get(&live.task_id) {
+                if t.status == TaskStatus::Succeeded {
+                    done = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(done, "queue_pump must transition live queued task to succeeded");
+        let arch_after = rt
+            .store
+            .snapshot()
+            .tasks
+            .get(&archived.task_id)
+            .cloned()
+            .expect("archived present");
+        assert_eq!(arch_after.status, TaskStatus::Queued);
+        assert!(is_task_archived(&arch_after));
+        rt.shutdown().await;
+        std::fs::remove_dir_all(&root).expect("cleanup qp test dir");
+    }
+}

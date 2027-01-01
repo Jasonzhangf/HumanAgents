@@ -13,6 +13,7 @@ pub mod host_ops;
 pub mod http;
 pub mod plugin_host;
 pub mod projection;
+pub mod queue_pump;
 pub mod runtime;
 pub mod scheduler;
 pub mod tools;

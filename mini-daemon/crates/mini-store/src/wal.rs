@@ -10,8 +10,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -92,6 +92,66 @@ pub fn parse_jsonl_crash_tolerant<T: DeserializeOwned>(
     replay
 }
 
+/// Fast zero-allocation extractor for top-level JSON string fields such as `"kind"` or `"ts"`.
+fn extract_json_str_field<'a>(line: &'a str, key_quoted: &str) -> Option<&'a str> {
+    let pos = line.find(key_quoted)?;
+    let rest = line[pos + key_quoted.len()..].trim_start();
+    let after_colon = rest.strip_prefix(':')?.trim_start();
+    let after_quote = after_colon.strip_prefix('"')?;
+    let end = after_quote.find('"')?;
+    Some(&after_quote[..end])
+}
+
+/// High-volume non-lifecycle journal event kinds skipped during snapshot rebuild.
+const SKIP_FOLD_KINDS: &[&str] = &[
+    "tool.call",
+    "tool.result",
+    "model.reasoning",
+    "model.text",
+    "checkpoint.prompt_presented",
+    "checkpoint",
+];
+
+/// Convert one parsed JSON `Value` into a lenient `JournalEntry`.
+fn value_to_journal_entry(val: Value, fallback_seq: u64) -> Result<JournalEntry, String> {
+    match val {
+        Value::Object(mut map) => {
+            let seq = map
+                .remove("seq")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(fallback_seq);
+            let ts = map
+                .remove("ts")
+                .or_else(|| map.remove("timestamp"))
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            let kind = map
+                .remove("kind")
+                .or_else(|| map.remove("event"))
+                .or_else(|| map.remove("type"))
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "unknown".to_string());
+            let data = match map.remove("data") {
+                Some(Value::Object(dm)) => dm.into_iter().collect(),
+                Some(other) => {
+                    let mut dm = BTreeMap::new();
+                    dm.insert("value".to_string(), other);
+                    dm
+                }
+                None => BTreeMap::new(),
+            };
+            Ok(JournalEntry {
+                seq,
+                ts,
+                kind,
+                data,
+                extra: map.into_iter().collect(),
+            })
+        }
+        _ => Err("journal entry must be a JSON object".to_string()),
+    }
+}
+
 /// Leniently parse legacy `~/.humanagent/tasks/<id>/journal.jsonl` entries:
 /// tolerates missing optional `seq`/`ts`/`kind`/`data` and preserves unknown fields in `extra`.
 pub fn parse_journal_lenient(source_path: &Path, text: &str) -> JsonlReplay<JournalEntry> {
@@ -102,47 +162,15 @@ pub fn parse_journal_lenient(source_path: &Path, text: &str) -> JsonlReplay<Jour
         corrupt_lines: raw_replay.corrupt_lines,
     };
     for (idx, val) in raw_replay.records.into_iter().enumerate() {
-        match val {
-            Value::Object(mut map) => {
-                let seq = map
-                    .remove("seq")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or((idx + 1) as u64);
-                let ts = map
-                    .remove("ts")
-                    .or_else(|| map.remove("timestamp"))
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_default();
-                let kind = map
-                    .remove("kind")
-                    .or_else(|| map.remove("event"))
-                    .or_else(|| map.remove("type"))
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_else(|| "unknown".to_string());
-                let data = match map.remove("data") {
-                    Some(Value::Object(dm)) => dm.into_iter().collect(),
-                    Some(other) => {
-                        let mut dm = BTreeMap::new();
-                        dm.insert("value".to_string(), other);
-                        dm
-                    }
-                    None => BTreeMap::new(),
-                };
-                let extra = map.into_iter().collect();
-                out.records.push(JournalEntry {
-                    seq,
-                    ts,
-                    kind,
-                    data,
-                    extra,
-                });
-            }
-            other => {
+        let fallback_seq = (idx + 1) as u64;
+        match value_to_journal_entry(val, fallback_seq) {
+            Ok(entry) => out.records.push(entry),
+            Err(reason) => {
                 out.corrupt_lines.push(CorruptLine {
                     path: source_path.to_path_buf(),
                     line_no: idx + 1,
-                    raw: other.to_string(),
-                    reason: "journal entry must be a JSON object".to_string(),
+                    raw: String::new(),
+                    reason,
                 });
             }
         }
@@ -426,11 +454,12 @@ impl JsonlStore {
         Ok(ids)
     }
 
-    /// Rebuild a `TaskSnapshot` by streaming `tasks/<id>/journal.jsonl` (falling back to
-    /// archive pack `.pack.jsonl`/`.idx` when live file missing) through a caller-supplied
-    /// pure fold closure (zero business branching in `mini-store`).
-    /// When `snapshot.json` already exists on disk, it is returned directly without re-folding
-    /// older `journal.jsonl` entries on top (preventing `task.created` from clobbering newer state).
+    /// Rebuild a `TaskSnapshot` by streaming `tasks/<id>/journal.jsonl` (when present on disk,
+    /// ALWAYS taking precedence over stale `snapshot.json`) using a fast line-filtered `BufReader`
+    /// that skips full JSON deserialization for high-volume non-lifecycle events (`tool.call`,
+    /// `tool.result`, `model.reasoning`, `model.text`, `checkpoint`, `checkpoint.prompt_presented`).
+    /// Falls back to `snapshot.json` only when `journal.jsonl` is absent (synthetic test fixtures),
+    /// and then to cold archive packs (`.pack.jsonl`/`.idx`).
     pub fn rebuild_task_snapshot_from_journal<F>(
         &self,
         task_id: &str,
@@ -440,18 +469,10 @@ impl JsonlStore {
         F: Fn(&mut mini_config::entities::TaskSnapshot, &JournalEntry),
     {
         validate_safe_segment("task_id", task_id)?;
-        if let Some(existing) = read_json_optional::<mini_config::entities::TaskSnapshot>(
-            &self.task_snapshot_path(task_id),
-        )? {
-            return Ok(Some(existing));
-        }
-        let journal = self.read_journal(task_id)?;
-        if journal.records.is_empty() {
-            return Ok(None);
-        }
-        let mut snap = mini_config::entities::TaskSnapshot {
-            task_id: task_id.to_string(),
-            title: task_id.to_string(),
+        let journal_path = self.journal_path(task_id);
+        let blank_snap = |id: &str| mini_config::entities::TaskSnapshot {
+            task_id: id.to_string(),
+            title: id.to_string(),
             directive: String::new(),
             project_id: None,
             parent_task_id: None,
@@ -473,10 +494,74 @@ impl JsonlStore {
             last_error: None,
             checkpoints: Vec::new(),
             review_receipts: Vec::new(),
-            created_at: journal.records.first().map(|e| e.ts.clone()).unwrap_or_default(),
-            updated_at: journal.records.last().map(|e| e.ts.clone()).unwrap_or_default(),
+            created_at: String::new(),
+            updated_at: String::new(),
             extra: BTreeMap::new(),
         };
+
+        if journal_path.is_file() {
+            let file = File::open(&journal_path).map_err(|e| StoreError::io(&journal_path, e))?;
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mut line = String::with_capacity(1024);
+            let mut snap = blank_snap(task_id);
+            let mut saw_any = false;
+            let mut line_no = 0u64;
+            loop {
+                line.clear();
+                let bytes = reader
+                    .read_line(&mut line)
+                    .map_err(|e| StoreError::io(&journal_path, e))?;
+                if bytes == 0 {
+                    break;
+                }
+                line_no = line_no.saturating_add(1);
+                let trimmed = line.trim_end_matches(&['\r', '\n'][..]).trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(kind) = extract_json_str_field(trimmed, "\"kind\"") {
+                    if SKIP_FOLD_KINDS.contains(&kind) {
+                        saw_any = true;
+                        if let Some(ts) = extract_json_str_field(trimmed, "\"ts\"") {
+                            if !ts.is_empty() {
+                                if snap.created_at.is_empty() {
+                                    snap.created_at = ts.to_string();
+                                }
+                                snap.updated_at = ts.to_string();
+                            }
+                        }
+                        if kind == "model.text" {
+                            snap.turn_count = snap.turn_count.max(1);
+                        }
+                        continue;
+                    }
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                    if let Ok(entry) = value_to_journal_entry(val, line_no) {
+                        saw_any = true;
+                        if !entry.ts.is_empty() {
+                            if snap.created_at.is_empty() {
+                                snap.created_at = entry.ts.clone();
+                            }
+                            snap.updated_at = entry.ts.clone();
+                        }
+                        folder(&mut snap, &entry);
+                    }
+                }
+            }
+            return Ok(saw_any.then_some(snap));
+        }
+
+        if let Some(existing) = read_json_optional::<mini_config::entities::TaskSnapshot>(
+            &self.task_snapshot_path(task_id),
+        )? {
+            return Ok(Some(existing));
+        }
+        let journal = self.read_journal(task_id)?;
+        if journal.records.is_empty() {
+            return Ok(None);
+        }
+        let mut snap = blank_snap(task_id);
         for entry in &journal.records {
             if !entry.ts.is_empty() {
                 if snap.created_at.is_empty() {
@@ -538,5 +623,67 @@ impl JsonlStore {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn journal_overrides_stale_snapshot_and_skips_giant_non_lifecycle_lines() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("wal-test-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).expect("mkdir root");
+        let store = JsonlStore::new(&root);
+        let tid = "task-stale";
+        let tdir = root.join("tasks").join(tid);
+        fs::create_dir_all(&tdir).expect("mkdir");
+
+        // Write stale snapshot.json claiming `queued` without `archived`.
+        fs::write(
+            tdir.join("snapshot.json"),
+            serde_json::to_vec(&json!({
+                "taskId": tid,
+                "title": tid,
+                "directive": "",
+                "status": "queued",
+                "stage": "dispatching"
+            }))
+            .expect("json"),
+        )
+        .expect("write snapshot");
+
+        // Write journal.jsonl with giant tool.result (even malformed tail payload) + task.archived.
+        let giant = "x".repeat(4096);
+        let j = format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Real Title"}}),
+            json!({"seq":2,"ts":"2026-12-01T00:01:00Z","kind":"tool.result","data":{"output":giant}}),
+            json!({"seq":3,"ts":"2026-12-01T00:02:00Z","kind":"model.text","data":{"text":"reply"}}),
+            json!({"seq":4,"ts":"2026-12-01T00:03:00Z","kind":"task.archived","data":{}}),
+        );
+        fs::write(tdir.join("journal.jsonl"), j).expect("write journal");
+
+        let seen_kinds = std::cell::RefCell::new(Vec::new());
+        let rebuilt = store
+            .rebuild_task_snapshot_from_journal(tid, |snap, entry| {
+                seen_kinds.borrow_mut().push(entry.kind.clone());
+                if let Some(title) = entry.data.get("title").and_then(Value::as_str) {
+                    snap.title = title.to_string();
+                }
+                if entry.kind == "task.archived" {
+                    snap.extra.insert("archived".to_string(), Value::Bool(true));
+                }
+            })
+            .expect("rebuild")
+            .expect("some snap");
+        assert_eq!(rebuilt.title, "Real Title");
+        assert_eq!(rebuilt.extra.get("archived"), Some(&Value::Bool(true)));
+        assert_eq!(rebuilt.updated_at, "2026-12-01T00:03:00Z");
+        assert_eq!(rebuilt.turn_count, 1);
+        assert_eq!(*seen_kinds.borrow(), vec!["task.created", "task.archived"]);
+        fs::remove_dir_all(&root).expect("cleanup wal test dir");
     }
 }

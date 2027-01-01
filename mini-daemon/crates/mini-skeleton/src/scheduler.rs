@@ -174,6 +174,17 @@ impl RunToYieldScheduler {
             .unwrap_or_default()
     }
 
+    pub fn is_active(&self, task_id: &str) -> bool {
+        self.active
+            .lock()
+            .map(|m| m.contains_key(task_id))
+            .unwrap_or(false)
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.active.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
     /// Read-only `InspectStall` diagnostic (never kills or mutates tasks).
     pub fn inspect_stall(&self, task_id: &str) -> Value {
         let now = now_ms();

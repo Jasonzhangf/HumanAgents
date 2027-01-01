@@ -108,8 +108,8 @@ fn journal_only_task_lenient_fold_and_archive_fallback() {
         .unwrap();
     assert_eq!(cold.status, TaskStatus::Queued);
 
-    // Regression (Wave 3 Dim 5): when BOTH `snapshot.json` and `journal.jsonl` exist,
-    // `rebuild_snapshot_with_folder` must NOT clobber `Running` / `owner_epoch: 4` with `task.created`.
+    // WAL-authoritative invariant: when BOTH `snapshot.json` and `journal.jsonl` exist,
+    // `journal.jsonl` takes precedence so a stale/dirty `snapshot.json` cannot resurrect archived tasks.
     let both_id = "task-both-snap-and-journal";
     let mut existing_snap = folded.clone();
     existing_snap.task_id = both_id.to_string();
@@ -119,17 +119,24 @@ fn journal_only_task_lenient_fold_and_archive_fallback() {
     store
         .append_journal_entry(both_id, "task.created", BTreeMap::new())
         .unwrap();
+    store
+        .append_journal_entry(both_id, "task.archived", BTreeMap::new())
+        .unwrap();
     let rebuilt = store
         .rebuild_snapshot_with_folder(|s, e| {
             if e.kind == "task.created" {
                 s.status = TaskStatus::Created;
                 s.owner_epoch = 0;
             }
+            if e.kind == "task.archived" {
+                s.extra.insert("archived".to_string(), json!(true));
+            }
         })
         .unwrap();
     let got_both = rebuilt.tasks.get(both_id).unwrap();
-    assert_eq!(got_both.status, TaskStatus::Running);
-    assert_eq!(got_both.owner_epoch, 4);
+    assert_eq!(got_both.status, TaskStatus::Created);
+    assert_eq!(got_both.owner_epoch, 0);
+    assert_eq!(got_both.extra.get("archived"), Some(&json!(true)));
 }
 
 #[test]

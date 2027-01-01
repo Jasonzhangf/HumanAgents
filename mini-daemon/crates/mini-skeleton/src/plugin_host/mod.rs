@@ -369,10 +369,14 @@ impl PluginHost {
     /// Discover and load plugin manifests under `plugins_dir`.
     /// Supports both flat `<dir>/<id>/plugin.manifest.json` and versioned
     /// `<dir>/<id>/versions/<active_ver>/plugin.manifest.json` layouts.
-    pub async fn auto_discover_and_load(&self, plugins_search_dir: &Path, bin_dir: &Path) -> Vec<String> {
-        let mut loaded = Vec::new();
+    pub async fn auto_discover_and_load(
+        self: &Arc<Self>,
+        plugins_search_dir: &Path,
+        bin_dir: &Path,
+    ) -> Vec<String> {
+        let mut candidates = Vec::new();
         let Ok(rd) = fs::read_dir(plugins_search_dir) else {
-            return loaded;
+            return Vec::new();
         };
         for entry in rd.flatten() {
             let dir = entry.path();
@@ -416,14 +420,33 @@ impl PluginHost {
             let Some(bin_candidate) = bin_candidate else {
                 continue;
             };
-            match self
-                .stage_and_activate_sidecar(manifest.clone(), &bin_candidate, &BTreeMap::new(), &[])
-                .await
-            {
-                Ok(_) => loaded.push(format!("{}@{}", manifest.plugin_id, manifest.version)),
-                Err(err) => log_warn(&format!("auto-load plugin {}", manifest.plugin_id), err),
+            candidates.push((manifest, bin_candidate));
+        }
+
+        // Spawn and handshake all discovered sidecars concurrently.
+        let mut join_set = tokio::task::JoinSet::new();
+        for (manifest, bin_candidate) in candidates {
+            let host = Arc::clone(self);
+            join_set.spawn(async move {
+                match host
+                    .stage_and_activate_sidecar(manifest.clone(), &bin_candidate, &BTreeMap::new(), &[])
+                    .await
+                {
+                    Ok(_) => Some(format!("{}@{}", manifest.plugin_id, manifest.version)),
+                    Err(err) => {
+                        log_warn(&format!("auto-load plugin {}", manifest.plugin_id), err);
+                        None
+                    }
+                }
+            });
+        }
+        let mut loaded = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(Some(label)) = res {
+                loaded.push(label);
             }
         }
+        loaded.sort();
         loaded
     }
 

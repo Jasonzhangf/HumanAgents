@@ -5,10 +5,10 @@
   "invalidReloadError": "DECLARATIVE_RELOAD_REJECTED",
   "inflightPinnedVersion": "embedded-v1",
   "inflightDagVersion": "1.0.0",
-  "v2ActiveVersion": "v2-1798775454384",
-  "v2TurnPinnedVersion": "v2-1798775454384",
+  "v2ActiveVersion": "v2-1798776811804",
+  "v2TurnPinnedVersion": "v2-1798776811804",
   "v2TurnDagVersion": "2.0.0",
   "rollbackVersion": "embedded-v1",
   "postRollbackTurnVersion": "embedded-v1",
-  "walJournalBytes": 147
+  "walJournalBytes": 460
 }

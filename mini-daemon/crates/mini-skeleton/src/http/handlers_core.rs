@@ -112,7 +112,7 @@ pub async fn runtime_status(
         "tasksVersion": tasks_version,
         "projection": projection,
         "declarative": rt.declarative.status(),
-        "bootRecovery": rt.boot_report,
+        "bootRecovery": rt.boot_report_snapshot(),
         "ota": rt.plugins.upgrade.ota_status(),
         "latestSeq": rt.sse.latest_seq(),
         "providerMode": rt.config.provider_mode,
@@ -436,11 +436,28 @@ pub async fn create_bug(
 pub async fn list_providers(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     let plugins = rt.plugins.list_plugins_json();
     let cfg = rt.kernel_config.load();
+    // Redact raw API keys before returning provider configuration over HTTP.
+    let mut sanitized_pool = serde_json::Map::new();
+    for (id, entry) in &cfg.provider_pool {
+        let has_key = entry.api_key.as_deref().is_some_and(|s| !s.is_empty());
+        let mut safe_entry = entry.clone();
+        safe_entry.api_key = None;
+        if let Ok(mut val) = serde_json::to_value(&safe_entry) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("apiKeyConfigured".to_string(), json!(has_key));
+            }
+            sanitized_pool.insert(id.clone(), val);
+        }
+    }
     Json(json!({
         "ok": true,
         "providerMode": rt.config.provider_mode,
         "defaultProviderId": cfg.default_provider_id,
-        "providerPool": cfg.provider_pool,
+        "defaultModelId": cfg.default_model_id,
+        "defaultFallbackProviderId": cfg.default_fallback_provider_id,
+        "defaultFallbackModelId": cfg.default_fallback_model_id,
+        "subagentDefaults": cfg.subagent_defaults,
+        "providerPool": sanitized_pool,
         "plugins": plugins.get("sidecars").cloned().unwrap_or_else(|| json!([])),
     }))
 }
@@ -454,7 +471,7 @@ pub async fn stats_usage(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
 }
 
 pub async fn system_metrics(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "uptimeMs": now_ms().saturating_sub(rt.started_at_ms), "latestSeq": rt.sse.latest_seq(), "bootRecovery": rt.boot_report }))
+    Json(json!({ "ok": true, "uptimeMs": now_ms().saturating_sub(rt.started_at_ms), "latestSeq": rt.sse.latest_seq(), "bootRecovery": rt.boot_report_snapshot() }))
 }
 
 pub async fn ui_schema() -> Json<Value> {

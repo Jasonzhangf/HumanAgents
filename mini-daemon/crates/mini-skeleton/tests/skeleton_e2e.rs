@@ -294,9 +294,10 @@ async fn upgrade_gates_ui_swap_and_boot_recovery_quarantine() {
         .await
         .expect("boot runtime");
 
-    assert_eq!(rt.boot_report.scanned_tasks, 2);
-    assert_eq!(rt.boot_report.quarantined_tasks, vec!["task-poison"]);
-    assert_eq!(rt.boot_report.requeued_tasks, 1);
+    let boot_report = rt.boot_report_snapshot();
+    assert_eq!(boot_report.scanned_tasks, 2);
+    assert_eq!(boot_report.quarantined_tasks, vec!["task-poison"]);
+    assert_eq!(boot_report.requeued_tasks, 1);
 
     let snap = rt.store.snapshot();
     let recovered_poison = snap.tasks.get("task-poison").expect("poison present");

@@ -2,16 +2,16 @@
   "dimension": 4,
   "ok": true,
   "health": {
-    "activeCeoNodeId": "local-40875",
+    "activeCeoNodeId": "local-9487",
     "bootReady": true,
     "booting": false,
     "declarativeRevision": 1,
     "declarativeVersion": "embedded-v1",
     "engine": "rust",
     "kernel": "mini-daemon",
-    "latestSeq": 0,
+    "latestSeq": 1,
     "leaseEpoch": 1,
-    "nodeId": "local-40875",
+    "nodeId": "local-9487",
     "ok": true,
     "ota": {
       "activeVersion": null,
@@ -29,12 +29,12 @@
     "uptimeMs": 50,
     "version": "0.1.0"
   },
-  "taskId": "task-c0b643b5875144539907515584951514",
+  "taskId": "task-998a3ff8a7794f6e9fbf7011be510291",
   "walExists": true,
   "sseReplayCount": 2,
   "sseGapEvent": {
     "event": "resync",
-    "data": "{\"kind\":\"resync\",\"latestSeq\":2,\"oldestRetained\":1,\"requestedSince\":999999}"
+    "data": "{\"kind\":\"resync\",\"latestSeq\":4,\"oldestRetained\":1,\"requestedSince\":999999}"
   },
   "disabledPluginRoutes": {
     "POST /api/qqbot/inbound": {
