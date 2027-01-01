@@ -7,6 +7,7 @@
 mod client;
 mod echo;
 mod sse_parser;
+mod wire_tools;
 
 use client::{discover_models, invoke_remote_llm, probe_provider};
 use echo::handle_echo_completion;
