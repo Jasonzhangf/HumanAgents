@@ -12,6 +12,7 @@ pub mod dag_executor;
 pub mod declarative_host;
 pub mod host_ops;
 pub mod http;
+pub mod pause_control;
 pub mod plugin_host;
 pub mod projection;
 pub mod prompt_builder;

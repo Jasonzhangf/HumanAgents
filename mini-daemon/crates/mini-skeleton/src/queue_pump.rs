@@ -2,6 +2,7 @@
 //! tasks through `MiniRuntime::run_multi_turn`, reconciling outcomes in memory without
 //! polluting `tasks/<id>/snapshot.json`, and waking handoff follow-ups immediately.
 
+use crate::pause_control::{infer_task_agent_key, is_task_gated, InferencePauseState, StartupInferenceGateState};
 use crate::projection::is_task_archived;
 use crate::runtime::MiniRuntime;
 use crate::scheduler::{SlotPermits, TaskSignal};
@@ -24,80 +25,8 @@ const STALLED_RECONCILE_EVERY_TICKS: u64 = 5;
 const ZOMBIE_RUNNING_STALE_SECS: i64 = 10;
 const IDLE_WAITING_STALE_SECS: i64 = 60;
 
-#[derive(Default)]
-struct PauseState {
-    global_paused: bool,
-    paused_projects: std::collections::BTreeSet<String>,
-    paused_agents: std::collections::BTreeSet<String>,
-}
-
-impl PauseState {
-    fn load(data_root: &std::path::Path) -> Self {
-        let p = data_root.join("inference-pause.json");
-        let Ok(raw) = std::fs::read_to_string(p) else {
-            return Self::default();
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-            return Self::default();
-        };
-        let global_paused = v.get("paused").and_then(Value::as_bool).unwrap_or(false)
-            || v.get("globalPaused").and_then(Value::as_bool).unwrap_or(false);
-        let paused_projects = v
-            .get("pausedProjects")
-            .and_then(Value::as_object)
-            .map(|m| {
-                m.iter()
-                    .filter(|(_, val)| val.as_bool().unwrap_or(true))
-                    .map(|(k, _)| k.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let paused_agents = v
-            .get("pausedAgents")
-            .and_then(Value::as_object)
-            .map(|m| {
-                m.iter()
-                    .filter(|(_, val)| val.as_bool().unwrap_or(true))
-                    .map(|(k, _)| k.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        Self {
-            global_paused,
-            paused_projects,
-            paused_agents,
-        }
-    }
-
-    fn is_task_paused(&self, task: &TaskSnapshot) -> bool {
-        if self.global_paused {
-            return true;
-        }
-        if let Some(pid) = task.project_id.as_deref() {
-            if self.paused_projects.contains(pid) {
-                return true;
-            }
-        }
-        let (agent_key, _) = infer_agent_and_role(task);
-        self.paused_agents.contains(&agent_key)
-    }
-}
-
 fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
-    let agent_key = if let Some(k) = task
-        .extra
-        .get("agentKey")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        k.to_string()
-    } else if !task.current_owner.is_empty() {
-        task.current_owner.clone()
-    } else if let Some(proj) = task.project_id.as_deref() {
-        format!("{proj}:explicit")
-    } else {
-        "global:ceo".to_string()
-    };
+    let agent_key = infer_task_agent_key(task);
     let role = task
         .extra
         .get("subagentRole")
@@ -285,8 +214,15 @@ async fn run_one_dispatched_task(
             if latest.status == TaskStatus::Running {
                 latest.updated_at = now_rfc3339();
                 if outcome.stopped {
+                    // During graceful shutdown/restart freeze, leave task as `Running` so the
+                    // next boot automatically resumes it instead of marking it `Stopped`.
+                    if rt.restarting_freeze.load(Ordering::SeqCst) {
+                        return;
+                    }
                     latest.status = TaskStatus::Stopped;
-                    latest.stage = TaskStage::Closed;
+                    if latest.stage == TaskStage::Closed {
+                        latest.stage = TaskStage::Dispatching;
+                    }
                     append_lifecycle_event(&rt, &task_id, "task.stopped", BTreeMap::new());
                 } else if outcome.awaiting_human {
                     latest.status = TaskStatus::Waiting;
@@ -359,6 +295,11 @@ async fn run_one_dispatched_task(
 /// Periodically heal zombie-`Running` tasks (inactive >10s) and wake idle `Waiting`
 /// tasks (no `pending_ask`/`pending_approval`, no live children, stale >60s).
 pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
+    let pause = InferencePauseState::load_from_store(&rt.store);
+    let gate = StartupInferenceGateState::load_from_store(&rt.store);
+    if pause.global_paused || gate.paused {
+        return;
+    }
     let now_utc = chrono::Utc::now();
     let snap = rt.store.snapshot();
     let parents_with_live_children: BTreeSet<String> = snap
@@ -377,6 +318,10 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
     let mut reconciled: Vec<(TaskSnapshot, &'static str)> = Vec::new();
     for task in snap.tasks.values() {
         if task.quarantined || is_task_archived(task) {
+            continue;
+        }
+        let ak = infer_task_agent_key(task);
+        if pause.is_task_paused(task, &ak) || is_task_gated(&gate, &task.task_id) {
             continue;
         }
         let Ok(updated) = chrono::DateTime::parse_from_rfc3339(&task.updated_at) else {
@@ -448,8 +393,9 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
             if !rt.boot_ready.load(Ordering::SeqCst) || rt.restarting_freeze.load(Ordering::SeqCst) {
                 continue;
             }
-            let pause = PauseState::load(rt.data_root());
-            if pause.global_paused {
+            let pause = InferencePauseState::load_from_store(&rt.store);
+            let gate = StartupInferenceGateState::load_from_store(&rt.store);
+            if pause.global_paused || gate.paused {
                 continue;
             }
             if rt.config.provider_mode == crate::dag_executor::ProviderMode::Plugin
@@ -474,8 +420,10 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                 .tasks
                 .values()
                 .filter(|t| {
+                    let ak = infer_task_agent_key(t);
                     !rt.scheduler.is_active(&t.task_id)
-                        && !pause.is_task_paused(t)
+                        && !pause.is_task_paused(t, &ak)
+                        && !is_task_gated(&gate, &t.task_id)
                         && is_dispatch_eligible(t, now, &cd)
                 })
                 .cloned()
@@ -605,10 +553,10 @@ mod tests {
             .expect("json"),
         )
         .expect("write");
-        let ps = PauseState::load(&root);
+        let ps = InferencePauseState::load_from_store(&mini_store::JsonlStore::new(&root));
         assert!(ps.global_paused);
-        assert!(ps.paused_projects.contains("proj-p"));
-        assert!(ps.paused_agents.contains("proj-a:explicit"));
+        assert!(ps.paused_projects.contains_key("proj-p"));
+        assert!(ps.paused_agents.contains_key("proj-a:explicit"));
 
         std::fs::write(
             root.join("inference-pause.json"),
@@ -620,7 +568,7 @@ mod tests {
             .expect("json"),
         )
         .expect("write");
-        let ps2 = PauseState::load(&root);
+        let ps2 = InferencePauseState::load_from_store(&mini_store::JsonlStore::new(&root));
         let mk = |proj: &str, owner: &str| -> TaskSnapshot {
             serde_json::from_value(json!({
                 "taskId": "t",
@@ -634,9 +582,9 @@ mod tests {
             .expect("task")
         };
         assert!(!ps2.global_paused);
-        assert!(ps2.is_task_paused(&mk("proj-p", "proj-p:worker")));
-        assert!(ps2.is_task_paused(&mk("proj-a", "proj-a:explicit")));
-        assert!(!ps2.is_task_paused(&mk("proj-ok", "proj-ok:explicit")));
+        assert!(ps2.is_task_paused(&mk("proj-p", "proj-p:worker"), "proj-p:worker"));
+        assert!(ps2.is_task_paused(&mk("proj-a", "proj-a:explicit"), "proj-a:explicit"));
+        assert!(!ps2.is_task_paused(&mk("proj-ok", "proj-ok:explicit"), "proj-ok:explicit"));
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 

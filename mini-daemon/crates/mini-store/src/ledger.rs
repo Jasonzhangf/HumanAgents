@@ -399,8 +399,14 @@ impl JsonlStore {
     {
         use mini_config::entities::TaskStatus;
         let mut next = RuntimeSnapshot::empty();
+        let protected_ids = self.collect_protected_pause_and_gate_task_ids();
         let mut seen = std::collections::BTreeSet::new();
         let mut candidates = Vec::new();
+        for id in &protected_ids {
+            if seen.insert(id.clone()) {
+                candidates.push(id.clone());
+            }
+        }
         for id in self.load_active_task_ids() {
             if seen.insert(id.clone()) {
                 candidates.push(id);
@@ -412,7 +418,7 @@ impl JsonlStore {
                 candidates.push(id);
             }
         }
-        candidates.truncate(hot_limit.saturating_add(200));
+        candidates.truncate(hot_limit.saturating_add(200).max(protected_ids.len()));
 
         let mut completed: Vec<TaskSnapshot> = Vec::new();
         for task in self.fold_task_ids_parallel(&candidates, 8, &folder)? {
@@ -428,7 +434,7 @@ impl JsonlStore {
                 task.status,
                 TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
             );
-            if is_terminal {
+            if is_terminal && !protected_ids.contains(&task.task_id) {
                 completed.push(task);
             } else {
                 next.tasks.insert(task.task_id.clone(), task);

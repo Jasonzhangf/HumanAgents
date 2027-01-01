@@ -3,6 +3,7 @@
 //!
 //! Shared across Task, Bug, Ticket, Design, Plugin, CordisFiber, and UpgradeInbox.
 
+use appsdk_table_engine::find_rule;
 use mini_config::{
     BugEvent, BugStatus, CordisFiberStatus, DesignSessionStatus, LedgerAction, PluginAction,
     PluginEvent, PluginLifecycleStatus, TaskAction, TaskEvent, TaskStatus, TicketEvent,
@@ -10,10 +11,13 @@ use mini_config::{
     TASK_ENABLED_OPS, TASK_TRANSITIONS, TICKET_TRANSITIONS, UPGRADE_TRANSITIONS,
 };
 use pipeline_runtime::operators::{
+    cmp::eq,
+    flag_lut::{decide_flag_row, FlagRow, FlagRowPolicy, Tagged, ANY, IS, NOT},
     fsm::{enabled_ops, transition_reduce, EnabledOp, EnabledOpRow, TransitionOut, TransitionRow},
-    logic::or,
+    logic::{and, or},
     mux::require,
 };
+use serde::{Deserialize, Serialize};
 
 /// Cold policy owning a static transition table and optional non-empty actor requirement.
 #[derive(Debug, Clone, Copy)]
@@ -216,4 +220,284 @@ pub fn eval_cordis_fiber_transition(
     on: CordisFiberEvent,
 ) -> Result<TransitionOut<CordisFiberStatus, CordisFiberEvent, CordisFiberAction>, &'static str> {
     eval_table_transition(CORDIS_FIBER_TRANSITIONS, from, on)
+}
+
+// ---------------------------------------------------------------------------
+// Pause reconciliation tables & pure evaluators (zero handwritten branching)
+// ---------------------------------------------------------------------------
+
+/// Action taken for each task entry referenced by `inference-pause.json` or `resume_*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseEntryDisposition {
+    PruneStale,
+    KeepWaitingCleared,
+    EnqueueResume,
+    WakeWaitingUnread,
+}
+
+/// Facts characterizing a task entry during pause reconciliation or resume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PauseEntryFacts {
+    pub task_exists: bool,
+    pub archived: bool,
+    pub is_terminal_non_stopped: bool,
+    pub status_is_waiting: bool,
+    pub has_unread_input: bool,
+    pub is_explicitly_frozen: bool,
+    pub stage_is_closed: bool,
+}
+
+// @table:decisions id=mini_operators.pause_entry_disposition object=PauseEntry
+pub const PAUSE_ENTRY_DISPOSITION_TABLE: &[FlagRow<PauseEntryDisposition, 7>] = &[
+    // [task_exists, archived, is_terminal_non_stopped, status_is_waiting, has_unread_input, is_explicitly_frozen, stage_is_closed]
+    // Mutually exclusive and exhaustive across all 128 flag combinations:
+    FlagRow { when: [NOT, ANY, ANY, ANY, ANY, ANY, ANY], out: PauseEntryDisposition::PruneStale },
+    FlagRow { when: [IS, IS, ANY, ANY, ANY, ANY, ANY], out: PauseEntryDisposition::PruneStale },
+    FlagRow { when: [IS, NOT, IS, ANY, ANY, ANY, ANY], out: PauseEntryDisposition::PruneStale },
+    FlagRow { when: [IS, NOT, NOT, ANY, ANY, NOT, IS], out: PauseEntryDisposition::PruneStale },
+    FlagRow { when: [IS, NOT, NOT, IS, IS, ANY, NOT], out: PauseEntryDisposition::WakeWaitingUnread },
+    FlagRow { when: [IS, NOT, NOT, IS, NOT, ANY, NOT], out: PauseEntryDisposition::KeepWaitingCleared },
+    FlagRow { when: [IS, NOT, NOT, NOT, ANY, ANY, NOT], out: PauseEntryDisposition::EnqueueResume },
+    FlagRow { when: [IS, NOT, NOT, IS, IS, IS, IS], out: PauseEntryDisposition::WakeWaitingUnread },
+    FlagRow { when: [IS, NOT, NOT, IS, NOT, IS, IS], out: PauseEntryDisposition::KeepWaitingCleared },
+    FlagRow { when: [IS, NOT, NOT, NOT, ANY, IS, IS], out: PauseEntryDisposition::EnqueueResume },
+];
+
+/// Evaluate the deterministic disposition for a pause-table candidate task.
+pub fn evaluate_pause_entry_disposition(
+    facts: PauseEntryFacts,
+) -> Result<PauseEntryDisposition, String> {
+    let policy = FlagRowPolicy {
+        rules: PAUSE_ENTRY_DISPOSITION_TABLE,
+    };
+    decide_flag_row(
+        &policy,
+        Tagged {
+            value: [
+                facts.task_exists,
+                facts.archived,
+                facts.is_terminal_non_stopped,
+                facts.status_is_waiting,
+                facts.has_unread_input,
+                facts.is_explicitly_frozen,
+                facts.stage_is_closed,
+            ],
+            payload: (),
+        },
+    )
+    .map(|t| t.value)
+}
+
+/// Scope of an inference pause/resume control operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseScope {
+    Global,
+    Project,
+    Agent,
+}
+
+/// Control operation applied to a pause scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseOp {
+    Pause,
+    Resume,
+}
+
+/// Declarative mutation plan for `inference-pause.json` reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PauseScopeReconcilePlan {
+    pub set_global_paused: Option<bool>,
+    pub clear_global_frozen_all: bool,
+    pub clear_all_projects: bool,
+    pub clear_all_agents: bool,
+    pub clear_scoped_project: bool,
+    pub clear_scoped_project_agents: bool,
+    pub clear_scoped_agent: bool,
+    pub prune_global_frozen_for_scope: bool,
+}
+
+/// One row mapping `(PauseScope, PauseOp)` to its exact `PauseScopeReconcilePlan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PauseScopeReconcileRule {
+    pub scope: PauseScope,
+    pub op: PauseOp,
+    pub plan: PauseScopeReconcilePlan,
+}
+
+// @table:decisions id=mini_operators.pause_scope_reconcile object=PauseScope
+pub const PAUSE_SCOPE_RECONCILE_TABLE: &[PauseScopeReconcileRule] = &[
+    PauseScopeReconcileRule {
+        scope: PauseScope::Global,
+        op: PauseOp::Pause,
+        plan: PauseScopeReconcilePlan {
+            set_global_paused: Some(true),
+            clear_global_frozen_all: false,
+            clear_all_projects: false,
+            clear_all_agents: false,
+            clear_scoped_project: false,
+            clear_scoped_project_agents: false,
+            clear_scoped_agent: false,
+            prune_global_frozen_for_scope: false,
+        },
+    },
+    PauseScopeReconcileRule {
+        scope: PauseScope::Global,
+        op: PauseOp::Resume,
+        plan: PauseScopeReconcilePlan {
+            set_global_paused: Some(false),
+            clear_global_frozen_all: true,
+            clear_all_projects: true,
+            clear_all_agents: true,
+            clear_scoped_project: false,
+            clear_scoped_project_agents: false,
+            clear_scoped_agent: false,
+            prune_global_frozen_for_scope: false,
+        },
+    },
+    PauseScopeReconcileRule {
+        scope: PauseScope::Project,
+        op: PauseOp::Pause,
+        plan: PauseScopeReconcilePlan {
+            set_global_paused: None,
+            clear_global_frozen_all: false,
+            clear_all_projects: false,
+            clear_all_agents: false,
+            clear_scoped_project: false,
+            clear_scoped_project_agents: false,
+            clear_scoped_agent: false,
+            prune_global_frozen_for_scope: false,
+        },
+    },
+    PauseScopeReconcileRule {
+        scope: PauseScope::Project,
+        op: PauseOp::Resume,
+        plan: PauseScopeReconcilePlan {
+            set_global_paused: None,
+            clear_global_frozen_all: false,
+            clear_all_projects: false,
+            clear_all_agents: false,
+            clear_scoped_project: true,
+            clear_scoped_project_agents: true,
+            clear_scoped_agent: false,
+            prune_global_frozen_for_scope: true,
+        },
+    },
+    PauseScopeReconcileRule {
+        scope: PauseScope::Agent,
+        op: PauseOp::Pause,
+        plan: PauseScopeReconcilePlan {
+            set_global_paused: None,
+            clear_global_frozen_all: false,
+            clear_all_projects: false,
+            clear_all_agents: false,
+            clear_scoped_project: false,
+            clear_scoped_project_agents: false,
+            clear_scoped_agent: false,
+            prune_global_frozen_for_scope: false,
+        },
+    },
+    PauseScopeReconcileRule {
+        scope: PauseScope::Agent,
+        op: PauseOp::Resume,
+        plan: PauseScopeReconcilePlan {
+            set_global_paused: None,
+            clear_global_frozen_all: false,
+            clear_all_projects: false,
+            clear_all_agents: false,
+            clear_scoped_project: false,
+            clear_scoped_project_agents: false,
+            clear_scoped_agent: true,
+            prune_global_frozen_for_scope: true,
+        },
+    },
+];
+
+/// Evaluate the deterministic `PauseScopeReconcilePlan` for `(scope, op)`.
+pub fn evaluate_pause_scope_reconcile(
+    scope: PauseScope,
+    op: PauseOp,
+) -> Result<PauseScopeReconcilePlan, String> {
+    let matched = find_rule(PAUSE_SCOPE_RECONCILE_TABLE, |r| {
+        and(eq(r.scope, scope), eq(r.op, op))
+    })
+    .map_err(str::to_string)?;
+    matched
+        .map(|r| r.plan)
+        .ok_or_else(|| "PAUSE_SCOPE_RECONCILE_NO_RULE".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_entry_disposition_table_covers_frozen_closed_and_stale() {
+        let base = PauseEntryFacts {
+            task_exists: true,
+            archived: false,
+            is_terminal_non_stopped: false,
+            status_is_waiting: false,
+            has_unread_input: false,
+            is_explicitly_frozen: false,
+            stage_is_closed: false,
+        };
+        assert_eq!(
+            evaluate_pause_entry_disposition(PauseEntryFacts { task_exists: false, ..base }).unwrap(),
+            PauseEntryDisposition::PruneStale
+        );
+        assert_eq!(
+            evaluate_pause_entry_disposition(PauseEntryFacts { archived: true, ..base }).unwrap(),
+            PauseEntryDisposition::PruneStale
+        );
+        assert_eq!(
+            evaluate_pause_entry_disposition(PauseEntryFacts { is_terminal_non_stopped: true, ..base }).unwrap(),
+            PauseEntryDisposition::PruneStale
+        );
+        assert_eq!(
+            evaluate_pause_entry_disposition(PauseEntryFacts { stage_is_closed: true, ..base }).unwrap(),
+            PauseEntryDisposition::PruneStale
+        );
+        assert_eq!(
+            evaluate_pause_entry_disposition(PauseEntryFacts {
+                stage_is_closed: true,
+                is_explicitly_frozen: true,
+                ..base
+            })
+            .unwrap(),
+            PauseEntryDisposition::EnqueueResume
+        );
+        assert_eq!(
+            evaluate_pause_entry_disposition(PauseEntryFacts { status_is_waiting: true, ..base }).unwrap(),
+            PauseEntryDisposition::KeepWaitingCleared
+        );
+        assert_eq!(
+            evaluate_pause_entry_disposition(PauseEntryFacts {
+                status_is_waiting: true,
+                has_unread_input: true,
+                ..base
+            })
+            .unwrap(),
+            PauseEntryDisposition::WakeWaitingUnread
+        );
+        assert_eq!(
+            evaluate_pause_entry_disposition(base).unwrap(),
+            PauseEntryDisposition::EnqueueResume
+        );
+    }
+
+    #[test]
+    fn pause_scope_reconcile_table_matches_all_pairs() {
+        let gp = evaluate_pause_scope_reconcile(PauseScope::Global, PauseOp::Pause).unwrap();
+        assert_eq!(gp.set_global_paused, Some(true));
+        let gr = evaluate_pause_scope_reconcile(PauseScope::Global, PauseOp::Resume).unwrap();
+        assert_eq!(gr.set_global_paused, Some(false));
+        assert!(gr.clear_global_frozen_all && gr.clear_all_projects && gr.clear_all_agents);
+        let pr = evaluate_pause_scope_reconcile(PauseScope::Project, PauseOp::Resume).unwrap();
+        assert!(pr.clear_scoped_project && pr.clear_scoped_project_agents && pr.prune_global_frozen_for_scope);
+        let ar = evaluate_pause_scope_reconcile(PauseScope::Agent, PauseOp::Resume).unwrap();
+        assert!(ar.clear_scoped_agent && ar.prune_global_frozen_for_scope && !ar.clear_scoped_project);
+    }
 }

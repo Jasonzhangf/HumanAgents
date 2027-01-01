@@ -201,7 +201,7 @@ impl MiniRuntime {
                         crate::projection::fold_legacy_journal_entry,
                     )
                     .map_err(|e| format!("build_hot_snapshot failed: {e}"))?;
-                let (report, resumed_ids) = run_boot_recovery(&mut snap, &decl_c)?;
+                let (report, resumed_ids) = run_boot_recovery(&mut snap, &store_c, &decl_c)?;
                 Ok::<_, String>((snap, report, resumed_ids))
             })
             .await
@@ -316,7 +316,7 @@ impl MiniRuntime {
             let mut snap = store_c
                 .build_snapshot_from_disk(crate::projection::fold_legacy_journal_entry)
                 .map_err(|e| format!("rebuild_snapshot failed: {e}"))?;
-            let (report, resumed_ids) = run_boot_recovery(&mut snap, &decl_c)?;
+            let (report, resumed_ids) = run_boot_recovery(&mut snap, &store_c, &decl_c)?;
             let mut jobs_map = BTreeMap::new();
             if let Ok(jobs) = store_c.load_managed_exec_jobs() {
                 for j in jobs {
@@ -399,9 +399,10 @@ impl MiniRuntime {
             .unwrap_or_default()
     }
 
-    /// Persist currently live non-archived task IDs into `active-tasks-index.json`.
+    /// Persist currently live non-archived task IDs (plus pause/gate-protected IDs)
+    /// into `active-tasks-index.json`.
     pub fn sync_active_tasks_index(&self) {
-        let ids: Vec<String> = self
+        let mut ids: BTreeSet<String> = self
             .store
             .snapshot()
             .tasks
@@ -415,7 +416,9 @@ impl MiniRuntime {
             })
             .map(|t| t.task_id.clone())
             .collect();
-        if let Err(err) = self.store.save_active_task_ids(&ids) {
+        ids.extend(self.store.collect_protected_pause_and_gate_task_ids());
+        let sorted: Vec<String> = ids.into_iter().collect();
+        if let Err(err) = self.store.save_active_task_ids(&sorted) {
             log_warn("save active-tasks-index.json", err);
         }
     }
@@ -467,6 +470,14 @@ impl MiniRuntime {
 
     /// Persist a task snapshot atomically via `mini_store` and publish SSE update.
     pub fn upsert_task(&self, task: TaskSnapshot) -> Result<TaskSnapshot, String> {
+        self.upsert_task_with_event(task, "task.snapshot")
+    }
+
+    fn upsert_task_with_event(
+        &self,
+        task: TaskSnapshot,
+        journal_kind: &str,
+    ) -> Result<TaskSnapshot, String> {
         self.store.save_task(&task).map_err(|e| e.to_string())?;
         let mut data = BTreeMap::from([
             ("title".to_string(), json!(task.title)),
@@ -474,33 +485,28 @@ impl MiniRuntime {
             ("status".to_string(), json!(task.status)),
             ("stage".to_string(), json!(task.stage)),
             ("currentOwner".to_string(), json!(task.current_owner)),
+            ("creatorId".to_string(), json!(task.creator_id)),
             ("ownerEpoch".to_string(), json!(task.owner_epoch)),
         ]);
         if let Some(pid) = &task.project_id {
             data.insert("projectId".to_string(), json!(pid));
         }
-        if let Err(err) = self.store.append_journal_entry(&task.task_id, "task.snapshot", data) {
-            log_warn("append task.snapshot journal", err);
+        if let Some(parent) = &task.parent_task_id {
+            data.insert("parentTaskId".to_string(), json!(parent));
         }
-        let ver = self.bump_tasks_version();
-        let snap = self.store.snapshot();
-        let all_tasks: Vec<_> = snap.tasks.values().collect();
-        let projection = crate::projection::build_ui_projection(&all_tasks, ver);
-        if let Err(err) = self.sse.publish(
-            "task.updated",
-            EventScope::from_project_agent(task.project_id.as_deref(), Some(&task.current_owner)),
-            &json!({
-                "taskId": task.task_id,
-                "status": task.status,
-                "stage": task.stage,
-                "ownerEpoch": task.owner_epoch,
-                "tasksVersion": ver,
-                "task": crate::projection::project_task_for_ui(&task),
-                "projection": projection,
-            }),
-        ) {
-            log_warn("publish task.updated sse", err);
+        if let Err(err) = self.store.append_journal_entry(&task.task_id, journal_kind, data) {
+            log_warn(&format!("append {journal_kind} journal"), err);
         }
+        if journal_kind == "task.created" && task.status == TaskStatus::Queued {
+            if let Err(err) = self.store.append_journal_entry(
+                &task.task_id,
+                "task.queued",
+                BTreeMap::from([("reason".to_string(), json!("task_created"))]),
+            ) {
+                log_warn("append task.queued journal", err);
+            }
+        }
+        self.publish_task_updated_inline(&task);
         if task.status == TaskStatus::Queued {
             self.queue_notify.notify_one();
         }
@@ -562,7 +568,7 @@ impl MiniRuntime {
             updated_at: ts,
             extra: BTreeMap::new(),
         };
-        self.upsert_task(task)
+        self.upsert_task_with_event(task, "task.created")
     }
 
     pub fn append_task_journal(
@@ -664,11 +670,14 @@ impl MiniRuntime {
 
 fn recover_task_map(
     tasks: &mut BTreeMap<String, TaskSnapshot>,
+    store: &JsonlStore,
     declarative: &DeclarativeHost,
 ) -> Result<(BootRecoveryReport, Vec<String>), String> {
     let mut report = BootRecoveryReport::default();
     let mut resumed_ids = Vec::new();
     let tunables = declarative.snapshot().bundle.tunables.storage_and_boot.clone();
+    let pause = crate::pause_control::reconcile_pause_state_in_store(store, tasks);
+    let gate = crate::pause_control::StartupInferenceGateState::load_from_store(store);
 
     let chip = mini_operators::boot_reconcile_chip();
     let policy = mini_operators::BootReconcilePolicy {
@@ -689,6 +698,10 @@ fn recover_task_map(
                 TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
             );
         if archived {
+            continue;
+        }
+        let ak = crate::pause_control::infer_task_agent_key(task);
+        if pause.is_task_paused(task, &ak) || gate.is_task_gated(&task.task_id) {
             continue;
         }
         let waiting_human = task.status == TaskStatus::Waiting && task.pending_ask.is_some();
@@ -716,7 +729,10 @@ fn recover_task_map(
             task.stage = TaskStage::BlockedEscalated;
             task.owner_epoch = outcome.next_epoch.max(task.owner_epoch.saturating_add(1));
             report.quarantined_tasks.push(task.task_id.clone());
-        } else if !is_terminal && task.status == TaskStatus::Running {
+        } else if !is_terminal
+            && (task.status == TaskStatus::Running
+                || (task.status == TaskStatus::Created && !task.directive.trim().is_empty()))
+        {
             task.status = TaskStatus::Queued;
             task.stage = TaskStage::Dispatching;
             task.owner_epoch = outcome.next_epoch;
@@ -729,9 +745,10 @@ fn recover_task_map(
 
 fn run_boot_recovery(
     snap: &mut RuntimeSnapshot,
+    store: &JsonlStore,
     declarative: &DeclarativeHost,
 ) -> Result<(BootRecoveryReport, Vec<String>), String> {
-    let (mut report, resumed_ids) = recover_task_map(&mut snap.tasks, declarative)?;
+    let (mut report, resumed_ids) = recover_task_map(&mut snap.tasks, store, declarative)?;
     report.skipped_corrupt_lines = snap.skipped_truncated_tails + snap.corrupt_lines_count;
     Ok((report, resumed_ids))
 }

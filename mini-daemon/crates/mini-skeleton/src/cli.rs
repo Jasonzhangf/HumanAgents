@@ -198,6 +198,9 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
         .await
         .map_err(|e| format!("http server error: {e}"))?;
 
+    shutdown_rt
+        .restarting_freeze
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     shutdown_rt.shutdown().await;
     if pid_path.exists() {
         if let Err(err) = fs::remove_file(&pid_path) {

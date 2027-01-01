@@ -157,6 +157,7 @@ impl JsonlStore {
     pub fn designs_dir(&self) -> PathBuf { self.root_dir.join("designs") }
     pub fn managed_exec_jobs_path(&self) -> PathBuf { self.root_dir.join("managed-exec-jobs.json") }
     pub fn inference_pause_path(&self) -> PathBuf { self.root_dir.join("inference-pause.json") }
+    pub fn startup_gate_path(&self) -> PathBuf { self.root_dir.join("startup-inference-gate.json") }
     pub fn mcp_config_path(&self) -> PathBuf { self.root_dir.join("mcp.json") }
     pub fn mcp_servers_legacy_path(&self) -> PathBuf { self.root_dir.join("mcp-servers.json") }
     pub fn mcp_subscriptions_path(&self) -> PathBuf { self.root_dir.join("mcp-subscriptions.json") }
@@ -487,6 +488,52 @@ impl JsonlStore {
 
     pub fn load_inference_pause(&self) -> StoreResult<Option<Value>> { read_json_optional(&self.inference_pause_path()) }
     pub fn save_inference_pause(&self, val: &Value) -> StoreResult<()> { self.save_json_locked(&self.inference_pause_path(), val) }
+
+    pub fn load_startup_gate(&self) -> StoreResult<Option<Value>> { read_json_optional(&self.startup_gate_path()) }
+    pub fn save_startup_gate(&self, val: &Value) -> StoreResult<()> { self.save_json_locked(&self.startup_gate_path(), val) }
+    pub fn remove_startup_gate(&self) -> StoreResult<()> {
+        let path = self.startup_gate_path();
+        self.with_path_lock(&path, || match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StoreError::io(&path, e)),
+        })
+    }
+
+    /// Collect all task IDs referenced by `inference-pause.json` and `startup-inference-gate.json`
+    /// so hot boot and `active-tasks-index.json` never drop paused or startup-gated tasks.
+    pub fn collect_protected_pause_and_gate_task_ids(&self) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        let push_val = |v: &Value, dst: &mut BTreeSet<String>| {
+            if let Some(arr) = v.as_array() {
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        dst.insert(s.to_string());
+                    }
+                }
+            } else if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                dst.insert(s.to_string());
+            }
+        };
+        if let Ok(Some(pause)) = self.load_inference_pause() {
+            if let Some(v) = pause.get("globalFrozenTaskIds") {
+                push_val(v, &mut ids);
+            }
+            for map_key in ["pausedProjects", "pausedAgents"] {
+                if let Some(obj) = pause.get(map_key).and_then(Value::as_object) {
+                    for val in obj.values() {
+                        push_val(val, &mut ids);
+                    }
+                }
+            }
+        }
+        if let Ok(Some(gate)) = self.load_startup_gate() {
+            if let Some(v) = gate.get("pendingTaskIds") {
+                push_val(v, &mut ids);
+            }
+        }
+        ids
+    }
 
     pub fn load_mcp_configs(&self) -> StoreResult<Vec<McpServerConfig>> { self.load_json_with_fallback(&self.mcp_config_path(), &self.mcp_servers_legacy_path()) }
     pub fn save_mcp_configs(&self, items: &[McpServerConfig]) -> StoreResult<()> { self.save_json_locked(&self.mcp_config_path(), &items) }

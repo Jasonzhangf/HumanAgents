@@ -20,6 +20,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::{sleep, timeout, Duration};
 
+/// Safety ceiling for a single streaming sidecar RPC (per-chunk idle timeout resets on every delta).
+const STREAM_TOTAL_MAX_SECS: u64 = 1800;
+
 /// Negotiate plugin handshake against kernel SemVer contract via `mini-operators` L0 chip.
 pub fn negotiate_handshake(
     _manifest: &PluginManifest,
@@ -276,20 +279,27 @@ impl SidecarInstance {
         let mut line = serde_json::to_string(&req).map_err(|e| format!("encode rpc req: {e}"))?;
         line.push('\n');
 
+        let total_ceiling = Duration::from_secs(STREAM_TOTAL_MAX_SECS).max(rpc_timeout);
         let resp_line = match self.transport {
             PluginTransport::SidecarUds => {
                 let sock = self
                     .socket_path
                     .as_ref()
                     .ok_or_else(|| "missing sidecar UDS path".to_string())?;
-                timeout(rpc_timeout, roundtrip_uds_stream(sock, &line, &mut on_notify))
-                    .await
-                    .map_err(|_| format!("sidecar UDS RPC `{method}` timed out"))??
+                timeout(
+                    total_ceiling,
+                    roundtrip_uds_stream(sock, &line, rpc_timeout, &mut on_notify),
+                )
+                .await
+                .map_err(|_| format!("sidecar UDS RPC `{method}` exceeded total ceiling"))??
             }
             PluginTransport::SidecarStdio => {
-                timeout(rpc_timeout, self.roundtrip_stdio_stream(&line, &mut on_notify))
-                    .await
-                    .map_err(|_| format!("sidecar stdio RPC `{method}` timed out"))??
+                timeout(
+                    total_ceiling,
+                    self.roundtrip_stdio_stream(&line, rpc_timeout, &mut on_notify),
+                )
+                .await
+                .map_err(|_| format!("sidecar stdio RPC `{method}` exceeded total ceiling"))??
             }
             other => return Err(format!("unsupported transport: {other:?}")),
         };
@@ -305,6 +315,7 @@ impl SidecarInstance {
     async fn roundtrip_stdio_stream<F>(
         &self,
         req_line: &str,
+        idle_timeout: Duration,
         on_notify: &mut F,
     ) -> Result<String, String>
     where
@@ -314,15 +325,19 @@ impl SidecarInstance {
         let pipe = guard
             .as_mut()
             .ok_or_else(|| "sidecar stdio pipe closed".to_string())?;
-        pipe.stdin
-            .write_all(req_line.as_bytes())
-            .await
-            .map_err(|e| format!("stdio write failed: {e}"))?;
-        pipe.stdin
-            .flush()
-            .await
-            .map_err(|e| format!("stdio flush failed: {e}"))?;
-        read_ndjson_until_response(&mut pipe.stdout, "stdio", on_notify).await
+        timeout(idle_timeout, async {
+            pipe.stdin
+                .write_all(req_line.as_bytes())
+                .await
+                .map_err(|e| format!("stdio write failed: {e}"))?;
+            pipe.stdin
+                .flush()
+                .await
+                .map_err(|e| format!("stdio flush failed: {e}"))
+        })
+        .await
+        .map_err(|_| "sidecar stdio write timed out".to_string())??;
+        read_ndjson_until_response(&mut pipe.stdout, "stdio", idle_timeout, on_notify).await
     }
 
     pub async fn health(&self) -> Result<SidecarHealthReply, String> {
@@ -453,6 +468,7 @@ async fn wait_for_uds_socket(sock: &Path, max_wait: Duration) -> Result<(), Stri
 async fn read_ndjson_until_response<R, F>(
     reader: &mut BufReader<R>,
     transport_label: &str,
+    idle_timeout: Duration,
     on_notify: &mut F,
 ) -> Result<String, String>
 where
@@ -462,9 +478,14 @@ where
     let mut buf = String::new();
     loop {
         buf.clear();
-        let n = reader
-            .read_line(&mut buf)
+        let n = timeout(idle_timeout, reader.read_line(&mut buf))
             .await
+            .map_err(|_| {
+                format!(
+                    "sidecar {transport_label} stream idle timeout after {}ms",
+                    idle_timeout.as_millis()
+                )
+            })?
             .map_err(|e| format!("read {transport_label} failed: {e}"))?;
         if n == 0 {
             return Err(format!("sidecar {transport_label} closed without response"));
@@ -488,23 +509,34 @@ where
 async fn roundtrip_uds_stream<F>(
     sock: &Path,
     req_line: &str,
+    idle_timeout: Duration,
     on_notify: &mut F,
 ) -> Result<String, String>
 where
     F: FnMut(Value) + Send,
 {
-    let stream = UnixStream::connect(sock)
-        .await
-        .map_err(|e| format!("connect UDS {} failed: {e}", sock.display()))?;
-    let (rd, mut wr) = stream.into_split();
-    wr.write_all(req_line.as_bytes())
-        .await
-        .map_err(|e| format!("write UDS failed: {e}"))?;
-    wr.flush()
-        .await
-        .map_err(|e| format!("flush UDS failed: {e}"))?;
+    let rd = timeout(idle_timeout, async {
+        let stream = UnixStream::connect(sock)
+            .await
+            .map_err(|e| format!("connect UDS {} failed: {e}", sock.display()))?;
+        let (rd, mut wr) = stream.into_split();
+        wr.write_all(req_line.as_bytes())
+            .await
+            .map_err(|e| format!("write UDS failed: {e}"))?;
+        wr.flush()
+            .await
+            .map_err(|e| format!("flush UDS failed: {e}"))?;
+        Ok::<_, String>(rd)
+    })
+    .await
+    .map_err(|_| {
+        format!(
+            "sidecar UDS connect/write timed out after {}ms",
+            idle_timeout.as_millis()
+        )
+    })??;
     let mut reader = BufReader::new(rd);
-    read_ndjson_until_response(&mut reader, "UDS", on_notify).await
+    read_ndjson_until_response(&mut reader, "UDS", idle_timeout, on_notify).await
 }
 
 fn parse_handshake_reply(manifest: &PluginManifest, val: &Value) -> CompatHandshake {
@@ -558,5 +590,59 @@ fn parse_handshake_reply(manifest: &PluginManifest, val: &Value) -> CompatHandsh
         max_kernel_compat,
         capability_set,
         extra: BTreeMap::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ndjson_stream_resets_idle_timeout_on_each_delta_and_fails_on_stall() {
+        let (client_rd, mut server_wr) = tokio::io::duplex(4096);
+        let producer = tokio::spawn(async move {
+            for i in 0..5 {
+                sleep(Duration::from_millis(60)).await;
+                let line = format!(
+                    "{{\"jsonrpc\":\"2.0\",\"method\":\"stream.delta\",\"params\":{{\"kind\":\"text\",\"delta\":\"d{i}\"}}}}\n"
+                );
+                server_wr.write_all(line.as_bytes()).await.expect("write delta");
+            }
+            sleep(Duration::from_millis(60)).await;
+            server_wr
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n")
+                .await
+                .expect("write final");
+        });
+        let mut reader = BufReader::new(client_rd);
+        let mut deltas = Vec::new();
+        let resp = read_ndjson_until_response(
+            &mut reader,
+            "duplex",
+            Duration::from_millis(150),
+            &mut |v| {
+                if let Some(d) = v.get("delta").and_then(Value::as_str) {
+                    deltas.push(d.to_string());
+                }
+            },
+        )
+        .await
+        .expect("active stream >300ms must succeed under 150ms per-chunk idle timeout");
+        producer.await.expect("producer done");
+        assert_eq!(deltas, vec!["d0", "d1", "d2", "d3", "d4"]);
+        assert!(resp.contains("\"ok\":true"));
+
+        // Stalled stream silent >150ms must fail with idle timeout.
+        let (stall_rd, _stall_wr) = tokio::io::duplex(1024);
+        let mut stall_reader = BufReader::new(stall_rd);
+        let err = read_ndjson_until_response(
+            &mut stall_reader,
+            "duplex",
+            Duration::from_millis(150),
+            &mut |_| {},
+        )
+        .await
+        .expect_err("stalled stream must time out");
+        assert!(err.contains("idle timeout"), "unexpected error: {err}");
     }
 }

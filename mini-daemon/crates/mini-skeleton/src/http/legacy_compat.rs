@@ -62,19 +62,6 @@ pub fn sanitize_provider_pool(rt: &MiniRuntime) -> (Vec<Value>, Map<String, Valu
     (list, map)
 }
 
-fn read_pause_state_value(rt: &MiniRuntime) -> Value {
-    rt.store
-        .load_inference_pause()
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({ "globalPaused": false, "pausedProjects": {}, "pausedAgents": {} }))
-}
-
-fn is_global_paused(pause: &Value) -> bool {
-    pause.get("paused").and_then(Value::as_bool).unwrap_or(false)
-        || pause.get("globalPaused").and_then(Value::as_bool).unwrap_or(false)
-}
-
 /// Exact legacy parity payload for `GET /api/runtime/status`.
 pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>) -> Value {
     let include_tasks = q.get("includeTasks").map(|s| s == "true" || s == "1").unwrap_or(false);
@@ -88,7 +75,8 @@ pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>)
     let projection = crate::projection::build_ui_projection(&all_tasks, tasks_version);
     let cfg = rt.kernel_config.load();
     let (providers_vec, _) = sanitize_provider_pool(rt);
-    let pause_state = read_pause_state_value(rt);
+    let pause_state = rt.load_inference_pause_state();
+    let startup_gate = rt.load_startup_gate_state();
     let active_count = all_tasks.iter().filter(|t| t.status == TaskStatus::Running && !crate::projection::is_task_archived(t)).count();
     let queued_count = all_tasks.iter().filter(|t| t.status == TaskStatus::Queued && !crate::projection::is_task_archived(t)).count();
 
@@ -113,7 +101,7 @@ pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>)
         "sandboxMode": "normal",
         "patrolJobs": [],
         "pendingTimers": [],
-        "startupGate": { "deferred": false, "paused": is_global_paused(&pause_state) },
+        "startupGate": startup_gate,
         "uptimeMs": now_ms().saturating_sub(rt.started_at_ms),
         "tasksVersion": tasks_version,
         "projection": projection,
@@ -150,19 +138,10 @@ pub fn build_ui_state_query(rt: &MiniRuntime) -> Value {
 
 /// Top-level `GET /api/query/runtime/startup_gate` payload.
 pub fn build_startup_gate_query(rt: &MiniRuntime) -> Value {
-    let paused = is_global_paused(&read_pause_state_value(rt));
+    let gate = rt.load_startup_gate_state();
     json!({
         "ok": true,
-        "gate": {
-            "deferred": false,
-            "paused": paused,
-            "pendingTaskIds": [],
-            "pendingWakeHolders": [],
-            "reason": Value::Null,
-            "recentRestarts": 0,
-            "triggeredAt": Value::Null,
-            "windowMinutes": 0,
-        },
+        "gate": gate,
     })
 }
 

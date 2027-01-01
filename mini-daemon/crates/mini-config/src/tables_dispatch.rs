@@ -27,7 +27,7 @@ pub const TASK_JOURNAL_EVENT_TABLE: &[TaskJournalEventRule] = &[
     TaskJournalEventRule { kind: "task.completed", target_status: Some(TaskStatus::Succeeded), target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: true },
     TaskJournalEventRule { kind: "task.closed", target_status: Some(TaskStatus::Succeeded), target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: true },
     TaskJournalEventRule { kind: "task.failed", target_status: Some(TaskStatus::Failed), target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: false },
-    TaskJournalEventRule { kind: "task.stopped", target_status: Some(TaskStatus::Stopped), target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: true },
+    TaskJournalEventRule { kind: "task.stopped", target_status: Some(TaskStatus::Stopped), target_stage: None, lease_bump: false, updates_checkpoint: true },
     TaskJournalEventRule { kind: "task.archived", target_status: None, target_stage: Some(TaskStage::Closed), lease_bump: false, updates_checkpoint: false },
     TaskJournalEventRule { kind: "task.unarchived", target_status: None, target_stage: None, lease_bump: false, updates_checkpoint: false },
     TaskJournalEventRule { kind: "task.handoff", target_status: Some(TaskStatus::Queued), target_stage: Some(TaskStage::Dispatching), lease_bump: true, updates_checkpoint: false },

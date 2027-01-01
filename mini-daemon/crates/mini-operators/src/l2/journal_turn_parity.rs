@@ -89,9 +89,17 @@ fn jfold_apply_projection(
     wire: JournalFoldRuleWire<'_>,
 ) -> Result<JournalFoldOutcome, String> {
     let req = wire.req;
-    let is_reopen = wire
-        .matched_rule
-        .is_some_and(|r| eq(r.kind, "task.reopened"));
+    let is_unlock_stopped = and(
+        eq(req.current_status, TaskStatus::Stopped),
+        wire.matched_rule.is_some_and(|r| {
+            or(eq(r.kind, "task.resumed"), eq(r.kind, "task.queued"))
+        }),
+    );
+    let is_reopen = or(
+        wire.matched_rule
+            .is_some_and(|r| eq(r.kind, "task.reopened")),
+        is_unlock_stopped,
+    );
     let lock_terminal = and(
         policy.preserve_terminal_status,
         and(is_terminal_task_status(req.current_status), not(is_reopen)),
