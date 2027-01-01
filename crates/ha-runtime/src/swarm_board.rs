@@ -1056,7 +1056,7 @@ impl KernelRuntime {
         let mut members: Vec<TaskSnapshot> = st
             .tasks
             .values()
-            .filter(|t| !t.archived && (t.task_id == root_task_id || self.is_task_under_root(&st.tasks, t, root_task_id)))
+            .filter(|t| t.task_id == root_task_id || self.is_task_under_root(&st.tasks, t, root_task_id))
             .map(|v| v.as_ref().clone())
             .collect();
         members.sort_by(|a, b| {
