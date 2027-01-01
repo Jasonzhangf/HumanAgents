@@ -922,11 +922,14 @@ dependencies = [
 name = "plugin-patrol"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "mini-config",
  "plugin-common",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

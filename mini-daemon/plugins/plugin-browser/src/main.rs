@@ -1,27 +1,101 @@
-//! Plane 4 — Tool Bridge Sidecar: `plugin-browser`.
+//! Plane 4 — Thin CLI Bridge Sidecar: `plugin-browser`.
 //!
-//! Real `ego-browser` / `nn-browser` CLI bridge supporting `browser.nodes`, `browser.op`,
-//! `browser.frame`, `browser.input`, and `browser.takeover_intent`, with deterministic hermetic mode.
+//! Wraps the `nn browser` / `nn-browser` CLI (`HA_NN_BIN` -> `~/.local/bin/nn` -> `PATH/nn` and
+//! `HA_NN_BROWSER_BIN` -> `~/.local/bin/nn-browser` -> `PATH/nn-browser`) with mandatory isolated
+//! `profileId` guard (rejecting empty, `Default`, `Profile 1`, `personal`, `system`, `user`)
+//! and strict ban on `--db-path` / `dbPath` in production calls.
 
 use mini_config::{PluginKind, PluginRiskTier};
 use plugin_common::{
-    build_meta, is_hermetic_mode, locate_cli_binary, opt_str, opt_u64, run_cli_capture,
-    run_sidecar_server, FnSidecarService, RpcServiceError, SidecarCallContext,
+    build_meta, is_hermetic_mode, locate_cli_binary, opt_bool, opt_str, opt_u64,
+    run_cli_capture, run_sidecar_server, FnSidecarService, RpcServiceError, SidecarCallContext,
     SidecarTransportConfig,
 };
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 const HERMETIC_FRAME_PNG_B64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-fn locate_browser_cli() -> Option<(&'static str, std::path::PathBuf)> {
-    if let Some(p) = locate_cli_binary("HA_BROWSER_BIN", "ego-browser") {
-        return Some(("ego-browser", p));
+const DISALLOWED_PROFILES: &[&str] = &[
+    "default",
+    "profile 1",
+    "profile1",
+    "personal",
+    "system",
+    "user",
+];
+
+fn locate_local_bin(env_key: &str, name: &str) -> Option<PathBuf> {
+    if let Some(p) = locate_cli_binary(env_key, name) {
+        return Some(p);
     }
-    if let Some(p) = locate_cli_binary("HA_NN_BROWSER_BIN", "nn-browser") {
-        return Some(("nn-browser", p));
+    if let Ok(home) = std::env::var("HOME") {
+        let candidate = PathBuf::from(home).join(".local").join("bin").join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
     None
+}
+
+fn reject_db_path(params: &Value) -> Result<(), RpcServiceError> {
+    if params.get("dbPath").is_some()
+        || params.get("db_path").is_some()
+        || params.get("--db-path").is_some()
+    {
+        return Err(RpcServiceError::new(
+            -32005,
+            "passing `dbPath`/`--db-path` is forbidden in production plugin-browser calls",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_isolated_profile(profile_id: Option<&str>) -> Result<String, RpcServiceError> {
+    let raw = profile_id.unwrap_or("").trim();
+    if raw.is_empty() {
+        return Err(RpcServiceError::new(
+            -32004,
+            "missing required isolated `profileId`",
+        ));
+    }
+    let lower = raw.to_ascii_lowercase();
+    if DISALLOWED_PROFILES.iter().any(|bad| *bad == lower) {
+        return Err(RpcServiceError::new(
+            -32004,
+            format!("disallowed non-isolated profileId `{raw}`"),
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+async fn run_cli_json(bin: &Path, args: &[String], timeout_ms: u64) -> Result<Value, RpcServiceError> {
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (ok, exit_code, stdout, stderr) = run_cli_capture(bin, &arg_refs, timeout_ms).await?;
+    let data = if stdout.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str::<Value>(&stdout).unwrap_or_else(|_| json!({ "raw": stdout }))
+    };
+    Ok(json!({
+        "ok": ok,
+        "exitCode": exit_code,
+        "binary": bin.display().to_string(),
+        "args": args,
+        "stderr": stderr,
+        "data": data,
+    }))
+}
+
+async fn run_nn_browser_op(op: &str, payload: &Value, timeout_ms: u64) -> Result<Value, RpcServiceError> {
+    let bin = locate_local_bin("HA_NN_BIN", "nn").ok_or_else(|| {
+        RpcServiceError::internal("`nn` CLI not found (set HA_NN_BIN or install ~/.local/bin/nn)")
+    })?;
+    let encoded = serde_json::to_string(payload)
+        .map_err(|e| RpcServiceError::internal(format!("serialize payload failed: {e}")))?;
+    let args = vec!["browser".to_string(), op.to_string(), encoded];
+    run_cli_json(&bin, &args, timeout_ms).await
 }
 
 async fn handle_method(
@@ -30,23 +104,198 @@ async fn handle_method(
     ctx: &SidecarCallContext,
     version: &str,
 ) -> Result<Value, RpcServiceError> {
-    let profile_id = opt_str(&params, "profileId").unwrap_or("iso-search");
-    let url = opt_str(&params, "url").unwrap_or("about:blank");
+    reject_db_path(&params)?;
     let hermetic = is_hermetic_mode(&params, ctx);
-    let timeout_ms = opt_u64(&params, "timeoutMs").unwrap_or(15_000);
+    let timeout_ms = opt_u64(&params, "timeoutMs").unwrap_or(60_000);
     let mode = ctx.rehearsal_mode.as_deref().unwrap_or("hermetic_loopback");
 
     match method {
-        "browser.nodes" => {
-            if !hermetic {
-                if let Some((driver, bin)) = locate_browser_cli() {
-                    let arg = if driver == "nn-browser" { "nodes" } else { "status" };
-                    let (ok, _, stdout, stderr) = run_cli_capture(&bin, &[arg], timeout_ms).await?;
+        "browser.search" => {
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId"))?;
+            if let Some(query) = opt_str(&params, "query") {
+                let engine = opt_str(&params, "engine").unwrap_or("bing");
+                if hermetic {
                     return Ok(json!({
-                        "ok": ok,
-                        "driver": driver,
+                        "ok": true,
                         "pluginVersion": version,
-                        "nodes": [{ "nodeId": driver, "profileId": profile_id, "status": if ok { "ready" } else { "error" }, "detail": stdout, "stderr": stderr }],
+                        "mode": mode,
+                        "profileId": profile_id,
+                        "engine": engine,
+                        "query": query,
+                        "items": [],
+                    }));
+                }
+                let bin = locate_local_bin("HA_NN_BROWSER_BIN", "nn-browser").ok_or_else(|| {
+                    RpcServiceError::internal("`nn-browser` CLI not found (set HA_NN_BROWSER_BIN)")
+                })?;
+                let mut args = vec![
+                    "search".to_string(),
+                    "--engine".to_string(),
+                    engine.to_string(),
+                    "--query".to_string(),
+                    query.to_string(),
+                ];
+                if let Some(top) = opt_u64(&params, "top") {
+                    args.push("--top".to_string());
+                    args.push(top.to_string());
+                }
+                if let Some(read_top) = opt_u64(&params, "readTop") {
+                    args.push("--read-top".to_string());
+                    args.push(read_top.to_string());
+                }
+                if opt_bool(&params, "followNextPage").unwrap_or(false) {
+                    args.push("--follow-next-page".to_string());
+                }
+                if opt_bool(&params, "compact").unwrap_or(true) {
+                    args.push("--compact".to_string());
+                }
+                return run_cli_json(&bin, &args, timeout_ms).await;
+            }
+            let url = opt_str(&params, "url")
+                .ok_or_else(|| RpcServiceError::invalid_params("browser.search requires `query` or `url`"))?;
+            if hermetic {
+                return Ok(json!({ "ok": true, "mode": mode, "profileId": profile_id, "url": url, "items": [] }));
+            }
+            let payload = json!({
+                "profileId": profile_id,
+                "url": url,
+                "targetCount": opt_u64(&params, "targetCount").unwrap_or(20),
+                "followNextPage": opt_bool(&params, "followNextPage").unwrap_or(false),
+            });
+            run_nn_browser_op("extract_items", &payload, timeout_ms).await
+        }
+        "browser.read" => {
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId"))?;
+            let url = opt_str(&params, "url")
+                .ok_or_else(|| RpcServiceError::invalid_params("missing `url`"))?;
+            if hermetic {
+                return Ok(json!({
+                    "ok": true,
+                    "pluginVersion": version,
+                    "mode": mode,
+                    "profileId": profile_id,
+                    "url": url,
+                    "text": format!("[browser:read] {url}"),
+                }));
+            }
+            let bin = locate_local_bin("HA_NN_BROWSER_BIN", "nn-browser").ok_or_else(|| {
+                RpcServiceError::internal("`nn-browser` CLI not found (set HA_NN_BROWSER_BIN)")
+            })?;
+            let mut args = vec!["read".to_string(), "--url".to_string(), url.to_string()];
+            if let Some(max_chars) = opt_u64(&params, "maxChars") {
+                args.push("--max-chars".to_string());
+                args.push(max_chars.to_string());
+            }
+            if let Some(max_steps) = opt_u64(&params, "maxSteps") {
+                args.push("--max-steps".to_string());
+                args.push(max_steps.to_string());
+            }
+            run_cli_json(&bin, &args, timeout_ms).await
+        }
+        "browser.extract_items" => {
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId"))?;
+            let url = opt_str(&params, "url")
+                .ok_or_else(|| RpcServiceError::invalid_params("missing `url`"))?;
+            if hermetic {
+                return Ok(json!({
+                    "ok": true,
+                    "pluginVersion": version,
+                    "mode": mode,
+                    "profileId": profile_id,
+                    "url": url,
+                    "items": [],
+                }));
+            }
+            let mut payload = json!({ "profileId": profile_id, "url": url });
+            if let Some(tc) = opt_u64(&params, "targetCount") {
+                payload["targetCount"] = json!(tc);
+            }
+            if let Some(ms) = opt_u64(&params, "maxSteps") {
+                payload["maxSteps"] = json!(ms);
+            }
+            if let Some(fnxt) = opt_bool(&params, "followNextPage") {
+                payload["followNextPage"] = json!(fnxt);
+            }
+            run_nn_browser_op("extract_items", &payload, timeout_ms).await
+        }
+        "browser.reach_text" => {
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId"))?;
+            let url = opt_str(&params, "url")
+                .ok_or_else(|| RpcServiceError::invalid_params("missing `url`"))?;
+            let expected = opt_str(&params, "expectedValue")
+                .ok_or_else(|| RpcServiceError::invalid_params("missing `expectedValue`"))?;
+            if hermetic {
+                return Ok(json!({
+                    "ok": true,
+                    "pluginVersion": version,
+                    "mode": mode,
+                    "profileId": profile_id,
+                    "url": url,
+                    "expectedValue": expected,
+                    "reached": true,
+                }));
+            }
+            let mut payload = json!({
+                "profileId": profile_id,
+                "url": url,
+                "expectedValue": expected,
+            });
+            if let Some(ms) = opt_u64(&params, "maxSteps") {
+                payload["maxSteps"] = json!(ms);
+            }
+            run_nn_browser_op("reach_text", &payload, timeout_ms).await
+        }
+        "browser.trace" => {
+            if let Some(pid) = opt_str(&params, "profileId") {
+                validate_isolated_profile(Some(pid))?;
+            }
+            let run_id = opt_str(&params, "runId")
+                .ok_or_else(|| RpcServiceError::invalid_params("missing `runId`"))?;
+            if hermetic {
+                return Ok(json!({ "ok": true, "mode": mode, "runId": run_id, "steps": [] }));
+            }
+            let mut payload = json!({ "runId": run_id });
+            if let Some(items) = opt_bool(&params, "items") {
+                payload["items"] = json!(items);
+            }
+            run_nn_browser_op("trace", &payload, timeout_ms).await
+        }
+        "browser.telemetry_summary" => {
+            if let Some(pid) = opt_str(&params, "profileId") {
+                validate_isolated_profile(Some(pid))?;
+            }
+            if hermetic {
+                return Ok(json!({ "ok": true, "mode": mode, "summary": {} }));
+            }
+            let bin = locate_local_bin("HA_NN_BROWSER_BIN", "nn-browser").ok_or_else(|| {
+                RpcServiceError::internal("`nn-browser` CLI not found (set HA_NN_BROWSER_BIN)")
+            })?;
+            let mut args = vec!["telemetry".to_string(), "summary".to_string()];
+            if let Some(hours) = opt_u64(&params, "sinceHours") {
+                args.push("--since-hours".to_string());
+                args.push(hours.to_string());
+            }
+            if let Some(caller) = opt_str(&params, "caller") {
+                args.push("--caller".to_string());
+                args.push(caller.to_string());
+            }
+            run_cli_json(&bin, &args, timeout_ms).await
+        }
+        "browser.nodes" => {
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
+            if !hermetic {
+                if let Some(bin) = locate_local_bin("HA_NN_BIN", "nn") {
+                    let res = run_cli_json(
+                        &bin,
+                        &["browser".to_string(), "doctor".to_string(), json!({ "profileId": profile_id }).to_string()],
+                        timeout_ms,
+                    )
+                    .await?;
+                    return Ok(json!({
+                        "ok": res["ok"],
+                        "driver": "nn",
+                        "pluginVersion": version,
+                        "nodes": [{ "nodeId": "nn-browser", "profileId": profile_id, "status": if res["ok"].as_bool() == Some(true) { "ready" } else { "error" }, "detail": res["data"] }],
                     }));
                 }
             }
@@ -54,40 +303,24 @@ async fn handle_method(
                 "ok": true,
                 "pluginVersion": version,
                 "mode": mode,
-                "nodes": [{ "nodeId": "browser-local-iso", "profileId": profile_id, "status": "ready", "url": url }],
+                "nodes": [{ "nodeId": "browser-local-iso", "profileId": profile_id, "status": "ready" }],
             }))
         }
         "browser.op" => {
-            let op = opt_str(&params, "op").unwrap_or("snapshot");
+            let profile_id = validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?;
+            let op = opt_str(&params, "op").unwrap_or("doctor");
             if !hermetic {
-                if let Some((driver, bin)) = locate_browser_cli() {
-                    let payload = params.to_string();
-                    let (ok, code, stdout, stderr) = run_cli_capture(&bin, &[op, &payload], timeout_ms).await?;
-                    return Ok(json!({
-                        "ok": ok,
-                        "driver": driver,
-                        "exitCode": code,
-                        "op": op,
-                        "stdout": stdout,
-                        "stderr": stderr,
-                    }));
-                }
+                let mut payload = params.clone();
+                payload["profileId"] = json!(profile_id);
+                return run_nn_browser_op(op, &payload, timeout_ms).await;
             }
-            Ok(json!({
-                "ok": true,
-                "pluginVersion": version,
-                "mode": mode,
-                "profileId": profile_id,
-                "op": op,
-                "url": url,
-                "result": { "title": "Hermetic Browser Surface", "text": format!("[browser:{op}] {url}") },
-            }))
+            Ok(json!({ "ok": true, "mode": mode, "profileId": profile_id, "op": op }))
         }
         "browser.frame" => Ok(json!({
             "ok": true,
             "pluginVersion": version,
             "mode": mode,
-            "profileId": profile_id,
+            "profileId": validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?,
             "mimeType": "image/png",
             "width": 1,
             "height": 1,
@@ -97,7 +330,7 @@ async fn handle_method(
             "ok": true,
             "pluginVersion": version,
             "mode": mode,
-            "profileId": profile_id,
+            "profileId": validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?,
             "kind": opt_str(&params, "kind").unwrap_or("click"),
             "dispatched": true,
         })),
@@ -105,7 +338,7 @@ async fn handle_method(
             "ok": true,
             "pluginVersion": version,
             "mode": mode,
-            "profileId": profile_id,
+            "profileId": validate_isolated_profile(opt_str(&params, "profileId").or(Some("iso-search")))?,
             "reason": opt_str(&params, "reason").unwrap_or("human_takeover_requested"),
             "status": "pending_human",
         })),
@@ -117,11 +350,19 @@ async fn handle_method(
 async fn main() -> std::io::Result<()> {
     let meta = build_meta(
         "plugin-browser",
-        "0.1.0",
+        "0.2.0",
         PluginKind::Tool,
         PluginRiskTier::Medium,
-        vec!["browser.nodes", "browser.op", "browser.frame", "browser.input", "browser.takeover_intent"],
-        vec!["browser.nodes", "browser.op", "browser.frame", "browser.input", "browser.takeover_intent"],
+        vec![
+            "browser.search", "browser.read", "browser.extract_items",
+            "browser.reach_text", "browser.trace", "browser.telemetry_summary",
+            "browser.nodes", "browser.op", "browser.frame", "browser.input", "browser.takeover_intent",
+        ],
+        vec![
+            "browser.search", "browser.read", "browser.extract_items",
+            "browser.reach_text", "browser.trace", "browser.telemetry_summary",
+            "browser.nodes", "browser.op", "browser.frame", "browser.input", "browser.takeover_intent",
+        ],
     );
     let version = meta.version.clone();
     let svc = FnSidecarService::new(meta, move |method, params, ctx| {
@@ -135,16 +376,122 @@ async fn main() -> std::io::Result<()> {
 mod tests {
     use super::*;
     use plugin_common::DrainController;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
     #[tokio::test]
-    async fn browser_nodes_op_frame_input_and_takeover() {
+    async fn browser_profile_guard_db_path_ban_and_fake_cli() {
+        let tmp = PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/plugin-browser-test-{}",
+            std::process::id()
+        ));
+        if tmp.exists() {
+            std::fs::remove_dir_all(&tmp).expect("cleanup stale tmp");
+        }
+        std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+        let fake_cli = tmp.join("fake-nn.sh");
+        let script = r#"#!/bin/sh
+python3 -c '
+import json, sys
+print(json.dumps({"ok": True, "argv": sys.argv[1:]}))
+' "$@"
+"#;
+        std::fs::write(&fake_cli, script).expect("write fake nn");
+        let mut perms = std::fs::metadata(&fake_cli).expect("stat").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cli, perms).expect("chmod");
+        std::env::set_var("HA_NN_BIN", &fake_cli);
+        std::env::set_var("HA_NN_BROWSER_BIN", &fake_cli);
+
         let ctx = SidecarCallContext {
-            rehearsal_mode: Some("hermetic_loopback".to_string()),
+            rehearsal_mode: None,
             drain: Arc::new(DrainController::default()),
         };
-        assert_eq!(handle_method("browser.nodes", json!({}), &ctx, "0.1.0").await.unwrap()["nodes"].as_array().map(Vec::len), Some(1));
-        assert_eq!(handle_method("browser.input", json!({ "kind": "type" }), &ctx, "0.1.0").await.unwrap()["dispatched"].as_bool(), Some(true));
-        assert_eq!(handle_method("browser.takeover_intent", json!({}), &ctx, "0.1.0").await.unwrap()["status"].as_str(), Some("pending_human"));
+
+        // Guard rejects empty, Default, Profile 1, and dbPath.
+        for bad in ["", "Default", "Profile 1", "personal"] {
+            assert!(handle_method(
+                "browser.extract_items",
+                json!({ "profileId": bad, "url": "https://example.com" }),
+                &ctx,
+                "0.2.0",
+            )
+            .await
+            .is_err());
+        }
+        assert!(handle_method(
+            "browser.reach_text",
+            json!({ "profileId": "iso-search", "url": "https://example.com", "expectedValue": "Example", "dbPath": "/Volumes/extension/tmp/humanagent/forbidden.sqlite" }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .is_err());
+
+        let search = handle_method(
+            "browser.search",
+            json!({ "profileId": "iso-search", "engine": "bing", "query": "rust async", "top": 5 }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("search");
+        assert_eq!(search["data"]["argv"], json!(["search", "--engine", "bing", "--query", "rust async", "--top", "5", "--compact"]));
+        assert!(!search["args"].to_string().contains("db-path"));
+
+        let read = handle_method(
+            "browser.read",
+            json!({ "profileId": "iso-search", "url": "https://example.com", "maxChars": 2000 }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("read");
+        assert_eq!(read["data"]["argv"], json!(["read", "--url", "https://example.com", "--max-chars", "2000"]));
+
+        let extract = handle_method(
+            "browser.extract_items",
+            json!({ "profileId": "iso-search", "url": "https://example.com", "targetCount": 10 }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("extract_items");
+        assert_eq!(extract["args"][0].as_str(), Some("browser"));
+        assert_eq!(extract["args"][1].as_str(), Some("extract_items"));
+
+        let reach = handle_method(
+            "browser.reach_text",
+            json!({ "profileId": "iso-search", "url": "https://example.com", "expectedValue": "Example" }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("reach_text");
+        assert_eq!(reach["args"][1].as_str(), Some("reach_text"));
+
+        let trace = handle_method(
+            "browser.trace",
+            json!({ "runId": "run-abc", "items": true }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("trace");
+        assert_eq!(trace["args"][1].as_str(), Some("trace"));
+
+        let tel = handle_method(
+            "browser.telemetry_summary",
+            json!({ "sinceHours": 24, "caller": "humanagent" }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("telemetry_summary");
+        assert_eq!(tel["data"]["argv"], json!(["telemetry", "summary", "--since-hours", "24", "--caller", "humanagent"]));
+
+        std::env::remove_var("HA_NN_BIN");
+        std::env::remove_var("HA_NN_BROWSER_BIN");
+        std::fs::remove_dir_all(&tmp).expect("cleanup tmp");
     }
 }
