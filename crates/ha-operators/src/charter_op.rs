@@ -28,6 +28,19 @@ pub enum CharterStatus {
     Muted,
 }
 
+// @table:protocols object=CharterStatusAlias module=charter_op dir=alias protocol=charter-status
+pub const CHARTER_STATUS_ALIAS_TABLE: &[(&str, CharterStatus)] = &[
+    ("template_default", CharterStatus::TemplateDefault),
+    ("default", CharterStatus::TemplateDefault),
+    ("template", CharterStatus::TemplateDefault),
+    ("customized", CharterStatus::Customized),
+    ("custom", CharterStatus::Customized),
+    ("active", CharterStatus::Customized),
+    ("muted", CharterStatus::Muted),
+    ("silent", CharterStatus::Muted),
+    ("manual_only", CharterStatus::Muted),
+];
+
 impl CharterStatus {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -38,12 +51,10 @@ impl CharterStatus {
     }
 
     pub fn parse_str(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "template_default" | "default" | "template" => Some(Self::TemplateDefault),
-            "customized" | "custom" | "active" => Some(Self::Customized),
-            "muted" | "silent" | "manual_only" => Some(Self::Muted),
-            _ => None,
-        }
+        let normalized = raw.trim().to_ascii_lowercase();
+        find_rule(CHARTER_STATUS_ALIAS_TABLE, |row| row.0 == normalized.as_str())
+            .expect("CHARTER_STATUS_ALIAS_TABLE aliases must be unique")
+            .map(|row| row.1)
     }
 }
 
@@ -55,6 +66,14 @@ pub enum CrossProjectSyncMode {
     AutoTicketAndRegression,
 }
 
+// @table:protocols object=CrossProjectSyncModeAlias module=charter_op dir=alias protocol=cross-project-sync-mode
+const CROSS_PROJECT_SYNC_MODE_ALIAS_TABLE: &[(&str, CrossProjectSyncMode)] = &[
+    ("manual_confirm", CrossProjectSyncMode::ManualConfirm),
+    ("manual", CrossProjectSyncMode::ManualConfirm),
+    ("auto_ticket_and_regression", CrossProjectSyncMode::AutoTicketAndRegression),
+    ("auto", CrossProjectSyncMode::AutoTicketAndRegression),
+];
+
 impl CrossProjectSyncMode {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -64,11 +83,10 @@ impl CrossProjectSyncMode {
     }
 
     pub fn parse_str(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "manual_confirm" | "manual" => Some(Self::ManualConfirm),
-            "auto_ticket_and_regression" | "auto" => Some(Self::AutoTicketAndRegression),
-            _ => None,
-        }
+        let normalized = raw.trim().to_ascii_lowercase();
+        find_rule(CROSS_PROJECT_SYNC_MODE_ALIAS_TABLE, |row| row.0 == normalized.as_str())
+            .expect("CROSS_PROJECT_SYNC_MODE_ALIAS_TABLE aliases must be unique")
+            .map(|row| row.1)
     }
 }
 
@@ -80,6 +98,16 @@ pub enum DeliveryStopPolicy {
     AutoCloseWhenGatesGreen,
 }
 
+// @table:protocols object=DeliveryStopPolicyAlias module=charter_op dir=alias protocol=delivery-stop-policy
+const DELIVERY_STOP_POLICY_ALIAS_TABLE: &[(&str, DeliveryStopPolicy)] = &[
+    ("candidate_branch_or_pr", DeliveryStopPolicy::CandidateBranchOrPr),
+    ("pr", DeliveryStopPolicy::CandidateBranchOrPr),
+    ("candidate", DeliveryStopPolicy::CandidateBranchOrPr),
+    ("auto_close_when_gates_green", DeliveryStopPolicy::AutoCloseWhenGatesGreen),
+    ("auto_close", DeliveryStopPolicy::AutoCloseWhenGatesGreen),
+    ("auto_merge", DeliveryStopPolicy::AutoCloseWhenGatesGreen),
+];
+
 impl DeliveryStopPolicy {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -89,13 +117,10 @@ impl DeliveryStopPolicy {
     }
 
     pub fn parse_str(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "candidate_branch_or_pr" | "pr" | "candidate" => Some(Self::CandidateBranchOrPr),
-            "auto_close_when_gates_green" | "auto_close" | "auto_merge" => {
-                Some(Self::AutoCloseWhenGatesGreen)
-            }
-            _ => None,
-        }
+        let normalized = raw.trim().to_ascii_lowercase();
+        find_rule(DELIVERY_STOP_POLICY_ALIAS_TABLE, |row| row.0 == normalized.as_str())
+            .expect("DELIVERY_STOP_POLICY_ALIAS_TABLE aliases must be unique")
+            .map(|row| row.1)
     }
 }
 

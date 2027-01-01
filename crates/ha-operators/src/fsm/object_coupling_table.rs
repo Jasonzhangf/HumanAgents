@@ -1811,13 +1811,20 @@ pub enum CloseOutcomeKind {
     Failed,
 }
 
+// @table:protocols object=CloseOutcomeKindAlias module=fsm dir=alias protocol=close-outcome-kind
+const CLOSE_OUTCOME_KIND_ALIAS_TABLE: &[(&str, CloseOutcomeKind)] = &[
+    ("succeeded", CloseOutcomeKind::Succeeded),
+    ("stopped", CloseOutcomeKind::Stopped),
+    ("failed", CloseOutcomeKind::Failed),
+];
+
 impl CloseOutcomeKind {
     pub fn from_outcome_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "stopped" => Self::Stopped,
-            "failed" => Self::Failed,
-            _ => Self::Succeeded,
-        }
+        let normalized = raw.trim().to_ascii_lowercase();
+        appsdk_table_engine::find_rule(CLOSE_OUTCOME_KIND_ALIAS_TABLE, |row| row.0 == normalized.as_str())
+            .expect("CLOSE_OUTCOME_KIND_ALIAS_TABLE aliases must be unique")
+            .map(|row| row.1)
+            .unwrap_or(Self::Succeeded)
     }
 
     pub const fn as_str(self) -> &'static str {

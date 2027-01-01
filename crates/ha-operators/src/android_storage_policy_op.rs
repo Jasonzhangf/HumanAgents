@@ -275,9 +275,20 @@ fn classify_path(data_root_norm: &Path, target: &Path) -> StoragePathClass {
     StoragePathClass::OutsideManagedRoots
 }
 
+// @table:protocols object=ReservedMountAlias module=android_storage_policy_op dir=alias protocol=reserved-mount-alias
+const RESERVED_MOUNT_ALIAS_TABLE: &[(&str, bool)] = &[
+    (".", true),
+    ("..", true),
+];
+
 fn is_valid_mount_alias(alias: &str) -> bool {
     let trimmed = alias.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.len() > 64 {
+    let reserved = appsdk_table_engine::find_rule(RESERVED_MOUNT_ALIAS_TABLE, |row| {
+        row.0 == trimmed
+    })
+    .expect("RESERVED_MOUNT_ALIAS_TABLE aliases must be unique")
+    .is_some_and(|row| row.1);
+    if trimmed.is_empty() || reserved || trimmed.len() > 64 {
         return false;
     }
     trimmed

@@ -691,9 +691,20 @@ fn extract_host_and_port(base_url: &str) -> (String, Option<u16>) {
         })
 }
 
+// @table:protocols object=NonPublicHostLiteralAlias module=cache_slot_op dir=alias protocol=non-public-host-literal
+const NON_PUBLIC_HOST_LITERAL_ALIAS_TABLE: &[(&str, bool)] = &[
+    ("localhost", true),
+    ("127.0.0.1", true),
+    ("::1", true),
+];
+
 fn is_non_public_host(host: &str) -> bool {
     let trimmed = host.trim();
-    let loopback = matches!(trimmed, "localhost" | "127.0.0.1" | "::1");
+    let loopback = appsdk_table_engine::find_rule(NON_PUBLIC_HOST_LITERAL_ALIAS_TABLE, |row| {
+        row.0 == trimmed
+    })
+    .expect("NON_PUBLIC_HOST_LITERAL_ALIAS_TABLE aliases must be unique")
+    .is_some_and(|row| row.1);
     let octets: Option<[u8; 4]> = trimmed
         .parse::<std::net::Ipv4Addr>()
         .ok()
