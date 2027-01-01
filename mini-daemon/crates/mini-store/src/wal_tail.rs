@@ -281,7 +281,7 @@ pub(crate) fn fold_journal_line<F>(
             flags.saw_exec_activity = true;
         }
         if SKIP_FOLD_KINDS.contains(&kind)
-            && !(kind == "tool.result" && trimmed.contains("\"pendingAsk\""))
+            && !(kind == "tool.result" && trimmed.contains("pendingAsk"))
         {
             flags.saw_any = true;
             if let Some(ts) = extract_json_str_field(trimmed, "\"ts\"") {
@@ -575,6 +575,35 @@ mod tests {
         assert_eq!(rebuilt.status, TaskStatus::Succeeded);
         assert_eq!(rebuilt.stage, TaskStage::Closed);
 
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn tool_result_with_escaped_stringified_pending_ask_is_not_skipped() {
+        let root = temp_root("wal-escaped-ask");
+        let store = JsonlStore::new(&root);
+        let tid = "task-escaped-ask";
+        fs::create_dir_all(root.join("tasks").join(tid)).expect("mkdir");
+        let escaped_out = json!({"pendingAsk": {"question": "Proceed?", "options": []}}).to_string();
+        let line = json!({
+            "seq": 1,
+            "ts": "2027-01-01T09:00:00Z",
+            "kind": "tool.result",
+            "data": { "name": "ask.user", "ok": true, "output": escaped_out }
+        })
+        .to_string();
+        assert!(!line.contains("\"pendingAsk\""), "fixture must contain escaped pendingAsk");
+        fs::write(store.journal_path(tid), format!("{line}\n")).expect("write");
+
+        let saw = std::cell::Cell::new(false);
+        let _rebuilt = store
+            .rebuild_task_snapshot_from_journal(tid, |_snap, entry| {
+                if entry.kind == "tool.result" && entry.data.get("name").and_then(Value::as_str) == Some("ask.user") {
+                    saw.set(true);
+                }
+            })
+            .expect("rebuild");
+        assert!(saw.get(), "escaped stringified pendingAsk tool.result must be folded");
         fs::remove_dir_all(&root).expect("cleanup");
     }
 }
