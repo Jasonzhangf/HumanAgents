@@ -1,6 +1,6 @@
 {
   "pluginId": "plugin-cua",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "tool",
   "riskTier": "high",
   "transport": "sidecar_uds",
@@ -9,12 +9,38 @@
   "protocolMinor": 0,
   "minKernelCompat": "0.1.0",
   "maxKernelCompat": "0.9.9",
-  "capabilities": ["cua.status", "cua.observe", "cua.act", "cua.signing_check"],
+  "capabilities": [
+    "cua.capabilities",
+    "cua.accessibility_status",
+    "cua.screen_info",
+    "cua.screenshot",
+    "cua.click",
+    "cua.move",
+    "cua.scroll",
+    "cua.type_text",
+    "cua.hotkey",
+    "cua.window_list",
+    "cua.ax_tree",
+    "cua.grant_check"
+  ],
   "compat": {
     "protocolMajor": 1,
     "protocolMinor": 0,
     "minKernelCompat": "0.1.0",
     "maxKernelCompat": "0.9.9",
-    "capabilitySet": ["cua.status", "cua.observe", "cua.act", "cua.signing_check"]
+    "capabilitySet": [
+      "cua.capabilities",
+      "cua.accessibility_status",
+      "cua.screen_info",
+      "cua.screenshot",
+      "cua.click",
+      "cua.move",
+      "cua.scroll",
+      "cua.type_text",
+      "cua.hotkey",
+      "cua.window_list",
+      "cua.ax_tree",
+      "cua.grant_check"
+    ]
   }
 }
