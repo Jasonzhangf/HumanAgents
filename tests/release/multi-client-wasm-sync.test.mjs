@@ -299,7 +299,7 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   assert.deepEqual(JSON.parse(chatEffect.request.bodyJson), {
     agentKey: 'ha-core:implicit',
     sessionId: 'main',
-    mode: 'steer',
+    mode: 'auto',
     input: '检查隐式编排队列',
   });
 
@@ -438,8 +438,15 @@ test('Wave 6A parity in V2 WASM: MCP opt-in picker, Provider 32k/role routing, S
   const ex = instance.exports;
 
   const boot = callWasmJson(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true });
-  assert.ok(boot.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
-  assert.ok(boot.payload.httpEffects.some((e) => e.tag === 'providers_config'));
+  assert.ok(!boot.payload.httpEffects.some((e) => e.tag === 'mcp_servers'), 'MCP hydration is deferred until the composer/model drawer opens');
+  assert.ok(!boot.payload.httpEffects.some((e) => e.tag === 'providers_config'), 'provider config is lazy-hydrated on drawer open');
+
+  const openComposer = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'route', action_key: 'nav.composer_inject' },
+  });
+  assert.ok(openComposer.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
+  assert.ok(openComposer.payload.httpEffects.some((e) => e.tag === 'providers_config'));
 
   const sel = callWasmJson(ex, {
     cmd: 'dispatch_action',
