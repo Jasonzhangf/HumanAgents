@@ -8,13 +8,11 @@
 use mini_config::{PluginKind, PluginRiskTier};
 use plugin_common::{
     build_meta, is_hermetic_mode, locate_cli_binary, opt_bool, opt_str, opt_u64,
-    run_sidecar_server, FnSidecarService, RpcServiceError, SidecarCallContext,
+    run_cli_capture, run_sidecar_server, FnSidecarService, RpcServiceError, SidecarCallContext,
     SidecarTransportConfig,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
-use tokio::time::{timeout, Duration};
 
 const HERMETIC_FRAME_PNG_B64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -73,22 +71,15 @@ fn validate_isolated_profile(profile_id: Option<&str>) -> Result<String, RpcServ
 }
 
 async fn run_cli_json(bin: &Path, args: &[String], timeout_ms: u64) -> Result<Value, RpcServiceError> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args).kill_on_drop(true);
-    let output = timeout(Duration::from_millis(timeout_ms.max(200)), cmd.output())
-        .await
-        .map_err(|_| RpcServiceError::internal(format!("CLI `{}` timed out after {timeout_ms}ms", bin.display())))?
-        .map_err(|e| RpcServiceError::internal(format!("failed to execute `{}`: {e}", bin.display())))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let exit_code = output.status.code().unwrap_or(-1);
-    let data = if !stdout.is_empty() {
-        serde_json::from_str::<Value>(&stdout).unwrap_or_else(|_| json!({ "raw": stdout }))
-    } else {
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (ok, exit_code, stdout, stderr) = run_cli_capture(bin, &arg_refs, timeout_ms).await?;
+    let data = if stdout.is_empty() {
         Value::Null
+    } else {
+        serde_json::from_str::<Value>(&stdout).unwrap_or_else(|_| json!({ "raw": stdout }))
     };
     Ok(json!({
-        "ok": output.status.success(),
+        "ok": ok,
         "exitCode": exit_code,
         "binary": bin.display().to_string(),
         "args": args,
