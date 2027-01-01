@@ -307,7 +307,7 @@ impl SidecarInstance {
         let resp: SidecarRpcResponse = serde_json::from_str(resp_line.trim())
             .map_err(|e| format!("decode rpc response for `{method}`: {e}"))?;
         if let Some(err) = resp.error {
-            return Err(format!("rpc error {}: {}", err.code, err.message));
+            return Err(format_sidecar_rpc_error(err.code, &err.message));
         }
         Ok(resp.result.unwrap_or(Value::Null))
     }
@@ -540,6 +540,16 @@ where
     read_ndjson_until_response(&mut reader, "UDS", idle_timeout, on_notify).await
 }
 
+/// Surface the underlying error message directly without meaningless JSON-RPC `-32603` boilerplate.
+fn format_sidecar_rpc_error(code: i64, message: &str) -> String {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        format!("sidecar error {code}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn parse_handshake_reply(manifest: &PluginManifest, val: &Value) -> CompatHandshake {
     if let Ok(hs) = serde_json::from_value::<CompatHandshake>(val.clone()) {
         return hs;
@@ -645,5 +655,14 @@ mod tests {
         .await
         .expect_err("stalled stream must time out");
         assert!(err.contains("idle timeout"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn format_sidecar_rpc_error_strips_jsonrpc_prefix() {
+        assert_eq!(
+            format_sidecar_rpc_error(-32603, " HTTP request timed out after 300000ms "),
+            "HTTP request timed out after 300000ms"
+        );
+        assert_eq!(format_sidecar_rpc_error(-32603, "   "), "sidecar error -32603");
     }
 }

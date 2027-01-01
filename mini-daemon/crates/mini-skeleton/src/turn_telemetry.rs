@@ -446,6 +446,11 @@ pub(crate) fn resolve_http_provider_chain_from_config(
                     .get("timeoutMs")
                     .or_else(|| sb.get("firstResponseTimeoutMs"))
                     .and_then(Value::as_u64)
+                    .or_else(|| {
+                        cfg.provider_pool
+                            .get(&provider_id)
+                            .map(|p| p.timeout_ms.unwrap_or(p.first_response_timeout_ms))
+                    })
                     .unwrap_or(90_000)
                     .max(30_000);
                 push_resolved(ResolvedHttpProvider {
@@ -825,5 +830,61 @@ mod tests {
         let (_, bounded) = sanitize_tool_output_for_history(&huge_log, 24_000);
         assert!(bounded.len() <= 24_064);
         assert!(bounded.contains("truncated"));
+    }
+
+    #[tokio::test]
+    async fn safe_backup_provider_inherits_pool_timeout() {
+        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("mini-backup-timeout-{}", now_ms()));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let mut rcfg = crate::runtime::MiniRuntimeConfig::for_data_root(root.clone());
+        rcfg.provider_mode = crate::dag_executor::ProviderMode::FakeEcho;
+        let rt = MiniRuntime::boot(rcfg).await.expect("boot");
+
+        let mut cfg = mini_config::KernelConfigFile::default();
+        cfg.default_provider_id = Some("primary".into());
+        cfg.provider_pool.insert(
+            "primary".into(),
+            serde_json::from_value(json!({
+                "id": "primary",
+                "kind": "http",
+                "enabled": true,
+                "baseUrl": "http://127.0.0.1:4444",
+                "model": "auto",
+                "protocol": "responses",
+                "firstResponseTimeoutMs": 90_000
+            }))
+            .expect("parse primary"),
+        );
+        cfg.provider_pool.insert(
+            "rcc-10000".into(),
+            serde_json::from_value(json!({
+                "id": "rcc-10000",
+                "kind": "http",
+                "enabled": true,
+                "baseUrl": "http://100.66.1.82:10000",
+                "model": "omlx/Qwen4",
+                "protocol": "responses",
+                "firstResponseTimeoutMs": 300_000
+            }))
+            .expect("parse backup"),
+        );
+        cfg.extra.insert(
+            "safe_backup_provider".into(),
+            json!({
+                "providerId": "rcc-10000",
+                "baseUrl": "http://100.66.1.82:10000",
+                "model": "omlx/Qwen4",
+                "protocol": "responses"
+            }),
+        );
+        rt.kernel_config.store(std::sync::Arc::new(cfg));
+        let chain = resolve_http_provider_chain_from_config(&rt, None, "worker");
+        let backup = chain.iter().find(|p| p.provider_id == "rcc-10000").expect("backup");
+        assert_eq!(backup.timeout_ms, 300_000);
+        rt.shutdown().await;
+        if let Err(e) = std::fs::remove_dir_all(&root) {
+            eprintln!("cleanup warning: {e}");
+        }
     }
 }
