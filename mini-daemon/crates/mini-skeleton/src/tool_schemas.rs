@@ -258,5 +258,12 @@ mod tests {
         assert_eq!(all.len(), 21);
         let filtered = build_tool_defs_for_role(&["read_file".to_string(), "turn.end".to_string()]);
         assert_eq!(filtered.len(), 2);
+        // Deterministic serialization order across repeated calls for KV-Cache stability.
+        for role in mini_config::MINI_PROMPT_ROLE_COMPOSITION_TABLE {
+            let allowed: Vec<String> = role.allowed_tools.iter().map(|s| (*s).to_string()).collect();
+            let s1 = serde_json::to_string(&build_tool_defs_for_role(&allowed)).expect("serialize 1");
+            let s2 = serde_json::to_string(&build_tool_defs_for_role(&allowed)).expect("serialize 2");
+            assert_eq!(s1, s2, "tool defs for role {} must be byte-identical", role.role_id);
+        }
     }
 }

@@ -1,0 +1,261 @@
+//! Black-box parity tests verifying:
+//! 1. All 9 canonical roles compile full legacy prompts + proactive self-reflection + exact tool whitelists.
+//! 2. BP1 shared prefix byte identity across roles & global-role project AGENTS.md isolation to tail.
+//! 3. Structured Checkpoints layer + `HISTORY` policy (`turn.compacted` `historyThroughId`).
+//! 4. Warm `LiveTurnContext` retention below 45% watermark and clearing on watermark/compaction/terminal.
+//! 5. Deterministic 64-char clamped `prompt_cache_key` (FNV-1a suffix, zero SHA-256).
+
+use mini_config::{
+    default_embedded_bundle, CheckpointBranchStatus, CheckpointCompactionStatus, CheckpointData,
+    CheckpointKind, CompressedCheckpoint, JournalEntry, ModelMessage,
+    MINI_PROMPT_ITEM_TABLE, MINI_PROMPT_ROLE_COMPOSITION_TABLE,
+};
+use mini_skeleton::context_assembly::{
+    assemble_or_resume_turn_context, attach_inline_skills_if_mentioned,
+    build_checkpoints_reference_message, build_prompt_cache_key, finalize_live_turn_context,
+    LiveTurnContext,
+};
+use mini_skeleton::prompt_builder::assemble_role_system_prompt;
+use mini_skeleton::{MiniRuntime, MiniRuntimeConfig, MultiTurnOutcome, MultiTurnRequest, ProviderMode};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn tmp_dir(tag: &str) -> PathBuf {
+    let dir = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+        "mini-kv-parity-{tag}-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&dir).expect("mkdir tmp");
+    dir
+}
+
+fn mk_cp(id: &str, turn: u64, summary: &str) -> CheckpointData {
+    CheckpointData {
+        checkpoint_id: id.to_string(),
+        summary: summary.to_string(),
+        detail: String::new(),
+        created_at: "2027-01-01T00:00:00Z".to_string(),
+        turn_count: turn,
+        parent_checkpoint_id: None,
+        kind: CheckpointKind::AutoRotation,
+        compaction_status: CheckpointCompactionStatus::Compacted,
+        branch_status: CheckpointBranchStatus::Active,
+        journal_from_seq: None,
+        journal_to_seq: None,
+        tags: vec!["auto".to_string()],
+        compressed: Some(CompressedCheckpoint {
+            summary: summary.to_string(),
+            purpose: Some(format!("purpose-{id}")),
+            process: Some(format!("process-{id}")),
+            result: Some(format!("result-{id}")),
+            key_facts: vec![format!("fact-{id}")],
+            artifacts: Vec::new(),
+            extra: BTreeMap::new(),
+        }),
+        recovery_state: None,
+        policy_version: None,
+        tool_schema_version: None,
+        extra: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn all_9_roles_compile_full_prompts_self_reflection_and_tool_whitelists() {
+    assert_eq!(MINI_PROMPT_ITEM_TABLE.len(), 25);
+    assert_eq!(MINI_PROMPT_ROLE_COMPOSITION_TABLE.len(), 9);
+    let bundle = default_embedded_bundle();
+    assert_eq!(bundle.role_prompts.len(), 9);
+
+    for role in ["ceo", "explicit", "implicit", "worker", "reviewer", "auditor", "tech_master", "memory", "patrol"] {
+        let spec = bundle.role_prompts.get(role).expect("role present");
+        assert!(spec.system_prefix.contains("Own-Fault First"), "role {role} missing Own-Fault First");
+        assert!(!spec.system_prefix.contains("{{RETRY_"), "role {role} has unresolved token");
+        assert!(!spec.system_prefix.contains("{{REVIEW_"), "role {role} has unresolved token");
+    }
+
+    let explicit = bundle.role_prompts.get("explicit").expect("explicit");
+    for tool in ["code.op", "ledger.op", "schedule.op", "task.op", "checkpoint.op", "tool.call", "exec.op", "swarm.spawn", "ask.user", "turn.end"] {
+        assert!(explicit.allowed_tools.contains(&tool.to_string()), "explicit missing {tool}");
+    }
+    let worker = bundle.role_prompts.get("worker").expect("worker");
+    for tool in ["code.op", "checkpoint.op", "swarm.send", "exec_command", "write_file", "edit_file", "turn.end"] {
+        assert!(worker.allowed_tools.contains(&tool.to_string()), "worker missing {tool}");
+    }
+    assert!(!worker.allowed_tools.contains(&"ask.user".to_string()));
+    assert!(!worker.allowed_tools.contains(&"swarm.spawn".to_string()));
+
+    let reviewer = bundle.role_prompts.get("reviewer").expect("reviewer");
+    assert!(reviewer.read_only);
+    assert!(!reviewer.allowed_tools.contains(&"write_file".to_string()));
+    assert!(!reviewer.allowed_tools.contains(&"edit_file".to_string()));
+
+    let memory = bundle.role_prompts.get("memory").expect("memory");
+    assert!(memory.read_only);
+    assert!(!memory.allowed_tools.contains(&"write_file".to_string()));
+    assert!(!memory.allowed_tools.contains(&"exec_command".to_string()));
+}
+
+#[test]
+fn bp1_shared_prefix_identical_and_global_roles_defer_project_agents_to_tail() {
+    let ws = tmp_dir("bp1");
+    fs::write(ws.join("AGENTS.md"), "UNIQUE_PROJECT_RULE_XYZ").expect("write AGENTS.md");
+    let decl = mini_skeleton::DeclarativeHost::boot(ws.clone()).expect("decl boot");
+    let snap = decl.snapshot();
+
+    let exp = assemble_role_system_prompt(&snap, "explicit", "p:explicit", &ws, &ws, &[]);
+    let wrk = assemble_role_system_prompt(&snap, "worker", "p:worker", &ws, &ws, &[]);
+    let rev = assemble_role_system_prompt(&snap, "reviewer", "p:reviewer", &ws, &ws, &[]);
+    let ceo = assemble_role_system_prompt(&snap, "ceo", "global:ceo", &ws, &ws, &[]);
+    let mem = assemble_role_system_prompt(&snap, "memory", "global:memory", &ws, &ws, &[]);
+
+    assert_eq!(exp.shared_prefix, wrk.shared_prefix);
+    assert_eq!(wrk.shared_prefix, rev.shared_prefix);
+    assert!(exp.shared_prefix.contains("UNIQUE_PROJECT_RULE_XYZ"));
+    assert!(exp.dynamic_project_agents_tail.is_none());
+
+    assert!(!ceo.shared_prefix.contains("UNIQUE_PROJECT_RULE_XYZ"));
+    assert!(ceo.dynamic_project_agents_tail.as_deref().is_some_and(|s| s.contains("UNIQUE_PROJECT_RULE_XYZ")));
+    assert!(!mem.shared_prefix.contains("UNIQUE_PROJECT_RULE_XYZ"));
+    assert!(mem.dynamic_project_agents_tail.as_deref().is_some_and(|s| s.contains("UNIQUE_PROJECT_RULE_XYZ")));
+
+    if let Err(e) = fs::remove_dir_all(&ws) {
+        eprintln!("cleanup warning: {e}");
+    }
+}
+
+#[test]
+fn structured_checkpoints_fold_only_after_turn_compacted_event() {
+    let cps: Vec<CheckpointData> = (1..=12)
+        .map(|i| mk_cp(&format!("cp-{i}"), i as u64, &format!("summary-{i}")))
+        .collect();
+    // Without `turn.compacted`, all checkpoints stay expanded (no prefix churn).
+    let raw = build_checkpoints_reference_message(&cps, &[]).expect("render checkpoints");
+    assert!(raw.contains("purpose-cp-1"));
+    assert!(raw.contains("purpose-cp-12"));
+
+    // With `turn.compacted` anchoring through cp-2, cp-1..cp-2 fold to concise lines while cp-3..cp-12 stay expanded.
+    let mut entries: Vec<JournalEntry> = (1..=12)
+        .map(|i| JournalEntry {
+            seq: i as u64,
+            ts: "2027-01-01T00:00:00Z".to_string(),
+            kind: "checkpoint".to_string(),
+            data: BTreeMap::from([("checkpointId".to_string(), json!(format!("cp-{i}")))]),
+            extra: BTreeMap::new(),
+        })
+        .collect();
+    entries.push(JournalEntry {
+        seq: 13,
+        ts: "2027-01-01T00:00:01Z".to_string(),
+        kind: "turn.compacted".to_string(),
+        data: BTreeMap::from([("historyThroughId".to_string(), json!("cp-2"))]),
+        extra: BTreeMap::new(),
+    });
+    let folded = build_checkpoints_reference_message(&cps, &entries).expect("render folded");
+    assert!(folded.contains("- [cp-1] summary-1"));
+    assert!(folded.contains("- [cp-2] summary-2"));
+    assert!(!folded.contains("purpose-cp-1\n"));
+    assert!(!folded.contains("purpose-cp-2\n"));
+    assert!(folded.contains("purpose-cp-3\n"));
+    assert!(folded.contains("purpose-cp-12\n"));
+}
+
+#[tokio::test]
+async fn live_turn_context_retained_below_45pct_and_cleared_on_watermark_compaction_or_terminal() {
+    let root = tmp_dir("live-ctx");
+    let skill_dir = root.join("skills").join("demo-skill");
+    fs::create_dir_all(&skill_dir).expect("mkdir skill");
+    fs::write(skill_dir.join("SKILL.md"), "DEMO_SKILL_BODY").expect("write skill");
+    assert!(attach_inline_skills_if_mentioned(&root, "please use $demo-skill now").contains("DEMO_SKILL_BODY"));
+
+    let mut cfg = MiniRuntimeConfig::for_data_root(root.clone());
+    cfg.provider_mode = ProviderMode::FakeEcho;
+    let rt: Arc<MiniRuntime> = MiniRuntime::boot(cfg).await.expect("boot");
+    let task = rt.create_task("kv".into(), "initial".into(), Some("proj-kv".into()), None).expect("task");
+
+    let pinned = rt.declarative.snapshot();
+    let req = MultiTurnRequest {
+        task_id: task.task_id.clone(),
+        agent_key: "proj-kv:worker".into(),
+        session_id: "main".into(),
+        role: "worker".into(),
+        project_id: Some("proj-kv".into()),
+        message: "step 1 directive".into(),
+        workspace_root: Some(root.clone()),
+        max_steps: 4,
+        delay_ms: None,
+        estimated_context_tokens: None,
+        context_window_tokens: Some(100_000),
+        scripted_steps: Vec::new(),
+        record_user_chat: false,
+    };
+    let cold = assemble_or_resume_turn_context(&rt, &pinned, &req, &root, &[]);
+    assert!(!cold.resumed_warm);
+
+    let mk_outcome = |stopped: bool, status: Option<&str>| MultiTurnOutcome {
+        ok: true,
+        task_id: task.task_id.clone(),
+        final_reply: "ok".into(),
+        backend_used: "echo".into(),
+        steps_executed: 1,
+        tool_calls_executed: 0,
+        stopped,
+        awaiting_human: false,
+        frozen_for_restart: !stopped && status.is_none(),
+        hit_step_limit: false,
+        turn_end_status: status.map(str::to_string),
+        compacted_checkpoint_id: None,
+        pinned_bundle_version: pinned.version.clone(),
+        pinned_bundle_revision: pinned.revision,
+        policy_version: "policy-v2".into(),
+        tool_schema_version: "tool-schema-v2".into(),
+    };
+    let mk_live = |msgs: Vec<ModelMessage>| LiveTurnContext {
+        system_prefix: cold.system.full_text.clone(),
+        system_shared_prefix: cold.system.shared_prefix.clone(),
+        system_role_suffix: cold.system.role_suffix.clone(),
+        messages: msgs,
+        checkpoint_count: cold.checkpoint_count,
+        seen_journal_len: cold.seen_journal_len,
+        prompt_cache_key: cold.prompt_cache_key.clone(),
+        role: "worker".into(),
+    };
+
+    // 1. Non-terminal below 45% (10k / 100k) -> retained & next assemble is warm!
+    finalize_live_turn_context(&rt, &task.task_id, &mk_outcome(false, Some("handed_off")), mk_live(cold.messages.clone()), 10_000, 100_000, false);
+    let warm = assemble_or_resume_turn_context(&rt, &pinned, &req, &root, &[]);
+    assert!(warm.resumed_warm, "expected warm LiveTurnContext resume below 45% watermark");
+    assert_eq!(warm.messages[0].content, cold.messages[0].content);
+
+    // 2. Above 45% watermark (50k / 100k) -> cleared!
+    finalize_live_turn_context(&rt, &task.task_id, &mk_outcome(false, Some("handed_off")), mk_live(cold.messages.clone()), 50_000, 100_000, false);
+    assert!(rt.live_turn_contexts.lock().expect("lock").is_empty());
+
+    // 3. Compaction -> cleared!
+    finalize_live_turn_context(&rt, &task.task_id, &mk_outcome(false, Some("handed_off")), mk_live(cold.messages.clone()), 1_000, 100_000, true);
+    assert!(rt.live_turn_contexts.lock().expect("lock").is_empty());
+
+    // 4. Terminal completed -> cleared!
+    finalize_live_turn_context(&rt, &task.task_id, &mk_outcome(false, Some("completed")), mk_live(cold.messages.clone()), 1_000, 100_000, false);
+    assert!(rt.live_turn_contexts.lock().expect("lock").is_empty());
+
+    rt.shutdown().await;
+    if let Err(e) = fs::remove_dir_all(&root) {
+        eprintln!("cleanup warning: {e}");
+    }
+}
+
+#[test]
+fn prompt_cache_key_deterministic_and_clamped_to_64_chars() {
+    let short = build_prompt_cache_key(Some("proj-a"), "worker", Some("task-123"));
+    assert_eq!(short, "ha-task-task-123-worker");
+    let long_id = "x".repeat(120);
+    let k1 = build_prompt_cache_key(Some("proj-a"), "explicit", Some(&long_id));
+    let k2 = build_prompt_cache_key(Some("proj-a"), "explicit", Some(&long_id));
+    assert_eq!(k1, k2);
+    assert!(k1.len() <= 64);
+    assert!(k1.starts_with("ha-task-"));
+}

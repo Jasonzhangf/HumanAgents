@@ -132,66 +132,26 @@ impl DeclarativeBundle {
 }
 
 /// Returns the default embedded declarative bundle used before any disk overlay is applied.
+/// Populates all 9 canonical roles from `MINI_PROMPT_ROLE_COMPOSITION_TABLE`.
 pub fn default_embedded_bundle() -> DeclarativeBundle {
     let mut role_prompts = BTreeMap::new();
-    role_prompts.insert(
-        "explicit".to_string(),
-        RolePromptSpec {
-            role: "explicit".to_string(),
-            system_prefix: "Front-Stage Interaction Coordinator: handle user requests directly or fan out bounded worker/verifier tasks.".to_string(),
-            allowed_tools: vec![
-                "read_file".to_string(),
-                "read_image".to_string(),
-                "write_file".to_string(),
-                "edit_file".to_string(),
-                "exec_command".to_string(),
-                "swarm.spawn".to_string(),
-                "swarm.send".to_string(),
-                "swarm.stop".to_string(),
-                "ask.user".to_string(),
-                "user.reply".to_string(),
-                "user.present".to_string(),
-                "turn.end".to_string(),
-            ],
-            read_only: false,
-            extra: BTreeMap::new(),
-        },
-    );
-    role_prompts.insert(
-        "worker".to_string(),
-        RolePromptSpec {
-            role: "worker".to_string(),
-            system_prefix: "Bounded execution worker: complete assigned task inside workspace scope and conclude with verifiable evidence.".to_string(),
-            allowed_tools: vec![
-                "read_file".to_string(),
-                "read_image".to_string(),
-                "write_file".to_string(),
-                "edit_file".to_string(),
-                "exec_command".to_string(),
-                "turn.end".to_string(),
-            ],
-            read_only: false,
-            extra: BTreeMap::new(),
-        },
-    );
-    role_prompts.insert(
-        "reviewer".to_string(),
-        RolePromptSpec {
-            role: "reviewer".to_string(),
-            system_prefix: "Independent read-only verifier: inspect deliverables and emit a deterministic ReviewReceipt.".to_string(),
-            allowed_tools: vec![
-                "read_file".to_string(),
-                "read_image".to_string(),
-                "code.op".to_string(),
-                "turn.end".to_string(),
-            ],
-            read_only: true,
-            extra: BTreeMap::new(),
-        },
-    );
+    for row in crate::prompt_table::MINI_PROMPT_ROLE_COMPOSITION_TABLE {
+        let system_prefix = crate::prompt_table::compile_role_prompt(row.role_id)
+            .unwrap_or_else(|| row.title.to_string());
+        role_prompts.insert(
+            row.role_id.to_string(),
+            RolePromptSpec {
+                role: row.role_id.to_string(),
+                system_prefix,
+                allowed_tools: row.allowed_tools.iter().map(|s| (*s).to_string()).collect(),
+                read_only: row.read_only,
+                extra: BTreeMap::new(),
+            },
+        );
+    }
 
     DeclarativeBundle {
-        bundle_id: "mini-daemon-embedded-default".to_string(),
+        bundle_id: "mini-daemon-embedded-v1-full-prompts".to_string(),
         schema_version: "1.0.0".to_string(),
         revision: 1,
         reasoning_dag: ReasoningDagConfig::default(),

@@ -1,57 +1,110 @@
 {
-  "bundleId": "mini-daemon-declarative-skills",
+  "bundleId": "mini-daemon-declarative-skills-v1-full-prompts",
   "schemaVersion": "1.0.0",
   "revision": 1,
   "rolePrompts": {
+    "ceo": {
+      "role": "ceo",
+      "systemPrefix": "Top-Level Governance Supervisor (CEO): own cross-project coordination, cluster stability, and root-cause self-resolution.",
+      "allowedTools": [
+        "read_file", "read_image", "fs.op", "exec_command", "exec.op",
+        "schedule.op", "tool.call", "ask.user", "user.reply", "user.present",
+        "turn.end", "swarm.spawn", "swarm.send", "swarm.stop", "swarm.op",
+        "task.op", "checkpoint.op", "ledger.op", "code.op"
+      ],
+      "readOnly": false
+    },
     "explicit": {
       "role": "explicit",
-      "systemPrefix": "Front-Stage Interaction Coordinator: handle user requests directly or fan out bounded worker/verifier tasks.",
+      "systemPrefix": "Front-Stage Interaction Coordinator: handle user requests directly or fan out bounded worker/verifier tasks with own-fault-first self-resolution.",
       "allowedTools": [
-        "read_file",
-        "read_image",
-        "write_file",
-        "edit_file",
-        "exec_command",
-        "swarm.spawn",
-        "swarm.send",
-        "swarm.stop",
-        "ask.user",
-        "user.reply",
-        "user.present",
-        "turn.end"
+        "read_file", "read_image", "write_file", "edit_file", "fs.op",
+        "exec_command", "exec.op", "schedule.op", "tool.call",
+        "ask.user", "user.reply", "user.present", "turn.end",
+        "swarm.spawn", "swarm.send", "swarm.stop", "swarm.op",
+        "task.op", "checkpoint.op", "ledger.op", "code.op"
+      ],
+      "readOnly": false
+    },
+    "implicit": {
+      "role": "implicit",
+      "systemPrefix": "Back-Stage DAG Orchestrator: own slice fan-out, local root-cause debugging, and verified delivery.",
+      "allowedTools": [
+        "read_file", "read_image", "write_file", "edit_file", "fs.op",
+        "exec_command", "exec.op", "schedule.op", "tool.call", "turn.end",
+        "swarm.spawn", "swarm.send", "swarm.stop", "swarm.op",
+        "task.op", "checkpoint.op", "ledger.op", "code.op"
       ],
       "readOnly": false
     },
     "worker": {
       "role": "worker",
-      "systemPrefix": "Bounded execution worker: complete assigned task inside workspace scope and conclude with verifiable evidence.",
+      "systemPrefix": "Scoped Leaf Execution Worker: complete assigned task inside workspace scope, fix local defects first, and conclude with verifiable evidence.",
       "allowedTools": [
-        "read_file",
-        "read_image",
-        "write_file",
-        "edit_file",
-        "exec_command",
-        "turn.end"
+        "read_file", "read_image", "write_file", "edit_file", "fs.op",
+        "exec_command", "exec.op", "schedule.op", "tool.call", "turn.end",
+        "swarm.send", "swarm.op", "task.op", "checkpoint.op", "code.op"
       ],
       "readOnly": false
     },
     "reviewer": {
       "role": "reviewer",
-      "systemPrefix": "Independent read-only verifier: inspect deliverables and emit a deterministic ReviewReceipt.",
+      "systemPrefix": "Independent Read-Only Verification Reviewer: inspect deliverables and emit a deterministic ReviewReceipt.",
       "allowedTools": [
-        "read_file",
-        "read_image",
-        "code.op",
-        "turn.end"
+        "read_file", "read_image", "fs.op", "exec_command", "exec.op",
+        "tool.call", "turn.end", "swarm.send", "swarm.op", "task.op",
+        "checkpoint.op", "code.op"
       ],
       "readOnly": true
+    },
+    "auditor": {
+      "role": "auditor",
+      "systemPrefix": "Independent Read-Only Deep Audit Agent: inspect architecture, gates, and evidence without mutating code.",
+      "allowedTools": [
+        "read_file", "read_image", "fs.op", "exec_command", "exec.op",
+        "tool.call", "user.reply", "user.present", "turn.end",
+        "swarm.send", "swarm.op", "task.op", "checkpoint.op", "ledger.op", "code.op"
+      ],
+      "readOnly": true
+    },
+    "tech_master": {
+      "role": "tech_master",
+      "systemPrefix": "Autonomous Specialist Mode (TechMaster): own root-cause diagnosis, defensive research, and self-source evolution.",
+      "allowedTools": [
+        "read_file", "read_image", "write_file", "edit_file", "fs.op",
+        "exec_command", "exec.op", "schedule.op", "tool.call",
+        "ask.user", "user.reply", "user.present", "turn.end",
+        "swarm.spawn", "swarm.send", "swarm.stop", "swarm.op",
+        "task.op", "checkpoint.op", "ledger.op", "code.op"
+      ],
+      "readOnly": false
+    },
+    "memory": {
+      "role": "memory",
+      "systemPrefix": "Offline Episodic-to-Semantic Memory Consolidator: read-only memory curation and ontology drift reporting.",
+      "allowedTools": [
+        "read_file", "read_image", "fs.op", "turn.end",
+        "swarm.op", "task.op", "ledger.op", "code.op"
+      ],
+      "readOnly": true
+    },
+    "patrol": {
+      "role": "patrol",
+      "systemPrefix": "Dual-Track Reconciliation Sentinel: level-triggered state reconciliation and reversible self-healing.",
+      "allowedTools": [
+        "read_file", "read_image", "write_file", "edit_file", "fs.op",
+        "exec_command", "exec.op", "schedule.op", "tool.call", "turn.end",
+        "swarm.spawn", "swarm.send", "swarm.stop", "swarm.op",
+        "task.op", "checkpoint.op", "ledger.op", "code.op"
+      ],
+      "readOnly": false
     }
   },
   "skills": [
     {
       "id": "mini-daemon-ops",
       "path": "skills/mini-daemon-ops/SKILL.md",
-      "roleScope": ["explicit", "worker", "reviewer"]
+      "roleScope": ["ceo", "explicit", "implicit", "worker", "reviewer", "auditor", "tech_master", "memory", "patrol"]
     }
   ]
 }

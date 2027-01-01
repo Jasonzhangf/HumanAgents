@@ -4,6 +4,7 @@
 //! streaming/non-streaming client with tools, cache hints, token usage, `/models` discovery,
 //! health probing, and deterministic multi-turn scripted echo mode.
 
+mod anthropic_cache;
 mod client;
 mod codex_oauth;
 mod echo;

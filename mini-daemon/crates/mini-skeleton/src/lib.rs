@@ -10,6 +10,7 @@ pub mod boot_recovery;
 pub mod builtin_skills;
 pub mod cli;
 pub mod cluster;
+pub mod context_assembly;
 pub mod dag_executor;
 pub mod declarative_host;
 pub mod host_ops;
