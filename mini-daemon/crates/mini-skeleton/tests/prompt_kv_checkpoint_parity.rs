@@ -73,6 +73,14 @@ fn all_9_roles_compile_full_prompts_self_reflection_and_tool_whitelists() {
     for role in ["ceo", "explicit", "implicit", "worker", "reviewer", "auditor", "tech_master", "memory", "patrol"] {
         let spec = bundle.role_prompts.get(role).expect("role present");
         assert!(spec.system_prefix.contains("Own-Fault First"), "role {role} missing Own-Fault First");
+        assert!(spec.system_prefix.contains("Full Lifecycle Management"), "role {role} missing Full Lifecycle Management");
+        assert!(spec.system_prefix.contains("RAII"), "role {role} missing RAII lifecycle rule");
+        if matches!(role, "ceo" | "explicit" | "implicit" | "worker" | "reviewer" | "auditor" | "tech_master") {
+            assert!(
+                spec.system_prefix.contains("lifecycle management in code"),
+                "engineering role {role} missing code lifecycle discipline"
+            );
+        }
         assert!(!spec.system_prefix.contains("{{RETRY_"), "role {role} has unresolved token");
         assert!(!spec.system_prefix.contains("{{REVIEW_"), "role {role} has unresolved token");
     }
