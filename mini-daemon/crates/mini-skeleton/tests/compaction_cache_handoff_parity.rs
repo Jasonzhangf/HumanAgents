@@ -268,3 +268,95 @@ async fn sigterm_exits_cleanly_while_sse_client_connected() {
     drop(sse_sock);
     fs::remove_dir_all(&root).expect("cleanup");
 }
+
+#[tokio::test]
+async fn turn_end_in_progress_yields_to_waiting_and_wakes_on_child_handoff() {
+    use mini_skeleton::turn_loop::{run_multi_turn_agent, MultiTurnRequest};
+
+    let root = temp_root("turn-end-yield");
+    let rt = MiniRuntime::boot(cfg_for(&root, false)).await.expect("boot");
+    let parent = rt
+        .create_task("parent-coord".into(), "coordinate".into(), Some("proj-y".into()), None)
+        .expect("parent task");
+    let ctx = ToolExecContext {
+        task_id: parent.task_id.clone(),
+        agent_key: "proj-y:explicit".into(),
+        project_id: Some("proj-y".into()),
+        workspace_root: root.clone(),
+        data_root: root.clone(),
+        plugins: Arc::clone(&rt.plugins),
+        exec_jobs: Arc::clone(&rt.exec_jobs),
+        hooks: Arc::clone(&rt) as Arc<dyn mini_skeleton::tools::ToolRuntimeHooks>,
+    };
+    let spawn_res = execute_tool_v2(
+        "swarm.spawn",
+        &json!({ "title": "child-leaf", "directive": "work" }),
+        &ctx,
+    )
+    .await;
+    assert!(spawn_res.ok);
+
+    // 1. Scripted turn calls turn.end(status="in_progress") -> outcome carries turn_end_status.
+    let outcome = run_multi_turn_agent(
+        Arc::clone(&rt),
+        MultiTurnRequest {
+            task_id: parent.task_id.clone(),
+            agent_key: "proj-y:explicit".into(),
+            session_id: "main".into(),
+            role: "explicit".into(),
+            project_id: Some("proj-y".into()),
+            message: "yield while waiting".into(),
+            workspace_root: Some(root.clone()),
+            max_steps: 4,
+            delay_ms: None,
+            estimated_context_tokens: None,
+            context_window_tokens: None,
+            scripted_steps: vec![json!({
+                "text": "waiting for child",
+                "toolCalls": [{
+                    "id": "call-yield-1",
+                    "name": "turn.end",
+                    "arguments": { "status": "in_progress", "summary": "still running children" }
+                }]
+            })],
+            record_user_chat: false,
+        },
+    )
+    .await
+    .expect("run_multi_turn_agent");
+    assert_eq!(outcome.turn_end_status.as_deref(), Some("in_progress"));
+
+    // 2. Also verify queue_pump transitions non-terminal turn.end yield to Waiting (NOT Succeeded)
+    // and wakes back to Queued when a child task completes via queue_pump.
+    let rt2 = MiniRuntime::boot(cfg_for(&root, true)).await.expect("boot rt2");
+    let mut p2 = rt2
+        .store
+        .snapshot()
+        .tasks
+        .get(&parent.task_id)
+        .cloned()
+        .expect("p2");
+    p2.status = TaskStatus::Waiting;
+    p2.stage = TaskStage::WaitingUser;
+    rt2.store.save_task(&p2).expect("save p2");
+    // Child is Queued -> queue_pump completes child and wakes parent via task.handoff.
+    let mut woke = false;
+    for _ in 0..80 {
+        let (pj, _, _) = rt2
+            .store
+            .read_journal_tail(&parent.task_id, 20, 64 * 1024)
+            .expect("parent journal");
+        if pj.iter().any(|e| e.kind == "task.queued")
+            && pj.iter().any(|e| e.kind == "task.steered")
+        {
+            woke = true;
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert!(woke, "child completion must wake Waiting parent back to Queued");
+
+    rt2.shutdown().await;
+    rt.shutdown().await;
+    fs::remove_dir_all(&root).expect("cleanup");
+}

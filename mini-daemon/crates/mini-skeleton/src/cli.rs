@@ -156,7 +156,7 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
         plugins_search_dir: args.plugins_dir.clone(),
         auto_load_plugins: args.auto_load_plugins,
         watch_declarative: args.watch_declarative,
-        enable_queue_pump: true,
+        enable_queue_pump: std::env::var("HA_DISABLE_QUEUE_PUMP").ok().as_deref() != Some("1"),
     };
     let rt = MiniRuntime::boot_deferred(cfg)?;
 

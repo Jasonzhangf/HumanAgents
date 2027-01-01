@@ -349,13 +349,21 @@ def check_gate4_non_terminal_recovery(base_url, data_root, wait_hydration_secs=1
         time.sleep(0.5)
     _, _, body = http_req(f"{base_url}/api/runtime/status?includeTasks=true&limit=2000", timeout=10)
     rs = json.loads(body)
-    live_ids = {t.get("taskId") for t in rs.get("tasks", []) if t.get("taskId")}
+    by_id = {t.get("taskId"): t for t in rs.get("tasks", []) if t.get("taskId")}
+    live_ids = set(by_id.keys())
     missing = sorted(expected_ids - live_ids)
-    if missing:
-        return (
-            False,
-            f"hydrated={hydrated} missing {len(missing)}/{len(expected_ids)} non-terminal tasks: {missing[:10]}",
-        )
+    falsely_closed = sorted(
+        tid
+        for tid in (expected_ids & live_ids)
+        if by_id[tid].get("status") in ("succeeded", "failed", "stopped")
+    )
+    if missing or falsely_closed:
+        parts = []
+        if missing:
+            parts.append(f"missing {len(missing)}/{len(expected_ids)}: {missing[:10]}")
+        if falsely_closed:
+            parts.append(f"falsely terminal {len(falsely_closed)}/{len(expected_ids)}: {falsely_closed[:10]}")
+        return False, f"hydrated={hydrated} " + "; ".join(parts)
     return True, f"hydrated={hydrated} recovered {len(expected_ids)}/{len(expected_ids)} non-terminal tasks (loaded={len(live_ids)})"
 
 
@@ -384,21 +392,38 @@ def build_shadow_root(live_root, shadow_root):
         src = os.path.join(live_root, fname)
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(shadow_root, fname))
-    # Symlink UI and read-only task dirs so shadow never mutates live ~/.humanagent.
     ui_src = os.path.join(live_root, "ui")
     if os.path.isdir(ui_src):
         os.symlink(ui_src, os.path.join(shadow_root, "ui"))
+    # Copy journal.jsonl into REAL isolated shadow directories (NEVER symlink task dirs!),
+    # making accidental writes into live ~/.humanagent physically impossible.
     live_tasks = os.path.join(live_root, "tasks")
     now = time.time()
-    # Include all tasks modified within 7 days (fast shadow clone via symlinks, zero disk copy).
     for tid in os.listdir(live_tasks):
         src = os.path.join(live_tasks, tid)
         if not os.path.isdir(src):
             continue
         try:
             jp = os.path.join(src, "journal.jsonl")
-            if os.path.isfile(jp) and (now - os.path.getmtime(jp) <= 7 * 86400):
-                os.symlink(src, os.path.join(shadow_root, "tasks", tid))
+            if not (os.path.isfile(jp) and (now - os.path.getmtime(jp) <= 7 * 86400)):
+                continue
+            dst_dir = os.path.join(shadow_root, "tasks", tid)
+            os.makedirs(dst_dir, exist_ok=True)
+            dst_jp = os.path.join(dst_dir, "journal.jsonl")
+            sz = os.path.getsize(jp)
+            if sz <= 512 * 1024:
+                shutil.copy2(jp, dst_jp)
+            else:
+                with open(jp, "rb") as rf:
+                    first = rf.readline()
+                    rf.seek(max(0, sz - 256 * 1024))
+                    rf.readline()  # discard partial line
+                    tail = rf.read()
+                with open(dst_jp, "wb") as wf:
+                    wf.write(first)
+                    wf.write(tail)
+                mt = os.path.getmtime(jp)
+                os.utime(dst_jp, (mt, mt))
         except OSError:
             continue
     # Do NOT copy active-tasks-index.json so we prove zero-loss recovery even with an empty/stale index!
@@ -417,6 +442,7 @@ def run_shadow_gates(binary, golden_dir):
     base_url = f"http://127.0.0.1:{port}"
     err_path = os.path.join(shadow_root, "stderr.log")
     env = os.environ.copy()
+    env["HA_DISABLE_QUEUE_PUMP"] = "1"
     env["HA_ZTERM_RELAY_URL_OVERRIDE"] = f"http://127.0.0.1:{relay.port}/relay/"
     env["HA_ZTERM_RELAY_TOKEN_OVERRIDE"] = "mock-token"
     proc = None
