@@ -101,6 +101,31 @@ async fn build_status(state: &Arc<Mutex<SharedQqState>>, version: &str) -> Resul
     }))
 }
 
+fn advertised_methods() -> Vec<&'static str> {
+    vec![
+        "qqbot.status",
+        "qqbot.start",
+        "qqbot.gateway_start",
+        "qqbot.stop",
+        "qqbot.gateway_stop",
+        "qqbot.send",
+        "qqbot.pair_code",
+        "qqbot.select_bot",
+        "qqbot.remove_bot",
+        "qqbot.qr_start",
+        "qqbot.qr_cancel",
+    ]
+}
+
+fn resolve_qqbot_method(method: &str) -> Option<&'static str> {
+    let normalized = match method {
+        "qqbot.gateway_start" => "qqbot.start",
+        "qqbot.gateway_stop" => "qqbot.stop",
+        other => other,
+    };
+    canonical_rpc_method(normalized)
+}
+
 async fn handle_method(
     method: &str,
     params: Value,
@@ -108,7 +133,7 @@ async fn handle_method(
     version: &str,
     state: &Arc<Mutex<SharedQqState>>,
 ) -> Result<Value, RpcServiceError> {
-    let Some(canon) = canonical_rpc_method(method) else {
+    let Some(canon) = resolve_qqbot_method(method) else {
         return Err(RpcServiceError::method_not_found("plugin-qqbot", method));
     };
     let state_dir = state
@@ -296,17 +321,7 @@ async fn main() -> std::io::Result<()> {
         PluginKind::EdgeGateway,
         PluginRiskTier::High,
         vec!["gateway.qqbot", "channel.inbound", "channel.outbound", "ws.rfc6455"],
-        vec![
-            "qqbot.status",
-            "qqbot.start",
-            "qqbot.stop",
-            "qqbot.send",
-            "qqbot.pair_code",
-            "qqbot.select_bot",
-            "qqbot.remove_bot",
-            "qqbot.qr_start",
-            "qqbot.qr_cancel",
-        ],
+        advertised_methods(),
     );
     let version = meta.version.clone();
     let svc = FnSidecarService::new(meta, move |method, params, ctx| {
@@ -565,6 +580,44 @@ mod tests {
 
         ws_task.abort();
         http_task.abort();
+        if let Err(err) = std::fs::remove_dir_all(&dir) {
+            eprintln!("[test cleanup] remove {} failed: {err}", dir.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_start_and_stop_aliases_route_cleanly() {
+        let methods = advertised_methods();
+        assert!(methods.contains(&"qqbot.gateway_start"));
+        assert!(methods.contains(&"qqbot.gateway_stop"));
+        assert_eq!(resolve_qqbot_method("qqbot.gateway_start"), Some("qqbot.start"));
+        assert_eq!(resolve_qqbot_method("qqbot.gateway_stop"), Some("qqbot.stop"));
+
+        let dir = test_temp_dir("aliases");
+        let cfg = RuntimeConfig {
+            state_dir: dir.clone(),
+            token_url: "http://127.0.0.1:1/token".to_string(),
+            api_base: "http://127.0.0.1:1".to_string(),
+            gateway_callback_url: "http://127.0.0.1:1/api/chat".to_string(),
+            min_heartbeat_ms: 50,
+            allow_insecure_ws: true,
+        };
+        let st = Arc::new(Mutex::new(SharedQqState::new(cfg)));
+        let ctx = test_ctx();
+
+        // gateway_start reaches qqbot.start (fails on missing credentials, not method_not_found).
+        let start_err = handle_method("qqbot.gateway_start", json!({}), &ctx, "0.2.0", &st)
+            .await
+            .expect_err("missing creds expected");
+        assert_ne!(start_err.code, mini_config::JSONRPC_ERR_METHOD_NOT_FOUND);
+
+        // gateway_stop routes cleanly to qqbot.stop.
+        let stop_res = handle_method("qqbot.gateway_stop", json!({}), &ctx, "0.2.0", &st)
+            .await
+            .expect("qqbot.gateway_stop");
+        assert_eq!(stop_res["ok"], true);
+        assert_eq!(stop_res["stopped"], true);
+
         if let Err(err) = std::fs::remove_dir_all(&dir) {
             eprintln!("[test cleanup] remove {} failed: {err}", dir.display());
         }

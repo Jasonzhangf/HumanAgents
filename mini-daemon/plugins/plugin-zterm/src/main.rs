@@ -170,7 +170,7 @@ async fn handle_method(
             args.push(cmd.to_string());
             run_zterm(&args, timeout_ms.saturating_add(2_000)).await
         }
-        "zterm.hub_upload" => {
+        "zterm.hub_upload" | "zterm.deliver" => {
             let file_path = opt_str(&params, "file")
                 .or_else(|| opt_str(&params, "path"))
                 .ok_or_else(|| RpcServiceError::invalid_params("missing `file` parameter"))?;
@@ -184,7 +184,7 @@ async fn handle_method(
             push_flag(&mut args, "--agent", opt_str(&params, "agent"));
             run_zterm(&args, timeout_ms).await
         }
-        "zterm.hub_download" => {
+        "zterm.hub_download" | "zterm.hub_pull" => {
             let item = opt_str(&params, "item")
                 .or_else(|| opt_str(&params, "itemId"))
                 .or_else(|| opt_str(&params, "fileName"))
@@ -224,6 +224,15 @@ async fn handle_method(
     }
 }
 
+fn advertised_methods() -> Vec<&'static str> {
+    vec![
+        "zterm.status", "zterm.devices", "zterm.machines", "zterm.sessions",
+        "zterm.exec", "zterm.peer_exec", "zterm.create_session", "zterm.close_session",
+        "zterm.hub_upload", "zterm.deliver", "zterm.hub_download", "zterm.hub_pull",
+        "zterm.login", "zterm.logout", "zterm.targets", "zterm.deliveries", "zterm.file_hub",
+    ]
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let meta = build_meta(
@@ -235,12 +244,7 @@ async fn main() -> std::io::Result<()> {
             "zterm.status", "zterm.devices", "zterm.sessions", "zterm.exec",
             "zterm.create_session", "zterm.close_session", "zterm.hub_upload", "zterm.hub_download",
         ],
-        vec![
-            "zterm.status", "zterm.devices", "zterm.machines", "zterm.sessions",
-            "zterm.exec", "zterm.peer_exec", "zterm.create_session", "zterm.close_session",
-            "zterm.hub_upload", "zterm.hub_download", "zterm.login", "zterm.logout",
-            "zterm.targets", "zterm.deliveries", "zterm.file_hub",
-        ],
+        advertised_methods(),
     );
     let version = meta.version.clone();
     let svc = FnSidecarService::new(meta, move |method, params, ctx| {
@@ -351,6 +355,36 @@ print(json.dumps({"ok": True, "argv": sys.argv[1:]}))
         .expect("hub_download");
         assert_eq!(
             down["data"]["argv"],
+            json!(["hub", "get", "item-123", "--out", "/Volumes/extension/tmp/humanagent/out"])
+        );
+
+        let methods = advertised_methods();
+        assert!(methods.contains(&"zterm.deliver"));
+        assert!(methods.contains(&"zterm.hub_pull"));
+
+        let deliver_alias = handle_method(
+            "zterm.deliver",
+            json!({ "file": "/Volumes/extension/tmp/humanagent/a.bin", "to": "coder2", "route": "auto" }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("zterm.deliver");
+        assert_eq!(
+            deliver_alias["data"]["argv"],
+            json!(["hub", "put", "/Volumes/extension/tmp/humanagent/a.bin", "--to", "coder2", "--route", "auto"])
+        );
+
+        let pull_alias = handle_method(
+            "zterm.hub_pull",
+            json!({ "item": "item-123", "out": "/Volumes/extension/tmp/humanagent/out" }),
+            &ctx,
+            "0.2.0",
+        )
+        .await
+        .expect("zterm.hub_pull");
+        assert_eq!(
+            pull_alias["data"]["argv"],
             json!(["hub", "get", "item-123", "--out", "/Volumes/extension/tmp/humanagent/out"])
         );
 
