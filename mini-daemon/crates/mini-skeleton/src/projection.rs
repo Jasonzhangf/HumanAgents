@@ -450,16 +450,11 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         .unwrap_or("worker")
         .to_string();
     let ops: Vec<Value> = if is_terminal {
-        vec![
-            json!({ "op": "reopen", "enabled": true }),
-            json!({ "op": "archive", "enabled": !archived }),
-        ]
+        vec![json!({ "op": "reopen", "enabled": true }), json!({ "op": "archive", "enabled": !archived })]
+    } else if t.pending_ask.is_some() || t.pending_approval.is_some() {
+        vec![json!({ "op": "approve", "enabled": true }), json!({ "op": "reject", "enabled": true }), json!({ "op": "stop", "enabled": true })]
     } else {
-        vec![
-            json!({ "op": "stop", "enabled": true }),
-            json!({ "op": "close", "enabled": true }),
-            json!({ "op": "inspect_stall", "enabled": true }),
-        ]
+        vec![json!({ "op": "stop", "enabled": true }), json!({ "op": "close", "enabled": true }), json!({ "op": "inspect_stall", "enabled": true })]
     };
     let output = t
         .extra
@@ -542,6 +537,9 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
     let subagent_role =
         canonical_subagent_role_wire(t.extra.get("subagentRole").and_then(Value::as_str));
     obj.insert("subagentRole".to_string(), json!(subagent_role));
+    obj.insert("pendingAsk".to_string(), json!(t.pending_ask));
+    obj.insert("pendingApproval".to_string(), json!(t.pending_approval));
+    obj.insert("waitingQuestion".to_string(), json!(t.pending_ask.as_ref().map(|a| a.question.as_str())));
     Value::Object(obj)
 }
 
