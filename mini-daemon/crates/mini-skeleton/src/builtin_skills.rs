@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 pub const ENGINEERING_DISCIPLINE_PROMPT: &str =
-    include_str!("../../../../crates/ha-config/prompts/items/engineering_discipline.md");
+    include_str!("../../mini-config/prompts/items/engineering_discipline.md");
 
 /// Canonical 22 built-in HumanAgent skills matching `crates/ha-config/src/skills.rs`.
 pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
@@ -76,7 +76,7 @@ fn extract_skill_description(content: &str) -> String {
                 if let Some(rest) = line.trim().strip_prefix("description:") {
                     let val = rest.trim().trim_matches('"').trim_matches('\'');
                     if !val.is_empty() {
-                        return val.chars().take(200).collect();
+                        return val.to_string();
                     }
                 }
             }
@@ -87,9 +87,7 @@ fn extract_skill_description(content: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty() && *l != "---" && !l.starts_with('#'))
         .unwrap_or("")
-        .chars()
-        .take(200)
-        .collect()
+        .to_string()
 }
 
 /// Write-if-changed installer placing all 22 built-in skills under `<data_root>/skills/<name>/SKILL.md`.

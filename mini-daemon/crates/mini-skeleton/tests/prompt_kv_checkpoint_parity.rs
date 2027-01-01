@@ -505,3 +505,43 @@ async fn local_kv_prefix_telemetry_reports_stable_and_detects_unexpected_bp_shif
         eprintln!("cleanup warning: {e}");
     }
 }
+
+#[test]
+fn agents_md_and_skills_are_never_hard_truncated_and_show_ontology_triggers() {
+    let ws = tmp_dir("no-trunc");
+    let end_agents = "END_OF_FULL_AGENTS_MD_MARKER_999";
+    let end_skill = "END_OF_FULL_SKILL_MD_MARKER_888";
+    let long_agents = format!("{}\n{end_agents}", "A".repeat(12_500));
+    fs::write(ws.join("AGENTS.md"), &long_agents).expect("write long AGENTS.md");
+
+    let skill_dir = ws.join("skills").join("long-skill");
+    fs::create_dir_all(&skill_dir).expect("mkdir skill");
+    let long_skill = format!("{}\n{end_skill}", "S".repeat(8_500));
+    fs::write(skill_dir.join("SKILL.md"), &long_skill).expect("write long SKILL.md");
+
+    let decl = mini_skeleton::DeclarativeHost::boot(ws.clone()).expect("decl boot");
+    let snap = decl.snapshot();
+    let worker = assemble_role_system_prompt(&snap, "worker", "p:worker", &ws, &ws, &[]);
+    assert!(
+        worker.shared_prefix.contains(end_agents),
+        "project AGENTS.md must not be hard truncated"
+    );
+    assert!(
+        worker.role_suffix.contains("## Action Selection (Ontology Triggers)"),
+        "role prompt must include Ontology trigger table"
+    );
+    assert!(
+        worker.role_suffix.contains("(Writing or refactoring logic)"),
+        "available skills must include Ontology trigger hints"
+    );
+
+    let attached = attach_inline_skills_if_mentioned(&ws, "apply $long-skill");
+    assert!(
+        attached.contains(end_skill),
+        "inline SKILL.md must not be hard truncated"
+    );
+
+    if let Err(e) = fs::remove_dir_all(&ws) {
+        eprintln!("cleanup warning: {e}");
+    }
+}

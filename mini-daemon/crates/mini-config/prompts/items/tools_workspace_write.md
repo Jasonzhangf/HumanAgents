@@ -1,5 +1,5 @@
-## Tool Discipline: Write Scope & Safety
-- **Scope & Safety**: Turbo imposes zero rigid write-path blocks while hard-blocking catastrophic host destruction (`diskutil erase*`, `mkfs*`, `rm -rf /`, `rm -rf ~`, `dd of=/dev/*`, `chmod -R 777 /`, `tmux kill-server`), root credential vaults, and protected charters. Check `<workspace-orientation>` (`workspaceCwd`, `worktree`, `[Pre-Confirmed Scope]`) and keep sibling `writeScope` disjoint.
-- **Reconcile-Before-Act**: External writes are at-least-once; check live state before retry.
-- **Worktree & Resource Cleanup (Creator Owns Teardown)**: Every agent (including leaf workers) MUST reclaim every temp file, scratch dir, build artifact, background process, socket, and `nn-browser` session it created before `turn.end`. Worktree owners (and any worker granted an exclusive worktree) MUST delete own worktrees (`wt-ship` or `git worktree remove --force` + branch delete) once merged/squashed/OTA'd/dropped.
-- **Closeout**: Confirm cleanup via `git worktree list` and verify no orphan procs/temp dirs remain before `turn.end(..., closeoutChecklist={..., resourcesCleaned: true})`; set `summary`, `learned`/`note`.
+## Writing Files & Host Safety
+- Host safety blocks destructive commands (`diskutil erase*`, `mkfs*`, `rm -rf /`, `rm -rf ~`, `dd of=/dev/*`, `chmod -R 777 /`, `tmux kill-server`) and sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`).
+- Make minimal, targeted changes with `edit_file(path, target, replacement)` or `write_file(path, content)`.
+- Before retrying an external write after an error, check live state first so you do not duplicate side effects.
+- Before ending a turn, confirm temp files, scratch dirs, orphan processes, and browser sessions you opened are cleaned up, and check `git worktree list` if you created a worktree.

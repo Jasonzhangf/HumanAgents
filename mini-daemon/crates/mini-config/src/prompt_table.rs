@@ -15,7 +15,7 @@ pub const MINI_PROMPT_KERNEL_TOKEN_TABLE: &[(&str, usize)] = &[
 ];
 
 /// Atomic prompt item table embedded at compile time `(item_id, content)`.
-// @table:config object=MiniPromptItem module=prompt_table
+// @table:protocols id=mini_config.prompt_items direction=req_in protocol=prompt_item
 pub const MINI_PROMPT_ITEM_TABLE: &[(&str, &str)] = &[
     ("core_identity", include_str!("../prompts/items/core_identity.md")),
     ("engineering_discipline", include_str!("../prompts/items/engineering_discipline.md")),
@@ -456,11 +456,11 @@ pub fn lookup_prompt_item(item_id: &str) -> Option<&'static str> {
 }
 
 fn render_kernel_tokens(raw: &str) -> String {
-    let mut rendered = raw.to_string();
-    for (token, value) in MINI_PROMPT_KERNEL_TOKEN_TABLE {
-        rendered = rendered.replace(*token, &value.to_string());
-    }
-    rendered
+    MINI_PROMPT_KERNEL_TOKEN_TABLE
+        .iter()
+        .fold(raw.to_string(), |acc, (token, value)| {
+            acc.replace(*token, &value.to_string())
+        })
 }
 
 /// Compile a role's full system prompt from `MINI_PROMPT_ROLE_COMPOSITION_TABLE`.
@@ -470,6 +470,10 @@ pub fn compile_role_prompt(role_id: &str) -> Option<String> {
     for item_id in row.item_ids {
         let body = lookup_prompt_item(item_id)?;
         parts.push(render_kernel_tokens(body.trim()));
+    }
+    let triggers = crate::prompt_triggers::render_ontology_triggers_for_role(row.role_id);
+    if !triggers.is_empty() {
+        parts.push(triggers);
     }
     parts.push(format!(
         "<!-- compiled-prompt: role={} title=\"{}\" items=[{}] skills=[{}] -->",
@@ -574,5 +578,54 @@ mod tests {
         assert!(is_global_bp1_role("ceo"));
         assert!(is_global_bp1_role("memory"));
         assert!(!is_global_bp1_role("explicit"));
+    }
+
+    #[test]
+    fn prompts_have_zero_schema_drift_and_include_ontology_triggers() {
+        let forbidden = [
+            "desktop.op",
+            "mcp.op",
+            "escalate.op",
+            "swarm.op(action=",
+            "checkpoint.op(action=",
+            "task.op(action=",
+            "ledger.op(action=",
+            "schedule.op(action=",
+            "code.op(action=",
+            "exec.op(action=",
+            "swarm.spawn(role=",
+            "shards=",
+            "wakePolicy=",
+            "dependsOn=",
+            "cloneContext=",
+            "tool.call(name=",
+            "<charter-exploration-nudge>",
+            "<task-portfolio-ledger>",
+            "<goal-patch-pointer>",
+            "<project-swarm-concurrency>",
+        ];
+        for (item_id, content) in MINI_PROMPT_ITEM_TABLE {
+            for pat in forbidden {
+                assert!(
+                    !content.contains(pat),
+                    "prompt item `{item_id}` contains drifted token `{pat}`"
+                );
+            }
+        }
+        for role in MINI_PROMPT_ROLE_COMPOSITION_TABLE {
+            let compiled = compile_role_prompt(role.role_id).expect("compile role");
+            assert!(
+                compiled.contains("## Action Selection (Ontology Triggers)"),
+                "role `{}` missing Ontology trigger table",
+                role.role_id
+            );
+            for pat in forbidden {
+                assert!(
+                    !compiled.contains(pat),
+                    "compiled role `{}` contains drifted token `{pat}`",
+                    role.role_id
+                );
+            }
+        }
     }
 }

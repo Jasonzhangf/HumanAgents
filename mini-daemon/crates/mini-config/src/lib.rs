@@ -10,6 +10,7 @@ pub mod entities;
 pub mod gate_scanner;
 pub mod ontology;
 pub mod prompt_table;
+pub mod prompt_triggers;
 pub mod provider_config;
 pub mod sidecar_proto;
 pub mod tables;
@@ -36,6 +37,10 @@ pub use prompt_table::{
     role_includes_persona_profile, routed_skills_for_role_id, split_core_identity_and_role_body,
     MiniPromptRoleRow, MINI_PROMPT_ITEM_TABLE, MINI_PROMPT_KERNEL_TOKEN_TABLE,
     MINI_PROMPT_ROLE_COMPOSITION_TABLE, TURN_END_TERMINAL_STATUSES,
+};
+pub use prompt_triggers::{
+    render_ontology_triggers_for_role, skill_trigger_hint, PromptOntologyTriggerRow,
+    SkillOntologyTriggerRow, MINI_PROMPT_ONTOLOGY_TRIGGER_TABLE, MINI_SKILL_TRIGGER_TABLE,
 };
 pub use provider_config::*;
 pub use sidecar_proto::{

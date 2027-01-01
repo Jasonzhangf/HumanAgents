@@ -1,4 +1,5 @@
-## Tool Discipline: Code Intel First
-- Prefer built-in `code.op(action="search"|"symbols"|"calls"|"value_flow"|"query")` and `read_file` over shell `grep`/`cat` to keep live context compact.
-- Use `exec.op(action="run", ...)` (non-memory roles) for `git`, builds, tests, and regex/log queries not covered by built-in tools.
-- **Offload & Timer**: Long commands auto-detach >12s (`managed=true`; `timeoutSecs`>=15) as `ManagedExecJob`; waits >120s use `schedule.op(action="timer", subAction="schedule", scheduleKind="once", delaySecs=...)`, then `turn.end`.
+## Reading Code & Running Commands
+- Use `code.op(op="search"|"symbols", query="...")` and `read_file(path="...", startLine?, endLine?)` before shell `grep`/`cat` to keep context focused.
+- Use `exec_command(command="...", cwd?, timeoutMs?)` for git, builds, tests, and checks not covered by built-in read tools.
+- Use `exec.op(op="list"|"status"|"jobs"|"exec", ...)` to inspect managed background jobs or run remote commands via `plugin-zterm`.
+- For waits longer than 120 seconds, call `schedule.op(op="timers.create", delayMs=..., title="...", reason="...")` and yield via `turn.end(status="handed_off", summary="...")`.
