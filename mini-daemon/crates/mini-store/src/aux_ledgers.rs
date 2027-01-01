@@ -149,21 +149,57 @@ impl JsonlStore {
 
     // ---- Real auxiliary ledgers (ultra-thin single-line delegations) ----
 
-    pub fn load_workspaces_json(&self) -> StoreResult<Vec<WorkspaceRecord>> {
+    pub fn load_workspaces_registry_json(&self) -> StoreResult<Value> {
         let Some(val) = read_json_optional::<Value>(&self.workspaces_json_path())? else {
+            return Ok(serde_json::json!({ "globalProjects": [], "workspaces": [] }));
+        };
+        match val {
+            Value::Object(mut m) => {
+                m.entry("globalProjects".to_string())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                m.entry("workspaces".to_string())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                Ok(Value::Object(m))
+            }
+            Value::Array(arr) => Ok(serde_json::json!({ "globalProjects": [], "workspaces": arr })),
+            _ => Ok(serde_json::json!({ "globalProjects": [], "workspaces": [] })),
+        }
+    }
+
+    pub fn load_workspaces_json(&self) -> StoreResult<Vec<WorkspaceRecord>> {
+        let reg = self.load_workspaces_registry_json()?;
+        let Some(list) = reg.get("workspaces").and_then(Value::as_array) else {
             return Ok(Vec::new());
         };
-        let list = match val {
-            Value::Array(arr) => arr,
-            Value::Object(mut m) => match m.remove("workspaces") {
-                Some(Value::Array(arr)) => arr,
-                _ => return Ok(Vec::new()),
-            },
-            _ => return Ok(Vec::new()),
-        };
-        list.into_iter()
-            .map(|v| serde_json::from_value(v).map_err(|e| StoreError::json(self.workspaces_json_path(), e)))
-            .collect()
+        let mut out = Vec::new();
+        for v in list {
+            // Support both legacy `{ id, name, cwd, projects: [...] }` and flat `WorkspaceRecord`.
+            if let Ok(rec) = serde_json::from_value::<WorkspaceRecord>(v.clone()) {
+                out.push(rec);
+            } else if let Some(obj) = v.as_object() {
+                let id = obj
+                    .get("id")
+                    .or_else(|| obj.get("projectId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !id.is_empty() {
+                    out.push(WorkspaceRecord {
+                        project_id: id.clone(),
+                        name: obj.get("name").and_then(Value::as_str).unwrap_or(&id).to_string(),
+                        path: obj
+                            .get("cwd")
+                            .or_else(|| obj.get("path"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(".")
+                            .to_string(),
+                        created_at: String::new(),
+                        extra: obj.clone().into_iter().collect(),
+                    });
+                }
+            }
+        }
+        Ok(out)
     }
     pub fn save_workspaces_json(&self, items: &[WorkspaceRecord]) -> StoreResult<()> { self.save_json_locked(&self.workspaces_json_path(), &items) }
 

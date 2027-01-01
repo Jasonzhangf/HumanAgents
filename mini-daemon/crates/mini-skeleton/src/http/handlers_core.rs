@@ -53,11 +53,17 @@ pub async fn health(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
 }
 
 pub async fn liveness(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
+    let tasks_version = rt.tasks_version.load(Ordering::SeqCst);
+    let snap = rt.store.snapshot();
+    let all_tasks: Vec<_> = snap.tasks.values().collect();
+    let projection = crate::projection::build_ui_projection(&all_tasks, tasks_version);
     Json(json!({
         "ok": true,
         "alive": true,
         "bootReady": rt.boot_ready.load(Ordering::SeqCst),
-        "tasksVersion": rt.tasks_version.load(Ordering::SeqCst),
+        "booting": !rt.boot_ready.load(Ordering::SeqCst),
+        "tasksVersion": tasks_version,
+        "projection": projection,
         "tsMs": now_ms(),
     }))
 }
@@ -67,17 +73,24 @@ pub async fn state_snapshot(
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
     let current_ver = rt.tasks_version.load(Ordering::SeqCst);
+    let boot_ready = rt.boot_ready.load(Ordering::SeqCst);
     if let Some(since_ver) = q.get("sinceVersion").and_then(|s| s.parse::<u64>().ok()) {
         if since_ver == current_ver {
             return Json(json!({
                 "ok": true,
                 "unchanged": true,
                 "tasksVersion": current_ver,
-                "bootReady": rt.boot_ready.load(Ordering::SeqCst),
+                "bootReady": boot_ready,
+                "booting": !boot_ready,
             }));
         }
     }
-    Json(rt.state_snapshot_json())
+    let active_limit = q
+        .get("activeLimit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(150)
+        .clamp(1, 500);
+    Json(crate::projection::build_ui_state_snapshot(&rt, active_limit))
 }
 
 pub async fn runtime_status(
@@ -88,10 +101,16 @@ pub async fn runtime_status(
     let status_group = q.get("statusGroup").map(String::as_str);
     let limit = q.get("limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(50);
     let offset = q.get("offset").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+    let tasks_version = rt.tasks_version.load(Ordering::SeqCst);
+    let snap = rt.store.snapshot();
+    let all_tasks: Vec<_> = snap.tasks.values().collect();
+    let projection = crate::projection::build_ui_projection(&all_tasks, tasks_version);
     let mut payload = json!({
         "ok": true,
         "kernel": "mini-daemon",
         "version": KERNEL_VERSION,
+        "tasksVersion": tasks_version,
+        "projection": projection,
         "declarative": rt.declarative.status(),
         "bootRecovery": rt.boot_report,
         "ota": rt.plugins.upgrade.ota_status(),
@@ -100,20 +119,23 @@ pub async fn runtime_status(
         "activeExecutions": rt.scheduler.active_tasks(),
     });
     if include_tasks {
-        let tasks: Vec<_> = rt
-            .store
-            .snapshot()
-            .tasks
-            .values()
+        let filtered: Vec<_> = all_tasks
+            .into_iter()
             .filter(|t| match status_group {
-                Some("active") => matches!(t.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting),
-                Some("terminal") => matches!(t.status, TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed),
+                Some("active") => matches!(t.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::ReadyForReview),
+                Some("terminal") | Some("completed") => matches!(t.status, TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed),
                 _ => true,
             })
+            .collect();
+        let total = filtered.len();
+        let tasks: Vec<Value> = filtered
+            .into_iter()
             .skip(offset)
             .take(limit)
-            .cloned()
+            .map(crate::projection::project_task_for_ui)
             .collect();
+        payload["tasksHasMore"] = json!(offset.saturating_add(tasks.len()) < total);
+        payload["tasksTotal"] = json!(total);
         payload["tasks"] = json!(tasks);
     }
     Json(payload)
@@ -369,7 +391,7 @@ pub async fn chat_sessions_search(
 }
 
 pub async fn list_workspaces(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    list_snapshot_response(&rt, "workspaces", |s| s.workspaces.values().cloned().collect())
+    Json(crate::projection::build_workspaces_response(&rt))
 }
 
 pub async fn create_workspace(
@@ -436,16 +458,24 @@ pub async fn system_metrics(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
 }
 
 pub async fn ui_schema() -> Json<Value> {
-    let tools: Vec<&str> = TOOL_SCHEMA_V2_MANIFEST.iter().map(|t| t.name).collect();
-    let routes: Vec<Value> = HTTP_ROUTE_MANIFEST.iter().map(|r| json!({ "method": r.method, "path": r.path, "op": r.canonical_op })).collect();
-    Json(json!({
-        "ok": true,
-        "kernel": "mini-daemon",
-        "version": KERNEL_VERSION,
-        "toolSchemaVersion": CURRENT_TOOL_SCHEMA_VERSION,
-        "tools": tools,
-        "routes": routes,
-    }))
+    let mut schema = mini_config::build_ha_ui_schema_value();
+    if let Some(obj) = schema.as_object_mut() {
+        obj.insert("kernel".to_string(), json!("mini-daemon"));
+        obj.insert("version".to_string(), json!(KERNEL_VERSION));
+        obj.insert(
+            "toolSchemaVersion".to_string(),
+            json!(CURRENT_TOOL_SCHEMA_VERSION),
+        );
+        obj.insert(
+            "tools".to_string(),
+            json!(TOOL_SCHEMA_V2_MANIFEST.iter().map(|t| t.name).collect::<Vec<_>>()),
+        );
+        obj.insert(
+            "routes".to_string(),
+            json!(HTTP_ROUTE_MANIFEST.iter().map(|r| json!({ "method": r.method, "path": r.path, "op": r.canonical_op })).collect::<Vec<_>>()),
+        );
+    }
+    Json(schema)
 }
 
 pub async fn design_document(

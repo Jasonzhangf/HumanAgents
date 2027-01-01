@@ -1,15 +1,15 @@
 {
   "ok": true,
   "mode": "all",
-  "timestampUtc": "2027-01-01T03:36:59Z",
+  "timestampUtc": "2027-01-01T03:51:02Z",
   "binaries": {
     "humanagentMini": "/Volumes/Intel/cargo-target/debug/humanagent-mini",
     "miniRollback": "/Volumes/Intel/cargo-target/debug/mini-rollback",
     "pluginHttpLlm": "/Volumes/Intel/cargo-target/debug/plugin-http-llm",
     "pluginPatrol": "/Volumes/Intel/cargo-target/debug/plugin-patrol",
-    "wasmV1": "/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_v1.wasm",
-    "wasmV2Faulty": "/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_v2_faulty.wasm",
-    "wasmLegacy": "/Volumes/extension/playground/humanagent/mini-daemon-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_legacy.wasm"
+    "wasmV1": "/Volumes/extension/playground/humanagent/mini-daemon-ui-parity-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_v1.wasm",
+    "wasmV2Faulty": "/Volumes/extension/playground/humanagent/mini-daemon-ui-parity-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_v2_faulty.wasm",
+    "wasmLegacy": "/Volumes/extension/playground/humanagent/mini-daemon-ui-parity-20261231/mini-daemon/plugins/wasm-chips/dist/wasm_chip_legacy.wasm"
   },
   "results": {
     "governance": {

@@ -12,6 +12,7 @@ pub mod declarative_host;
 pub mod host_ops;
 pub mod http;
 pub mod plugin_host;
+pub mod projection;
 pub mod runtime;
 pub mod scheduler;
 pub mod tools;

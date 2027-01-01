@@ -79,6 +79,7 @@ pub struct RuntimeSnapshot {
     pub designs: BTreeMap<String, DesignSession>,
     pub memory: BTreeMap<String, MemoryEntry>,
     pub workspaces: BTreeMap<String, WorkspaceRecord>,
+    pub workspaces_registry: Value,
     pub skipped_truncated_tails: usize,
     pub corrupt_lines_count: usize,
     pub rebuilt_at: String,
@@ -87,8 +88,104 @@ pub struct RuntimeSnapshot {
 impl RuntimeSnapshot {
     pub fn empty() -> Self {
         Self {
+            workspaces_registry: serde_json::json!({ "globalProjects": [], "workspaces": [] }),
             rebuilt_at: Utc::now().to_rfc3339(),
             ..Self::default()
+        }
+    }
+}
+
+/// Shared WAL-envelope decoder supporting both legacy `{ seq, ts, kind, data }` event lines
+/// (merging partial `*.updated` patches onto existing objects by `id_key`) and flat entity lines.
+fn fold_wal_entity_map<T, F>(
+    store: &JsonlStore,
+    path: &std::path::Path,
+    id_key: &str,
+    normalize: F,
+) -> StoreResult<(BTreeMap<String, T>, usize, usize)>
+where
+    T: serde::de::DeserializeOwned,
+    F: Fn(&mut serde_json::Map<String, Value>, &str),
+{
+    let replay = store.read_jsonl_records::<Value>(path)?;
+    let mut merged: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
+    for val in replay.records {
+        let Value::Object(mut obj) = val else { continue };
+        let (ts_opt, payload) = match (obj.get("data").is_some(), obj.get("kind").and_then(Value::as_str)) {
+            (true, Some(_)) => {
+                let ts = obj.remove("ts").and_then(|v| v.as_str().map(str::to_string));
+                let data = match obj.remove("data") {
+                    Some(Value::Object(dm)) => dm,
+                    _ => continue,
+                };
+                (ts, data)
+            }
+            _ => (None, obj),
+        };
+        let Some(id) = payload
+            .get(id_key)
+            .or_else(|| payload.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let entry = merged.entry(id.clone()).or_default();
+        for (k, v) in payload {
+            entry.insert(k, v);
+        }
+        if let Some(ts) = ts_opt {
+            entry.entry("createdAt".to_string()).or_insert_with(|| Value::String(ts.clone()));
+            entry.entry("updatedAt".to_string()).or_insert_with(|| Value::String(ts));
+        }
+        normalize(entry, &id);
+    }
+    let mut out = BTreeMap::new();
+    for (id, map) in merged {
+        if let Ok(rec) = serde_json::from_value::<T>(Value::Object(map)) {
+            out.insert(id, rec);
+        }
+    }
+    Ok((
+        out,
+        usize::from(replay.skipped_truncated_tail),
+        replay.corrupt_lines.len(),
+    ))
+}
+
+fn normalize_bug_map(m: &mut serde_json::Map<String, Value>, id: &str) {
+    m.entry("bugId".to_string()).or_insert_with(|| Value::String(id.to_string()));
+    m.entry("projectId".to_string()).or_insert_with(|| Value::String("default".to_string()));
+    m.entry("kind".to_string()).or_insert_with(|| Value::String("bug".to_string()));
+    m.entry("title".to_string()).or_insert_with(|| Value::String(id.to_string()));
+    m.entry("description".to_string()).or_insert_with(|| Value::String(String::new()));
+    m.entry("status".to_string()).or_insert_with(|| Value::String("open".to_string()));
+    m.entry("createdAt".to_string()).or_insert_with(|| Value::String(String::new()));
+    m.entry("updatedAt".to_string()).or_insert_with(|| Value::String(String::new()));
+}
+
+fn normalize_ticket_map(m: &mut serde_json::Map<String, Value>, id: &str) {
+    m.entry("ticketId".to_string()).or_insert_with(|| Value::String(id.to_string()));
+    m.entry("projectId".to_string()).or_insert_with(|| Value::String("default".to_string()));
+    m.entry("kind".to_string()).or_insert_with(|| Value::String("task".to_string()));
+    m.entry("title".to_string()).or_insert_with(|| Value::String(id.to_string()));
+    m.entry("description".to_string()).or_insert_with(|| Value::String(String::new()));
+    m.entry("status".to_string()).or_insert_with(|| Value::String("open".to_string()));
+    m.entry("assigneeAgentKey".to_string()).or_insert_with(|| Value::String(String::new()));
+    m.entry("fromAgentKey".to_string()).or_insert_with(|| Value::String(String::new()));
+    if !m.contains_key("issuer") {
+        if let Some(v) = m.get("fromAgentKey").cloned() {
+            m.insert("issuer".to_string(), v);
+        }
+    }
+    if !m.contains_key("assignee") {
+        if let Some(v) = m.get("assigneeAgentKey").cloned() {
+            m.insert("assignee".to_string(), v);
+        }
+    }
+    if !m.contains_key("ticketKind") {
+        if let Some(v) = m.get("kind").cloned() {
+            m.insert("ticketKind".to_string(), v);
         }
     }
 }
@@ -137,19 +234,19 @@ impl JsonlStore {
             next.sessions.insert(rec.session_id.clone(), rec);
         }
 
-        let bugs = self.read_jsonl_records::<BugRecord>(&self.bugs_path())?;
-        next.skipped_truncated_tails += usize::from(bugs.skipped_truncated_tail);
-        next.corrupt_lines_count += bugs.corrupt_lines.len();
-        for rec in bugs.records {
-            next.bugs.insert(rec.bug_id.clone(), rec);
-        }
+        let (bugs_map, bug_tails, bug_corrupt) =
+            fold_wal_entity_map::<BugRecord, _>(self, &self.bugs_path(), "bugId", normalize_bug_map)?;
+        next.skipped_truncated_tails += bug_tails;
+        next.corrupt_lines_count += bug_corrupt;
+        next.bugs = bugs_map;
 
-        let tickets = self.read_jsonl_records::<TicketRecord>(&self.tickets_path())?;
-        next.skipped_truncated_tails += usize::from(tickets.skipped_truncated_tail);
-        next.corrupt_lines_count += tickets.corrupt_lines.len();
-        for rec in tickets.records {
-            next.tickets.insert(rec.ticket_id.clone(), rec);
-        }
+        let (tickets_map, tkt_tails, tkt_corrupt) =
+            fold_wal_entity_map::<TicketRecord, _>(self, &self.tickets_path(), "ticketId", normalize_ticket_map)?;
+        next.skipped_truncated_tails += tkt_tails;
+        next.corrupt_lines_count += tkt_corrupt;
+        next.tickets = tickets_map;
+
+        next.workspaces_registry = self.load_workspaces_registry_json()?;
 
         let board = self.read_jsonl_records::<BoardEntry>(&self.board_path())?;
         next.skipped_truncated_tails += usize::from(board.skipped_truncated_tail);
@@ -363,13 +460,14 @@ impl JsonlStore {
         })
     }
 
-    /// List all tickets from append-only `tickets.jsonl` (last-write-wins by `ticket_id`).
+    /// List all tickets from append-only `tickets.jsonl` (supports both WAL envelopes and flat rows).
     pub fn list_tickets(&self) -> StoreResult<Vec<TicketRecord>> {
-        let replay = self.read_jsonl_records::<TicketRecord>(&self.tickets_path())?;
-        let mut map: BTreeMap<String, TicketRecord> = BTreeMap::new();
-        for rec in replay.records {
-            map.insert(rec.ticket_id.clone(), rec);
-        }
+        let (map, _, _) = fold_wal_entity_map::<TicketRecord, _>(
+            self,
+            &self.tickets_path(),
+            "ticketId",
+            normalize_ticket_map,
+        )?;
         Ok(map.into_values().collect())
     }
 

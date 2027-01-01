@@ -15,8 +15,10 @@ pub mod tables;
 pub mod tables_board_ticket;
 pub mod tables_dispatch;
 pub mod tunables_sse;
+pub mod ui_schema;
 
 pub use chip_registry::{lookup_chip, ChipRegistryRow, CHIP_REGISTRY};
+pub use ui_schema::build_ha_ui_schema_value;
 pub use compat::{
     CompatHandshake, CompatManifest, CompatNegotiationResult, CompatNegotiationStatus, SemVer,
     CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION, KERNEL_PROTOCOL_MAJOR,
