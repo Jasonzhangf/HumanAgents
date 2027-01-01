@@ -2030,7 +2030,28 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
         .as_deref()
         .unwrap_or("无待切换版本");
     let has_staged = store.remote_flags.ota_staged_version.is_some();
+    let is_harmony = store.bootstrap.platform == ClientPlatform::Harmony;
     let mut ota_rows = Vec::new();
+    ota_rows.extend(is_harmony.then(|| {
+        vec![
+            PlanarGroupRow::interactive(
+                Some((IconId::SysOta, DotSemantic::Normal)),
+                "检查界面 OTA 更新",
+                Some("直连或经 ZTerm 中继拉取最新 Web/WASM 界面包".into()),
+                "立即检查 ›",
+                "data-ui-act",
+                "client-check-update",
+            ),
+            PlanarGroupRow::interactive(
+                Some((IconId::SysOta, DotSemantic::Normal)),
+                "自动检查界面 OTA",
+                Some("启动与回前台时自动检测并静默热更新界面".into()),
+                "切换",
+                "data-ui-act",
+                "harmony-toggle-auto-ota",
+            ),
+        ]
+    }).into_iter().flatten());
     ota_rows.extend(supports_client_app_ota(&store.bootstrap).then(|| {
         let trailing = store
             .bootstrap
@@ -4977,5 +4998,16 @@ mod tests {
             .pending_http_effects
             .iter()
             .any(|e| e.tag == "op:runtime.reload_settings"));
+    }
+
+    #[test]
+    fn harmony_ota_sub_tab_renders_manual_and_auto_ota_menu_rows() {
+        let mut store = UiV2AppStore::new(390);
+        store.bootstrap.platform = ClientPlatform::Harmony;
+        let html = render_ota_sub_tab(&store);
+        assert!(html.contains("检查界面 OTA 更新"));
+        assert!(html.contains("自动检查界面 OTA"));
+        assert!(html.contains(r#"data-ui-act="client-check-update""#));
+        assert!(html.contains(r#"data-ui-act="harmony-toggle-auto-ota""#));
     }
 }

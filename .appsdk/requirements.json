@@ -1133,9 +1133,36 @@
         "version": 1
       },
       "version": 42
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "1 鸿蒙版本直接安装  2版本内要有自动检查ota的菜单",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-harmony-auto-ota-menu-20261231",
+        "requirement_id": "humanagent-harmony-auto-ota-menu",
+        "text": "Add persisted HarmonyOS auto-check UI OTA preference, bridge command, automatic check gating (direct and ZTerm relay), and settings menu rows in Account/Node and System OTA tabs, rebuild ha_ui.wasm, sync offline bundles, and bump HarmonyOS client to 0.1.23.\nappsdk-feature: {\"feature_id\":\"FEAT-harmony-auto-ota-menu\",\"files\":[\"crates/ha-ui/src/chips/dual_layer_settings_chip.rs\",\"crates/ha-ui/src/micro_chips/endpoint_account.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/endpoint.test.mjs tests/ui/harmony-client-contract.mjs\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "1 鸿蒙版本直接安装  2版本内要有自动检查ota的菜单",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-harmony-auto-ota-menu",
+        "status": "active",
+        "text": "Add persisted HarmonyOS auto-check UI OTA preference, bridge command, automatic check gating (direct and ZTerm relay), and settings menu rows in Account/Node and System OTA tabs, rebuild ha_ui.wasm, sync offline bundles, and bump HarmonyOS client to 0.1.23.\nappsdk-feature: {\"feature_id\":\"FEAT-harmony-auto-ota-menu\",\"files\":[\"crates/ha-ui/src/chips/dual_layer_settings_chip.rs\",\"crates/ha-ui/src/micro_chips/endpoint_account.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/endpoint.test.mjs tests/ui/harmony-client-contract.mjs\"}",
+        "version": 1
+      },
+      "version": 43
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 42
+  "version": 43
 }

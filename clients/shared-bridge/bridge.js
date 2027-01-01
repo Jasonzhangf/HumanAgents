@@ -26,6 +26,7 @@ export function getClientBootstrap() {
       },
       preferences: {
         autoFloatOnExit: raw.preferences?.autoFloatOnExit !== false,
+        autoCheckUiOta: raw.preferences?.autoCheckUiOta !== false,
       },
       activeEndpoint: String(raw.activeEndpoint || ''),
       endpoints: Array.isArray(raw.endpoints) ? raw.endpoints : [],
@@ -47,6 +48,7 @@ export function getClientBootstrap() {
     },
     preferences: {
       autoFloatOnExit: true,
+      autoCheckUiOta: true,
     },
     activeEndpoint: '',
     endpoints: [],
@@ -60,6 +62,7 @@ const HARMONY_SUPPORTED_ACTIONS = new Set([
   'syncCeoFloatingState',
   'toggleGlobalFloatingWindow',
   'setAutoFloatOnExit',
+  'setAutoCheckUiOta',
   'takeInboundItem',
 ]);
 
@@ -127,6 +130,17 @@ export function setNativeAutoFloatOnExit(enabled = true) {
     return postBridgeCommand({ action: 'setAutoFloatOnExit', enabled: Boolean(enabled) });
   } catch (err) {
     console.warn('[bridge] setNativeAutoFloatOnExit failed:', err);
+    return false;
+  }
+}
+
+export function setNativeAutoCheckUiOta(enabled = true) {
+  const raw = typeof window !== 'undefined' ? window.__HA_CLIENT_BOOTSTRAP__ : null;
+  if (!raw?.capabilities?.supportsUiBundleOta) return false;
+  try {
+    return postBridgeCommand({ action: 'setAutoCheckUiOta', enabled: Boolean(enabled) });
+  } catch (err) {
+    console.warn('[bridge] setNativeAutoCheckUiOta failed:', err);
     return false;
   }
 }

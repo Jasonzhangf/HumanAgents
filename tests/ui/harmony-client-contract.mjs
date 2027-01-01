@@ -216,6 +216,45 @@ test('Harmony Index.ets mounts WithTheme overlay only when picker, error, or loa
   );
 });
 
+test('Harmony autoCheckUiOta preference, bridge command, and Index.ets gating work cleanly', () => {
+  const sent = [];
+  globalThis.window = {
+    __HA_CLIENT_BOOTSTRAP__: {
+      platform: 'harmony',
+      mode: 'remote-ui-only',
+      capabilities: {
+        remoteUiOnly: true,
+        supportsUiBundleOta: true,
+      },
+      preferences: {
+        autoCheckUiOta: false,
+      },
+    },
+    HumanAgentHarmony: {
+      postCommand: (payload) => {
+        sent.push(payload);
+        return '{"ok":true}';
+      },
+    },
+  };
+  try {
+    assert.equal(bridge.getClientBootstrap().preferences.autoCheckUiOta, false);
+    assert.equal(bridge.setNativeAutoCheckUiOta(false), true);
+    assert.deepEqual(JSON.parse(sent[0]), { action: 'setAutoCheckUiOta', enabled: false });
+  } finally {
+    delete globalThis.window;
+  }
+
+  const indexSrc = fs.readFileSync(
+    new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url),
+    'utf8',
+  );
+  assert.match(indexSrc, /loadAutoCheckUiOta\(/);
+  assert.match(indexSrc, /maybeRunAutoUiOtaCheck\(/);
+  assert.match(indexSrc, /applyAutoCheckUiOta\(/);
+  assert.match(indexSrc, /autoCheckUiOta/);
+});
+
 test('Harmony autoFloatOnExit preference and bridge command gate on capabilities', () => {
   const sent = [];
   globalThis.window = {

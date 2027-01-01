@@ -385,6 +385,14 @@ fn emit_desktop_endpoint_body(
             ),
             PlanarGroupRow::interactive(
                 None,
+                "自动检查界面 OTA",
+                Some("启动与回前台时自动检测并热更新界面".to_string()),
+                "切换",
+                "data-ui-act",
+                "harmony-toggle-auto-ota",
+            ),
+            PlanarGroupRow::interactive(
+                None,
                 "CEO 全局悬浮球",
                 Some("在其他应用上方快速唤起 CEO 会话".to_string()),
                 "切换",
@@ -565,6 +573,8 @@ mod tests {
         assert!(!html.contains("127.0.0.1:10086"));
         assert!(!html.contains("App 客户端版本检查"));
         assert!(html.contains("检查界面更新"));
+        assert!(html.contains("自动检查界面 OTA"));
+        assert!(html.contains(r#"data-ui-act="harmony-toggle-auto-ota""#));
         assert!(html.contains(r#"data-ui-act="harmony-toggle-float""#));
         assert!(html.contains(r#"data-ui-act="harmony-toggle-auto-float""#));
         assert!(html.contains(r#"data-ui-act="open-machine-switcher""#));
