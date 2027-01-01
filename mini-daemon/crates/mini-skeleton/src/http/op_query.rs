@@ -341,6 +341,22 @@ async fn dispatch_kernel_op(
                     "repoPath": repo,
                     "verdict": format!("{:?}", verdict.verdict),
                 }));
+            } else if op_key == "runtime.save_ui_state" || op_key == "runtime.ui_state" {
+                let mut current = rt.store.load_ui_state().unwrap_or_else(|_| json!({}));
+                let incoming = body.get("state").cloned().unwrap_or_else(|| body.clone());
+                if let (Some(dst), Value::Object(src)) = (current.as_object_mut(), incoming) {
+                    for (k, v) in src {
+                        if k != "op" {
+                            dst.insert(k, v);
+                        }
+                    }
+                } else {
+                    current = body.get("state").cloned().unwrap_or_else(|| json!({}));
+                }
+                rt.store
+                    .save_ui_state(&current)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                return Ok(json!({ "ok": true, "op": op_key, "state": current }));
             } else if op_key == "runtime.reload_settings" {
                 if let Ok(cfg) = rt.store.load_kernel_config_toml() {
                     rt.kernel_config.store(Arc::new(cfg));
@@ -614,12 +630,38 @@ pub async fn handle_query(
         };
     }
 
+    match route_key.as_str() {
+        "runtime.ui_state" => {
+            return (StatusCode::OK, Json(super::legacy_compat::build_ui_state_query(&rt)));
+        }
+        "runtime.startup_gate" => {
+            return (StatusCode::OK, Json(super::legacy_compat::build_startup_gate_query(&rt)));
+        }
+        "agent.sessions" => {
+            return (
+                StatusCode::OK,
+                Json(super::legacy_compat::build_agent_sessions_query(
+                    &rt,
+                    params.get("agentKey").map(String::as_str),
+                )),
+            );
+        }
+        "chat.queue" => {
+            return (
+                StatusCode::OK,
+                Json(super::legacy_compat::build_chat_queue_query(
+                    &rt,
+                    params.get("agentKey").map(String::as_str),
+                )),
+            );
+        }
+        _ => {}
+    }
+
     let data: Value = match route_key.as_str() {
-        "agent.sessions" => json!(rt.store.load_chat_sessions().unwrap_or_default()),
         "bedrock.health" | "hot_override.status" | "hot_override.telemetry" | "runtime.bedrock_tunables" => {
             json!({ "declarative": rt.declarative.status(), "tunables": rt.declarative.snapshot().bundle.tunables })
         }
-        "chat.queue" => json!(rt.scheduler.list_chat_queue(params.get("agentKey").map(String::as_str))),
         "cluster.status" => json!(rt.store.load_cluster_state().unwrap_or_default()),
         "daemon.permissions" => probe_macos_permissions(),
         "daemon.releases" => json!(rt.plugins.upgrade.ota_status()),

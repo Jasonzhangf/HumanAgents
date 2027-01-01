@@ -19,7 +19,6 @@ use tokio::time::{interval, Duration};
 
 const MAX_AUTO_RETRIES: u32 = 3;
 const BACKOFF_MS: &[u64] = &[5_000, 15_000, 45_000];
-const DEFAULT_MAX_STEPS: usize = 24;
 const RECONCILE_TICK_SECS: u64 = 2;
 
 #[derive(Default)]
@@ -115,6 +114,9 @@ fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
 
 fn publish_task_state(rt: &MiniRuntime, task: &TaskSnapshot) {
     let ver = rt.bump_tasks_version();
+    let snap = rt.store.snapshot();
+    let all: Vec<_> = snap.tasks.values().collect();
+    let projection = crate::projection::build_ui_projection(&all, ver);
     if let Err(err) = rt.sse.publish(
         "task.updated",
         EventScope::from_project_agent(task.project_id.as_deref(), Some(&task.current_owner)),
@@ -124,10 +126,50 @@ fn publish_task_state(rt: &MiniRuntime, task: &TaskSnapshot) {
             "stage": task.stage,
             "ownerEpoch": task.owner_epoch,
             "tasksVersion": ver,
+            "task": crate::projection::project_task_for_ui(task),
+            "projection": projection,
         }),
     ) {
         log_warn("queue_pump publish task.updated", err);
     }
+}
+
+fn resolve_project_workspace_cwd(rt: &MiniRuntime, project_id: Option<&str>) -> Option<PathBuf> {
+    let pid = project_id.filter(|s| !s.trim().is_empty())?;
+    let snap = rt.store.snapshot();
+    let find_in_list = |arr: Option<&Vec<Value>>| -> Option<PathBuf> {
+        let items = arr?;
+        for proj in items {
+            if proj.get("id").and_then(Value::as_str) == Some(pid) {
+                if let Some(p) = proj
+                    .get("repoPath")
+                    .or_else(|| proj.get("path"))
+                    .or_else(|| proj.get("cwd"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return Some(PathBuf::from(p));
+                }
+            }
+        }
+        None
+    };
+    if let Some(obj) = snap.workspaces_registry.as_object() {
+        if let Some(p) = find_in_list(obj.get("globalProjects").and_then(Value::as_array)) {
+            return Some(p);
+        }
+        if let Some(workspaces) = obj.get("workspaces").and_then(Value::as_array) {
+            for ws in workspaces {
+                if let Some(p) = find_in_list(ws.get("projects").and_then(Value::as_array)) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    snap.workspaces
+        .get(pid)
+        .map(|w| PathBuf::from(&w.path))
+        .filter(|p| !p.as_os_str().is_empty())
 }
 
 fn append_lifecycle_event(rt: &MiniRuntime, task_id: &str, kind: &str, data: BTreeMap<String, Value>) {
@@ -218,6 +260,7 @@ async fn run_one_dispatched_task(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
+        .or_else(|| resolve_project_workspace_cwd(&rt, task.project_id.as_deref()))
         .or_else(|| Some(rt.data_root().to_path_buf()));
     let session_id = task
         .extra
@@ -235,7 +278,7 @@ async fn run_one_dispatched_task(
         project_id: task.project_id.clone(),
         message: task.directive.clone(),
         workspace_root,
-        max_steps: DEFAULT_MAX_STEPS,
+        max_steps: 0,
         delay_ms: None,
         estimated_context_tokens: None,
         context_window_tokens: None,

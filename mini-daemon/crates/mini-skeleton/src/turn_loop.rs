@@ -9,12 +9,15 @@ use crate::dag_executor::{ProviderMode, TurnExecError};
 use crate::runtime::MiniRuntime;
 use crate::scheduler::{ActiveTaskGuard, SlotPermits, TaskSignal};
 use crate::tools::{execute_tool_v2, ToolExecContext};
-use crate::util::{log_warn, now_ms, now_rfc3339};
+use crate::turn_telemetry::{
+    append_journal_kv, build_resumed_tail_recap, commit_fold_checkpoint,
+    resolve_http_provider_from_config, truncate_chars, update_task_live_progress, BackendStepMeta,
+    StepUsageTelemetry,
+};
+use crate::util::{log_warn, now_rfc3339};
 use mini_config::{
-    CheckpointBranchStatus, CheckpointCompactionStatus, CheckpointData, CheckpointKind,
-    CompressedCheckpoint, EventScope, MessageRole, ModelMessage, ModelToolCall,
-    ToolIdempotencyRecord, CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
-    TOOL_SCHEMA_V2_MANIFEST,
+    EventScope, MessageRole, ModelMessage, ModelToolCall, ToolIdempotencyRecord,
+    CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION, TOOL_SCHEMA_V2_MANIFEST,
 };
 use mini_operators::{
     turn_loop_step_chip, TurnLoopAction, TurnLoopStepRequest, DEFAULT_TURN_LOOP_STEP_POLICY,
@@ -69,104 +72,6 @@ fn default_role() -> String {
 }
 fn default_max_steps() -> usize {
     12
-}
-
-fn truncate_chars(raw: &str, max_chars: usize) -> String {
-    let mut chars = raw.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
-    }
-}
-
-fn build_resumed_tail_recap(rt: &MiniRuntime, task_id: &str) -> Option<String> {
-    let (entries, _, _) = rt.store.read_journal_tail(task_id, 16, 48 * 1024).ok()?;
-    let mut lines = Vec::new();
-    for e in entries {
-        match e.kind.as_str() {
-            "checkpoint" => {
-                if let Some(s) = e.data.get("summary").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    lines.push(format!("[checkpoint] {}", truncate_chars(s, 800)));
-                }
-            }
-            "model.text" => {
-                if let Some(s) = e.data.get("text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    lines.push(format!("[assistant] {}", truncate_chars(s, 400)));
-                }
-            }
-            "tool.call" => {
-                if let Some(name) = e.data.get("name").and_then(Value::as_str) {
-                    lines.push(format!("[tool.call] {name}"));
-                }
-            }
-            "tool.result" => {
-                let name = e.data.get("name").and_then(Value::as_str).unwrap_or("tool");
-                let ok = e.data.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                let out = e
-                    .data
-                    .get("output")
-                    .and_then(|v| v.as_str().map(str::to_string).or_else(|| Some(v.to_string())))
-                    .unwrap_or_default();
-                lines.push(format!("[tool.result {name} ok={ok}] {}", truncate_chars(&out, 400)));
-            }
-            _ => {}
-        }
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    let joined = lines.join("\n");
-    Some(truncate_chars(&joined, 6000))
-}
-
-fn append_journal_kv(rt: &MiniRuntime, task_id: &str, kind: &str, data: BTreeMap<String, Value>) {
-    if let Err(err) = rt.store.append_journal_entry(task_id, kind, data) {
-        log_warn(&format!("append journal {kind} for {task_id}"), err);
-    }
-}
-
-fn update_task_live_progress(
-    rt: &MiniRuntime,
-    task_id: &str,
-    scope: &EventScope,
-    step: usize,
-    tool_calls: usize,
-    note: Option<&str>,
-) {
-    let mut updated_opt = None;
-    if let Some(mut task) = rt.store.snapshot().tasks.get(task_id).cloned() {
-        task.updated_at = now_rfc3339();
-        task.turn_count = task.turn_count.max((step + 1) as u64);
-        task.extra.insert(
-            "liveStats".to_string(),
-            json!({ "step": step + 1, "toolCalls": tool_calls }),
-        );
-        if let Some(n) = note.filter(|s| !s.is_empty()) {
-            task.extra
-                .insert("progressNote".to_string(), Value::String(truncate_chars(n, 240)));
-        }
-        updated_opt = Some(task.clone());
-        rt.store.update_task_in_memory(task);
-    }
-    if let Some(t) = updated_opt {
-        let ver = rt.bump_tasks_version();
-        if let Err(err) = rt.sse.publish(
-            "task.updated",
-            scope.clone(),
-            &json!({
-                "taskId": t.task_id,
-                "status": t.status,
-                "stage": t.stage,
-                "ownerEpoch": t.owner_epoch,
-                "turnCount": t.turn_count,
-                "tasksVersion": ver,
-            }),
-        ) {
-            log_warn("publish step task.updated", err);
-        }
-    }
 }
 
 /// Completed multi-turn execution receipt.
@@ -243,18 +148,19 @@ pub async fn run_multi_turn_agent_with_permits(
     };
 
     let scope = EventScope::from_project_agent(req.project_id.as_deref(), Some(&req.agent_key));
-    let system_prefix = pinned
-        .bundle
-        .role_prompts
-        .get(&req.role)
-        .map(|r| r.system_prefix.clone())
-        .unwrap_or_else(|| "Default coordinator prefix.".to_string());
     let role_allowed = pinned
         .bundle
         .role_prompts
         .get(&req.role)
         .map(|r| r.allowed_tools.clone())
         .unwrap_or_default();
+    let system_prefix = crate::prompt_builder::build_role_system_prompt(
+        &pinned,
+        &req.role,
+        &req.agent_key,
+        &ctx.workspace_root,
+        &role_allowed,
+    );
 
     let user_prompt = if !req.record_user_chat && req.scripted_steps.is_empty() {
         match build_resumed_tail_recap(&rt, &req.task_id) {
@@ -302,9 +208,11 @@ pub async fn run_multi_turn_agent_with_permits(
     let mut stopped = false;
     let mut awaiting_human = false;
     let mut compacted_cp_id: Option<String> = None;
+    let mut usage_stats = StepUsageTelemetry::default();
     let chip = turn_loop_step_chip();
+    let step_limit = if req.max_steps == 0 { usize::MAX } else { req.max_steps };
 
-    for step in 0..req.max_steps.max(1) {
+    for step in 0..step_limit {
         rt.scheduler.mark_step(&req.task_id, (step + 1) as u32);
         // Check mid-run stop / steer signals.
         if sig_rx.has_changed().unwrap_or(false) {
@@ -377,8 +285,27 @@ pub async fn run_multi_turn_agent_with_permits(
         }
 
         steps_executed += 1;
-        let (reply_text, reasoning_text, tool_calls, used_backend) =
+        let call_started = std::time::Instant::now();
+        let (reply_text, reasoning_text, tool_calls, used_backend, streamed_live, step_meta) =
             invoke_backend_step(&rt, &pinned, &req, &messages, &system_prefix, step, &scope).await?;
+        let call_latency = step_meta
+            .latency_ms
+            .unwrap_or_else(|| call_started.elapsed().as_millis() as u64);
+        usage_stats.model_calls = usage_stats.model_calls.saturating_add(1);
+        usage_stats.last_latency_ms = call_latency;
+        usage_stats.total_latency_ms = usage_stats.total_latency_ms.saturating_add(call_latency);
+        usage_stats.last_input_tokens = step_meta.input_tokens;
+        usage_stats.last_output_tokens = step_meta.output_tokens;
+        usage_stats.last_cached_tokens = step_meta.cached_input_tokens;
+        usage_stats.input_tokens = usage_stats.input_tokens.saturating_add(step_meta.input_tokens);
+        usage_stats.output_tokens = usage_stats.output_tokens.saturating_add(step_meta.output_tokens);
+        usage_stats.cached_input_tokens = usage_stats.cached_input_tokens.saturating_add(step_meta.cached_input_tokens);
+        if step_meta.model.is_some() {
+            usage_stats.model = step_meta.model;
+        }
+        if step_meta.provider_id.is_some() {
+            usage_stats.provider_id = step_meta.provider_id;
+        }
         backend_used = used_backend;
 
         if !reasoning_text.is_empty() {
@@ -388,15 +315,14 @@ pub async fn run_multi_turn_agent_with_permits(
                 "model.reasoning",
                 BTreeMap::from([("text".to_string(), json!(reasoning_text))]),
             );
-            if let Err(err) = rt.sse.publish(
-                "model.text",
-                scope.clone(),
-                &json!({
-                    "taskId": req.task_id,
-                    "data": { "taskId": req.task_id, "reasoningDelta": reasoning_text },
-                }),
-            ) {
-                log_warn("publish model.text reasoningDelta", err);
+            if !streamed_live {
+                if let Err(err) = rt.sse.publish(
+                    "model.text",
+                    scope.clone(),
+                    &json!({ "taskId": req.task_id, "reasoningDelta": reasoning_text }),
+                ) {
+                    log_warn("publish model.text reasoningDelta", err);
+                }
             }
         }
 
@@ -407,15 +333,14 @@ pub async fn run_multi_turn_agent_with_permits(
                 "model.text",
                 BTreeMap::from([("text".to_string(), json!(reply_text))]),
             );
-            if let Err(err) = rt.sse.publish(
-                "model.text",
-                scope.clone(),
-                &json!({
-                    "taskId": req.task_id,
-                    "data": { "taskId": req.task_id, "textDelta": reply_text },
-                }),
-            ) {
-                log_warn("publish model.text textDelta", err);
+            if !streamed_live {
+                if let Err(err) = rt.sse.publish(
+                    "model.text",
+                    scope.clone(),
+                    &json!({ "taskId": req.task_id, "textDelta": reply_text }),
+                ) {
+                    log_warn("publish model.text textDelta", err);
+                }
             }
             if let Err(err) = rt.sse.publish(
                 "assistant.delta",
@@ -445,6 +370,7 @@ pub async fn run_multi_turn_agent_with_permits(
                 &scope,
                 step,
                 tool_calls_executed,
+                Some(&usage_stats),
                 if final_reply.is_empty() { None } else { Some(&final_reply) },
             );
             break;
@@ -584,6 +510,7 @@ pub async fn run_multi_turn_agent_with_permits(
             &scope,
             step,
             tool_calls_executed,
+            Some(&usage_stats),
             last_tool_note.as_deref().or(if reply_text.is_empty() { None } else { Some(&reply_text) }),
         );
         if ended_turn {
@@ -631,94 +558,6 @@ pub async fn run_multi_turn_agent_with_permits(
     })
 }
 
-fn normalize_wire_protocol(raw: Option<&str>) -> &'static str {
-    let lower = raw.unwrap_or("").trim().to_ascii_lowercase();
-    if lower.contains("anthropic") {
-        "anthropic-messages"
-    } else if lower.contains("responses") {
-        "openai-responses"
-    } else {
-        "openai-chat-completions"
-    }
-}
-
-struct ResolvedHttpProvider {
-    provider_id: String,
-    protocol: &'static str,
-    base_url: String,
-    api_key: String,
-    model: String,
-    headers: BTreeMap<String, String>,
-    timeout_ms: u64,
-}
-
-fn resolve_http_provider_from_config(
-    rt: &MiniRuntime,
-    project_id: Option<&str>,
-    role: &str,
-) -> Option<ResolvedHttpProvider> {
-    let cfg = rt.kernel_config.load();
-    let proj_ov = project_id.and_then(|p| cfg.project_provider_overrides.get(p));
-    let proj_role = proj_ov.and_then(|p| p.subagent_defaults.get(role));
-    let role_def = cfg.subagent_defaults.get(role);
-
-    let mut provider_candidates: Vec<(String, Option<String>)> = Vec::new();
-    let mut push_cand = |pid: Option<&String>, model: Option<&String>| {
-        if let Some(id) = pid.filter(|s| !s.is_empty()) {
-            provider_candidates.push((id.clone(), model.cloned()));
-        }
-    };
-    if let Some(pr) = proj_role {
-        push_cand(pr.provider.as_ref(), pr.model.as_ref());
-        push_cand(pr.fallback_provider.as_ref(), pr.fallback_model.as_ref());
-    }
-    if let Some(rd) = role_def {
-        push_cand(rd.provider.as_ref(), rd.model.as_ref());
-        push_cand(rd.fallback_provider.as_ref(), rd.fallback_model.as_ref());
-    }
-    if let Some(po) = proj_ov {
-        push_cand(po.default_provider.as_ref(), po.default_model.as_ref());
-        push_cand(
-            po.default_fallback_provider.as_ref(),
-            po.default_fallback_model.as_ref(),
-        );
-    }
-    push_cand(cfg.default_provider_id.as_ref(), cfg.default_model_id.as_ref());
-    push_cand(
-        cfg.default_fallback_provider_id.as_ref(),
-        cfg.default_fallback_model_id.as_ref(),
-    );
-
-    for (pid, model_hint) in provider_candidates {
-        let Some(entry) = cfg.provider_pool.get(&pid) else {
-            continue;
-        };
-        if !entry.enabled || !matches!(entry.kind.as_str(), "http" | "openai" | "anthropic" | "") {
-            continue;
-        }
-        let Some(base_url) = entry.base_url.as_ref().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let model = model_hint
-            .filter(|s| !s.is_empty())
-            .or_else(|| entry.model.clone().filter(|s| !s.is_empty()))
-            .unwrap_or_else(|| "auto".to_string());
-        return Some(ResolvedHttpProvider {
-            provider_id: pid,
-            protocol: normalize_wire_protocol(entry.protocol.as_deref()),
-            base_url: base_url.clone(),
-            api_key: entry.api_key.clone().unwrap_or_default(),
-            model,
-            headers: entry.headers.clone(),
-            timeout_ms: entry
-                .timeout_ms
-                .unwrap_or(entry.first_response_timeout_ms)
-                .max(30_000),
-        });
-    }
-    None
-}
-
 async fn invoke_backend_step(
     rt: &MiniRuntime,
     pinned: &Arc<crate::declarative_host::DeclarativeSnapshot>,
@@ -727,7 +566,7 @@ async fn invoke_backend_step(
     system_prefix: &str,
     step: usize,
     scope: &EventScope,
-) -> Result<(String, String, Vec<ModelToolCall>, String), TurnExecError> {
+) -> Result<(String, String, Vec<ModelToolCall>, String, bool, BackendStepMeta), TurnExecError> {
     let mut preferred = vec![pinned.bundle.reasoning_dag.default_backend_plugin.clone()];
     for fb in &pinned.bundle.reasoning_dag.fallback_backend_plugins {
         if !preferred.contains(fb) {
@@ -793,17 +632,7 @@ async fn invoke_backend_step(
             .get(&req.role)
             .map(|r| r.allowed_tools.as_slice())
             .unwrap_or(&[]);
-        let tools_json: Vec<Value> = TOOL_SCHEMA_V2_MANIFEST
-            .iter()
-            .filter(|t| role_allowed.is_empty() || role_allowed.iter().any(|a| a == t.name))
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.summary,
-                    "parameters": { "type": "object", "properties": {}, "additionalProperties": true },
-                })
-            })
-            .collect();
+        let tools_json = crate::tool_schemas::build_tool_defs_for_role(role_allowed);
 
         let mut params = json!({
             "taskId": req.task_id,
@@ -817,7 +646,10 @@ async fn invoke_backend_step(
             "step": step,
         });
         let mut rpc_timeout = Duration::from_secs(30);
+        let mut step_meta = BackendStepMeta::default();
         if let Some(hp) = resolved_http {
+            step_meta.model = Some(hp.model.clone());
+            step_meta.provider_id = Some(hp.provider_id.clone());
             if let Some(obj) = params.as_object_mut() {
                 obj.insert("provider".to_string(), json!(hp.provider_id));
                 obj.insert("protocol".to_string(), json!(hp.protocol));
@@ -832,11 +664,36 @@ async fn invoke_backend_step(
             }
             rpc_timeout = Duration::from_millis(hp.timeout_ms.max(90_000));
         } else if pid == "plugin-http-llm" && use_echo {
+            step_meta.provider_id = Some("echo".to_string());
             if let Some(obj) = params.as_object_mut() {
                 obj.insert("provider".to_string(), json!("echo"));
             }
         }
-        match rt.plugins.call_rpc(&pid, method, params, rpc_timeout).await {
+        let mut streamed_live = false;
+        let sse_clone = rt.sse.clone();
+        let scope_clone = scope.clone();
+        let tid_clone = req.task_id.clone();
+        let call_res = rt
+            .plugins
+            .call_rpc_stream(&pid, method, params, rpc_timeout, |ev| {
+                let kind = ev.get("kind").and_then(Value::as_str).unwrap_or("");
+                let Some(delta) = ev.get("delta").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                    return;
+                };
+                let payload = if kind == "reasoning" {
+                    json!({ "taskId": tid_clone, "reasoningDelta": delta })
+                } else if kind == "text" {
+                    json!({ "taskId": tid_clone, "textDelta": delta })
+                } else {
+                    return;
+                };
+                streamed_live = true;
+                if let Err(err) = sse_clone.publish("model.text", scope_clone.clone(), &payload) {
+                    log_warn("publish streamed model.text", err);
+                }
+            })
+            .await;
+        match call_res {
             Ok(val) => {
                 let text = val
                     .get("text")
@@ -855,6 +712,12 @@ async fn invoke_backend_step(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                if let Some(usage) = val.get("usage") {
+                    step_meta.input_tokens = usage.get("inputTokens").and_then(Value::as_u64).unwrap_or(0);
+                    step_meta.output_tokens = usage.get("outputTokens").and_then(Value::as_u64).unwrap_or(0);
+                    step_meta.cached_input_tokens = usage.get("cacheReadTokens").or_else(|| usage.get("cachedInputTokens")).and_then(Value::as_u64).unwrap_or(0);
+                }
+                step_meta.latency_ms = val.get("durationMs").and_then(Value::as_u64);
                 if let Some(events) = val.get("events").and_then(Value::as_array) {
                     for ev in events {
                         let ev_type = ev.get("type").and_then(Value::as_str);
@@ -872,7 +735,7 @@ async fn invoke_backend_step(
                         }
                     }
                 }
-                return Ok((text, reasoning_acc, calls, pid));
+                return Ok((text, reasoning_acc, calls, pid, streamed_live, step_meta));
             }
             Err(err) if rt.config.provider_mode == ProviderMode::FakeEcho => {
                 log_warn("plugin backend error, using fake echo fallback", err);
@@ -895,13 +758,15 @@ async fn invoke_backend_step(
                 .cloned()
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default();
-            return Ok((text, String::new(), calls, "kernel-echo".to_string()));
+            return Ok((text, String::new(), calls, "kernel-echo".to_string(), false, BackendStepMeta::default()));
         }
         return Ok((
             format!("[echo rev={} step={}] {}", pinned.revision, step, req.message),
             String::new(),
             Vec::new(),
             "kernel-echo".to_string(),
+            false,
+            BackendStepMeta::default(),
         ));
     }
     Err(TurnExecError {
@@ -909,47 +774,4 @@ async fn invoke_backend_step(
         plugin_id: Some(pinned.bundle.reasoning_dag.default_backend_plugin.clone()),
         message: "no ExecutionBackend plugin loaded".to_string(),
     })
-}
-
-fn commit_fold_checkpoint(
-    rt: &MiniRuntime,
-    task_id: &str,
-    summary: &str,
-    turn_count: u64,
-) -> Option<String> {
-    let cp_id = format!("cp-{}-{}", now_ms(), turn_count);
-    let cp = CheckpointData {
-        checkpoint_id: cp_id.clone(),
-        summary: summary.to_string(),
-        detail: String::new(),
-        created_at: now_rfc3339(),
-        turn_count,
-        parent_checkpoint_id: None,
-        kind: CheckpointKind::AutoRotation,
-        compaction_status: CheckpointCompactionStatus::MechanicalOnly,
-        branch_status: CheckpointBranchStatus::Active,
-        journal_from_seq: None,
-        journal_to_seq: None,
-        tags: vec!["auto".to_string()],
-        compressed: Some(CompressedCheckpoint {
-            summary: summary.to_string(),
-            purpose: None,
-            process: None,
-            result: None,
-            key_facts: Vec::new(),
-            artifacts: Vec::new(),
-            extra: BTreeMap::new(),
-        }),
-        recovery_state: None,
-        policy_version: Some(CURRENT_POLICY_VERSION.to_string()),
-        tool_schema_version: Some(CURRENT_TOOL_SCHEMA_VERSION.to_string()),
-        extra: BTreeMap::new(),
-    };
-    match rt.store.save_checkpoint(task_id, &cp) {
-        Ok(_path) => Some(cp_id),
-        Err(err) => {
-            log_warn("save fold checkpoint", err);
-            None
-        }
-    }
 }

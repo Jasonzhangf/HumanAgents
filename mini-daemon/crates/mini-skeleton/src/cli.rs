@@ -33,8 +33,15 @@ impl CliArgs {
         let mut iter = raw.into_iter();
         let command = iter.next().unwrap_or_else(|| "serve".to_string());
         let mut data_root = std::env::var("MINI_DAEMON_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("HUMANAGENT_HOME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
             .map(PathBuf::from)
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|| {
                 let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
                 PathBuf::from(home).join(".humanagent")
             });

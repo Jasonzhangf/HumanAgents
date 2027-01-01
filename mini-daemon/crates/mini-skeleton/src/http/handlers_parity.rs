@@ -339,15 +339,22 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
                 crate::util::log_warn("ui chat steer append journal", err);
             }
             let ver = rt.bump_tasks_version();
-            if let Err(err) = rt.sse.publish(
-                "task.updated",
-                scope,
-                &json!({
-                    "taskId": active_tid,
-                    "agentKey": agent_key,
-                    "tasksVersion": ver,
-                }),
-            ) {
+            let snap = rt.store.snapshot();
+            let all_tasks: Vec<_> = snap.tasks.values().collect();
+            let projection = crate::projection::build_ui_projection(&all_tasks, ver);
+            let mut payload = json!({
+                "taskId": active_tid,
+                "agentKey": agent_key,
+                "tasksVersion": ver,
+                "projection": projection,
+            });
+            if let Some(t) = snap.tasks.get(&active_tid) {
+                payload["status"] = json!(t.status);
+                payload["stage"] = json!(t.stage);
+                payload["ownerEpoch"] = json!(t.owner_epoch);
+                payload["task"] = crate::projection::project_task_for_ui(t);
+            }
+            if let Err(err) = rt.sse.publish("task.updated", scope, &payload) {
                 crate::util::log_warn("ui chat steer publish task.updated", err);
             }
             return (
@@ -381,6 +388,9 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
     rt.store.update_task_in_memory(task.clone());
     rt.sync_active_tasks_index();
     let ver = rt.bump_tasks_version();
+    let snap = rt.store.snapshot();
+    let all_tasks: Vec<_> = snap.tasks.values().collect();
+    let projection = crate::projection::build_ui_projection(&all_tasks, ver);
     if let Err(err) = rt.sse.publish(
         "task.updated",
         scope,
@@ -390,6 +400,8 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
             "stage": task.stage,
             "ownerEpoch": task.owner_epoch,
             "tasksVersion": ver,
+            "task": crate::projection::project_task_for_ui(&task),
+            "projection": projection,
         }),
     ) {
         crate::util::log_warn("ui chat publish task.updated", err);
@@ -466,6 +478,8 @@ pub async fn agent_state(
         .iter()
         .map(crate::projection::project_task_for_ui)
         .collect();
+    let (context_budget, allowed_paths, tickets_total, closed_tickets_total) =
+        super::legacy_compat::agent_state_extra_fields(&rt, &key);
     Json(json!({
         "ok": true,
         "unchanged": false,
@@ -476,6 +490,14 @@ pub async fn agent_state(
         "approvals": [],
         "completedTotal": completed_total,
         "hasMoreCompleted": false,
+        "contextBudget": context_budget,
+        "allowedPaths": allowed_paths,
+        "effectiveAllowedPaths": allowed_paths,
+        "sandboxMode": "normal",
+        "ticketsTotal": tickets_total,
+        "closedTicketsTotal": closed_tickets_total,
+        "ticketsHasMore": false,
+        "ticketsOffset": 0,
         "inbox": [],
         "tickets": [],
         "board": [],

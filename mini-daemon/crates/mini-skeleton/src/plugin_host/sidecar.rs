@@ -234,14 +234,43 @@ impl SidecarInstance {
         params: Value,
         rpc_timeout: Duration,
     ) -> Result<Value, String> {
+        self.call_stream(method, params, rpc_timeout, |_| {}).await
+    }
+
+    /// Invoke a JSON-RPC 2.0 method on this sidecar, invoking `on_notify` immediately for
+    /// every interleaved `stream.delta` notification line before the final response arrives.
+    pub async fn call_stream<F>(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        rpc_timeout: Duration,
+        on_notify: F,
+    ) -> Result<Value, String>
+    where
+        F: FnMut(Value) + Send,
+    {
         if self.is_draining() && method != "plugin.health" && method != "plugin.drain" && method != "plugin.shutdown" {
             return Err(format!("sidecar {}@{} is draining", self.plugin_id, self.version));
         }
         let _guard = InFlightGuard::new(Arc::clone(self));
-        self.call_raw(method, params, rpc_timeout).await
+        self.call_raw_stream(method, params, rpc_timeout, on_notify)
+            .await
     }
 
     async fn call_raw(&self, method: &str, params: Value, rpc_timeout: Duration) -> Result<Value, String> {
+        self.call_raw_stream(method, params, rpc_timeout, |_| {}).await
+    }
+
+    async fn call_raw_stream<F>(
+        &self,
+        method: &str,
+        params: Value,
+        rpc_timeout: Duration,
+        mut on_notify: F,
+    ) -> Result<Value, String>
+    where
+        F: FnMut(Value) + Send,
+    {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let req = SidecarRpcRequest::new(id, method, params);
         let mut line = serde_json::to_string(&req).map_err(|e| format!("encode rpc req: {e}"))?;
@@ -253,12 +282,12 @@ impl SidecarInstance {
                     .socket_path
                     .as_ref()
                     .ok_or_else(|| "missing sidecar UDS path".to_string())?;
-                timeout(rpc_timeout, roundtrip_uds(sock, &line))
+                timeout(rpc_timeout, roundtrip_uds_stream(sock, &line, &mut on_notify))
                     .await
                     .map_err(|_| format!("sidecar UDS RPC `{method}` timed out"))??
             }
             PluginTransport::SidecarStdio => {
-                timeout(rpc_timeout, self.roundtrip_stdio(&line))
+                timeout(rpc_timeout, self.roundtrip_stdio_stream(&line, &mut on_notify))
                     .await
                     .map_err(|_| format!("sidecar stdio RPC `{method}` timed out"))??
             }
@@ -273,7 +302,14 @@ impl SidecarInstance {
         Ok(resp.result.unwrap_or(Value::Null))
     }
 
-    async fn roundtrip_stdio(&self, req_line: &str) -> Result<String, String> {
+    async fn roundtrip_stdio_stream<F>(
+        &self,
+        req_line: &str,
+        on_notify: &mut F,
+    ) -> Result<String, String>
+    where
+        F: FnMut(Value) + Send,
+    {
         let mut guard = self.stdio.lock().await;
         let pipe = guard
             .as_mut()
@@ -286,16 +322,7 @@ impl SidecarInstance {
             .flush()
             .await
             .map_err(|e| format!("stdio flush failed: {e}"))?;
-        let mut buf = String::new();
-        let n = pipe
-            .stdout
-            .read_line(&mut buf)
-            .await
-            .map_err(|e| format!("stdio read failed: {e}"))?;
-        if n == 0 {
-            return Err("sidecar closed stdout (EOF)".to_string());
-        }
-        Ok(buf)
+        read_ndjson_until_response(&mut pipe.stdout, "stdio", on_notify).await
     }
 
     pub async fn health(&self) -> Result<SidecarHealthReply, String> {
@@ -423,7 +450,49 @@ async fn wait_for_uds_socket(sock: &Path, max_wait: Duration) -> Result<(), Stri
     ))
 }
 
-async fn roundtrip_uds(sock: &Path, req_line: &str) -> Result<String, String> {
+async fn read_ndjson_until_response<R, F>(
+    reader: &mut BufReader<R>,
+    transport_label: &str,
+    on_notify: &mut F,
+) -> Result<String, String>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    F: FnMut(Value) + Send,
+{
+    let mut buf = String::new();
+    loop {
+        buf.clear();
+        let n = reader
+            .read_line(&mut buf)
+            .await
+            .map_err(|e| format!("read {transport_label} failed: {e}"))?;
+        if n == 0 {
+            return Err(format!("sidecar {transport_label} closed without response"));
+        }
+        let trimmed = buf.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if val.get("id").is_none() {
+                if val.get("method").and_then(Value::as_str) == Some("stream.delta") {
+                    on_notify(val.get("params").cloned().unwrap_or(Value::Null));
+                }
+                continue;
+            }
+        }
+        return Ok(buf);
+    }
+}
+
+async fn roundtrip_uds_stream<F>(
+    sock: &Path,
+    req_line: &str,
+    on_notify: &mut F,
+) -> Result<String, String>
+where
+    F: FnMut(Value) + Send,
+{
     let stream = UnixStream::connect(sock)
         .await
         .map_err(|e| format!("connect UDS {} failed: {e}", sock.display()))?;
@@ -435,15 +504,7 @@ async fn roundtrip_uds(sock: &Path, req_line: &str) -> Result<String, String> {
         .await
         .map_err(|e| format!("flush UDS failed: {e}"))?;
     let mut reader = BufReader::new(rd);
-    let mut buf = String::new();
-    let n = reader
-        .read_line(&mut buf)
-        .await
-        .map_err(|e| format!("read UDS failed: {e}"))?;
-    if n == 0 {
-        return Err("sidecar UDS closed without response".to_string());
-    }
-    Ok(buf)
+    read_ndjson_until_response(&mut reader, "UDS", on_notify).await
 }
 
 fn parse_handshake_reply(manifest: &PluginManifest, val: &Value) -> CompatHandshake {

@@ -751,6 +751,20 @@ impl JsonlStore {
         self.with_path_lock(&path, || atomic_write_json(&path, settings))
     }
 
+    pub fn ui_state_path(&self) -> std::path::PathBuf {
+        self.root_dir.join("ui-state.json")
+    }
+
+    pub fn load_ui_state(&self) -> StoreResult<Value> {
+        Ok(read_json_optional(&self.ui_state_path())?
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new())))
+    }
+
+    pub fn save_ui_state(&self, state: &Value) -> StoreResult<()> {
+        let path = self.ui_state_path();
+        self.with_path_lock(&path, || atomic_write_json(&path, state))
+    }
+
     pub fn load_upgrade_inbox(&self) -> StoreResult<UpgradeInboxState> {
         Ok(read_json_optional(&self.upgrade_inbox_path())?.unwrap_or_default())
     }
@@ -861,6 +875,30 @@ mod tests {
         assert_eq!(merged.tasks.len(), 4);
         assert_eq!(merged.tasks["task-mid"].title, "task-mid");
         assert_eq!(merged.tasks["task-arch"].extra.get("archived"), Some(&Value::Bool(true)));
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn ui_state_json_load_save_roundtrip() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "ui-state-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).expect("mkdir");
+        let store = JsonlStore::new(&root);
+
+        assert_eq!(
+            store.load_ui_state().expect("default load"),
+            serde_json::json!({})
+        );
+        let state = serde_json::json!({
+            "selectedProject": "humanagent",
+            "sidebarCollapsed": true,
+            "extraNested": { "tab": "tasks" }
+        });
+        store.save_ui_state(&state).expect("save ui state");
+        assert_eq!(store.load_ui_state().expect("reload ui state"), state);
         fs::remove_dir_all(&root).expect("cleanup");
     }
 }

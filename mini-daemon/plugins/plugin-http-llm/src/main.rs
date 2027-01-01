@@ -6,6 +6,7 @@
 
 mod client;
 mod echo;
+mod sse_parser;
 
 use client::{discover_models, invoke_remote_llm, probe_provider};
 use echo::handle_echo_completion;
@@ -99,9 +100,13 @@ async fn main() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use client::parse_sse_stream;
-    use plugin_common::DrainController;
+    use plugin_common::{with_stream_notifier, DrainController};
+    use sse_parser::parse_sse_stream;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn echo_scripted_multiturn_tool_call_and_inline_trigger() {
@@ -219,5 +224,98 @@ mod tests {
         assert_eq!(parsed["toolCalls"][0]["arguments"]["path"].as_str(), Some("a.rs"));
         assert_eq!(parsed["usage"]["inputTokens"].as_u64(), Some(9));
         assert_eq!(parsed["usage"]["outputTokens"].as_u64(), Some(4));
+    }
+
+    #[tokio::test]
+    async fn incremental_sse_emits_first_notification_before_response_finishes() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock SSE server");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 4096];
+            match sock.read(&mut req_buf).await {
+                Ok(_) => {}
+                Err(err) => panic!("mock server read error: {err}"),
+            }
+            let headers = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Cache-Control: no-cache\r\n",
+                "Connection: close\r\n\r\n"
+            );
+            sock.write_all(headers.as_bytes()).await.expect("write headers");
+            sock.write_all(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think1\"}}]}\n\n")
+                .await
+                .expect("write reasoning chunk");
+            sock.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"chunk1 \"}}]}\n\n")
+                .await
+                .expect("write chunk1");
+            sock.flush().await.expect("flush chunk1");
+
+            tokio::time::sleep(Duration::from_millis(160)).await;
+
+            sock.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"chunk2\"}}]}\n\n")
+                .await
+                .expect("write chunk2");
+            sock.write_all(b"data: {\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":6,\"prompt_tokens_details\":{\"cached_tokens\":3}}}\n\n")
+                .await
+                .expect("write usage");
+            sock.write_all(b"data: [DONE]\n\n").await.expect("write done");
+            sock.flush().await.expect("flush done");
+        });
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let started = Instant::now();
+        let receiver = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Some(ev) = rx.recv().await {
+                seen.push((started.elapsed().as_millis() as u64, ev));
+            }
+            seen
+        });
+
+        let params = json!({
+            "provider": "local-mock",
+            "protocol": "openai-chat-completions",
+            "baseUrl": format!("http://{addr}"),
+            "model": "mock-1",
+            "messages": [{ "role": "user", "content": "hi" }],
+        });
+        let result = with_stream_notifier(tx, invoke_remote_llm(&params, true, "0.1.6"))
+            .await
+            .expect("invoke_remote_llm stream");
+        let finished_ms = started.elapsed().as_millis() as u64;
+
+        server.await.expect("mock server join");
+        let seen = receiver.await.expect("receiver join");
+
+        assert!(seen.len() >= 3, "expected reasoning + chunk1 + chunk2 notifications, got {seen:?}");
+        let (first_ms, first_ev) = &seen[0];
+        let (second_ms, second_ev) = &seen[1];
+        assert_eq!(first_ev["kind"].as_str(), Some("reasoning"));
+        assert_eq!(first_ev["delta"].as_str(), Some("think1"));
+        assert_eq!(second_ev["kind"].as_str(), Some("text"));
+        assert_eq!(second_ev["delta"].as_str(), Some("chunk1 "));
+        assert!(
+            finished_ms.saturating_sub(*first_ms) >= 100,
+            "first notification ({first_ms}ms) must arrive well before completion ({finished_ms}ms)"
+        );
+        assert!(
+            finished_ms.saturating_sub(*second_ms) >= 100,
+            "chunk1 notification ({second_ms}ms) must arrive well before completion ({finished_ms}ms)"
+        );
+
+        assert_eq!(result["text"].as_str(), Some("chunk1 chunk2"));
+        assert_eq!(result["reasoning"].as_str(), Some("think1"));
+        assert_eq!(result["usage"]["inputTokens"].as_u64(), Some(11));
+        assert_eq!(result["usage"]["outputTokens"].as_u64(), Some(6));
+        assert_eq!(result["usage"]["cacheReadTokens"].as_u64(), Some(3));
+        assert_eq!(result["usage"]["cacheWriteTokens"].as_u64(), Some(0));
+        let ttft = result["ttftMs"].as_u64().expect("ttftMs");
+        let dur = result["durationMs"].as_u64().expect("durationMs");
+        assert!(ttft < dur, "expected ttftMs ({ttft}) < durationMs ({dur})");
     }
 }

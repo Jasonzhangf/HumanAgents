@@ -95,48 +95,7 @@ pub async fn runtime_status(
     State(rt): State<Arc<MiniRuntime>>,
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
-    let include_tasks = q.get("includeTasks").map(|s| s == "true" || s == "1").unwrap_or(false);
-    let status_group = q.get("statusGroup").map(String::as_str);
-    let limit = q.get("limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(50);
-    let offset = q.get("offset").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-    let tasks_version = rt.tasks_version.load(Ordering::SeqCst);
-    let snap = rt.store.snapshot();
-    let all_tasks: Vec<_> = snap.tasks.values().collect();
-    let projection = crate::projection::build_ui_projection(&all_tasks, tasks_version);
-    let mut payload = json!({
-        "ok": true,
-        "kernel": "mini-daemon",
-        "version": KERNEL_VERSION,
-        "tasksVersion": tasks_version,
-        "projection": projection,
-        "declarative": rt.declarative.status(),
-        "bootRecovery": rt.boot_report_snapshot(),
-        "ota": rt.plugins.upgrade.ota_status(),
-        "latestSeq": rt.sse.latest_seq(),
-        "providerMode": rt.config.provider_mode,
-        "activeExecutions": rt.scheduler.active_tasks(),
-    });
-    if include_tasks {
-        let filtered: Vec<_> = all_tasks
-            .into_iter()
-            .filter(|t| match status_group {
-                Some("active") => matches!(t.status, TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::ReadyForReview),
-                Some("terminal") | Some("completed") => matches!(t.status, TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed),
-                _ => true,
-            })
-            .collect();
-        let total = filtered.len();
-        let tasks: Vec<Value> = filtered
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .map(crate::projection::project_task_for_ui)
-            .collect();
-        payload["tasksHasMore"] = json!(offset.saturating_add(tasks.len()) < total);
-        payload["tasksTotal"] = json!(total);
-        payload["tasks"] = json!(tasks);
-    }
-    Json(payload)
+    Json(super::legacy_compat::build_runtime_status_json(&rt, &q))
 }
 
 pub async fn sse_events(
@@ -578,23 +537,7 @@ pub async fn create_bug(
 pub async fn list_providers(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     let plugins = rt.plugins.list_plugins_json();
     let cfg = rt.kernel_config.load();
-    // Redact raw API keys before returning provider configuration over HTTP.
-    // Emit legacy-compatible `pool` & `providers` arrays alongside `providerPool` map.
-    let mut sanitized_pool = serde_json::Map::new();
-    let mut pool_vec = Vec::with_capacity(cfg.provider_pool.len());
-    for (id, entry) in &cfg.provider_pool {
-        let has_key = entry.api_key.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let mut safe_entry = entry.clone();
-        safe_entry.api_key = None;
-        if let Ok(mut val) = serde_json::to_value(&safe_entry) {
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("hasApiKey".to_string(), json!(has_key));
-                obj.insert("apiKeyConfigured".to_string(), json!(has_key));
-            }
-            pool_vec.push(val.clone());
-            sanitized_pool.insert(id.clone(), val);
-        }
-    }
+    let (pool_vec, sanitized_pool) = super::legacy_compat::sanitize_provider_pool(&rt);
     Json(json!({
         "ok": true,
         "providerMode": rt.config.provider_mode,
@@ -660,14 +603,11 @@ pub async fn memory_pending(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
 }
 
 pub async fn approvals_inbox(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    match rt.plugins.upgrade.load_inbox() {
-        Ok(inbox) => Json(json!({ "ok": true, "inbox": inbox })),
-        Err(e) => Json(json!({ "ok": false, "error": e })),
-    }
+    Json(super::legacy_compat::build_approvals_inbox_json(&rt))
 }
 
 pub async fn daemon_update_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "ota": rt.plugins.upgrade.ota_status() }))
+    Json(super::legacy_compat::build_daemon_update_status_json(&rt))
 }
 
 pub async fn daemon_update_stage(
@@ -683,11 +623,11 @@ pub async fn daemon_update_stage(
 }
 
 pub async fn meta_info(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    Json(json!({ "ok": true, "name": "humanagent-mini", "kernel": "mini-daemon", "version": KERNEL_VERSION, "declarativeRevision": rt.declarative.status().revision }))
+    Json(super::legacy_compat::build_meta_json(&rt))
 }
 
-pub async fn nodes_list() -> Json<Value> {
-    Json(json!({ "ok": true, "nodes": [] }))
+pub async fn nodes_list(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
+    Json(super::legacy_compat::build_nodes_json(&rt))
 }
 
 pub async fn cluster_status(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {

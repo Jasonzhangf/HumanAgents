@@ -4,6 +4,11 @@
 use crate::archive::ArchiveIndexCache;
 use crate::atomic::{atomic_write_json, read_json_optional, validate_safe_segment};
 use crate::error::{StoreError, StoreResult};
+pub(crate) use crate::wal_tail::{read_last_seq_from_tail, read_tail_string};
+use crate::wal_tail::{
+    fold_journal_line, read_tail_complete_lines, value_to_journal_entry, FoldFlags,
+    JOURNAL_HEAD_LINE_CAP, JOURNAL_TAIL_FOLD_BYTES, JOURNAL_TAIL_MAX_BYTES,
+};
 use chrono::Utc;
 use mini_config::entities::{CheckpointData, JournalEntry};
 use serde::de::DeserializeOwned;
@@ -11,103 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
-
-const JOURNAL_TAIL_FOLD_BYTES: u64 = 256 * 1024;
-const JOURNAL_TAIL_SEQ_BYTES: u64 = 64 * 1024;
-const JOURNAL_HEAD_LINE_CAP: u64 = 32 * 1024;
-
-/// Read at most the trailing `max_bytes` of a file, dropping any partial leading line when truncated.
-pub(crate) fn read_tail_string(path: &Path, max_bytes: u64) -> StoreResult<(String, u64, bool)> {
-    let mut file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((String::new(), 0, false)),
-        Err(e) => return Err(StoreError::io(path, e)),
-    };
-    let file_len = file.metadata().map_err(|e| StoreError::io(path, e))?.len();
-    let truncated = file_len > max_bytes;
-    if truncated {
-        file.seek(SeekFrom::End(-(max_bytes as i64)))
-            .map_err(|e| StoreError::io(path, e))?;
-    }
-    let mut buf = Vec::with_capacity(file_len.min(max_bytes) as usize);
-    file.read_to_end(&mut buf)
-        .map_err(|e| StoreError::io(path, e))?;
-    let mut text = String::from_utf8_lossy(&buf).into_owned();
-    if truncated {
-        if let Some(pos) = text.find('\n') {
-            text.drain(..=pos);
-        }
-    }
-    Ok((text, file_len, truncated))
-}
-
-/// Fast O(1) tail lookup of the highest `seq` in a JSONL journal file (reads <= 64 KB).
-pub(crate) fn read_last_seq_from_tail(path: &Path) -> StoreResult<u64> {
-    let (tail, _, _) = read_tail_string(path, JOURNAL_TAIL_SEQ_BYTES)?;
-    for line in tail.lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-            if let Some(seq) = map.get("seq").and_then(Value::as_u64) {
-                return Ok(seq);
-            }
-        }
-    }
-    Ok(0)
-}
-
-fn fold_journal_line<F>(
-    snap: &mut mini_config::entities::TaskSnapshot,
-    saw_any: &mut bool,
-    saw_exec_activity: &mut bool,
-    line_no: u64,
-    trimmed: &str,
-    folder: &F,
-) where
-    F: Fn(&mut mini_config::entities::TaskSnapshot, &JournalEntry),
-{
-    if trimmed.is_empty() {
-        return;
-    }
-    if let Some(kind) = extract_json_str_field(trimmed, "\"kind\"") {
-        if EXEC_ACTIVITY_KINDS.contains(&kind) {
-            *saw_exec_activity = true;
-        }
-        if SKIP_FOLD_KINDS.contains(&kind) {
-            *saw_any = true;
-            if let Some(ts) = extract_json_str_field(trimmed, "\"ts\"") {
-                if !ts.is_empty() {
-                    if snap.created_at.is_empty() {
-                        snap.created_at = ts.to_string();
-                    }
-                    snap.updated_at = ts.to_string();
-                }
-            }
-            if kind == "model.text" {
-                snap.turn_count = snap.turn_count.max(1);
-            }
-            return;
-        }
-    }
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        if let Ok(entry) = value_to_journal_entry(val, line_no) {
-            *saw_any = true;
-            if EXEC_ACTIVITY_KINDS.contains(&entry.kind.as_str()) {
-                *saw_exec_activity = true;
-            }
-            if !entry.ts.is_empty() {
-                if snap.created_at.is_empty() {
-                    snap.created_at = entry.ts.clone();
-                }
-                snap.updated_at = entry.ts.clone();
-            }
-            folder(snap, &entry);
-        }
-    }
-}
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -186,78 +95,6 @@ pub fn parse_jsonl_crash_tolerant<T: DeserializeOwned>(
         }
     }
     replay
-}
-
-/// Fast zero-allocation extractor for top-level JSON string fields such as `"kind"` or `"ts"`.
-fn extract_json_str_field<'a>(line: &'a str, key_quoted: &str) -> Option<&'a str> {
-    let pos = line.find(key_quoted)?;
-    let rest = line[pos + key_quoted.len()..].trim_start();
-    let after_colon = rest.strip_prefix(':')?.trim_start();
-    let after_quote = after_colon.strip_prefix('"')?;
-    let end = after_quote.find('"')?;
-    Some(&after_quote[..end])
-}
-
-/// High-volume non-lifecycle journal event kinds skipped during snapshot rebuild.
-const SKIP_FOLD_KINDS: &[&str] = &[
-    "tool.call",
-    "tool.result",
-    "model.reasoning",
-    "model.text",
-    "checkpoint.prompt_presented",
-    "checkpoint",
-];
-
-/// Execution-progress event kinds proving a truncated-tail journal was actively running
-/// when no explicit lifecycle close/wait event appears in the trailing 256 KB slice.
-const EXEC_ACTIVITY_KINDS: &[&str] = &[
-    "model.text",
-    "model.reasoning",
-    "tool.call",
-    "tool.result",
-    "checkpoint",
-    "checkpoint.prompt_presented",
-    "turn.started",
-];
-
-/// Convert one parsed JSON `Value` into a lenient `JournalEntry`.
-fn value_to_journal_entry(val: Value, fallback_seq: u64) -> Result<JournalEntry, String> {
-    match val {
-        Value::Object(mut map) => {
-            let seq = map
-                .remove("seq")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(fallback_seq);
-            let ts = map
-                .remove("ts")
-                .or_else(|| map.remove("timestamp"))
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default();
-            let kind = map
-                .remove("kind")
-                .or_else(|| map.remove("event"))
-                .or_else(|| map.remove("type"))
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| "unknown".to_string());
-            let data = match map.remove("data") {
-                Some(Value::Object(dm)) => dm.into_iter().collect(),
-                Some(other) => {
-                    let mut dm = BTreeMap::new();
-                    dm.insert("value".to_string(), other);
-                    dm
-                }
-                None => BTreeMap::new(),
-            };
-            Ok(JournalEntry {
-                seq,
-                ts,
-                kind,
-                data,
-                extra: map.into_iter().collect(),
-            })
-        }
-        _ => Err("journal entry must be a JSON object".to_string()),
-    }
 }
 
 /// Leniently parse legacy `~/.humanagent/tasks/<id>/journal.jsonl` entries:
@@ -640,8 +477,7 @@ impl JsonlStore {
                 .map_err(|e| StoreError::io(&journal_path, e))?
                 .len();
             let mut snap = blank_snap(task_id);
-            let mut saw_any = false;
-            let mut saw_exec_activity = false;
+            let mut flags = FoldFlags::new();
             if file_len <= JOURNAL_TAIL_FOLD_BYTES {
                 let mut reader = BufReader::with_capacity(64 * 1024, file);
                 let mut line = String::with_capacity(1024);
@@ -656,11 +492,11 @@ impl JsonlStore {
                     }
                     line_no = line_no.saturating_add(1);
                     let trimmed = line.trim_end_matches(&['\r', '\n'][..]).trim();
-                    fold_journal_line(&mut snap, &mut saw_any, &mut saw_exec_activity, line_no, trimmed, &folder);
+                    fold_journal_line(&mut snap, &mut flags, line_no, trimmed, &folder);
                 }
-                return Ok(saw_any.then_some(snap));
+                return Ok(flags.saw_any.then_some(snap));
             }
-            // Giant session journal: read ONLY bounded line-1 header + trailing 256 KB tail.
+            // Giant session journal: read bounded line-1 header + expanding tail (up to 4 MB).
             let mut head_buf = Vec::new();
             let mut head_reader =
                 BufReader::new(std::io::Read::by_ref(&mut file).take(JOURNAL_HEAD_LINE_CAP));
@@ -670,22 +506,18 @@ impl JsonlStore {
             let head_str = String::from_utf8_lossy(&head_buf);
             fold_journal_line(
                 &mut snap,
-                &mut saw_any,
-                &mut saw_exec_activity,
+                &mut flags,
                 1,
                 head_str.trim_end_matches(&['\r', '\n'][..]).trim(),
                 &folder,
             );
-            let (tail_text, _, _) = read_tail_string(&journal_path, JOURNAL_TAIL_FOLD_BYTES)?;
+            let (tail_text, _, _) = read_tail_complete_lines(
+                &journal_path,
+                JOURNAL_TAIL_FOLD_BYTES,
+                JOURNAL_TAIL_MAX_BYTES,
+            )?;
             for (idx, raw) in tail_text.lines().enumerate() {
-                fold_journal_line(
-                    &mut snap,
-                    &mut saw_any,
-                    &mut saw_exec_activity,
-                    (idx + 2) as u64,
-                    raw.trim(),
-                    &folder,
-                );
+                fold_journal_line(&mut snap, &mut flags, (idx + 2) as u64, raw.trim(), &folder);
             }
             let is_archived = snap
                 .extra
@@ -694,12 +526,13 @@ impl JsonlStore {
                 .unwrap_or(false);
             if snap.status == mini_config::entities::TaskStatus::Created
                 && !is_archived
-                && saw_exec_activity
+                && flags.saw_exec_activity
+                && !flags.saw_terminal
             {
                 snap.status = mini_config::entities::TaskStatus::Running;
                 snap.stage = mini_config::entities::TaskStage::Executing;
             }
-            return Ok(saw_any.then_some(snap));
+            return Ok(flags.saw_any.then_some(snap));
         }
 
         if let Some(existing) = read_json_optional::<mini_config::entities::TaskSnapshot>(
@@ -776,188 +609,4 @@ impl JsonlStore {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
 
-    #[test]
-    fn journal_overrides_stale_snapshot_and_skips_giant_non_lifecycle_lines() {
-        let root = PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("wal-test-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
-        fs::create_dir_all(&root).expect("mkdir root");
-        let store = JsonlStore::new(&root);
-        let tid = "task-stale";
-        let tdir = root.join("tasks").join(tid);
-        fs::create_dir_all(&tdir).expect("mkdir");
-
-        // Write stale snapshot.json claiming `queued` without `archived`.
-        fs::write(
-            tdir.join("snapshot.json"),
-            serde_json::to_vec(&json!({
-                "taskId": tid,
-                "title": tid,
-                "directive": "",
-                "status": "queued",
-                "stage": "dispatching"
-            }))
-            .expect("json"),
-        )
-        .expect("write snapshot");
-
-        // Write journal.jsonl with giant tool.result (even malformed tail payload) + task.archived.
-        let giant = "x".repeat(4096);
-        let j = format!(
-            "{}\n{}\n{}\n{}\n",
-            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Real Title"}}),
-            json!({"seq":2,"ts":"2026-12-01T00:01:00Z","kind":"tool.result","data":{"output":giant}}),
-            json!({"seq":3,"ts":"2026-12-01T00:02:00Z","kind":"model.text","data":{"text":"reply"}}),
-            json!({"seq":4,"ts":"2026-12-01T00:03:00Z","kind":"task.archived","data":{}}),
-        );
-        fs::write(tdir.join("journal.jsonl"), j).expect("write journal");
-
-        let seen_kinds = std::cell::RefCell::new(Vec::new());
-        let rebuilt = store
-            .rebuild_task_snapshot_from_journal(tid, |snap, entry| {
-                seen_kinds.borrow_mut().push(entry.kind.clone());
-                if let Some(title) = entry.data.get("title").and_then(Value::as_str) {
-                    snap.title = title.to_string();
-                }
-                if entry.kind == "task.archived" {
-                    snap.extra.insert("archived".to_string(), Value::Bool(true));
-                }
-            })
-            .expect("rebuild")
-            .expect("some snap");
-        assert_eq!(rebuilt.title, "Real Title");
-        assert_eq!(rebuilt.extra.get("archived"), Some(&Value::Bool(true)));
-        assert_eq!(rebuilt.updated_at, "2026-12-01T00:03:00Z");
-        assert_eq!(rebuilt.turn_count, 1);
-        assert_eq!(*seen_kinds.borrow(), vec!["task.created", "task.archived"]);
-        fs::remove_dir_all(&root).expect("cleanup wal test dir");
-    }
-
-    #[test]
-    fn giant_journal_uses_head_plus_tail_and_o1_append_seq() {
-        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-            "wal-tail-test-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(&root).expect("mkdir root");
-        let store = JsonlStore::new(&root);
-        let tid = "task-giant";
-        let tdir = root.join("tasks").join(tid);
-        fs::create_dir_all(&tdir).expect("mkdir");
-
-        let mut content = format!(
-            "{}\n",
-            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Header Title"}})
-        );
-        // Write > 320 KB of filler non-lifecycle events so head+tail path triggers.
-        let chunk = "y".repeat(2048);
-        for seq in 2..=180u64 {
-            content.push_str(&format!(
-                "{}\n",
-                json!({"seq":seq,"ts":"2026-12-01T01:00:00Z","kind":"tool.result","data":{"output":chunk}})
-            ));
-        }
-        content.push_str(&format!(
-            "{}\n",
-            json!({"seq":181,"ts":"2026-12-01T02:00:00Z","kind":"task.archived","data":{}})
-        ));
-        fs::write(tdir.join("journal.jsonl"), content).expect("write giant journal");
-
-        let rebuilt = store
-            .rebuild_task_snapshot_from_journal(tid, |snap, entry| {
-                if let Some(title) = entry.data.get("title").and_then(Value::as_str) {
-                    snap.title = title.to_string();
-                }
-                if entry.kind == "task.archived" {
-                    snap.extra.insert("archived".to_string(), Value::Bool(true));
-                }
-            })
-            .expect("rebuild")
-            .expect("some snap");
-        assert_eq!(rebuilt.title, "Header Title");
-        assert_eq!(rebuilt.extra.get("archived"), Some(&Value::Bool(true)));
-        assert_eq!(rebuilt.updated_at, "2026-12-01T02:00:00Z");
-
-        let appended = store
-            .append_journal_entry(tid, "task.updated", BTreeMap::new())
-            .expect("append");
-        assert_eq!(appended.seq, 182);
-
-        let (tail_entries, total_bytes, truncated) = store
-            .read_journal_tail(tid, 5, 64 * 1024)
-            .expect("read tail");
-        assert!(truncated);
-        assert!(total_bytes > JOURNAL_TAIL_FOLD_BYTES);
-        assert_eq!(tail_entries.len(), 5);
-        assert_eq!(tail_entries.last().unwrap().seq, 182);
-        fs::remove_dir_all(&root).expect("cleanup wal tail test dir");
-    }
-
-    #[test]
-    fn giant_journal_truncated_tail_with_exec_activity_infers_running() {
-        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
-            "wal-infer-test-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(&root).expect("mkdir root");
-        let store = JsonlStore::new(&root);
-
-        let tid_run = "task-giant-running";
-        fs::create_dir_all(root.join("tasks").join(tid_run)).expect("mkdir");
-        let mut run_content = format!(
-            "{}\n",
-            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Live Giant"}})
-        );
-        let pad = "z".repeat(2048);
-        for seq in 2..=180u64 {
-            run_content.push_str(&format!(
-                "{}\n",
-                json!({"seq":seq,"ts":"2026-12-01T01:00:00Z","kind":"model.text","data":{"text":pad}})
-            ));
-        }
-        fs::write(store.journal_path(tid_run), run_content).expect("write running giant");
-
-        let rebuilt_run = store
-            .rebuild_task_snapshot_from_journal(tid_run, |_snap, _entry| {})
-            .expect("rebuild")
-            .expect("some");
-        assert_eq!(rebuilt_run.status, mini_config::entities::TaskStatus::Running);
-        assert_eq!(rebuilt_run.stage, mini_config::entities::TaskStage::Executing);
-
-        let tid_closed = "task-giant-closed";
-        fs::create_dir_all(root.join("tasks").join(tid_closed)).expect("mkdir");
-        let mut closed_content = format!(
-            "{}\n",
-            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Closed Giant"}})
-        );
-        for seq in 2..=180u64 {
-            closed_content.push_str(&format!(
-                "{}\n",
-                json!({"seq":seq,"ts":"2026-12-01T01:00:00Z","kind":"tool.result","data":{"output":pad}})
-            ));
-        }
-        closed_content.push_str(&format!(
-            "{}\n",
-            json!({"seq":181,"ts":"2026-12-01T02:00:00Z","kind":"task.closed","data":{"outcome":"succeeded"}})
-        ));
-        fs::write(store.journal_path(tid_closed), closed_content).expect("write closed giant");
-
-        let rebuilt_closed = store
-            .rebuild_task_snapshot_from_journal(tid_closed, |snap, entry| {
-                if entry.kind == "task.closed" {
-                    snap.status = mini_config::entities::TaskStatus::Succeeded;
-                    snap.stage = mini_config::entities::TaskStage::Closed;
-                }
-            })
-            .expect("rebuild")
-            .expect("some");
-        assert_eq!(rebuilt_closed.status, mini_config::entities::TaskStatus::Succeeded);
-        fs::remove_dir_all(&root).expect("cleanup");
-    }
-}

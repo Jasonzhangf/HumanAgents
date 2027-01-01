@@ -269,6 +269,43 @@ pub struct SidecarCallContext {
     pub drain: Arc<DrainController>,
 }
 
+tokio::task_local! {
+    static STREAM_NOTIFY_TX: mpsc::UnboundedSender<Value>;
+}
+
+/// Run an async future with an active `stream.delta` notification channel (used by the
+/// Sidecar server loop and streaming unit tests).
+pub async fn with_stream_notifier<F, R>(tx: mpsc::UnboundedSender<Value>, fut: F) -> R
+where
+    F: Future<Output = R>,
+{
+    STREAM_NOTIFY_TX.scope(tx, fut).await
+}
+
+/// Emit an incremental `stream.delta` NDJSON notification on the active Sidecar connection
+/// before the final JSON-RPC response line is written. No-op when called outside a streaming
+/// server scope.
+pub fn emit_stream_delta(params: Value) {
+    match STREAM_NOTIFY_TX.try_with(|tx| {
+        if let Err(err) = tx.send(params) {
+            eprintln!("[plugin-common] stream.delta channel closed: {err}");
+        }
+    }) {
+        Ok(()) => {}
+        Err(access_err) => {
+            // Normal outside a live streaming RPC scope (e.g. direct unit test calls).
+            let _outside_scope = access_err;
+        }
+    }
+}
+
+impl SidecarCallContext {
+    /// Convenience alias for [`emit_stream_delta`].
+    pub fn emit_stream_delta(&self, params: Value) {
+        emit_stream_delta(params);
+    }
+}
+
 /// Trait implemented by every `mini-daemon` Sidecar plugin.
 pub trait SidecarService: Send + Sync + 'static {
     fn meta(&self) -> SidecarHandlerMeta;
@@ -657,9 +694,37 @@ where
         let svc = Arc::clone(&service);
         let call_ctx = ctx.clone();
         let out = tx.clone();
+        let (notify_tx, mut notify_rx) = mpsc::unbounded_channel::<Value>();
+        let out_for_notify = tx.clone();
+        let notify_forwarder = tokio::spawn(async move {
+            while let Some(params) = notify_rx.recv().await {
+                let notif = json!({
+                    "jsonrpc": "2.0",
+                    "method": "stream.delta",
+                    "params": params,
+                });
+                match serde_json::to_string(&notif) {
+                    Ok(encoded) => {
+                        if let Err(err) = out_for_notify.send((encoded, false)) {
+                            eprintln!("[plugin-common] notification channel closed: {err}");
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[plugin-common] serialize notification error: {err}");
+                    }
+                }
+            }
+        });
         let handle = tokio::spawn(async move {
-            let (resp, should_shutdown) =
-                dispatch_rpc_line_with_flag(&line_owned, &svc, &call_ctx).await;
+            let (resp, should_shutdown) = with_stream_notifier(
+                notify_tx,
+                dispatch_rpc_line_with_flag(&line_owned, &svc, &call_ctx),
+            )
+            .await;
+            if let Err(err) = notify_forwarder.await {
+                eprintln!("[plugin-common] notify forwarder join error: {err}");
+            }
             match serde_json::to_string(&resp) {
                 Ok(encoded) => {
                     if let Err(err) = out.send((encoded, should_shutdown)) {

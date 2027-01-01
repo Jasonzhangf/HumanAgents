@@ -100,6 +100,7 @@ impl MiniRuntime {
             fs::create_dir_all(config.data_root.join(sub))
                 .map_err(|e| format!("create subdir {sub} failed: {e}"))?;
         }
+        crate::builtin_skills::install_builtin_skills(&config.data_root);
 
         let store = Arc::new(JsonlStore::new(&config.data_root));
         let declarative = DeclarativeHost::boot(config.data_root.clone())?;
@@ -484,6 +485,9 @@ impl MiniRuntime {
             log_warn("append task.snapshot journal", err);
         }
         let ver = self.bump_tasks_version();
+        let snap = self.store.snapshot();
+        let all_tasks: Vec<_> = snap.tasks.values().collect();
+        let projection = crate::projection::build_ui_projection(&all_tasks, ver);
         if let Err(err) = self.sse.publish(
             "task.updated",
             EventScope::from_project_agent(task.project_id.as_deref(), Some(&task.current_owner)),
@@ -493,6 +497,8 @@ impl MiniRuntime {
                 "stage": task.stage,
                 "ownerEpoch": task.owner_epoch,
                 "tasksVersion": ver,
+                "task": crate::projection::project_task_for_ui(&task),
+                "projection": projection,
             }),
         ) {
             log_warn("publish task.updated sse", err);
