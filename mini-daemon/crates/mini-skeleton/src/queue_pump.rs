@@ -257,56 +257,46 @@ async fn run_one_dispatched_task(
                                 TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
                             )
                     });
-                    let yield_waiting = has_live_children
-                        || matches!(
-                            outcome.turn_end_status.as_deref(),
-                            Some(
-                                "in_progress"
-                                    | "active"
-                                    | "waiting"
-                                    | "waiting_children"
-                                    | "pending"
-                                    | "running"
-                                    | "yield"
-                            )
-                        );
-                    if yield_waiting {
-                        latest.status = TaskStatus::Waiting;
-                        latest.stage = TaskStage::WaitingUser;
-                        if !outcome.final_reply.is_empty() {
-                            latest
-                                .extra
-                                .insert("summary".to_string(), Value::String(outcome.final_reply));
-                        }
-                        let reason = outcome
-                            .turn_end_status
-                            .clone()
-                            .unwrap_or_else(|| "waiting_children".to_string());
-                        append_lifecycle_event(
-                            &rt,
-                            &task_id,
-                            "task.waiting",
-                            BTreeMap::from([("reason".to_string(), json!(reason))]),
-                        );
-                    } else {
-                        latest.status = TaskStatus::Succeeded;
-                        latest.stage = TaskStage::Closed;
-                        let final_summary = outcome.final_reply.clone();
-                        if !outcome.final_reply.is_empty() {
-                            latest
-                                .extra
-                                .insert("summary".to_string(), Value::String(outcome.final_reply));
-                        }
-                        append_lifecycle_event(
-                            &rt,
-                            &task_id,
-                            "task.closed",
-                            BTreeMap::from([("outcome".to_string(), json!("succeeded"))]),
-                        );
+                    let end_st = outcome.turn_end_status.as_deref().unwrap_or("");
+                    let final_summary = outcome.final_reply.clone();
+                    if !final_summary.is_empty() {
+                        latest.extra.insert("summary".to_string(), Value::String(final_summary.clone()));
+                    }
+                    if matches!(end_st, "blocked" | "needs_human" | "paused") {
+                        latest.status = TaskStatus::Blocked;
+                        latest.stage = TaskStage::BlockedEscalated;
+                        latest.last_error = Some(TaskErrorInfo {
+                            code: "task_blocked".to_string(),
+                            message: if final_summary.is_empty() { end_st.to_string() } else { final_summary.clone() },
+                            retryable: false,
+                            recovery_class: Some(ErrorRecoveryClass::RequiresUserDecision),
+                            extra: BTreeMap::new(),
+                        });
+                        append_lifecycle_event(&rt, &task_id, "task.blocked", BTreeMap::from([("reason".to_string(), json!(final_summary)), ("recoveryClass".to_string(), json!("requires_user_decision")), ("retryable".to_string(), json!(false))]));
                         rt.store.update_task_in_memory(latest.clone());
                         rt.sync_active_tasks_index();
                         publish_task_state(&rt, &latest);
-                        rt.handoff_completed_child_to_parent(&latest, "succeeded", &final_summary);
+                        rt.handoff_completed_child_to_parent(&latest, "blocked", &final_summary);
+                        cooldowns.lock().await.remove(&task_id);
+                        rt.queue_notify.notify_one();
+                        return;
+                    }
+                    let is_failed = matches!(end_st, "failed" | "error");
+                    let yield_waiting = !is_failed && (has_live_children || matches!(end_st, "in_progress" | "active" | "waiting" | "waiting_children" | "pending" | "running" | "yield"));
+                    if yield_waiting {
+                        latest.status = TaskStatus::Waiting;
+                        latest.stage = TaskStage::WaitingUser;
+                        let reason = if end_st.is_empty() { "waiting_children" } else { end_st };
+                        append_lifecycle_event(&rt, &task_id, "task.waiting", BTreeMap::from([("reason".to_string(), json!(reason))]));
+                    } else {
+                        let out_lbl = if is_failed { "failed" } else { "succeeded" };
+                        latest.status = if is_failed { TaskStatus::Failed } else { TaskStatus::Succeeded };
+                        latest.stage = TaskStage::Closed;
+                        append_lifecycle_event(&rt, &task_id, "task.closed", BTreeMap::from([("outcome".to_string(), json!(out_lbl))]));
+                        rt.store.update_task_in_memory(latest.clone());
+                        rt.sync_active_tasks_index();
+                        publish_task_state(&rt, &latest);
+                        rt.handoff_completed_child_to_parent(&latest, out_lbl, &final_summary);
                         cooldowns.lock().await.remove(&task_id);
                         rt.queue_notify.notify_one();
                         return;

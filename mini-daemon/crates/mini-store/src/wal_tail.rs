@@ -280,7 +280,9 @@ pub(crate) fn fold_journal_line<F>(
         if EXEC_ACTIVITY_KINDS.contains(&kind) {
             flags.saw_exec_activity = true;
         }
-        if SKIP_FOLD_KINDS.contains(&kind) {
+        if SKIP_FOLD_KINDS.contains(&kind)
+            && !(kind == "tool.result" && trimmed.contains("\"pendingAsk\""))
+        {
             flags.saw_any = true;
             if let Some(ts) = extract_json_str_field(trimmed, "\"ts\"") {
                 if !ts.is_empty() {

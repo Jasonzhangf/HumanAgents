@@ -63,6 +63,118 @@ impl MiniRuntime {
         let existing = self
             .ensure_task_loaded(task_id)?
             .ok_or_else(|| format!("task not found: {task_id}"))?;
+        if matches!(sub_op, "approve" | "reject" | "answer" | "resolve_approval") {
+            let decision = args
+                .get("decision")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if sub_op == "reject" {
+                        "reject".to_string()
+                    } else {
+                        "approve".to_string()
+                    }
+                });
+            let note = args
+                .get("note")
+                .or_else(|| args.get("answer"))
+                .or_else(|| args.get("text"))
+                .or_else(|| args.get("message"))
+                .or_else(|| args.get("choice"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let actor = args
+                .get("actor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("human")
+                .to_string();
+            let note_lower = note.as_deref().unwrap_or("").to_ascii_lowercase();
+            let is_hard_reject = matches!(decision.as_str(), "reject" | "deny" | "stop" | "cancel")
+                && (existing.pending_ask.is_none()
+                    || note.is_none()
+                    || note_lower.contains("终止")
+                    || note_lower.contains("stop")
+                    || note_lower.contains("cancel"));
+            let stamp = now_rfc3339();
+            if is_hard_reject {
+                let _signaled = self.scheduler.stop(task_id, note.as_deref().unwrap_or("rejected"));
+            } else {
+                self.clear_task_from_pause_entries(task_id);
+            }
+            let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
+                t.pending_ask = None;
+                t.pending_approval = None;
+                t.extra.insert("lastHumanDecision".to_string(), json!(decision));
+                if let Some(ref n) = note {
+                    t.extra.insert("lastHumanNote".to_string(), json!(n));
+                }
+                if is_hard_reject {
+                    t.status = TaskStatus::Stopped;
+                    t.stage = TaskStage::Closed;
+                } else {
+                    t.status = TaskStatus::Queued;
+                    t.stage = TaskStage::Dispatching;
+                }
+                t.updated_at = stamp.clone();
+            })?;
+            if is_hard_reject {
+                if let Err(err) = self.store.append_journal_entry(
+                    task_id,
+                    "task.stopped",
+                    BTreeMap::from([
+                        ("op".to_string(), json!(sub_op)),
+                        ("decision".to_string(), json!(decision)),
+                        ("actor".to_string(), json!(actor)),
+                        ("reason".to_string(), json!(note.unwrap_or_else(|| "rejected by human".to_string()))),
+                    ]),
+                ) {
+                    log_warn("append approval task.stopped journal", err);
+                }
+            } else {
+                let input_text = match note {
+                    Some(ref n) => format!("[Human {decision}] {n}"),
+                    None => format!("[Human {decision}] Proceed."),
+                };
+                if let Err(err) = self.store.append_journal_entry(
+                    task_id,
+                    "task.input",
+                    BTreeMap::from([
+                        ("source".to_string(), json!("answer")),
+                        ("isHumanOrigin".to_string(), json!(true)),
+                        ("decision".to_string(), json!(decision)),
+                        ("actor".to_string(), json!(actor)),
+                        ("text".to_string(), json!(input_text)),
+                    ]),
+                ) {
+                    log_warn("append approval task.input journal", err);
+                }
+                if let Err(err) = self.store.append_journal_entry(
+                    task_id,
+                    "task.queued",
+                    BTreeMap::from([
+                        ("reason".to_string(), json!("human_approval")),
+                        ("op".to_string(), json!(sub_op)),
+                        ("decision".to_string(), json!(decision)),
+                    ]),
+                ) {
+                    log_warn("append approval task.queued journal", err);
+                }
+                if let Ok(mut guard) = self.resumed_task_ids.lock() {
+                    guard.insert(task_id.to_string());
+                }
+            }
+            self.sync_active_tasks_index();
+            self.publish_task_updated_inline(&updated);
+            if !is_hard_reject {
+                self.queue_notify.notify_one();
+            }
+            return Ok(updated);
+        }
         let next_status = crate::tools::parse_task_status_hint(sub_op);
         let is_resume_like = matches!(sub_op, "resume" | "reopen" | "enqueue" | "start" | "dispatch");
         if sub_op == "stop" {
@@ -447,6 +559,16 @@ impl ToolRuntimeHooks for MiniRuntime {
                 task.stage = TaskStage::WaitingUser;
                 task.pending_ask = Some(ask.clone());
             })?;
+            if let Err(err) = self.store.append_journal_entry(
+                task_id,
+                "task.waiting",
+                BTreeMap::from([
+                    ("reason".to_string(), json!("ask.user")),
+                    ("pendingAsk".to_string(), serde_json::to_value(&ask).unwrap_or(Value::Null)),
+                ]),
+            ) {
+                log_warn("append ask.user task.waiting journal", err);
+            }
             if let Err(err) = self.sse.publish(
                 "task.waiting_user",
                 EventScope::from_project_agent(
