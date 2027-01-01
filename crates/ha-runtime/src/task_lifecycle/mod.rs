@@ -357,12 +357,18 @@ impl KernelRuntime {
         parent_task_id: &str,
     ) {
         let should_flush = {
-            let mailbox = self.read_mailbox();
-            let has_pending = mailbox.pending_coalesced_wakes.contains_key(parent_task_id)
-                || mailbox.pending_wave_wake_parents.contains(parent_task_id);
-            drop(mailbox);
-            has_pending
-                && !self.read_scheduler().tasks.values().any(|child| {
+            let (has_pending_coalesced, has_pending_wave) = {
+                let mailbox = self.read_mailbox();
+                (
+                    mailbox.pending_coalesced_wakes.contains_key(parent_task_id),
+                    mailbox.pending_wave_wake_parents.contains(parent_task_id),
+                )
+            };
+            if !has_pending_coalesced && !has_pending_wave {
+                false
+            } else {
+                let st = self.read_scheduler();
+                let is_live_child = |child: &Arc<TaskSnapshot>| {
                     !child.archived
                         && child.parent_task_id.as_deref() == Some(parent_task_id)
                         && !matches!(
@@ -370,7 +376,17 @@ impl KernelRuntime {
                             Some(TaskStage::Closed | TaskStage::ReadyForReview)
                         )
                         && !child.status.is_terminal()
-                })
+                };
+                let flush_coalesced =
+                    has_pending_coalesced && !st.tasks.values().any(is_live_child);
+                let flush_wave = has_pending_wave
+                    && !st.tasks.values().any(|child| {
+                        is_live_child(child)
+                            && child.parent_wake_policy == Some(ha_types::ManagedExecWakePolicy::All)
+                            && child.subagent_role != Some(ha_types::SubagentRole::Reviewer)
+                    });
+                flush_coalesced || flush_wave
+            }
         };
         if !should_flush {
             return;

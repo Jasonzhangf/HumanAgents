@@ -610,10 +610,17 @@ impl KernelRuntime {
                                             && p.stage != Some(ha_types::TaskStage::Closed)
                                             && !p.status.is_terminal()
                                     });
+                                let completing_is_reviewer =
+                                    snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
                                 let has_other_live_sibling = st.tasks.values().any(|child| {
                                     !child.archived
                                         && child.task_id != snap.task_id
                                         && child.parent_task_id.as_deref() == Some(pid)
+                                        && child.parent_wake_policy
+                                            == Some(ha_types::ManagedExecWakePolicy::All)
+                                        && (completing_is_reviewer
+                                            || child.subagent_role
+                                                != Some(ha_types::SubagentRole::Reviewer))
                                         && !matches!(
                                             child.stage,
                                             Some(
@@ -998,6 +1005,86 @@ impl KernelRuntime {
                 self.record_completed_memory_audit_watermarks(snap);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod wave_barrier_tests {
+    use super::*;
+
+    fn mk_child(
+        task_id: &str,
+        parent_id: &str,
+        role: Option<ha_types::SubagentRole>,
+        wake_policy: Option<ha_types::ManagedExecWakePolicy>,
+    ) -> ha_types::TaskSnapshot {
+        let mut snap: ha_types::TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "taskId": task_id,
+            "projectId": "proj-wb",
+            "parentTaskId": parent_id,
+            "agentKey": "proj-wb:implicit",
+            "currentOwner": "proj-wb:implicit",
+            "ownerEpoch": 1,
+            "title": task_id,
+            "directive": "work",
+            "status": "running",
+            "createdAt": "2026-12-31T00:00:00Z",
+            "updatedAt": "2026-12-31T00:01:00Z"
+        }))
+        .unwrap();
+        snap.subagent_role = role;
+        snap.parent_wake_policy = wake_policy;
+        snap
+    }
+
+    #[test]
+    fn wave_barrier_ignores_non_all_and_unrelated_reviewer_siblings() {
+        let parent_id = "task-parent";
+        let worker_done = mk_child(
+            "task-w1",
+            parent_id,
+            Some(ha_types::SubagentRole::Worker),
+            Some(ha_types::ManagedExecWakePolicy::All),
+        );
+        let unrelated_reviewer = mk_child(
+            "task-rev",
+            parent_id,
+            Some(ha_types::SubagentRole::Reviewer),
+            None,
+        );
+        let peer_all_worker = mk_child(
+            "task-w2",
+            parent_id,
+            Some(ha_types::SubagentRole::Worker),
+            Some(ha_types::ManagedExecWakePolicy::All),
+        );
+        let completing_is_reviewer =
+            worker_done.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+
+        let should_defer = |siblings: &[&ha_types::TaskSnapshot]| {
+            siblings.iter().any(|child| {
+                !child.archived
+                    && child.task_id != worker_done.task_id
+                    && child.parent_task_id.as_deref() == Some(parent_id)
+                    && child.parent_wake_policy == Some(ha_types::ManagedExecWakePolicy::All)
+                    && (completing_is_reviewer
+                        || child.subagent_role != Some(ha_types::SubagentRole::Reviewer))
+                    && !matches!(
+                        child.stage,
+                        Some(ha_types::TaskStage::Closed | ha_types::TaskStage::ReadyForReview)
+                    )
+                    && !child.status.is_terminal()
+            })
+        };
+
+        assert!(
+            !should_defer(&[&unrelated_reviewer]),
+            "unrelated parent_wake_policy=None reviewer must NOT block wave-barrier wake"
+        );
+        assert!(
+            should_defer(&[&peer_all_worker]),
+            "live parent_wake_policy=All peer worker must still defer parent wake"
+        );
     }
 }
 
