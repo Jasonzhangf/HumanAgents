@@ -14,6 +14,14 @@ pub fn default_deliver_to_agent(project_id: &str) -> String {
     }
 }
 
+// @table:protocols object=ZeroOffsetTimezoneAlias module=patrol_op dir=alias protocol=zero-offset-timezone
+const ZERO_OFFSET_TIMEZONE_ALIAS_TABLE: &[(&str, i32)] = &[
+    ("UTC", 0),
+    ("GMT", 0),
+    ("Z", 0),
+    ("ETC/UTC", 0),
+];
+
 /// Resolves an IANA timezone name, `Local`, or fixed offset (`+08:00`, `-08:00`, `UTC+8`) into a `FixedOffset`.
 pub fn resolve_timezone_offset(tz_raw: &str, reference_utc: DateTime<Utc>) -> Result<FixedOffset, String> {
     let tz = tz_raw.trim();
@@ -22,8 +30,15 @@ pub fn resolve_timezone_offset(tz_raw: &str, reference_utc: DateTime<Utc>) -> Re
         return FixedOffset::east_opt(secs).ok_or_else(|| "invalid local timezone offset".into());
     }
     let upper = tz.to_ascii_uppercase();
-    if upper == "UTC" || upper == "GMT" || upper == "Z" || upper == "ETC/UTC" {
-        return Ok(FixedOffset::east_opt(0).unwrap());
+    if let Some(offset_secs) =
+        appsdk_table_engine::find_rule(ZERO_OFFSET_TIMEZONE_ALIAS_TABLE, |row| {
+            row.0 == upper.as_str()
+        })
+        .expect("ZERO_OFFSET_TIMEZONE_ALIAS_TABLE aliases must be unique")
+        .map(|row| row.1)
+    {
+        return FixedOffset::east_opt(offset_secs)
+            .ok_or_else(|| format!("timezone offset out of range: {tz}"));
     }
     // Parse UTC+8 / GMT-8 / +08:00 / -07:30
     let offset_candidate = upper

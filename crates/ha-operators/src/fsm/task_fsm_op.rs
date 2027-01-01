@@ -945,18 +945,53 @@ fn task_plan(
     Ok(TaskTransitionPlan { op, next_status, next_stage, event_kind })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StageAction { RejectRevival, Close, Set }
-const STAGE_UPDATES: &[(fn(&TaskSnapshot, &str) -> bool, StageAction)] = &[
-    (|s, stage| matches!(stage, "executing" | "dispatching") && is_closed_or_terminal(s), StageAction::RejectRevival),
-    (|_, stage| stage == "closed", StageAction::Close),
-    (|_, _| true, StageAction::Set),
+
+#[derive(Debug, Clone, Copy)]
+struct StageUpdateRule {
+    stages: &'static [&'static str],
+    requires_closed_or_terminal: bool,
+    action: StageAction,
+}
+
+// @table:decisions object=TaskStageUpdate module=task_fsm_op
+const STAGE_UPDATES: &[StageUpdateRule] = &[
+    StageUpdateRule {
+        stages: &["executing", "dispatching"],
+        requires_closed_or_terminal: true,
+        action: StageAction::RejectRevival,
+    },
+    StageUpdateRule {
+        stages: &["closed"],
+        requires_closed_or_terminal: false,
+        action: StageAction::Close,
+    },
+    StageUpdateRule {
+        stages: &[],
+        requires_closed_or_terminal: false,
+        action: StageAction::Set,
+    },
 ];
 
 pub fn evaluate_task_stage_update(
     snap: &TaskSnapshot,
     raw_stage: &str,
 ) -> Result<Option<String>, String> {
-    match appsdk_table_engine::decide(&(STAGE_UPDATES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; r.0(snap, raw_stage) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("stage update policy").1 {
+    let rule = appsdk_table_engine::decide(
+        &(STAGE_UPDATES).iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            (r.stages.is_empty() || r.stages.contains(&raw_stage))
+                && (!r.requires_closed_or_terminal || is_closed_or_terminal(snap))
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
+    .expect("stage update policy");
+    match rule.action {
         StageAction::RejectRevival => Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::TaskTerminalMutationForbidden,
             &format!(

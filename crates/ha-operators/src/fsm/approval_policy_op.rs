@@ -1056,6 +1056,32 @@ pub fn authorize_approval_resolution(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApprovalDecisionVerb {
+    Approve,
+    Escalate,
+    Other,
+}
+
+// @table:protocols object=ApprovalDecisionVerbAlias module=fsm dir=alias protocol=approval-decision-verb
+const APPROVAL_DECISION_VERB_ALIAS_TABLE: &[(&str, ApprovalDecisionVerb)] = &[
+    ("approve", ApprovalDecisionVerb::Approve),
+    ("approved", ApprovalDecisionVerb::Approve),
+    ("escalate", ApprovalDecisionVerb::Escalate),
+    ("reject", ApprovalDecisionVerb::Other),
+    ("rejected", ApprovalDecisionVerb::Other),
+];
+
+fn approval_decision_verb(raw: &str) -> ApprovalDecisionVerb {
+    let normalized = raw.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(APPROVAL_DECISION_VERB_ALIAS_TABLE, |row| {
+        row.0 == normalized.as_str()
+    })
+    .expect("APPROVAL_DECISION_VERB_ALIAS_TABLE aliases must be unique")
+    .map(|row| row.1)
+    .unwrap_or(ApprovalDecisionVerb::Other)
+}
+
 pub fn authorize_approval_resolution_with_role(
     channel: ApprovalChannel,
     _caller_role: Option<ConsoleAgentRole>,
@@ -1065,14 +1091,14 @@ pub fn authorize_approval_resolution_with_role(
     _requested_by: &str,
     blocked_capability: Option<BlockedCapability>,
 ) -> Result<ApprovalResolutionDirective, String> {
-    let norm = decision.trim().to_ascii_lowercase();
+    let verb = approval_decision_verb(decision);
     if channel.is_human_authority() {
-        if norm == "escalate" {
+        if verb == ApprovalDecisionVerb::Escalate {
             return Err("当前已由人类通道裁决，无需继续向上升级".to_string());
         }
         return Ok(ApprovalResolutionDirective::Proceed);
     }
-    if matches!(norm.as_str(), "approve" | "approved") {
+    if verb == ApprovalDecisionVerb::Approve {
         if blocked_capability.is_some() {
             return Ok(ApprovalResolutionDirective::RefuseAndEscalateToHuman);
         }
