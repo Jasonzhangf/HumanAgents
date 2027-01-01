@@ -747,18 +747,22 @@ export class UiOtaUpdater {
       if (outcome === 'HTTP_ERROR') {
         this.state.lastError = `公网清单 HTTP ${statusCode}`;
         this.saveState();
+        hilog.warn(0x0000, LOG_TAG, 'Public OTA manifest HTTP error: %{public}d (url=%{public}s)', statusCode, manifestUrl);
         return { updated: false, buildId: this.getActiveBuildId(), error: this.state.lastError };
       }
       if (outcome === 'INVALID_MANIFEST' || !manifest) {
         this.state.lastError = '公网更新清单格式无效';
         this.saveState();
+        hilog.warn(0x0000, LOG_TAG, 'Public OTA manifest invalid (status=%{public}d, len=%{public}d)', statusCode, rawText.length);
         return { updated: false, buildId: this.getActiveBuildId(), error: this.state.lastError };
       }
       if (outcome === 'UP_TO_DATE') {
         this.state.lastError = '';
         this.saveState();
+        hilog.info(0x0000, LOG_TAG, 'Public OTA up to date: %{public}s', manifest.buildId);
         return { updated: false, buildId: manifest.buildId };
       }
+      hilog.info(0x0000, LOG_TAG, 'Public OTA available: %{public}s -> %{public}s (size=%{public}d)', this.getActiveBuildId(), manifest.buildId, Number(manifest.size || 0));
 
       this.checking = false;
       this.downloading = true;
@@ -839,18 +843,21 @@ export class UiOtaUpdater {
         removeTreeSync(stageDir);
         this.state.lastError = `下载更新包失败 (HTTP ${dlStatus})`;
         this.saveState();
+        hilog.warn(0x0000, LOG_TAG, 'Public OTA zip download HTTP error: %{public}d', dlStatus);
         return { updated: false, buildId: this.getActiveBuildId(), error: this.state.lastError };
       }
       if (gateAction === 'SHA_MISMATCH') {
         removeTreeSync(stageDir);
         this.state.lastError = '更新包 SHA-256 校验失败';
         this.saveState();
+        hilog.warn(0x0000, LOG_TAG, 'Public OTA SHA-256 mismatch: expected=%{public}s actual=%{public}s', manifest.sha256, actualSha);
         return { updated: false, buildId: this.getActiveBuildId(), error: this.state.lastError };
       }
       if (gateAction === 'INCOMPLETE_BUNDLE' || !unzippedManifest) {
         removeTreeSync(stageDir);
         this.state.lastError = '更新包内容不完整';
         this.saveState();
+        hilog.warn(0x0000, LOG_TAG, 'Public OTA bundle incomplete for buildId=%{public}s', manifest.buildId);
         return { updated: false, buildId: this.getActiveBuildId(), error: this.state.lastError };
       }
 
@@ -867,6 +874,7 @@ export class UiOtaUpdater {
       }
       this.state.lastError = formatArkError(err as Object);
       this.saveState();
+      hilog.warn(0x0000, LOG_TAG, 'Public OTA check failed: %{public}s', this.state.lastError);
       return { updated: false, buildId: this.getActiveBuildId(), error: this.state.lastError };
     } finally {
       this.checking = false;
@@ -956,6 +964,7 @@ export class UiOtaUpdater {
         if (res.responseCode !== 200 || typeof res.result !== 'string') {
           this.state.lastError = `manifest HTTP ${res.responseCode}`;
           this.saveState();
+          hilog.warn(0x0000, LOG_TAG, 'Direct OTA manifest HTTP error: %{public}d (base=%{public}s)', res.responseCode, cleanBase);
           return { updated: false, buildId: this.getActiveBuildId(), error: this.state.lastError };
         }
         manifest = JSON.parse(res.result) as UiBundleManifest;
@@ -992,6 +1001,7 @@ export class UiOtaUpdater {
     } catch (err) {
       this.state.lastError = formatArkError(err as Object);
       this.saveState();
+      hilog.warn(0x0000, LOG_TAG, 'Direct OTA check failed: %{public}s', this.state.lastError);
       return { updated: false, buildId: this.getActiveBuildId(), error: this.state.lastError };
     } finally {
       this.checking = false;

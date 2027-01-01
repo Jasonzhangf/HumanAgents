@@ -122,6 +122,14 @@ pub fn compact_snapshot_for_list_preserving_active_plan(snap: &mut ha_types::Tas
     snap.accounted_delivery_sources.clear();
     snap.consumed_delivery_ids.clear();
     snap.goal_patches.clear();
+    if snap.prose_updates.len() > 8 {
+        let drop_n = snap.prose_updates.len() - 8;
+        snap.prose_updates.drain(0..drop_n);
+    }
+    for u in &mut snap.prose_updates {
+        u.text = ha_operators::projection_op::truncate_chars(&u.text, 400);
+    }
+    snap.changed_files.truncate(32);
     snap.plan_steps = active_plan_steps;
 }
 
@@ -564,7 +572,9 @@ impl KernelRuntime {
             .map(str::to_string)
         {
             if !obj.contains_key("task") {
-                if let Some(projected) = self.get_task(&tid) {
+                if let Some(mut projected) = self.get_task(&tid) {
+                    compact_snapshot_for_list_preserving_active_plan(&mut projected.snapshot);
+                    projected.snapshot.prose_updates.clear();
                     if let Ok(task_val) = serde_json::to_value(&projected) {
                         obj.insert("task".into(), task_val);
                     }
@@ -2960,6 +2970,85 @@ mod plan_compaction_tests {
         assert!(snap.accounted_delivery_sources.is_empty());
         assert!(snap.consumed_delivery_ids.is_empty());
         assert!(snap.goal_patches.is_empty());
+        drop(rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn broadcast_task_updated_compacts_heavy_snapshot_fields() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-proj-sse-compact-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let mut snap = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Heavy SSE task".into(),
+                    directive: "d".repeat(500),
+                    project_id: Some("global".into()),
+                    creator_id: Some("global:ceo".into()),
+                    agent_key: Some("global:ceo".into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let tid = snap.task_id.clone();
+        snap.output = "x".repeat(40_000);
+        snap.checkpoints.push(ha_types::CheckpointData {
+            checkpoint_id: "ckpt-heavy".into(),
+            ..Default::default()
+        });
+        snap.images.push(ha_types::ImageAttachment {
+            id: Some("img-1".into()),
+            name: Some("shot.png".into()),
+            mime_type: "image/png".into(),
+            data_url: format!("data:image/png;base64,{}", "A".repeat(60_000)),
+            local_path: None,
+            size_bytes: Some(45_000),
+        });
+        for i in 0..12 {
+            snap.prose_updates.push(ha_types::TaskProseUpdate {
+                seq: i,
+                ts: "2026-12-31T00:00:00Z".into(),
+                text: format!("prose-{i}-{}", "p".repeat(1_000)),
+                turn_count: 1,
+            });
+        }
+        snap.plan_steps.push(ha_types::PlanStep {
+            id: "s1".into(),
+            title: "Keep active plan step".into(),
+            status: ha_types::PlanStepStatus::InProgress,
+            previous_title: None,
+        });
+        rt.cache_task_snapshot(&tid, snap);
+
+        let mut rx = rt.subscribe_events();
+        rt.broadcast_update("task.updated", json!({ "taskId": tid }));
+        let frame = rx.try_recv().expect("task.updated frame broadcast");
+        assert!(
+            frame.json_bytes.len() < 16 * 1024,
+            "expected compact SSE frame (<16KB), got {} bytes",
+            frame.json_bytes.len()
+        );
+        let payload: Value = serde_json::from_slice(&frame.json_bytes).unwrap();
+        let task = &payload["data"]["task"];
+        assert_eq!(task["taskId"].as_str(), Some(tid.as_str()));
+        assert!(task["status"].is_string());
+        assert_eq!(task["planSteps"].as_array().map(|a| a.len()), Some(1));
+        assert!(payload["data"]["projection"].is_object());
+        assert!(task.get("checkpoints").is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)));
+        assert!(task.get("images").is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)));
+        assert!(task.get("proseUpdates").is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)));
         drop(rt);
         let _ = std::fs::remove_dir_all(dir);
     }

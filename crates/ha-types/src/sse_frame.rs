@@ -12,6 +12,9 @@ use std::sync::Arc;
 /// Maximum number of recent frames retained for `Last-Event-ID` / `sinceSeq` catch-up.
 pub const SSE_REPLAY_RING_CAPACITY: usize = 2_048;
 
+/// Maximum cumulative encoded byte size retained by `SseReplayRing` before evicting oldest frames.
+pub const SSE_REPLAY_RING_MAX_BYTES: usize = 8 * 1024 * 1024;
+
 /// Optional routing scope carried on a frame for stream-boundary filters.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventScope {
@@ -107,13 +110,29 @@ pub enum SseReplayOutcome {
 #[derive(Debug)]
 pub struct SseReplayRing {
     cap: usize,
+    max_bytes: usize,
+    total_bytes: usize,
     next_seq: u64,
     frames: VecDeque<SseFrame>,
 }
 
 impl SseReplayRing {
     pub fn new(cap: usize) -> Self {
-        Self { cap: cap.max(1), next_seq: 0, frames: VecDeque::new(), }
+        Self::with_limits(cap, SSE_REPLAY_RING_MAX_BYTES)
+    }
+
+    pub fn with_limits(cap: usize, max_bytes: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            max_bytes: max_bytes.max(1),
+            total_bytes: 0,
+            next_seq: 0,
+            frames: VecDeque::new(),
+        }
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
     }
 
     pub fn latest_seq(&self) -> u64 {
@@ -126,11 +145,16 @@ impl SseReplayRing {
         self.next_seq
     }
 
-    /// Append a frame and evict the oldest frame when the ring is full.
+    /// Append a frame and evict the oldest frames when count or byte limits are exceeded.
     pub fn push(&mut self, frame: SseFrame) {
+        self.total_bytes = self.total_bytes.saturating_add(frame.json_bytes.len());
         self.frames.push_back(frame);
-        while self.frames.len() > self.cap {
-            self.frames.pop_front();
+        while self.frames.len() > self.cap
+            || (self.total_bytes > self.max_bytes && self.frames.len() > 1)
+        {
+            if let Some(evicted) = self.frames.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.json_bytes.len());
+            }
         }
     }
 
@@ -252,5 +276,50 @@ mod tests {
         let scope = EventScope::from_project_agent(Some("  p1 "), Some(""));
         assert_eq!(scope.project_id.as_deref(), Some("p1"));
         assert_eq!(scope.agent_key, None);
+    }
+
+    #[test]
+    fn ring_evicts_oldest_frames_when_byte_budget_exceeded() {
+        let max_bytes = 600;
+        let mut ring = SseReplayRing::with_limits(100, max_bytes);
+        let f1 = frame(&mut ring, "a", json!({ "pad": "x".repeat(220) }));
+        let f2 = frame(&mut ring, "b", json!({ "pad": "y".repeat(220) }));
+        let f3 = frame(&mut ring, "c", json!({ "pad": "z".repeat(220) }));
+        assert!(f1.json_bytes.len() + f2.json_bytes.len() + f3.json_bytes.len() > max_bytes);
+        assert!(
+            ring.total_bytes() <= max_bytes,
+            "expected total_bytes {} <= {max_bytes}",
+            ring.total_bytes()
+        );
+        match ring.replay_since(0) {
+            SseReplayOutcome::Gap(gap) => {
+                assert_eq!(gap.requested_since, 0);
+                assert_eq!(gap.oldest_retained, f2.seq);
+                assert_eq!(gap.latest_seq, f3.seq);
+            }
+            other => panic!("expected Gap for byte-evicted frame, got {other:?}"),
+        }
+        match ring.replay_since(f1.seq) {
+            SseReplayOutcome::Replay { frames, latest_seq } => {
+                assert_eq!(latest_seq, f3.seq);
+                assert_eq!(
+                    frames.iter().map(|f| f.seq).collect::<Vec<_>>(),
+                    vec![f2.seq, f3.seq]
+                );
+            }
+            other => panic!("expected Replay strictly after evicted f1, got {other:?}"),
+        }
+        // Single frame larger than max_bytes must remain retained as the newest frame.
+        let mut single_ring = SseReplayRing::with_limits(10, 64);
+        let big = frame(&mut single_ring, "big", json!({ "pad": "w".repeat(200) }));
+        assert_eq!(single_ring.total_bytes(), big.json_bytes.len());
+        match single_ring.replay_since(0) {
+            SseReplayOutcome::Replay { frames, latest_seq } => {
+                assert_eq!(latest_seq, big.seq);
+                assert_eq!(frames.len(), 1);
+                assert_eq!(frames[0].seq, big.seq);
+            }
+            other => panic!("expected single oversized frame to stay retained, got {other:?}"),
+        }
     }
 }
