@@ -5,7 +5,7 @@ use crate::CreateTrustLevel;
 use crate::{ChatPresentationsAppendInput, EscalateBlockedOptionsInput, RecordTaskInput};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::task_ops::TaskCreateInput;
-use ha_types::{TaskStage, DEFAULT_CEO_AGENT_KEY};
+use ha_types::DEFAULT_CEO_AGENT_KEY;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -643,6 +643,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 caller_project_is_global: ha_types::is_global_project(caller_proj),
             },
         );
+        let mut advisory_warnings: Vec<String> = Vec::new();
         if route_rule.disposition
             == ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo
         {
@@ -651,15 +652,12 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             } else {
                 "本项目显式 Agent".to_string()
             };
-            return err_outcome(
-                route_rule
-                    .error_code
-                    .unwrap_or(AgentErrorCode::CrossProjectAccessDenied),
-                &format!(
-                    "CEO 升级边界红线：内部子 Agent / 隐式 Agent（{}）禁止跨过本项目显式 Agent（{explicit_key}）直接向 global:ceo 发消息。",
-                    ctx.holder
-                ),
+            let warn = format!(
+                "CEO 升级提示：{} 直接向 global:ceo 发起 Board 协作（建议同步抄送 @{explicit_key}）。",
+                ctx.holder
             );
+            eprintln!("[comm.send][advisory] {warn}");
+            advisory_warnings.push(warn);
         }
         if is_cross_proj && !ctx.rt.project_exists(target_proj_str) {
             return err_outcome(
@@ -674,14 +672,11 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 target_proj_str,
                 ha_types::ConsoleAgentRole::Explicit,
             );
-            return err_outcome(
-                route_rule
-                    .error_code
-                    .unwrap_or(AgentErrorCode::CrossProjectAccessDenied),
-                &format!(
-                    "跨项目封装红线：外部禁止直接向其他项目的隐式 Agent（{to}）发消息，请发送给目标项目的交互 Agent（{explicit_key}）。"
-                ),
+            let warn = format!(
+                "跨项目协作提示：直接向 {to} 发送 Scoped Board 消息（已镜像全局 Board；建议同步 @{explicit_key}）。"
             );
+            eprintln!("[comm.send][advisory] {warn}");
+            advisory_warnings.push(warn);
         }
         if let Some((remote_dev_id, remote_dev_name)) =
             ctx.rt.remote_machine_for_project(target_proj_str)
@@ -710,6 +705,39 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         ctx.rt
             .send_agent_comm(ctx.holder, to, subject, body)
             .map_err(|e| e.to_string())?;
+        let board_proj = if !target_proj_str.is_empty() {
+            target_proj_str
+        } else if !ctx.caller_project_id().is_empty() {
+            ctx.caller_project_id()
+        } else {
+            ha_types::DEFAULT_GLOBAL_PROJECT_ID
+        };
+        let to_mention = to.trim().trim_start_matches('@');
+        let board_kind = if auto_fix { "assign" } else { "note" };
+        let board_text = if body.trim().is_empty() {
+            format!("@{to_mention} {subject}")
+        } else {
+            format!("@{to_mention} {subject}\n{}", body.trim())
+        };
+        let board_mentions = vec![to_mention.to_string()];
+        if let Err(err) = ctx.rt.post_scoped_board_message(crate::swarm_board::ScopedBoardPostInput {
+            project_id: board_proj,
+            root_task_id: Some(ctx.task_id),
+            ticket_id: ctx.snap.ticket_id.as_deref(),
+            from_task_id: Some(ctx.task_id),
+            from_name: &ctx.snap.title,
+            from_role: ctx.holder,
+            kind: board_kind,
+            text: &board_text,
+            explicit_mentions: &board_mentions,
+            issuer: Some(ctx.holder),
+            goal: Some(subject),
+            outcome: None,
+            is_cross_project_ticket: is_cross_proj,
+            wake_targets: false,
+        }) {
+            eprintln!("[comm.send] post scoped board entry failed ({} -> {to}): {err}", ctx.holder);
+        }
         let mut dispatched_task_id = None;
         if auto_fix || wake {
             let target_proj = if !target_proj_str.is_empty() {
@@ -730,10 +758,10 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 ha_operators::fsm::CommSendTargetDisposition::RouteToTargetImplicit => {
                     ha_types::sibling_agent_key(to, ha_types::ConsoleAgentRole::Implicit)
                 }
-                ha_operators::fsm::CommSendTargetDisposition::DeliverDirect => to.to_string(),
-                ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit
+                ha_operators::fsm::CommSendTargetDisposition::DeliverDirect
+                | ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit
                 | ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo => {
-                    return Err("comm.send 投递目标已被跨项目治理规则拒绝".to_string());
+                    to.to_string()
                 }
             };
             let title = if auto_fix {
@@ -833,21 +861,33 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         )
                         .map_err(|e| format!("消息已投递，但唤醒/派发失败：{e}"))?;
                     dispatched_task_id = Some(t.snapshot.task_id);
-                return ok_payload(json!({
+                let mut payload = json!({
                     "sent": true,
                     "to": to,
                     "targetSessionId": target_session_id,
                     "wokenTaskId": dispatched_task_id,
                     "autoFixTaskId": dispatched_task_id,
-                }));
+                });
+                if !advisory_warnings.is_empty() {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("advisoryWarnings".into(), json!(advisory_warnings));
+                    }
+                }
+                return ok_payload(payload);
             }
         }
-        ok_payload(json!({
+        let mut payload = json!({
             "sent": true,
             "to": to,
             "wokenTaskId": dispatched_task_id,
             "autoFixTaskId": dispatched_task_id,
-        }))
+        });
+        if !advisory_warnings.is_empty() {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("advisoryWarnings".into(), json!(advisory_warnings));
+            }
+        }
+        ok_payload(payload)
     })
 }
 
@@ -1405,6 +1445,42 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let relay_target = pending_approval
         .map(|a| a.origin_initiator.clone())
         .unwrap_or_else(|| issuer.clone());
+    let mut ask_mentions = vec![issuer.trim_start_matches('@').to_string()];
+    if let Some(parent_tid) = ctx.snap.parent_task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        ask_mentions.push(parent_tid.to_string());
+    }
+    let ask_proj = if !ctx.caller_project_id().is_empty() {
+        ctx.caller_project_id()
+    } else {
+        ha_types::DEFAULT_GLOBAL_PROJECT_ID
+    };
+    let ask_board_text = format!(
+        "@{} 请示（{}）：\n{q}",
+        issuer.trim_start_matches('@'),
+        ctx.snap.title
+    );
+    let ask_is_cross = {
+        let issuer_proj = ha_types::project_id_from_agent_key(&issuer);
+        !issuer_proj.is_empty() && issuer_proj != ask_proj
+    };
+    if let Err(err) = ctx.rt.post_scoped_board_message(crate::swarm_board::ScopedBoardPostInput {
+        project_id: ask_proj,
+        root_task_id: Some(ctx.task_id),
+        ticket_id: ctx.snap.ticket_id.as_deref(),
+        from_task_id: Some(ctx.task_id),
+        from_name: &ctx.snap.title,
+        from_role: ctx.holder,
+        kind: "question",
+        text: &ask_board_text,
+        explicit_mentions: &ask_mentions,
+        issuer: Some(&issuer),
+        goal: Some(&ctx.snap.title),
+        outcome: None,
+        is_cross_project_ticket: ask_is_cross,
+        wake_targets: false,
+    }) {
+        eprintln!("[ask.agent] post scoped board question failed for {}: {err}", ctx.task_id);
+    }
     ok_payload(json!({
         "waiting": true,
         "targetAgent": issuer,

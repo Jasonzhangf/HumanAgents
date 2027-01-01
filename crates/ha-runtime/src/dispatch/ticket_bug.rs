@@ -315,6 +315,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 );
             }
         }
+        let mut advisory_warnings: Vec<String> = Vec::new();
         let ceo_route = ha_operators::fsm::evaluate_comm_send_route(
             ha_operators::fsm::CommSendRouteFacts {
                 is_cross_project: target_proj != caller_proj_early,
@@ -333,12 +334,12 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             == ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo
         {
             let explicit_key = ha_types::default_explicit_agent_for_project(&caller_proj_early);
-            return err_outcome(
-                AgentErrorCode::CrossProjectAccessDenied,
-                &format!(
-                    "CEO 升级边界红线：内部子 Agent / 隐式 Agent 禁止跨过本项目显式 Agent（{explicit_key}）直接向 global:ceo 创建工单。"
-                ),
+            let warn = format!(
+                "CEO 升级提示：当前由 {} 直接向 global:ceo 建票（建议同步抄送本项目 @{explicit_key}）。",
+                ctx.holder
             );
+            eprintln!("[ticket.create][advisory] {warn}");
+            advisory_warnings.push(warn);
         }
 
         if let Some(ref req_assignee) = assignee {
@@ -360,12 +361,11 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             {
                 let explicit_key =
                     ha_types::default_explicit_agent_for_project(target_proj_early);
-                return err_outcome(
-                    AgentErrorCode::CrossProjectAccessDenied,
-                    &format!(
-                        "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的交互 Agent（{explicit_key}），禁止直接指派给对方隐式 Agent（{req_assignee}）。"
-                    ),
+                let warn = format!(
+                    "跨项目协作提示：直接指派给了 {req_assignee}（已自动镜像全局 Board；建议同步 @{explicit_key}）。"
                 );
+                eprintln!("[ticket.create][advisory] {warn}");
+                advisory_warnings.push(warn);
             }
         }
 
@@ -499,14 +499,20 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             )
             .await;
 
-        ok_payload(json!({
+        let mut payload = json!({
             "created": newly_created,
             "reused": !newly_created,
             "goalId": registered_goal_id,
             "tags": registered_tags,
             "ticket": ctx.rt.project_single_ticket(&rec),
             "nextActionHint": "Ticket 已派发给目标项目，下游回传 summary 或需裁决时框架会自动唤醒你。如当前无其他立即可处理事项，建议直接调用 turn.end(outcome=\"succeeded\", summary=\"...\") 进入 IDLE 状态以随时承接新项目，无需原地 sleep 轮询等待。"
-        }))
+        });
+        if !advisory_warnings.is_empty() {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("advisoryWarnings".into(), json!(advisory_warnings));
+            }
+        }
+        ok_payload(payload)
     })
 }
 
@@ -815,6 +821,7 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
 
     let mut ticket_review_receipt_id = None;
     let mut effective_parsed_do = parsed_do;
+    let mut advisory_warnings: Vec<String> = Vec::new();
     if let Some(target_ticket) = ctx.rt.get_structured_ticket(tid) {
         if !rejected {
             match ctx.rt.evaluate_ticket_delivery_acceptance(
@@ -836,7 +843,10 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
                     reason,
                     ..
                 } => {
-                    return Err(reason);
+                    eprintln!(
+                        "[ticket.resolve][advisory] acceptance note for {tid} (non-blocking): {reason}"
+                    );
+                    advisory_warnings.push(reason);
                 }
             }
         }
@@ -859,10 +869,16 @@ fn finish_ticket(ctx: &KernelToolCtx<'_>, rejected: bool) -> Result<String, Stri
             ..Default::default()
         },
     );
-    ok_payload(json!({
+    let mut payload = json!({
         "ok": true,
         "ticket": ctx.rt.project_single_ticket(&rec),
         "reviewReceiptId": ticket_review_receipt_id,
-    }))
+    });
+    if !advisory_warnings.is_empty() {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("advisoryWarnings".into(), json!(advisory_warnings));
+        }
+    }
+    ok_payload(payload)
 }
 

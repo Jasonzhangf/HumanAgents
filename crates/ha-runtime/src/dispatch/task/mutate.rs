@@ -405,6 +405,7 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             caller_project_is_global: ha_types::is_global_project(caller_proj),
         },
     );
+    let mut advisory_warnings: Vec<String> = Vec::new();
     if handoff_route.disposition
         == ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo
     {
@@ -413,13 +414,12 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
         } else {
             "本项目显式 Agent".to_string()
         };
-        return Err(err_text(
-            AgentErrorCode::CrossProjectAccessDenied,
-            &format!(
-                "CEO 升级边界红线：内部子 Agent / 隐式 Agent（{}）禁止跨过本项目显式 Agent（{explicit_key}）直接向 global:ceo 移交任务。",
-                ctx.holder
-            ),
-        ));
+        let warn = format!(
+            "CEO 升级提示：{} 直接向 global:ceo 移交任务（建议同步抄送 @{explicit_key}）。",
+            ctx.holder
+        );
+        eprintln!("[task.handoff][advisory] {warn}");
+        advisory_warnings.push(warn);
     }
     let stage: TaskStage = ctx.args.parse("stage").unwrap_or(TaskStage::ReadyForReview);
     let reason = ctx.args.str("reason");
@@ -478,7 +478,18 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             ctx.rt.flush_parent_coalesced_wake_if_last_child(pid);
         }
     }
-    ok_payload(s)
+    if advisory_warnings.is_empty() {
+        ok_payload(s)
+    } else {
+        let mut payload = serde_json::to_value(&s).unwrap_or_else(|e| {
+            eprintln!("[task.handoff] serialize snapshot failed: {e}");
+            json!({ "taskId": s.task_id })
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("advisoryWarnings".into(), json!(advisory_warnings));
+        }
+        ok_payload(payload)
+    }
 }
 
 pub(super) fn op_task_resume(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
