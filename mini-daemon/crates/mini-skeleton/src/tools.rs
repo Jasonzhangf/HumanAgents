@@ -211,7 +211,12 @@ pub async fn execute_tool_v2(
                 .and_then(Value::as_array)
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
                 .unwrap_or_default();
-            let workspace_cwd = args.get("workspaceCwd").and_then(Value::as_str).map(ToOwned::to_owned);
+            let workspace_cwd = args
+                .get("workspaceCwd")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| Some(ctx.workspace_root.display().to_string()));
             let session_id = args.get("sessionId").and_then(Value::as_str).map(ToOwned::to_owned);
             wrap_hook_res(ctx.hooks.spawn_child_task_with_meta(SpawnChildRequest {
                 parent_task_id: ctx.task_id.clone(),
@@ -463,7 +468,11 @@ async fn exec_managed_command(args: &Value, ctx: &ToolExecContext) -> ToolDispat
     if let Err(code) = check_command_safety(cmd_str) {
         return ToolDispatchResult::err(json!({ "error": code, "blocked": true }));
     }
-    let timeout_ms = args.get("timeoutMs").and_then(Value::as_u64).unwrap_or(30_000).min(300_000);
+    let timeout_ms = args
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(60_000)
+        .clamp(1_000, 300_000);
     let cwd = args
         .get("cwd")
         .and_then(Value::as_str)
@@ -577,6 +586,12 @@ async fn exec_plugin_bridge(plugins: &Arc<PluginHost>, args: &Value) -> ToolDisp
     let plugin_id = args.get("pluginId").and_then(Value::as_str).unwrap_or("");
     let method = args.get("method").and_then(Value::as_str).unwrap_or("");
     let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+    if plugin_id.eq_ignore_ascii_case("swarm") {
+        return ToolDispatchResult::err(json!({
+            "error": "INVALID_TOOL_ROUTE",
+            "hint": "Use native swarm.spawn, swarm.send, or swarm.op tools directly instead of tool.call(pluginId=\"swarm\")"
+        }));
+    }
     if plugin_id.is_empty() || method.is_empty() {
         return ToolDispatchResult::err(json!({ "error": "missing `pluginId` or `method`" }));
     }

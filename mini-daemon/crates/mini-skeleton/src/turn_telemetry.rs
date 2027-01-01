@@ -5,7 +5,8 @@ use crate::runtime::MiniRuntime;
 use crate::util::{log_warn, now_ms, now_rfc3339};
 use mini_config::{
     CheckpointBranchStatus, CheckpointCompactionStatus, CheckpointData, CheckpointKind,
-    CompressedCheckpoint, EventScope, CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
+    CompressedCheckpoint, EventScope, MessageRole, ModelMessage, CURRENT_POLICY_VERSION,
+    CURRENT_TOOL_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -330,10 +331,10 @@ pub(crate) fn resolve_http_provider_chain_from_config(
     }
 
     let mut out: Vec<ResolvedHttpProvider> = Vec::new();
-    let mut seen: std::collections::BTreeSet<(String, String, String)> =
+    let mut seen: std::collections::BTreeSet<(String, String)> =
         std::collections::BTreeSet::new();
     let mut push_resolved = |hp: ResolvedHttpProvider| {
-        let key = (hp.provider_id.clone(), hp.base_url.clone(), hp.model.clone());
+        let key = (hp.provider_id.clone(), hp.base_url.clone());
         if seen.insert(key) {
             out.push(hp);
         }
@@ -420,6 +421,112 @@ pub(crate) fn resolve_http_provider_chain_from_config(
     }
 
     out
+}
+
+pub(crate) fn estimate_messages_tokens(messages: &[ModelMessage], last_input_tokens: u64) -> u32 {
+    let rough_chars: usize = messages
+        .iter()
+        .map(|m| {
+            let tc_len: usize = m
+                .tool_calls
+                .iter()
+                .map(|tc| tc.name.len() + tc.arguments.to_string().len() + 16)
+                .sum();
+            m.content.len() + tc_len
+        })
+        .sum();
+    let rough_est = ((rough_chars / 4) as u32).max(64);
+    if last_input_tokens > 0 {
+        (last_input_tokens.min(u32::MAX as u64) as u32).max(rough_est)
+    } else {
+        rough_est
+    }
+}
+
+/// Mechanically fold middle `messages[2..cut_idx]` into a persisted `CheckpointData` +
+/// `"checkpoint"` journal entry, preserving `messages[0]` (system prefix) and `messages[1]`
+/// (original user directive) plus a tool-call-paired tail of up to 6 recent messages.
+pub(crate) fn compact_messages_and_commit_checkpoint(
+    rt: &MiniRuntime,
+    task_id: &str,
+    messages: &mut Vec<ModelMessage>,
+    step: u64,
+    used_tokens: u32,
+    win_tokens: u32,
+) -> Option<String> {
+    if messages.len() <= 4 {
+        return None;
+    }
+    let mut cut_idx = messages.len().saturating_sub(6).max(2);
+    while cut_idx < messages.len() && messages[cut_idx].role == MessageRole::Tool {
+        cut_idx += 1;
+    }
+    if cut_idx >= messages.len() {
+        cut_idx = messages.len().saturating_sub(6).max(2);
+        while cut_idx > 2 && messages[cut_idx].role == MessageRole::Tool {
+            cut_idx -= 1;
+        }
+    }
+    if cut_idx <= 2 || messages[cut_idx].role == MessageRole::Tool {
+        return None;
+    }
+    let dropped_count = cut_idx - 2;
+    let mut lines = Vec::new();
+    for m in &messages[2..cut_idx] {
+        let line = match m.role {
+            MessageRole::Assistant if !m.tool_calls.is_empty() => {
+                let names: Vec<&str> = m.tool_calls.iter().map(|tc| tc.name.as_str()).collect();
+                if m.content.trim().is_empty() {
+                    format!("[tool.call] {}", names.join(", "))
+                } else {
+                    format!(
+                        "[assistant] {} | [tool.call] {}",
+                        truncate_chars(m.content.trim(), 180),
+                        names.join(", ")
+                    )
+                }
+            }
+            MessageRole::Assistant => format!("[assistant] {}", truncate_chars(m.content.trim(), 220)),
+            MessageRole::Tool => format!("[tool.result] {}", truncate_chars(m.content.trim(), 180)),
+            MessageRole::User => format!("[user] {}", truncate_chars(m.content.trim(), 220)),
+            MessageRole::System => continue,
+        };
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let summary_text = truncate_chars(&lines.join("\n"), 4_000);
+    let cp_id = commit_fold_checkpoint(rt, task_id, &summary_text, step)?;
+    append_journal_kv(
+        rt,
+        task_id,
+        "checkpoint",
+        BTreeMap::from([
+            ("checkpointId".to_string(), json!(cp_id)),
+            ("summary".to_string(), json!(summary_text)),
+            ("turnCount".to_string(), json!(step)),
+            ("compactionStatus".to_string(), json!("mechanical_only")),
+            ("droppedMessages".to_string(), json!(dropped_count)),
+            ("usedTokensBefore".to_string(), json!(used_tokens)),
+            ("contextWindowTokens".to_string(), json!(win_tokens)),
+        ]),
+    );
+    if let Some(mut cur) = rt.store.snapshot().tasks.get(task_id).cloned() {
+        cur.extra
+            .insert("activeCheckpointId".to_string(), json!(cp_id));
+        rt.store.update_task_in_memory(cur);
+    }
+    let summary_msg = ModelMessage {
+        role: MessageRole::User,
+        content: format!("[Context Compaction Summary — Checkpoint {cp_id}]\n{summary_text}"),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        extra: BTreeMap::new(),
+    };
+    messages.splice(2..cut_idx, std::iter::once(summary_msg));
+    Some(cp_id)
 }
 
 pub(crate) fn commit_fold_checkpoint(
@@ -543,6 +650,94 @@ mod tests {
         let disabled = resolve_http_provider_chain_from_config(&rt, Some("proj-locked"), "tech_master");
         let d_ids: Vec<&str> = disabled.iter().map(|c| c.provider_id.as_str()).collect();
         assert_eq!(d_ids, vec!["primary"]);
+
+        // Same provider_id + base_url with different model hints must deduplicate.
+        let mut cfg_dup = (*rt.kernel_config.load_full()).clone();
+        cfg_dup.default_provider_id = Some("primary".into());
+        cfg_dup.default_model_id = Some("m-a".into());
+        cfg_dup.default_fallback_provider_id = Some("primary".into());
+        cfg_dup.default_fallback_model_id = Some("m-b".into());
+        rt.kernel_config.store(Arc::new(cfg_dup));
+        let dedup = resolve_http_provider_chain_from_config(&rt, Some("proj-normal"), "explicit");
+        let dedup_ids: Vec<&str> = dedup.iter().map(|c| c.provider_id.as_str()).collect();
+        assert_eq!(dedup_ids, vec!["primary", "fb2", "backup"]);
+
+        rt.shutdown().await;
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn compact_messages_folds_middle_keeps_tool_pairs_and_skips_noops() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "mini-compact-unit-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let rt = MiniRuntime::boot(MiniRuntimeConfig {
+            data_root: root.clone(),
+            ui_root: None,
+            provider_mode: ProviderMode::FakeEcho,
+            plugins_search_dir: None,
+            auto_load_plugins: false,
+            watch_declarative: false,
+            enable_queue_pump: false,
+        })
+        .await
+        .expect("boot");
+        let task = rt
+            .create_task("compact".into(), "long task".into(), None, None)
+            .expect("task");
+
+        let mk_msg = |role: MessageRole, content: &str, tcs: Vec<mini_config::ModelToolCall>, tc_id: Option<&str>| ModelMessage {
+            role,
+            content: content.to_string(),
+            images: Vec::new(),
+            tool_calls: tcs,
+            tool_call_id: tc_id.map(str::to_string),
+            extra: BTreeMap::new(),
+        };
+        let mk_tc = |id: &str, name: &str| mini_config::ModelToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            arguments: json!({"path": "a.rs"}),
+            extra: BTreeMap::new(),
+        };
+
+        let mut msgs = vec![
+            mk_msg(MessageRole::System, "SYS_PREFIX", vec![], None),
+            mk_msg(MessageRole::User, "USER_DIRECTIVE", vec![], None),
+            mk_msg(MessageRole::Assistant, "step1", vec![mk_tc("c1", "read_file")], None),
+            mk_msg(MessageRole::Tool, "res1", vec![], Some("c1")),
+            mk_msg(MessageRole::Assistant, "step2", vec![mk_tc("c2", "read_file")], None),
+            mk_msg(MessageRole::Tool, "res2", vec![], Some("c2")),
+            mk_msg(MessageRole::Assistant, "step3", vec![mk_tc("c3", "read_file")], None),
+            mk_msg(MessageRole::Tool, "res3", vec![], Some("c3")),
+            mk_msg(MessageRole::Assistant, "step4", vec![mk_tc("c4", "read_file")], None),
+            mk_msg(MessageRole::Tool, "res4", vec![], Some("c4")),
+        ];
+        assert!(estimate_messages_tokens(&msgs, 210_000) >= 210_000);
+
+        let cp_id = compact_messages_and_commit_checkpoint(&rt, &task.task_id, &mut msgs, 4, 210_000, 262_144)
+            .expect("should compact");
+        assert_eq!(msgs[0].content, "SYS_PREFIX");
+        assert_eq!(msgs[1].content, "USER_DIRECTIVE");
+        assert!(msgs[2].content.contains(&cp_id));
+        assert_ne!(msgs[3].role, MessageRole::Tool, "no orphan tool message at tail boundary");
+        assert!(msgs.len() < 10);
+
+        // Journal contains checkpoint entry.
+        let (entries, _, _) = rt.store.read_journal_tail(&task.task_id, 20, 64 * 1024).expect("journal");
+        assert!(entries.iter().any(|e| e.kind == "checkpoint"));
+
+        // Short messages must return None and never write stub checkpoints.
+        let mut short = vec![
+            mk_msg(MessageRole::System, "SYS", vec![], None),
+            mk_msg(MessageRole::User, "U", vec![], None),
+            mk_msg(MessageRole::Assistant, "A", vec![], None),
+            mk_msg(MessageRole::User, "U2", vec![], None),
+        ];
+        assert!(compact_messages_and_commit_checkpoint(&rt, &task.task_id, &mut short, 1, 100, 262_144).is_none());
 
         rt.shutdown().await;
         std::fs::remove_dir_all(&root).expect("cleanup");

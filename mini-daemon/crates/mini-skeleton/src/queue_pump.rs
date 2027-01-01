@@ -215,7 +215,7 @@ async fn run_one_dispatched_task(
         max_steps: 0,
         delay_ms: None,
         estimated_context_tokens: None,
-        context_window_tokens: None,
+        context_window_tokens: Some(rt.kernel_config.load().context_window_tokens.max(1)),
         scripted_steps: Vec::new(),
         record_user_chat: false,
     };
@@ -251,6 +251,7 @@ async fn run_one_dispatched_task(
                 } else {
                     latest.status = TaskStatus::Succeeded;
                     latest.stage = TaskStage::Closed;
+                    let final_summary = outcome.final_reply.clone();
                     if !outcome.final_reply.is_empty() {
                         latest
                             .extra
@@ -262,6 +263,13 @@ async fn run_one_dispatched_task(
                         "task.closed",
                         BTreeMap::from([("outcome".to_string(), json!("succeeded"))]),
                     );
+                    rt.store.update_task_in_memory(latest.clone());
+                    rt.sync_active_tasks_index();
+                    publish_task_state(&rt, &latest);
+                    rt.handoff_completed_child_to_parent(&latest, "succeeded", &final_summary);
+                    cooldowns.lock().await.remove(&task_id);
+                    rt.queue_notify.notify_one();
+                    return;
                 }
                 rt.store.update_task_in_memory(latest.clone());
                 rt.sync_active_tasks_index();
