@@ -1417,6 +1417,12 @@ impl KernelRuntime {
         }
     }
 
+    pub(crate) fn has_active_scoped_board(&self, project_id: &str) -> bool {
+        let canon = canonical_scope_key(project_id);
+        let path = self.scoped_board_path(&canon);
+        path.is_file() && std::fs::metadata(&path).is_ok_and(|m| m.len() > 0)
+    }
+
     pub(crate) fn build_swarm_board_delta_tail(
         &self,
         task_id: &str,
@@ -1429,7 +1435,8 @@ impl KernelRuntime {
         );
         let clean_root = self.resolve_swarm_root_task_id(task_id);
         let scope_path = self.scoped_board_path(&project_id);
-        let (board_path, scope_label) = if scope_path.exists() {
+        let is_scoped_board = scope_path.exists();
+        let (board_path, scope_label) = if is_scoped_board {
             (
                 scope_path,
                 if project_id == ha_types::DEFAULT_GLOBAL_PROJECT_ID {
@@ -1449,12 +1456,44 @@ impl KernelRuntime {
         if head_seq == 0 || head_seq <= seen_seq {
             return None;
         }
-        let members = if !clean_root.is_empty() {
+        let primary_root = (!clean_root.is_empty())
+            .then(|| clean_root.clone())
+            .or_else(|| self.resolve_project_swarm_root_task_id(&project_id));
+        let alias_root = primary_root.as_deref().unwrap_or("");
+        let members = if is_scoped_board {
+            let st = self.read_scheduler();
+            let mut list: Vec<TaskSnapshot> = st
+                .tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && canonical_scope_key(
+                            t.project_id
+                                .as_deref()
+                                .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
+                        ) == project_id
+                })
+                .map(|v| v.as_ref().clone())
+                .collect();
+            list.sort_by(|a, b| {
+                let a_live = a.stage != Some(TaskStage::Closed) && !a.status.is_terminal();
+                let b_live = b.stage != Some(TaskStage::Closed) && !b.status.is_terminal();
+                let a_root = !alias_root.is_empty() && a.task_id == alias_root;
+                let b_root = !alias_root.is_empty() && b.task_id == alias_root;
+                b_root
+                    .cmp(&a_root)
+                    .then_with(|| b_live.cmp(&a_live))
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            list.truncate(32);
+            list
+        } else if !clean_root.is_empty() {
             self.collect_swarm_member_tasks(&clean_root)
         } else {
             Vec::new()
         };
-        let aliases = assign_swarm_member_aliases(&members, &clean_root);
+        let aliases = assign_swarm_member_aliases(&members, alias_root);
         let my_alias = aliases.get(task_id).map(String::as_str);
         let my_ticket_id = snap.ticket_id.as_deref().filter(|s| !s.trim().is_empty());
 
@@ -1481,11 +1520,16 @@ impl KernelRuntime {
                     })
                     .unwrap_or_default();
                 let is_mentioned =
-                    task_matches_mention_list(snap, &clean_root, my_alias, &mentions);
+                    task_matches_mention_list(snap, alias_root, my_alias, &mentions);
                 let shares_ticket = my_ticket_id.is_some_and(|tid| {
                     e.data.get("ticketId").and_then(Value::as_str) == Some(tid)
                 });
-                is_mentioned || shares_ticket || is_assign_or_done_kind(kind)
+                let is_goal_update = e
+                    .data
+                    .get("goal")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                is_mentioned || shares_ticket || is_assign_or_done_kind(kind) || is_goal_update
             })
             .collect();
         if unseen.is_empty() {
@@ -1499,12 +1543,41 @@ impl KernelRuntime {
                     .get(&m.task_id)
                     .map(String::as_str)
                     .unwrap_or(m.task_id.as_str());
+                let role_tag = role_tag_for_member(m, alias_root);
+                let ticket_part = m
+                    .ticket_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|tid| format!(" ticket={tid}"))
+                    .unwrap_or_default();
+                let goal_part = m
+                    .goal_patches
+                    .last()
+                    .and_then(|gp| {
+                        gp.goal_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                let t = gp.text.trim();
+                                (!t.is_empty()).then_some(t)
+                            })
+                    })
+                    .map(|g| {
+                        let clipped = parse_gate::truncate_chars(g, 40, "...").0;
+                        format!(" goal={clipped}")
+                    })
+                    .unwrap_or_default();
                 let scope_part = if m.write_scope.is_empty() {
                     String::new()
                 } else {
                     format!(" scope={}", m.write_scope.join(","))
                 };
-                format!("@{alias}({}:{:?}{scope_part})", m.task_id, m.status)
+                format!(
+                    "@{alias}({} role={role_tag} status={:?}{ticket_part}{goal_part}{scope_part})",
+                    m.task_id, m.status
+                )
             })
             .collect();
         let tail_start = unseen.len().saturating_sub(8);

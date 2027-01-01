@@ -357,6 +357,10 @@ impl KernelRuntime {
                             | ha_types::TaskStatus::Waiting
                     )
             });
+        let completing_is_verifier = matches!(
+            snap.subagent_role,
+            Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
+        );
         let action = ha_operators::fsm::evaluate_task_outcome_notification_table(
             ha_operators::fsm::TaskOutcomeNotifyFacts {
                 is_user_facing_role,
@@ -364,7 +368,7 @@ impl KernelRuntime {
                 is_background_internal,
                 status_bucket: bucket,
                 requires_manager_acceptance: snap.requires_manager_acceptance,
-                is_reviewer: snap.subagent_role == Some(ha_types::SubagentRole::Reviewer),
+                is_reviewer: completing_is_verifier,
                 has_automatic_successor,
             },
         );
@@ -497,7 +501,191 @@ impl KernelRuntime {
                     .unwrap_or("");
                 let recipient_is_user_facing =
                     ha_types::is_user_facing_agent_key(recipient_agent_key);
-                let is_reviewer = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
+                let is_reviewer = completing_is_verifier;
+                let latest_verifier_receipt: Option<ha_types::ReviewReceipt> =
+                    if completing_is_verifier {
+                        parent_snap
+                            .as_ref()
+                            .and_then(|p| {
+                                p.review_receipts
+                                    .iter()
+                                    .rev()
+                                    .find(|r| r.reviewer_task_id == snap.task_id)
+                                    .cloned()
+                            })
+                            .or_else(|| {
+                                full_snap
+                                    .as_ref()
+                                    .unwrap_or(snap)
+                                    .review_receipts
+                                    .iter()
+                                    .rev()
+                                    .find(|r| r.reviewer_task_id == snap.task_id)
+                                    .or_else(|| {
+                                        full_snap
+                                            .as_ref()
+                                            .unwrap_or(snap)
+                                            .review_receipts
+                                            .last()
+                                    })
+                                    .cloned()
+                            })
+                    } else {
+                        None
+                    };
+                let verifier_succeeded = !completing_is_verifier
+                    || bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed;
+                let verdict_ok = if completing_is_verifier {
+                    if !verifier_succeeded {
+                        false
+                    } else {
+                        latest_verifier_receipt
+                            .as_ref()
+                            .map(|r| r.verdict.trim().eq_ignore_ascii_case("ok"))
+                            .unwrap_or(
+                                snap.delivery_outcome != Some(ha_types::DeliveryOutcome::Rejected),
+                            )
+                    }
+                } else {
+                    bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
+                };
+                let ticket_compatible = |a: Option<&str>, b: Option<&str>| -> bool {
+                    match (
+                        a.map(str::trim).filter(|s| !s.is_empty()),
+                        b.map(str::trim).filter(|s| !s.is_empty()),
+                    ) {
+                        (Some(ta), Some(tb)) => ta == tb,
+                        _ => true,
+                    }
+                };
+                let (live_verifier_sibling, rework_worker_sibling, sibling_aliases) =
+                    if let Some(pid) = parent_id {
+                        let st = self.read_scheduler();
+                        let mut all_siblings: Vec<TaskSnapshot> = st
+                            .tasks
+                            .values()
+                            .filter(|t| {
+                                !t.archived
+                                    && (t.task_id == pid
+                                        || t.parent_task_id.as_deref() == Some(pid))
+                            })
+                            .map(|t| t.as_ref().clone())
+                            .collect();
+                        all_siblings.sort_by(|a, b| {
+                            let a_root = a.task_id == pid;
+                            let b_root = b.task_id == pid;
+                            b_root
+                                .cmp(&a_root)
+                                .then_with(|| a.created_at.cmp(&b.created_at))
+                                .then_with(|| a.task_id.cmp(&b.task_id))
+                        });
+                        let aliases =
+                            crate::swarm_board::assign_swarm_member_aliases(&all_siblings, pid);
+                        let verifier_awaiting_rework = |t: &TaskSnapshot| -> bool {
+                            t.status == ha_types::TaskStatus::Succeeded
+                                && parent_snap
+                                    .as_ref()
+                                    .and_then(|p| {
+                                        p.review_receipts
+                                            .iter()
+                                            .rev()
+                                            .find(|r| r.reviewer_task_id == t.task_id)
+                                    })
+                                    .or_else(|| {
+                                        t.review_receipts
+                                            .iter()
+                                            .rev()
+                                            .find(|r| r.reviewer_task_id == t.task_id)
+                                            .or_else(|| t.review_receipts.last())
+                                    })
+                                    .is_some_and(|r| !r.verdict.trim().eq_ignore_ascii_case("ok"))
+                        };
+                        let mut verifiers: Vec<TaskSnapshot> = all_siblings
+                            .iter()
+                            .filter(|t| {
+                                t.task_id != snap.task_id
+                                    && t.parent_task_id.as_deref() == Some(pid)
+                                    && t.stage != Some(ha_types::TaskStage::Closed)
+                                    && (!t.status.is_terminal() || verifier_awaiting_rework(t))
+                                    && ticket_compatible(
+                                        snap.ticket_id.as_deref(),
+                                        t.ticket_id.as_deref(),
+                                    )
+                                    && matches!(
+                                        t.subagent_role,
+                                        Some(
+                                            ha_types::SubagentRole::Reviewer
+                                                | ha_types::SubagentRole::Auditor
+                                        )
+                                    )
+                            })
+                            .cloned()
+                            .collect();
+                        verifiers.sort_by(|a, b| {
+                            let a_same_tkt =
+                                snap.ticket_id.is_some() && a.ticket_id == snap.ticket_id;
+                            let b_same_tkt =
+                                snap.ticket_id.is_some() && b.ticket_id == snap.ticket_id;
+                            b_same_tkt
+                                .cmp(&a_same_tkt)
+                                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                                .then_with(|| a.task_id.cmp(&b.task_id))
+                        });
+                        let mut workers: Vec<TaskSnapshot> = all_siblings
+                            .iter()
+                            .filter(|t| {
+                                t.task_id != snap.task_id
+                                    && t.parent_task_id.as_deref() == Some(pid)
+                                    && ticket_compatible(
+                                        snap.ticket_id.as_deref(),
+                                        t.ticket_id.as_deref(),
+                                    )
+                                    && !matches!(
+                                        t.subagent_role,
+                                        Some(
+                                            ha_types::SubagentRole::Reviewer
+                                                | ha_types::SubagentRole::Auditor
+                                        )
+                                    )
+                            })
+                            .cloned()
+                            .collect();
+                        workers.sort_by(|a, b| {
+                            let a_same_tkt =
+                                snap.ticket_id.is_some() && a.ticket_id == snap.ticket_id;
+                            let b_same_tkt =
+                                snap.ticket_id.is_some() && b.ticket_id == snap.ticket_id;
+                            b_same_tkt
+                                .cmp(&a_same_tkt)
+                                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                                .then_with(|| a.task_id.cmp(&b.task_id))
+                        });
+                        (
+                            verifiers.into_iter().next(),
+                            workers.into_iter().next(),
+                            aliases,
+                        )
+                    } else {
+                        (None, None, BTreeMap::new())
+                    };
+                let completion_route =
+                    match ha_operators::project_center_op::evaluate_swarm_completion_route(
+                        ha_operators::project_center_op::SwarmCompletionRouteFacts {
+                            completing_is_verifier,
+                            has_assigned_live_verifier: live_verifier_sibling.is_some(),
+                            has_worker_target: verifier_succeeded && rework_worker_sibling.is_some(),
+                            verdict_ok,
+                        },
+                    ) {
+                        Ok(route) => route,
+                        Err(err) => {
+                            eprintln!(
+                                "[finalize] evaluate_swarm_completion_route failed task={}: {err}",
+                                snap.task_id
+                            );
+                            return;
+                        }
+                    };
                 let current_receipt = if is_reviewer
                     && bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
                 {
@@ -620,6 +808,226 @@ impl KernelRuntime {
                             .as_deref()
                             .is_some_and(|fp| !fp.is_empty() && fp != t.project_id)
                     });
+                let receipt_summary_line = latest_verifier_receipt
+                    .as_ref()
+                    .map(|r| {
+                        format!(
+                            "审查回执：{id}（verdict={verdict}）— {summary}",
+                            id = r.receipt_id,
+                            verdict = r.verdict,
+                            summary = pipeline_runtime::operators::parse_gate::truncate_chars(
+                                r.summary.trim(),
+                                280,
+                                "...",
+                            )
+                            .0
+                        )
+                    });
+                match completion_route {
+                    ha_operators::project_center_op::SwarmCompletionRouteAction::NotifyVerifierAndParkWorker => {
+                        if let Some(verifier) = live_verifier_sibling.as_ref() {
+                            let verifier_alias = sibling_aliases
+                                .get(&verifier.task_id)
+                                .map(String::as_str)
+                                .unwrap_or("reviewer");
+                            let verify_mentions = vec![
+                                verifier_alias.to_string(),
+                                verifier.task_id.clone(),
+                            ];
+                            let verify_text = format!(
+                                "@{verifier_alias} @{}{ticket_tag} Worker 完成「{}」（待验收）\n摘要：{clipped_detail}\n交付版本：v{}",
+                                verifier.task_id, snap.title, snap.delivery_version
+                            );
+                            if let Err(err) = self.post_scoped_board_message(
+                                crate::swarm_board::ScopedBoardPostInput {
+                                    project_id: board_proj,
+                                    root_task_id: parent_id.or(Some(snap.task_id.as_str())),
+                                    ticket_id: snap.ticket_id.as_deref(),
+                                    from_task_id: Some(&snap.task_id),
+                                    from_name: &snap.title,
+                                    from_role: holder,
+                                    kind: "done",
+                                    text: &verify_text,
+                                    explicit_mentions: &verify_mentions,
+                                    issuer: Some(&issuer_key),
+                                    goal: Some(&snap.title),
+                                    outcome: Some("ready_for_review"),
+                                    is_cross_project_ticket: is_cross_ticket,
+                                    wake_targets: false,
+                                },
+                            ) {
+                                eprintln!(
+                                    "[finalize] auto-post worker->verifier board entry failed task={}: {err}",
+                                    snap.task_id
+                                );
+                            }
+                            let verify_ev_id = format!("{delivery_event_id}:verify:{}", verifier.task_id);
+                            let verify_notice = format!(
+                                "[待独立验收] Worker「{}」（`{}`）已完成{ticket_tag}。\n{notice}\n请核验后提交 ReviewReceipt（verdict=\"ok\" 将自动通知 Lead 关单；发现缺陷请提交 verdict=\"rejected\" 将直接退回 Worker 返工）。",
+                                snap.title, snap.task_id
+                            );
+                            if let Err(err) = self.wake_task_with_correlated_input(
+                                &verifier.task_id,
+                                &verify_notice,
+                                "swarm_worker_ready_for_verify",
+                                Some(&format!("Worker「{}」已完成，请独立验收", snap.title)),
+                                "task_outcome",
+                                Some(&verify_ev_id),
+                            ) {
+                                eprintln!(
+                                    "[finalize] wake verifier {} for worker {} failed: {err}",
+                                    verifier.task_id, snap.task_id
+                                );
+                            }
+                            if snap.status != ha_types::TaskStatus::ReadyForReview
+                                || snap.stage != Some(ha_types::TaskStage::ReadyForReview)
+                            {
+                                let handoff_owner = verifier
+                                    .agent_key
+                                    .as_deref()
+                                    .unwrap_or(verifier.task_id.as_str());
+                                let mut handoff_data = BTreeMap::new();
+                                handoff_data.insert("toOwner".into(), json!(handoff_owner));
+                                handoff_data.insert("stage".into(), json!("ready_for_review"));
+                                handoff_data.insert(
+                                    "progressNote".into(),
+                                    json!(format!("已提交 @{verifier_alias} 验收，等待审查结论")),
+                                );
+                                if let Err(err) = self.store.append(
+                                    &self.store.journal_path(&snap.task_id),
+                                    "task.handoff",
+                                    handoff_data,
+                                ) {
+                                    eprintln!(
+                                        "[finalize] park worker {} in ReadyForReview failed: {err}",
+                                        snap.task_id
+                                    );
+                                } else if let Some(rebuilt) =
+                                    self.store.rebuild_task_snapshot(&snap.task_id)
+                                {
+                                    self.cache_task_snapshot(&snap.task_id, rebuilt);
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    ha_operators::project_center_op::SwarmCompletionRouteAction::NotifyWorkerRework => {
+                        if let Some(worker) = rework_worker_sibling.as_ref() {
+                            let worker_alias = sibling_aliases
+                                .get(&worker.task_id)
+                                .map(String::as_str)
+                                .unwrap_or("w1");
+                            let findings = latest_verifier_receipt
+                                .as_ref()
+                                .map(|r| r.summary.trim())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(detail);
+                            let clipped_findings =
+                                pipeline_runtime::operators::parse_gate::truncate_chars(
+                                    findings, 400, "...",
+                                )
+                                .0;
+                            let rework_mentions = vec![
+                                worker_alias.to_string(),
+                                worker.task_id.clone(),
+                            ];
+                            let rework_text = format!(
+                                "@{worker_alias} @{}{ticket_tag} 验收未通过（changes_requested），请直接返工\n审查意见：{clipped_findings}",
+                                worker.task_id
+                            );
+                            if let Err(err) = self.post_scoped_board_message(
+                                crate::swarm_board::ScopedBoardPostInput {
+                                    project_id: board_proj,
+                                    root_task_id: parent_id.or(Some(snap.task_id.as_str())),
+                                    ticket_id: snap.ticket_id.as_deref(),
+                                    from_task_id: Some(&snap.task_id),
+                                    from_name: &snap.title,
+                                    from_role: holder,
+                                    kind: "blocker",
+                                    text: &rework_text,
+                                    explicit_mentions: &rework_mentions,
+                                    issuer: Some(&issuer_key),
+                                    goal: Some(&worker.title),
+                                    outcome: Some("changes_requested"),
+                                    is_cross_project_ticket: is_cross_ticket,
+                                    wake_targets: false,
+                                },
+                            ) {
+                                eprintln!(
+                                    "[finalize] auto-post verifier->worker rework board entry failed task={}: {err}",
+                                    snap.task_id
+                                );
+                            }
+                            if worker.stage == Some(ha_types::TaskStage::Closed)
+                                && !worker.archived
+                            {
+                                if let Err(err) =
+                                    self.reopen_task_by_actor(&worker.task_id, holder)
+                                {
+                                    eprintln!(
+                                        "[finalize] reopen closed worker {} for rework failed: {err}",
+                                        worker.task_id
+                                    );
+                                }
+                            }
+                            let rework_ev_id =
+                                format!("{delivery_event_id}:rework:{}", worker.task_id);
+                            let rework_notice = format!(
+                                "[验收退回返工] Verifier「{}」（`{}`）要求返工{ticket_tag}：\n{findings}\n完成后框架将自动重新通知 Verifier 复检。",
+                                snap.title, snap.task_id
+                            );
+                            if let Err(err) = self.wake_task_with_correlated_input(
+                                &worker.task_id,
+                                &rework_notice,
+                                "swarm_verifier_rework",
+                                Some(&format!("Verifier 退回返工：{clipped_findings}")),
+                                "task_outcome",
+                                Some(&rework_ev_id),
+                            ) {
+                                eprintln!(
+                                    "[finalize] wake worker {} for rework failed: {err}",
+                                    worker.task_id
+                                );
+                            }
+                            return;
+                        }
+                    }
+                    ha_operators::project_center_op::SwarmCompletionRouteAction::NotifyLeadVerified
+                    | ha_operators::project_center_op::SwarmCompletionRouteAction::NotifyLeadDirect => {}
+                }
+                let is_verified_lead_close = completion_route
+                    == ha_operators::project_center_op::SwarmCompletionRouteAction::NotifyLeadVerified;
+                if is_verified_lead_close
+                    && !done_mentions.iter().any(|m| m == "lead")
+                {
+                    done_mentions.push("lead".to_string());
+                }
+                let board_outcome = if is_verified_lead_close {
+                    "verified_ok"
+                } else {
+                    outcome_word
+                };
+                let board_text = if is_verified_lead_close {
+                    let receipt_suffix = receipt_summary_line
+                        .as_deref()
+                        .map(|line| format!("\n{line}"))
+                        .unwrap_or_default();
+                    format!(
+                        "@lead @{}{ticket_tag} 验收通过（verdict=ok），请关单「{}」\n摘要：{clipped_detail}{receipt_suffix}",
+                        issuer_key.trim_start_matches('@'),
+                        snap.title
+                    )
+                } else {
+                    done_text
+                };
+                let lead_notice = if is_verified_lead_close {
+                    match receipt_summary_line.as_deref() {
+                        Some(line) if !notice.contains(line) => format!("{notice}\n{line}"),
+                        _ => notice,
+                    }
+                } else {
+                    notice
+                };
                 if let Err(err) = self.post_scoped_board_message(
                     crate::swarm_board::ScopedBoardPostInput {
                         project_id: board_proj,
@@ -629,11 +1037,11 @@ impl KernelRuntime {
                         from_name: &snap.title,
                         from_role: holder,
                         kind: "done",
-                        text: &done_text,
+                        text: &board_text,
                         explicit_mentions: &done_mentions,
                         issuer: Some(&issuer_key),
                         goal: Some(&snap.title),
-                        outcome: Some(outcome_word),
+                        outcome: Some(board_outcome),
                         is_cross_project_ticket: is_cross_ticket,
                         wake_targets: false,
                     },
@@ -685,7 +1093,7 @@ impl KernelRuntime {
                         // is actively running).
                         match self.wake_task_with_correlated_input(
                             pid,
-                            &notice,
+                            &lead_notice,
                             "delegated_task_outcome",
                             Some(&progress),
                             "task_outcome",
@@ -798,7 +1206,7 @@ impl KernelRuntime {
                                     creator,
                                     snap.project_id.as_deref(),
                                     "delegated_task_outcome",
-                                    &notice,
+                                    &lead_notice,
                                     Some(&delivery_event_id),
                                     true,
                                     snap.origin_task_id.as_deref(),
@@ -1181,6 +1589,843 @@ mod wave_barrier_tests {
                         .is_some_and(|arr| arr.iter().any(|v| v == explicit_key.as_str()))
             }),
             "scoped board must contain auto-posted done entry mentioning @issuer with ticketId; got {board}"
+        );
+    }
+
+    fn setup_swarm_fixture() -> (
+        tempfile::TempDir,
+        Arc<KernelRuntime>,
+        String,
+        String,
+        String,
+        String,
+        TaskSnapshot,
+    ) {
+        let base_tmp = std::path::PathBuf::from(ha_types::test_tmp_root());
+        std::fs::create_dir_all(&base_tmp).expect("create temp root");
+        let tmp = tempfile::tempdir_in(&base_tmp).expect("create tempdir");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws_dir).expect("create ws");
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(tmp.path().to_path_buf()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, true);
+        let ws = rt.create_workspace_with_machine("Flow3", ws_dir.to_str().unwrap(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        let explicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+        let implicit_key = agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+        let ws_str = ws_dir.to_string_lossy().to_string();
+
+        let parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Lead Parent".into(),
+                    directive: "orchestrate".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(explicit_key.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    workspace_cwd: Some(ws_str.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create parent")
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&parent.task_id),
+                "task.waiting",
+                BTreeMap::from([("reason".into(), json!("waiting children"))]),
+            )
+            .expect("park parent");
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&parent.task_id) {
+            rt.cache_task_snapshot(&parent.task_id, rebuilt);
+        }
+        (tmp, rt, proj_id, explicit_key, implicit_key, ws_str, parent)
+    }
+
+    #[test]
+    fn worker_done_with_live_verifier_wakes_verifier_and_parks_worker_without_waking_lead() {
+        let (_tmp, rt, proj_id, explicit_key, implicit_key, ws_str, parent) = setup_swarm_fixture();
+        let worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Worker Impl".into(),
+                    directive: "implement feature".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ticket_id: Some("tkt-3r-1".into()),
+                    workspace_cwd: Some(ws_str.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("worker")
+            .snapshot;
+        let verifier = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Verifier".into(),
+                    directive: "verify feature".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Reviewer),
+                    ticket_id: Some("tkt-3r-1".into()),
+                    workspace_cwd: Some(ws_str),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("verifier")
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&verifier.task_id),
+                "task.waiting",
+                BTreeMap::from([("reason".into(), json!("waiting worker"))]),
+            )
+            .expect("park verifier");
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&verifier.task_id) {
+            rt.cache_task_snapshot(&verifier.task_id, rebuilt);
+        }
+
+        commit_checkpoint(
+            &rt.store,
+            &worker.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "implemented patch".into(),
+                turn_count: worker.turn_count,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("commit worker ckpt");
+        let finished_worker = rt
+            .store
+            .rebuild_task_snapshot(&worker.task_id)
+            .expect("rebuild worker");
+        rt.cache_task_snapshot(&worker.task_id, finished_worker.clone());
+
+        rt.dispatch_table_driven_outcome_notification(&finished_worker);
+
+        let verifier_after = rt.get_task(&verifier.task_id).expect("verifier after").snapshot;
+        let parent_after = rt.get_task(&parent.task_id).expect("parent after").snapshot;
+        let worker_after = rt.get_task(&worker.task_id).expect("worker after").snapshot;
+        assert_eq!(
+            verifier_after.status,
+            ha_types::TaskStatus::Queued,
+            "live verifier must be woken directly"
+        );
+        assert_ne!(
+            parent_after.status,
+            ha_types::TaskStatus::Queued,
+            "lead must NOT be woken prematurely while live verifier exists"
+        );
+        assert_eq!(
+            worker_after.status,
+            ha_types::TaskStatus::ReadyForReview,
+            "worker must park in ReadyForReview awaiting verifier"
+        );
+
+        let board = rt.read_scoped_board_filtered(crate::swarm_board::ScopedBoardQuery {
+            project_id: &proj_id,
+            root_task_id: None,
+            since: None,
+            seqs: None,
+            limit: 20,
+            include_roster: false,
+            kind_filter: None,
+            from_task_id_filter: None,
+            board_filter: None,
+            viewer_mentions: None,
+        });
+        let msgs = board["messages"].as_array().expect("messages");
+        assert!(
+            msgs.iter().any(|m| {
+                m["kind"] == "done"
+                    && m["mentions"].as_array().is_some_and(|arr| {
+                        arr.iter().any(|v| v == verifier.task_id.as_str())
+                    })
+            }),
+            "scoped board must post done mentioning verifier; got {board}"
+        );
+    }
+
+    #[test]
+    fn verifier_changes_requested_wakes_worker_directly_without_waking_lead() {
+        let (_tmp, rt, proj_id, explicit_key, implicit_key, ws_str, parent) = setup_swarm_fixture();
+        let worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Worker Target".into(),
+                    directive: "implement".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ticket_id: Some("tkt-3r-2".into()),
+                    workspace_cwd: Some(ws_str.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("worker")
+            .snapshot;
+        // Simulate terminal/succeeded worker so wake-with-reopen safety is exercised.
+        commit_checkpoint(
+            &rt.store,
+            &worker.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "first attempt".into(),
+                turn_count: worker.turn_count,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("worker ckpt");
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&worker.task_id) {
+            rt.cache_task_snapshot(&worker.task_id, rebuilt);
+        }
+
+        let verifier = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Verifier Reject".into(),
+                    directive: "review".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Reviewer),
+                    ticket_id: Some("tkt-3r-2".into()),
+                    workspace_cwd: Some(ws_str),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("verifier")
+            .snapshot;
+        let receipt = ha_types::ReviewReceipt {
+            receipt_id: "rcpt-rework-1".into(),
+            review_ticket_id: None,
+            reviewer_task_id: verifier.task_id.clone(),
+            reviewed_task_id: Some(parent.task_id.clone()),
+            reviewed_delivery_version: Some(parent.delivery_version),
+            reviewer_agent_key: explicit_key,
+            reviewer_provider: None,
+            reviewer_model: None,
+            verdict: "changes_requested".into(),
+            summary: "missing boundary check in parser".into(),
+            report_path: None,
+            issued_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let receipt_map: BTreeMap<String, Value> = serde_json::from_value(json!(receipt))
+            .expect("serialize reject receipt");
+        rt.store
+            .append(
+                &rt.store.journal_path(&parent.task_id),
+                "review.receipt",
+                receipt_map,
+            )
+            .expect("append reject receipt");
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&parent.task_id) {
+            rt.cache_task_snapshot(&parent.task_id, rebuilt);
+        }
+        commit_checkpoint(
+            &rt.store,
+            &verifier.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "changes_requested".into(),
+                turn_count: verifier.turn_count,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("verifier ckpt");
+        let finished_verifier = rt
+            .store
+            .rebuild_task_snapshot(&verifier.task_id)
+            .expect("rebuild verifier");
+        rt.cache_task_snapshot(&verifier.task_id, finished_verifier.clone());
+
+        rt.dispatch_table_driven_outcome_notification(&finished_verifier);
+
+        let worker_after = rt.get_task(&worker.task_id).expect("worker after").snapshot;
+        let parent_after = rt.get_task(&parent.task_id).expect("parent after").snapshot;
+        assert_eq!(
+            worker_after.status,
+            ha_types::TaskStatus::Queued,
+            "worker must be woken directly for rework even from Succeeded"
+        );
+        let verifier_after = rt.get_task(&verifier.task_id).expect("verifier after").snapshot;
+        assert_eq!(
+            verifier_after.status,
+            ha_types::TaskStatus::Succeeded,
+            "verifier must remain in its natural Succeeded state awaiting rework"
+        );
+        assert_ne!(
+            verifier_after.stage,
+            Some(ha_types::TaskStage::WaitingUser),
+            "verifier must never fabricate TaskStage::WaitingUser"
+        );
+        assert_ne!(
+            parent_after.status,
+            ha_types::TaskStatus::Queued,
+            "lead must NOT be woken on verifier changes_requested"
+        );
+
+        let board = rt.read_scoped_board_filtered(crate::swarm_board::ScopedBoardQuery {
+            project_id: &proj_id,
+            root_task_id: None,
+            since: None,
+            seqs: None,
+            limit: 20,
+            include_roster: false,
+            kind_filter: None,
+            from_task_id_filter: None,
+            board_filter: None,
+            viewer_mentions: None,
+        });
+        let msgs = board["messages"].as_array().expect("messages");
+        assert!(
+            msgs.iter().any(|m| {
+                m["kind"] == "blocker"
+                    && m["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("missing boundary check"))
+                    && m["mentions"].as_array().is_some_and(|arr| {
+                        arr.iter().any(|v| v == worker.task_id.as_str())
+                    })
+            }),
+            "scoped board must post blocker mentioning worker with findings; got {board}"
+        );
+
+        // Round-2: Scheduler dequeues Worker to run its rework turn, then Worker finishes rework
+        // -> must find parked Verifier and re-wake it (NOT Lead).
+        rt.write_scheduler().queue.retain(|q| q != &worker.task_id);
+        commit_checkpoint(
+            &rt.store,
+            &worker.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "round-2 fixed boundary check".into(),
+                turn_count: worker_after.turn_count + 1,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("worker round-2 ckpt");
+        let worker_r2 = rt
+            .store
+            .rebuild_task_snapshot(&worker.task_id)
+            .expect("rebuild worker r2");
+        rt.cache_task_snapshot(&worker.task_id, worker_r2.clone());
+        rt.dispatch_table_driven_outcome_notification(&worker_r2);
+
+        let verifier_r2 = rt.get_task(&verifier.task_id).expect("verifier r2").snapshot;
+        let parent_r2 = rt.get_task(&parent.task_id).expect("parent r2").snapshot;
+        let worker_r2_after = rt.get_task(&worker.task_id).expect("worker r2 after").snapshot;
+        assert_eq!(
+            verifier_r2.status,
+            ha_types::TaskStatus::Queued,
+            "Round-2 worker completion must reopen and re-wake awaiting-rework verifier"
+        );
+        assert_ne!(
+            verifier_r2.stage,
+            Some(ha_types::TaskStage::WaitingUser),
+            "Round-2 reopened verifier must never be stuck in TaskStage::WaitingUser"
+        );
+        assert_eq!(
+            worker_r2_after.status,
+            ha_types::TaskStatus::ReadyForReview,
+            "Round-2 worker must park in ReadyForReview awaiting re-verification"
+        );
+        assert_ne!(
+            parent_r2.status,
+            ha_types::TaskStatus::Queued,
+            "lead must NOT be woken prematurely during Round-2 re-verification"
+        );
+    }
+
+    #[test]
+    fn verifier_ok_posts_verified_done_and_wakes_lead_with_receipt() {
+        let (_tmp, rt, proj_id, explicit_key, implicit_key, ws_str, parent) = setup_swarm_fixture();
+        let verifier = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Verifier Ok".into(),
+                    directive: "review".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Reviewer),
+                    ticket_id: Some("tkt-3r-3".into()),
+                    workspace_cwd: Some(ws_str),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("verifier")
+            .snapshot;
+        let receipt = ha_types::ReviewReceipt {
+            receipt_id: "rcpt-ok-1".into(),
+            review_ticket_id: None,
+            reviewer_task_id: verifier.task_id.clone(),
+            reviewed_task_id: Some(parent.task_id.clone()),
+            reviewed_delivery_version: Some(parent.delivery_version),
+            reviewer_agent_key: explicit_key,
+            reviewer_provider: None,
+            reviewer_model: None,
+            verdict: "ok".into(),
+            summary: "all checks green".into(),
+            report_path: None,
+            issued_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let receipt_map: BTreeMap<String, Value> = serde_json::from_value(json!(receipt))
+            .expect("serialize ok receipt");
+        rt.store
+            .append(
+                &rt.store.journal_path(&parent.task_id),
+                "review.receipt",
+                receipt_map,
+            )
+            .expect("append ok receipt");
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&parent.task_id) {
+            rt.cache_task_snapshot(&parent.task_id, rebuilt);
+        }
+        commit_checkpoint(
+            &rt.store,
+            &verifier.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "looks good".into(),
+                turn_count: verifier.turn_count,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("verifier ckpt");
+        let finished_verifier = rt
+            .store
+            .rebuild_task_snapshot(&verifier.task_id)
+            .expect("rebuild verifier");
+        rt.cache_task_snapshot(&verifier.task_id, finished_verifier.clone());
+
+        rt.dispatch_table_driven_outcome_notification(&finished_verifier);
+
+        let parent_after = rt.get_task(&parent.task_id).expect("parent after").snapshot;
+        assert_eq!(
+            parent_after.status,
+            ha_types::TaskStatus::Queued,
+            "lead must be woken immediately on verifier verdict=ok"
+        );
+        let board = rt.read_scoped_board_filtered(crate::swarm_board::ScopedBoardQuery {
+            project_id: &proj_id,
+            root_task_id: None,
+            since: None,
+            seqs: None,
+            limit: 20,
+            include_roster: false,
+            kind_filter: None,
+            from_task_id_filter: None,
+            board_filter: None,
+            viewer_mentions: None,
+        });
+        let msgs = board["messages"].as_array().expect("messages");
+        assert!(
+            msgs.iter().any(|m| {
+                m["kind"] == "done"
+                    && m["outcome"] == "verified_ok"
+                    && m["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("rcpt-ok-1") && t.contains("verdict=ok"))
+                    && m["mentions"].as_array().is_some_and(|arr| {
+                        arr.iter().any(|v| v == "lead")
+                    })
+            }),
+            "scoped board must post verified done mentioning @lead with receipt; got {board}"
+        );
+    }
+
+    #[test]
+    fn l0_worker_done_with_no_verifier_wakes_lead_directly() {
+        let (_tmp, rt, proj_id, explicit_key, implicit_key, ws_str, parent) = setup_swarm_fixture();
+        let worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "L0 Quick Worker".into(),
+                    directive: "quick fix".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ticket_id: Some("tkt-3r-4".into()),
+                    workspace_cwd: Some(ws_str),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("worker")
+            .snapshot;
+
+        commit_checkpoint(
+            &rt.store,
+            &worker.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "quick fix done".into(),
+                turn_count: worker.turn_count,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("worker ckpt");
+        let finished_worker = rt
+            .store
+            .rebuild_task_snapshot(&worker.task_id)
+            .expect("rebuild worker");
+        rt.cache_task_snapshot(&worker.task_id, finished_worker.clone());
+
+        rt.dispatch_table_driven_outcome_notification(&finished_worker);
+
+        let parent_after = rt.get_task(&parent.task_id).expect("parent after").snapshot;
+        assert_eq!(
+            parent_after.status,
+            ha_types::TaskStatus::Queued,
+            "L0 worker with no verifier must wake lead directly"
+        );
+        let board = rt.read_scoped_board_filtered(crate::swarm_board::ScopedBoardQuery {
+            project_id: &proj_id,
+            root_task_id: None,
+            since: None,
+            seqs: None,
+            limit: 20,
+            include_roster: false,
+            kind_filter: None,
+            from_task_id_filter: None,
+            board_filter: None,
+            viewer_mentions: None,
+        });
+        let msgs = board["messages"].as_array().expect("messages");
+        assert!(
+            msgs.iter().any(|m| {
+                m["kind"] == "done"
+                    && m["outcome"] == "succeeded"
+                    && m["mentions"].as_array().is_some_and(|arr| {
+                        arr.iter().any(|v| v == explicit_key.as_str())
+                    })
+            }),
+            "scoped board must post done mentioning issuer directly; got {board}"
+        );
+    }
+
+    #[test]
+    fn verifier_failure_routes_to_lead_direct_even_with_worker_or_prior_ok_receipt() {
+        // Case A: Verifier fails with no receipt and a sibling Worker present -> Lead direct, NOT Worker rework.
+        {
+            let (_tmp, rt, proj_id, explicit_key, implicit_key, ws_str, parent) =
+                setup_swarm_fixture();
+            let worker = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: "Worker Sibling".into(),
+                        directive: "implement".into(),
+                        project_id: Some(proj_id.clone()),
+                        creator_id: Some(explicit_key.clone()),
+                        initial_owner: Some(implicit_key.clone()),
+                        agent_key: Some(implicit_key.clone()),
+                        parent_task_id: Some(parent.task_id.clone()),
+                        subagent_role: Some(SubagentRole::Worker),
+                        ticket_id: Some("tkt-vfail-a".into()),
+                        workspace_cwd: Some(ws_str.clone()),
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .expect("worker")
+                .snapshot;
+            commit_checkpoint(
+                &rt.store,
+                &worker.task_id,
+                CommitCheckpointInput {
+                    outcome: "succeeded".into(),
+                    summary: "done".into(),
+                    turn_count: worker.turn_count,
+                    compressed: None,
+                    recovery_state: None,
+                },
+            )
+            .expect("worker ckpt");
+            if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&worker.task_id) {
+                rt.cache_task_snapshot(&worker.task_id, rebuilt);
+            }
+
+            let verifier = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: "Verifier Crash".into(),
+                        directive: "review".into(),
+                        project_id: Some(proj_id.clone()),
+                        creator_id: Some(explicit_key),
+                        initial_owner: Some(implicit_key.clone()),
+                        agent_key: Some(implicit_key),
+                        parent_task_id: Some(parent.task_id.clone()),
+                        subagent_role: Some(SubagentRole::Reviewer),
+                        ticket_id: Some("tkt-vfail-a".into()),
+                        workspace_cwd: Some(ws_str),
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .expect("verifier")
+                .snapshot;
+            rt.store
+                .append(
+                    &rt.store.journal_path(&verifier.task_id),
+                    "task.failed",
+                    BTreeMap::from([
+                        ("code".into(), json!("provider.error")),
+                        ("message".into(), json!("verifier crashed before receipt")),
+                    ]),
+                )
+                .expect("fail verifier");
+            let failed_verifier = rt
+                .store
+                .rebuild_task_snapshot(&verifier.task_id)
+                .expect("rebuild failed verifier");
+            rt.cache_task_snapshot(&verifier.task_id, failed_verifier.clone());
+
+            rt.dispatch_table_driven_outcome_notification(&failed_verifier);
+
+            let worker_after = rt.get_task(&worker.task_id).expect("worker after").snapshot;
+            let parent_after = rt.get_task(&parent.task_id).expect("parent after").snapshot;
+            assert_ne!(
+                worker_after.status,
+                ha_types::TaskStatus::Queued,
+                "verifier failure must NOT send Worker into rework"
+            );
+            assert_eq!(
+                parent_after.status,
+                ha_types::TaskStatus::Queued,
+                "verifier failure must wake Lead directly"
+            );
+        }
+
+        // Case B: Verifier had a prior ok receipt, then fails -> Lead direct (outcome=failed), NOT NotifyLeadVerified.
+        {
+            let (_tmp, rt, proj_id, explicit_key, implicit_key, ws_str, parent) =
+                setup_swarm_fixture();
+            let verifier = rt
+                .create_task(
+                    TaskCreateInput {
+                        title: "Verifier Prior Ok Then Fail".into(),
+                        directive: "review".into(),
+                        project_id: Some(proj_id.clone()),
+                        creator_id: Some(explicit_key.clone()),
+                        initial_owner: Some(implicit_key.clone()),
+                        agent_key: Some(implicit_key),
+                        parent_task_id: Some(parent.task_id.clone()),
+                        subagent_role: Some(SubagentRole::Reviewer),
+                        ticket_id: Some("tkt-vfail-b".into()),
+                        workspace_cwd: Some(ws_str),
+                        ..Default::default()
+                    },
+                    false,
+                    crate::CreateTrustLevel::Internal,
+                )
+                .expect("verifier")
+                .snapshot;
+            let receipt = ha_types::ReviewReceipt {
+                receipt_id: "rcpt-stale-ok".into(),
+                review_ticket_id: None,
+                reviewer_task_id: verifier.task_id.clone(),
+                reviewed_task_id: Some(parent.task_id.clone()),
+                reviewed_delivery_version: Some(parent.delivery_version),
+                reviewer_agent_key: explicit_key,
+                reviewer_provider: None,
+                reviewer_model: None,
+                verdict: "ok".into(),
+                summary: "earlier round ok".into(),
+                report_path: None,
+                issued_at: chrono::Utc::now().to_rfc3339(),
+            };
+            let receipt_map: BTreeMap<String, Value> =
+                serde_json::from_value(json!(receipt)).expect("serialize ok receipt");
+            rt.store
+                .append(
+                    &rt.store.journal_path(&parent.task_id),
+                    "review.receipt",
+                    receipt_map,
+                )
+                .expect("append prior ok receipt");
+            if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&parent.task_id) {
+                rt.cache_task_snapshot(&parent.task_id, rebuilt);
+            }
+            rt.store
+                .append(
+                    &rt.store.journal_path(&verifier.task_id),
+                    "task.failed",
+                    BTreeMap::from([
+                        ("code".into(), json!("provider.error")),
+                        ("message".into(), json!("verifier crashed on rerun")),
+                    ]),
+                )
+                .expect("fail verifier");
+            let failed_verifier = rt
+                .store
+                .rebuild_task_snapshot(&verifier.task_id)
+                .expect("rebuild failed verifier");
+            rt.cache_task_snapshot(&verifier.task_id, failed_verifier.clone());
+
+            rt.dispatch_table_driven_outcome_notification(&failed_verifier);
+
+            let parent_after = rt.get_task(&parent.task_id).expect("parent after").snapshot;
+            assert_eq!(
+                parent_after.status,
+                ha_types::TaskStatus::Queued,
+                "failed verifier must wake Lead directly"
+            );
+            let board = rt.read_scoped_board_filtered(crate::swarm_board::ScopedBoardQuery {
+                project_id: &proj_id,
+                root_task_id: None,
+                since: None,
+                seqs: None,
+                limit: 20,
+                include_roster: false,
+                kind_filter: None,
+                from_task_id_filter: None,
+                board_filter: None,
+                viewer_mentions: None,
+            });
+            let msgs = board["messages"].as_array().expect("messages");
+            assert!(
+                msgs.iter().any(|m| m["kind"] == "done" && m["outcome"] == "failed"),
+                "failed verifier must NOT emit verified_ok; got {board}"
+            );
+            assert!(
+                !msgs.iter().any(|m| m["outcome"] == "verified_ok"),
+                "failed verifier with prior ok receipt must never emit verified_ok; got {board}"
+            );
+        }
+    }
+
+    #[test]
+    fn cross_ticket_worker_does_not_route_to_unrelated_ticket_verifier() {
+        let (_tmp, rt, proj_id, explicit_key, implicit_key, ws_str, parent) = setup_swarm_fixture();
+        let verifier_tkt1 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Verifier Tkt1".into(),
+                    directive: "review tkt-1".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Reviewer),
+                    ticket_id: Some("tkt-1".into()),
+                    workspace_cwd: Some(ws_str.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("verifier tkt1")
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&verifier_tkt1.task_id),
+                "task.waiting",
+                BTreeMap::from([("reason".into(), json!("waiting tkt-1"))]),
+            )
+            .expect("park verifier tkt1");
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&verifier_tkt1.task_id) {
+            rt.cache_task_snapshot(&verifier_tkt1.task_id, rebuilt);
+        }
+
+        let worker_tkt2 = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "L0 Worker Tkt2".into(),
+                    directive: "finish tkt-2".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit_key),
+                    initial_owner: Some(implicit_key.clone()),
+                    agent_key: Some(implicit_key),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ticket_id: Some("tkt-2".into()),
+                    workspace_cwd: Some(ws_str),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("worker tkt2")
+            .snapshot;
+        commit_checkpoint(
+            &rt.store,
+            &worker_tkt2.task_id,
+            CommitCheckpointInput {
+                outcome: "succeeded".into(),
+                summary: "tkt-2 done".into(),
+                turn_count: worker_tkt2.turn_count,
+                compressed: None,
+                recovery_state: None,
+            },
+        )
+        .expect("worker tkt2 ckpt");
+        let finished_tkt2 = rt
+            .store
+            .rebuild_task_snapshot(&worker_tkt2.task_id)
+            .expect("rebuild tkt2");
+        rt.cache_task_snapshot(&worker_tkt2.task_id, finished_tkt2.clone());
+
+        rt.dispatch_table_driven_outcome_notification(&finished_tkt2);
+
+        let verifier_after = rt
+            .get_task(&verifier_tkt1.task_id)
+            .expect("verifier after")
+            .snapshot;
+        let parent_after = rt.get_task(&parent.task_id).expect("parent after").snapshot;
+        assert_ne!(
+            verifier_after.status,
+            ha_types::TaskStatus::Queued,
+            "tkt-2 worker must NOT wake tkt-1 verifier"
+        );
+        assert_eq!(
+            parent_after.status,
+            ha_types::TaskStatus::Queued,
+            "tkt-2 worker with no matching verifier must wake Lead directly"
         );
     }
 }

@@ -1778,11 +1778,17 @@ impl KernelRuntime {
             } else {
                 !implicit_live_ids.is_empty()
             };
+            let has_active_scoped_board = self.has_active_scoped_board(proj_id);
+            let effective_has_inflight = if role_is_coordinator && has_active_scoped_board {
+                false
+            } else {
+                has_inflight
+            };
             let proj_mode = ha_operators::fsm::evaluate_turn_context_inflight_projection(
                 role_is_coordinator,
                 role_is_implicit_root,
                 snap.is_design_member(),
-                has_inflight,
+                effective_has_inflight,
                 has_human_followup_input,
             );
             let tail_digest = match proj_mode {
@@ -2015,7 +2021,11 @@ impl KernelRuntime {
                             assembled.layout.frozen_len,
                             board_delta,
                         );
-                        let _ = self.record_task_board_cursor(task_id, head_seq);
+                        if let Err(err) = self.record_task_board_cursor(task_id, head_seq) {
+                            eprintln!(
+                                "[context] record_task_board_cursor failed task={task_id}: {err}"
+                            );
+                        }
                     }
                 }
             }
@@ -2180,12 +2190,13 @@ impl KernelRuntime {
                                     .unwrap_or_else(|| ha_types::project_id_from_agent_key(ak));
                                 let inflight =
                                     self.collect_project_inflight_tasks(task_id, proj_id);
+                                let has_active_scoped_board = self.has_active_scoped_board(proj_id);
                                 let mode =
                                     ha_operators::fsm::evaluate_turn_context_inflight_projection(
                                         true,
                                         false,
                                         false,
-                                        !inflight.is_empty(),
+                                        !inflight.is_empty() && !has_active_scoped_board,
                                         spec.can_trigger_goal_update,
                                     );
                                 let history =
@@ -4358,7 +4369,7 @@ mod checkpoint_version_transition_tests {
             )
             .await
             .expect("ug-1");
-        assert!(res1.ok && res1.output.contains("\"atomicCompactionScheduled\":true"));
+        assert!(res1.ok && !res1.output.contains("\"atomicCompactionScheduled\":true"));
         let res2 = rt
             .handle_kernel_tool_in_live_turn(
                 &tid,
@@ -4370,18 +4381,43 @@ mod checkpoint_version_transition_tests {
             )
             .await
             .expect("ug-2");
-        assert!(res2.ok);
+        assert!(res2.ok && !res2.output.contains("\"atomicCompactionScheduled\":true"));
         {
             let st = rt.read_scheduler();
-            let pending = st
-                .pending_atomic_checkpoint_saves
-                .get(&tid)
-                .expect("pending atomic save");
-            assert!(pending.defer_on_steering);
-            assert!(pending.from_goal_update);
-            assert_eq!(pending.goal_id.as_deref(), Some("goal:B"));
-            assert_eq!(pending.next_goal_hint.as_deref(), Some("Second update"));
+            assert!(
+                !st.pending_atomic_checkpoint_saves.contains_key(&tid),
+                "routine update_goal must NOT schedule forced cold compaction"
+            );
         }
+        let board_after_ug2 = rt.read_scoped_board_filtered(crate::swarm_board::ScopedBoardQuery {
+            project_id: "proj-gc",
+            root_task_id: None,
+            since: None,
+            seqs: None,
+            limit: 20,
+            include_roster: false,
+            kind_filter: None,
+            from_task_id_filter: None,
+            board_filter: None,
+            viewer_mentions: None,
+        });
+        let board_msgs = board_after_ug2["messages"].as_array().expect("board messages");
+        assert!(
+            board_msgs.iter().any(|m| {
+                m["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("goal:A") && t.contains("First update"))
+            }),
+            "update_goal must post goal:A to Scoped Board: {board_after_ug2}"
+        );
+        assert!(
+            board_msgs.iter().any(|m| {
+                m["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("goal:B") && t.contains("Second update"))
+            }),
+            "update_goal must post goal:B to Scoped Board: {board_after_ug2}"
+        );
         // Explicit checkpoint.save overwrites from_goal_update placeholder, and a later update_goal preserves it.
         rt.write_scheduler().pending_atomic_checkpoint_saves.insert(
             tid.clone(),
@@ -4438,6 +4474,128 @@ mod checkpoint_version_transition_tests {
         assert!(rt.has_unseen_human_steering_after(&tid, before_seq, 0));
         let after_seq = rt.store.replay(&jp).last().map(|e| e.seq).unwrap_or(0);
         assert!(!rt.has_unseen_human_steering_after(&tid, after_seq, 0));
+
+        ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
+    }
+
+    #[tokio::test]
+    async fn active_scoped_board_replaces_inflight_tasks_with_delta_tail_and_roster() {
+        let dir = PathBuf::from(ha_types::test_tmp_root()).join(format!(
+            "ctx-scoped-board-tail-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let ws_dir = dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).expect("ws");
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("SB Tail WS", ws_dir.to_str().unwrap(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        let exp_key = ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit);
+        let imp_key = ha_types::agent_key_for_project(&proj_id, ConsoleAgentRole::Implicit);
+
+        let exp = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Lead Coord".into(),
+                    directive: "coordinate".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some("user".into()),
+                    initial_owner: Some(exp_key.clone()),
+                    agent_key: Some(exp_key.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create explicit")
+            .snapshot;
+        let worker = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Worker Task".into(),
+                    directive: "implement".into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(exp_key.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    parent_task_id: Some(exp.task_id.clone()),
+                    subagent_role: Some(ha_types::SubagentRole::Worker),
+                    ticket_id: Some("tkt-sb-ctx-1".into()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().into()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .expect("create worker")
+            .snapshot;
+        rt.store
+            .append(
+                &rt.store.journal_path(&worker.task_id),
+                "task.started",
+                BTreeMap::from([("holder".into(), json!(imp_key))]),
+            )
+            .expect("start worker");
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&worker.task_id) {
+            rt.cache_task_snapshot(&worker.task_id, rebuilt);
+        }
+        rt.write_scheduler().active.insert(worker.task_id.clone());
+
+        rt.post_scoped_board_message(crate::swarm_board::ScopedBoardPostInput {
+            project_id: &proj_id,
+            root_task_id: Some(&exp.task_id),
+            ticket_id: Some("tkt-sb-ctx-1"),
+            from_task_id: Some(&worker.task_id),
+            from_name: "Worker Task",
+            from_role: "worker",
+            kind: "post",
+            text: "[目标更新 goal:SB · active · append] 完成看板直连",
+            explicit_mentions: &[],
+            issuer: Some(&imp_key),
+            goal: Some("完成看板直连"),
+            outcome: Some("active"),
+            is_cross_project_ticket: false,
+            wake_targets: false,
+        })
+        .expect("post goal update on scoped board");
+
+        let exp_snap = rt.store.rebuild_task_snapshot(&exp.task_id).expect("exp snap");
+        let (msgs, layout, _) = rt
+            .assemble_context(&exp.task_id, &exp_snap, &exp_key, ConsoleAgentRole::Explicit, None)
+            .expect("assemble context with scoped board");
+        for (idx, m) in msgs[..layout.frozen_len].iter().enumerate() {
+            assert!(
+                !m.content.contains("<swarm-board-delta "),
+                "frozen prefix msg[{idx}] must NOT contain <swarm-board-delta>"
+            );
+        }
+        let tail = msgs[layout.frozen_len..]
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            tail.contains("<swarm-board-delta ") && tail.contains("Active Roster:"),
+            "tail must include <swarm-board-delta> with Active Roster: {tail}"
+        );
+        assert!(
+            tail.contains("role=worker") && tail.contains("ticket=tkt-sb-ctx-1"),
+            "roster must include role and ticketId: {tail}"
+        );
+        assert!(
+            tail.contains("完成看板直连"),
+            "delta tail must include goal update entry: {tail}"
+        );
+        assert!(
+            !tail.contains("<inflight-project-tasks "),
+            "duplicate <inflight-project-tasks> must be skipped when active Scoped Board exists: {tail}"
+        );
 
         ha_store::remove_dir_all_if_exists(&dir).expect("cleanup temp dir");
     }
