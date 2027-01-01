@@ -33,6 +33,7 @@ pub async fn health(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
         "version": KERNEL_VERSION,
         "bootReady": boot_ready,
         "booting": !boot_ready,
+        "fullHydrationComplete": rt.full_hydration_complete.load(Ordering::SeqCst),
         "tasks": tasks,
         "nodeId": rt.node_id,
         "role": rt.role,

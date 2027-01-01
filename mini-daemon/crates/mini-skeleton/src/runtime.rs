@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -76,16 +76,20 @@ pub struct MiniRuntime {
     pub rcc_config: ArcSwap<Option<RccConfigFile>>,
     pub boot_report: Mutex<BootRecoveryReport>,
     pub boot_ready: AtomicBool,
+    pub full_hydration_complete: AtomicBool,
+    pub zterm_relay_host_connected: AtomicBool,
     pub restarting_freeze: AtomicBool,
     pub tasks_version: AtomicU64,
     pub queue_notify: Arc<Notify>,
     pub resumed_task_ids: Arc<Mutex<BTreeSet<String>>>,
     pub node_id: String,
     pub role: String,
+    pub gateway_port: AtomicU16,
     pub started_at_ms: u64,
     watcher_handle: Mutex<Option<JoinHandle<()>>>,
     pump_handle: Mutex<Option<JoinHandle<()>>>,
     lazy_handle: Mutex<Option<JoinHandle<()>>>,
+    relay_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MiniRuntime {
@@ -127,16 +131,13 @@ impl MiniRuntime {
         };
 
         let cluster = store.load_cluster_state().unwrap_or_default();
-        let node_id = if cluster.local_node_id.is_empty() {
-            format!("local-{}", std::process::id())
-        } else {
-            cluster.local_node_id
-        };
-        let role = if cluster.role.is_empty() {
-            "primary".to_string()
-        } else {
-            cluster.role
-        };
+        let (file_node_id, file_role) = crate::zterm_relay::load_node_identity(&config.data_root);
+        let node_id = file_node_id
+            .or_else(|| (!cluster.local_node_id.is_empty()).then_some(cluster.local_node_id))
+            .unwrap_or_else(|| format!("local-{}", std::process::id()));
+        let role = file_role
+            .or_else(|| (!cluster.role.is_empty()).then_some(cluster.role))
+            .unwrap_or_else(|| "primary".to_string());
 
         Ok(Arc::new(Self {
             config,
@@ -150,16 +151,20 @@ impl MiniRuntime {
             rcc_config: ArcSwap::from_pointee(rcc_cfg),
             boot_report: Mutex::new(BootRecoveryReport::default()),
             boot_ready: AtomicBool::new(false),
+            full_hydration_complete: AtomicBool::new(false),
+            zterm_relay_host_connected: AtomicBool::new(false),
             restarting_freeze: AtomicBool::new(false),
             tasks_version: AtomicU64::new(1),
             queue_notify: Arc::new(Notify::new()),
             resumed_task_ids: Arc::new(Mutex::new(BTreeSet::new())),
             node_id,
             role,
+            gateway_port: AtomicU16::new(10086),
             started_at_ms: now_ms(),
             watcher_handle: Mutex::new(watcher),
             pump_handle: Mutex::new(None),
             lazy_handle: Mutex::new(None),
+            relay_handle: Mutex::new(None),
         }))
     }
 
@@ -301,6 +306,77 @@ impl MiniRuntime {
                     Ok(Err(err)) => log_warn("lazy aux ledger hydration failed", err),
                     Err(err) => log_warn("lazy aux ledger task join failed", err),
                 }
+                // Background zero-loss scan for older non-terminal tasks + per-project recent history.
+                let cold_t0 = now_ms();
+                let store_cold = Arc::clone(&rt_bg.store);
+                let decl_cold = Arc::clone(&rt_bg.declarative);
+                let already_loaded: BTreeSet<String> =
+                    rt_bg.store.snapshot().tasks.keys().cloned().collect();
+                match tokio::task::spawn_blocking(move || {
+                    let (non_term, proj_hist) = store_cold
+                        .build_cold_recovery_and_project_tail_snapshot(
+                            &already_loaded,
+                            20,
+                            400,
+                            crate::projection::fold_legacy_journal_entry,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let mut nt_map: BTreeMap<String, TaskSnapshot> = non_term
+                        .into_iter()
+                        .map(|t| (t.task_id.clone(), t))
+                        .collect();
+                    let (cold_report, cold_resumed) =
+                        recover_task_map(&mut nt_map, &store_cold, &decl_cold)?;
+                    let recovered_list: Vec<TaskSnapshot> = nt_map.into_values().collect();
+                    Ok::<_, String>((recovered_list, proj_hist, cold_report, cold_resumed))
+                })
+                .await
+                {
+                    Ok(Ok((recovered_nt, proj_hist, cold_report, cold_resumed))) => {
+                        let nt_count = recovered_nt.len();
+                        let hist_count = proj_hist.len();
+                        rt_bg.store.merge_cold_tasks_in_memory(recovered_nt);
+                        rt_bg.store.merge_cold_tasks_in_memory(proj_hist);
+                        if let Ok(mut guard) = rt_bg.boot_report.lock() {
+                            guard.requeued_tasks += cold_report.requeued_tasks;
+                            guard.quarantined_tasks.extend(cold_report.quarantined_tasks);
+                            guard.skipped_corrupt_lines += cold_report.skipped_corrupt_lines;
+                        }
+                        if let Ok(mut guard) = rt_bg.resumed_task_ids.lock() {
+                            guard.extend(cold_resumed);
+                        }
+                        rt_bg.full_hydration_complete.store(true, Ordering::SeqCst);
+                        rt_bg.sync_active_tasks_index();
+                        let ver = rt_bg.bump_tasks_version();
+                        let total_loaded = rt_bg.store.snapshot().tasks.len();
+                        if let Err(err) = rt_bg.sse.publish(
+                            "boot.hydrated",
+                            EventScope::default(),
+                            &json!({
+                                "tasksVersion": ver,
+                                "nonTerminalRecovered": nt_count,
+                                "projectHistoryLoaded": hist_count,
+                                "totalLoaded": total_loaded,
+                                "elapsedMs": now_ms().saturating_sub(cold_t0),
+                            }),
+                        ) {
+                            log_warn("publish boot.hydrated sse", err);
+                        }
+                        eprintln!(
+                            "[mini-daemon] background full task hydration complete in {}ms (non_terminal={nt_count}, project_history={hist_count}, total_loaded={total_loaded})",
+                            now_ms().saturating_sub(cold_t0)
+                        );
+                        rt_bg.queue_notify.notify_one();
+                    }
+                    Ok(Err(err)) => {
+                        log_warn("background cold task hydration failed", err);
+                        rt_bg.full_hydration_complete.store(true, Ordering::SeqCst);
+                    }
+                    Err(err) => {
+                        log_warn("background cold task hydration join failed", err);
+                        rt_bg.full_hydration_complete.store(true, Ordering::SeqCst);
+                    }
+                }
                 eprintln!(
                     "[mini-daemon] lazy aux hydration complete in {}ms",
                     now_ms().saturating_sub(lazy_t0)
@@ -399,8 +475,32 @@ impl MiniRuntime {
             .unwrap_or_default()
     }
 
+    pub fn gateway_port(&self) -> u16 {
+        self.gateway_port.load(Ordering::Relaxed)
+    }
+
+    pub fn set_gateway_port(&self, port: u16) {
+        self.gateway_port.store(port, Ordering::Relaxed);
+    }
+
+    pub fn set_relay_handle(&self, handle: JoinHandle<()>) {
+        if let Ok(mut guard) = self.relay_handle.lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    pub fn abort_relay(&self) {
+        self.zterm_relay_host_connected.store(false, Ordering::Relaxed);
+        if let Ok(mut guard) = self.relay_handle.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+    }
+
     /// Persist currently live non-archived task IDs (plus pause/gate-protected IDs)
-    /// into `active-tasks-index.json`.
+    /// into `active-tasks-index.json`. Before `full_hydration_complete` finishes, unions with
+    /// existing on-disk index entries so hot boot NEVER drops older active tasks.
     pub fn sync_active_tasks_index(&self) {
         let mut ids: BTreeSet<String> = self
             .store
@@ -416,6 +516,9 @@ impl MiniRuntime {
             })
             .map(|t| t.task_id.clone())
             .collect();
+        if !self.full_hydration_complete.load(Ordering::SeqCst) {
+            ids.extend(self.store.load_active_task_ids());
+        }
         ids.extend(self.store.collect_protected_pause_and_gate_task_ids());
         let sorted: Vec<String> = ids.into_iter().collect();
         if let Err(err) = self.store.save_active_task_ids(&sorted) {
@@ -649,6 +752,12 @@ impl MiniRuntime {
     }
 
     pub async fn shutdown(&self) {
+        self.zterm_relay_host_connected.store(false, Ordering::Relaxed);
+        if let Ok(mut guard) = self.relay_handle.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
         if let Ok(mut guard) = self.lazy_handle.lock() {
             if let Some(handle) = guard.take() {
                 handle.abort();
