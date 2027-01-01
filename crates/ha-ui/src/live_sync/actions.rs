@@ -1944,6 +1944,17 @@ pub fn ingest_sse_event(
             });
         });
         when(!inline_stale_version, || {
+            let (live_used, live_limit, _) = store.resolve_active_context_usage();
+            when(live_used > 0, || {
+                store.provider_model.context_used_tokens =
+                    u32::try_from(live_used).unwrap_or(u32::MAX);
+                when(live_limit > 0, || {
+                    store.provider_model.context_limit_tokens =
+                        u32::try_from(live_limit).unwrap_or(262_144);
+                });
+            });
+        });
+        when(!inline_stale_version, || {
         on_some(
             val.get("planSteps")
                 .or_else(|| val.get("plan_steps"))

@@ -3387,6 +3387,60 @@ impl UiV2AppStore {
         )
     }
 
+    /// Resolves `(used_tokens, limit_tokens, pct)` for the currently focused execution:
+    /// prefers live `task_live_telemetry.last_request_input_tokens` for the focused drill/worker
+    /// or latest live own root task, falling back to `provider_model.context_used_tokens`.
+    pub fn resolve_active_context_usage(&self) -> (u64, u64, u64) {
+        let fallback_used = u64::from(self.provider_model.context_used_tokens);
+        let fallback_limit = u64::from(self.provider_model.context_limit_tokens);
+        let target_tid = if self.scene == PrimaryScene::ImplicitReadonlyDrill {
+            self.active_drill_task_id.as_deref()
+        } else if self.session_subview == "workers" && !self.active_worker_focus.is_empty() {
+            Some(self.active_worker_focus.as_str())
+        } else {
+            let pid = self.active_project_id.as_str();
+            let ak_str = self.active_agent_key.as_str();
+            let sid = self.active_session_id.as_str();
+            let is_ceo = self.is_ceo_agent_key(ak_str);
+            self.sse_store
+                .tasks()
+                .values()
+                .filter(|t| {
+                    t.status.is_live()
+                        && !t.archived
+                        && t.parent_task_id.is_none()
+                        && t.subagent_role.is_none()
+                        && (t.agent_key.as_deref() == Some(ak_str)
+                            || t.current_owner.as_deref() == Some(ak_str))
+                        && if is_ceo {
+                            true
+                        } else {
+                            self.task_belongs_to_session(t, ak_str, pid, sid)
+                        }
+                })
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+                .map(|t| t.task_id.as_str())
+        };
+        let (used, limit) = target_tid
+            .and_then(|tid| self.task_live_telemetry.get(tid))
+            .filter(|tele| tele.last_request_input_tokens > 0)
+            .map(|tele| {
+                let win = if tele.context_window_tokens > 0 {
+                    tele.context_window_tokens
+                } else {
+                    fallback_limit
+                };
+                (tele.last_request_input_tokens, win)
+            })
+            .unwrap_or((fallback_used, fallback_limit));
+        let pct = if limit == 0 {
+            0
+        } else {
+            (used.saturating_mul(100) / limit).min(100)
+        };
+        (used, limit, pct)
+    }
+
     pub fn session_has_live_execution(&self, agent_key: &str, session_id: &str) -> bool {
         let ak = agent_key.trim();
         if ak.is_empty() {
