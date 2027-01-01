@@ -47,7 +47,7 @@ fn setup_runtime(tmp: &TempRunDir) -> (Arc<KernelRuntime>, String, String, Strin
         provider: Some("fake".into()),
         ..Default::default()
     }));
-    let rt = KernelRuntime::new(cfg, false);
+    let rt = KernelRuntime::new(cfg, true);
     let ws = rt.create_workspace_with_machine(
         "DurableGovSuite",
         tmp.ws_dir.to_str().expect("ws path"),
