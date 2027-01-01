@@ -52,7 +52,6 @@ pub struct StreamCanvasViewModel<'a> {
     pub session_strip_items: Vec<crate::store::ChatSessionSummary>,
     pub session_filter_query: &'a str,
     pub session_subview: &'a str,
-    pub active_worker_focus: &'a str,
     pub session_worker_tasks: Vec<&'a TaskSnapshot>,
     pub board_notes_count: usize,
     pub embedded_board_html: String,
@@ -421,7 +420,6 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         session_strip_items,
         session_filter_query: &store.session_filter_query,
         session_subview: &store.session_subview,
-        active_worker_focus: &store.active_worker_focus,
         session_worker_tasks: {
             let mut lane_tasks: Vec<&TaskSnapshot> = all_tasks
                 .iter()
@@ -445,7 +443,9 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
             })
             .count(),
         embedded_board_html: mux::mux2_lazy(
-            store.session_subview == "board",
+            store.session_subview == "board"
+                || store.session_subview == "orchestrator"
+                || store.session_subview == "workers",
             store,
             |s| crate::chips::project_global_panels_chip::render_embedded_board_panel(s),
             |_| String::new(),
@@ -2593,7 +2593,7 @@ fn render_active_live_inline_turns(vm: &StreamCanvasViewModel<'_>) -> String {
                             let overflow = mux::mux2_lazy(
                                 tile_total > max_tiles,
                                 (),
-                                |_| format!(r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="workers">查看全部 {tile_total} 个进行中任务 ›</button>"#),
+                                |_| format!(r#"<button type="button" class="v2-live-inline-more-btn" data-session-subview="board">在 Board 查看全部 {tile_total} 个进行中任务 ›</button>"#),
                                 |_| String::new(),
                             );
                             format!(r#"<div class="v2-live-capsule-summary">{summary_text}</div><div class="v2-live-tile-grid v2-live-capsule-list">{grid_items}</div>{overflow}"#)
@@ -4066,22 +4066,6 @@ fn render_scene_approvals(vm: &StreamCanvasViewModel<'_>) -> String {
     )
 }
 
-fn worker_overview_note(task: &TaskSnapshot) -> String {
-    let raw = task
-        .progress_note
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(task.title.trim());
-    let line = raw.lines().next().unwrap_or("").trim();
-    let clipped: String = line.chars().take(88).collect();
-    mux::mux2_owned(
-        line.chars().count() > 88,
-        format!("{clipped}…"),
-        clipped,
-    )
-}
-
 fn session_task_is_working(
     vm: &StreamCanvasViewModel<'_>,
     task: &TaskSnapshot,
@@ -4106,32 +4090,17 @@ fn session_task_is_waiting(
     session_task_is_overview_live(vm, task) && !session_task_is_working(vm, task)
 }
 
-fn session_task_dot(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> &'static str {
-    let rt = vm.task_runtime_status.get(&task.task_id).copied();
-    task_effective_dot_css_class(task, rt)
-}
-
 fn session_task_status(vm: &StreamCanvasViewModel<'_>, task: &TaskSnapshot) -> &'static str {
     let rt = vm.task_runtime_status.get(&task.task_id).copied();
     task_effective_status_short_label(task, rt)
 }
 
-fn session_subview_counts(vm: &StreamCanvasViewModel<'_>) -> (usize, usize) {
+fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
     let working_count = vm
         .session_worker_tasks
         .iter()
         .filter(|t| session_task_is_working(vm, t))
         .count();
-    let orchestrator_count = vm
-        .session_worker_tasks
-        .iter()
-        .filter(|t| t.parent_task_id.is_none() && session_task_is_working(vm, t))
-        .count();
-    (orchestrator_count, working_count)
-}
-
-fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
-    let (orchestrator_count, working_count) = session_subview_counts(vm);
     let interactive_dot = mux::mux2(
         working_count > 0 || vm.session_has_live_task,
         r#"<span class="dot live" aria-hidden="true"></span>"#,
@@ -4143,15 +4112,15 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
         "TechMaster · 升级官",
         mux::mux2(vm.active_tech_master_mode, "技术大师", "交互 Agent"),
     );
+    let is_board_active = vm.session_subview == "board"
+        || vm.session_subview == "orchestrator"
+        || vm.session_subview == "workers";
     let rows = [
-        ("interactive", interactive_tab_label, None::<usize>),
-        ("orchestrator", "编排", Some(orchestrator_count)),
-        ("workers", "Workers", Some(working_count)),
-        ("board", "Board", Some(vm.board_notes_count)),
+        ("interactive", interactive_tab_label, None::<usize>, !is_board_active),
+        ("board", "Board", Some(vm.board_notes_count), is_board_active),
     ];
     let mut out = String::from(r#"<div class="session-view-tabs" role="tablist" aria-label="Session 视图">"#);
-    for (key, label, count) in rows {
-        let is_act = vm.session_subview == key;
+    for (key, label, count, is_act) in rows {
         let cls = mux::mux2(is_act, "session-view-tab is-active", "session-view-tab");
         let aria = mux::mux2(is_act, "true", "false");
         let dot = mux::mux2(key == "interactive", interactive_dot, "");
@@ -4187,84 +4156,10 @@ fn render_session_subview_tabs(vm: &StreamCanvasViewModel<'_>) -> String {
     out
 }
 
-fn worker_full_note(task: &TaskSnapshot) -> String {
-    let raw = task
-        .progress_note
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(task.title.trim());
-    raw.to_string()
-}
-
-fn render_session_stat_summary(working: usize, waiting: usize, done: usize) -> String {
-    format!(
-        r#"<div class="session-stat-summary" role="status"><span class="session-stat-pill"><span class="dot live" aria-hidden="true"></span>运行中 <strong>{working}</strong></span><span class="session-stat-sep">·</span><span class="session-stat-pill"><span class="dot wait" aria-hidden="true"></span>等待 <strong>{waiting}</strong></span><span class="session-stat-sep">·</span><span class="session-stat-pill"><span class="dot done" aria-hidden="true"></span>已完成 <strong>{done}</strong></span></div>"#
-    )
-}
-
 struct SessionHierarchyNode<'a> {
     task: &'a TaskSnapshot,
     is_external_anchor: bool,
     children: Vec<SessionHierarchyNode<'a>>,
-}
-
-fn origin_delegate_label(task: &TaskSnapshot) -> Option<String> {
-    mux::mux2_lazy(
-        task.parent_task_id.is_some(),
-        (),
-        |_| None,
-        |_| {
-            mux::mux_opt_lazy(
-                task.creator_id.as_deref().map(str::trim),
-                |creator| {
-                    mux::mux2_lazy(
-                        creator.is_empty()
-                            || creator.eq_ignore_ascii_case("user")
-                            || creator.eq_ignore_ascii_case("human"),
-                        (),
-                        |_| None,
-                        |_| {
-                            let row = ha_types::lookup_agent_role_identity_by_key(creator)?;
-                            Some(format!("由{}委托", row.display_name))
-                        },
-                    )
-                },
-                || task.creator_id.as_deref().and_then(|_| None),
-            )
-        },
-    )
-}
-
-fn short_task_title(task: &TaskSnapshot, max_chars: usize) -> String {
-    let raw = task.title.trim();
-    let clipped: String = raw.chars().take(max_chars).collect();
-    mux::mux2_owned(
-        raw.chars().count() > max_chars,
-        format!("{clipped}…"),
-        clipped,
-    )
-}
-
-fn task_telemetry_compact_str(tele: Option<&TaskLiveTelemetry>) -> Option<String> {
-    let t = tele?;
-    let mut parts = Vec::with_capacity(2);
-    let last_in = t.last_request_input_tokens;
-    let last_cached = t.last_request_cached_input_tokens;
-    let cache = mux::mux2_lazy(
-        last_in > 0 && last_cached > 0,
-        (),
-        |_| fmt_cache_pct_int(last_cached, last_in),
-        |_| fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens),
-    );
-    ha_types::circuit_ops::on_some(cache, |pct| parts.push(format!("命中 {pct}")));
-    ha_types::circuit_ops::on_some(
-        t.token_speed_tps()
-            .map(crate::store::format_token_speed_label)
-            .filter(|s| !s.is_empty()),
-        |spd| parts.push(spd),
-    );
-    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn build_session_hierarchy_trees<'a>(
@@ -4428,535 +4323,14 @@ fn build_session_hierarchy_trees<'a>(
     forest
 }
 
-fn collect_tree_flat_tasks<'a>(nodes: &[SessionHierarchyNode<'a>], out: &mut Vec<&'a TaskSnapshot>) {
-    for node in nodes {
-        mux::mux2_lazy(
-            !node.is_external_anchor,
-            (),
-            |_| out.push(node.task),
-            |_| (),
-        );
-        collect_tree_flat_tasks(&node.children, out);
-    }
-}
-
-fn count_descendants(node: &SessionHierarchyNode<'_>) -> (usize, usize, bool) {
-    let mut total = 0usize;
-    let mut running = 0usize;
-    for child in &node.children {
-        total += 1;
-        mux::mux2_lazy(
-            child.task.status == ha_types::TaskStatus::Running,
-            (),
-            |_| running += 1,
-            |_| (),
-        );
-        let (ct, cr, _) = count_descendants(child);
-        total += ct;
-        running += cr;
-    }
-    (total, running, total > 0)
-}
-
-fn render_hierarchy_row_relations(
-    vm: &StreamCanvasViewModel<'_>,
-    node: &SessionHierarchyNode<'_>,
-    live_ids: &std::collections::BTreeSet<&str>,
-    downstream_counts: &std::collections::BTreeMap<&str, usize>,
-) -> String {
-    let task = node.task;
-    let mut chips: Vec<String> = Vec::new();
-    let (desc_total, desc_running, has_desc) = count_descendants(node);
-    mux::mux2_lazy(has_desc, (), |_| {
-        chips.push(format!(
-            r#"<span class="session-tree-rel-chip">管理 {desc_running}/{desc_total} 个子任务</span>"#
-        ));
-    }, |_| ());
-    ha_types::circuit_ops::on_some(origin_delegate_label(task), |origin| {
-        chips.push(format!(
-            r#"<span class="session-tree-rel-chip">{}</span>"#,
-            escape_html(&origin)
-        ));
-    });
-    for dep_id in &task.depends_on {
-        let dep_task = vm.sse_store.get_task(dep_id);
-        let label = dep_task
-            .map(|dt| format!("依赖: {}", short_task_title(dt, 16)))
-            .unwrap_or_else(|| format!("依赖: {dep_id}"));
-        let attr = mux::mux2(
-            live_ids.contains(dep_id.as_str()),
-            "data-focus-worker",
-            "data-drill-task",
-        );
-        chips.push(format!(
-            r#"<span class="session-tree-rel-chip" {attr}="{}">{}</span>"#,
-            escape_html(dep_id),
-            escape_html(&label)
-        ));
-    }
-    ha_types::circuit_ops::on_some(
-        downstream_counts.get(task.task_id.as_str()).copied(),
-        |down_cnt| {
-            mux::mux2_lazy(down_cnt > 0, (), |_| {
-                chips.push(format!(
-                    r#"<span class="session-tree-rel-chip">被 {down_cnt} 个下游等待</span>"#
-                ));
-            }, |_| ());
-        },
-    );
-    mux::mux2_owned(
-        chips.is_empty(),
-        String::new(),
-        format!(r#"<span class="session-tree-rel">{}</span>"#, chips.join("")),
-    )
-}
-
-fn render_hierarchy_tree_row(
-    vm: &StreamCanvasViewModel<'_>,
-    node: &SessionHierarchyNode<'_>,
-    click_attr: &str,
-    live_ids: &std::collections::BTreeSet<&str>,
-    downstream_counts: &std::collections::BTreeMap<&str, usize>,
-) -> String {
-    let task = node.task;
-    let tid = escape_html(&task.task_id);
-    let title = escape_html(task.title.trim());
-    let note = escape_html(&worker_overview_note(task));
-    let (_, role_badge) = resolve_task_role_badge(task);
-    let dot = session_task_dot(vm, task);
-    let status = escape_html(session_task_status(vm, task));
-    let rel_html = render_hierarchy_row_relations(vm, node, live_ids, downstream_counts);
-    let tele_html = task_telemetry_compact_str(vm.task_live_telemetry.get(&task.task_id))
-        .map(|s| format!(r#"<span class="session-overview-telemetry">{}</span>"#, escape_html(&s)))
-        .unwrap_or_default();
-    let row_attr = mux::mux2(node.is_external_anchor, "data-drill-task", click_attr);
-    let row_cls = mux::mux2(
-        node.is_external_anchor,
-        "session-tree-anchor-row",
-        "session-overview-row",
-    );
-    format!(
-        r#"<button type="button" class="{row_cls}" {row_attr}="{tid}"><span class="dot {dot}" aria-hidden="true"></span><span class="session-overview-main"><span class="session-tree-head-line"><span class="session-overview-title">{title}</span><span class="session-overview-role">{role}</span></span>{rel_html}<span class="session-overview-note">{note}</span></span><span class="session-overview-right">{tele_html}<span class="session-overview-status">{status}</span></span></button>"#,
-        role = escape_html(role_badge),
-    )
-}
-
-fn render_hierarchy_tree_children(
-    vm: &StreamCanvasViewModel<'_>,
-    children: &[SessionHierarchyNode<'_>],
-    depth: usize,
-    click_attr: &str,
-    live_ids: &std::collections::BTreeSet<&str>,
-    downstream_counts: &std::collections::BTreeMap<&str, usize>,
-) -> String {
-    mux::mux2_lazy(
-        children.is_empty(),
-        (),
-        |_| String::new(),
-        |_| {
-            let mut out = String::from(r#"<div class="session-tree-children" role="group">"#);
-            let total = children.len();
-            for (idx, child) in children.iter().enumerate() {
-                let is_last = mux::mux2(idx + 1 == total, "true", "false");
-                let child_state = session_task_dot(vm, child.task);
-                out.push_str(&format!(
-                    r#"<div class="session-tree-branch" data-tree-depth="{depth}" data-last-child="{is_last}" data-tree-state="{child_state}"><span class="tree-join-node is-{child_state}" aria-hidden="true"></span>"#
-                ));
-                out.push_str(&render_hierarchy_tree_row(
-                    vm,
-                    child,
-                    click_attr,
-                    live_ids,
-                    downstream_counts,
-                ));
-                out.push_str(&render_hierarchy_tree_children(
-                    vm,
-                    &child.children,
-                    depth + 1,
-                    click_attr,
-                    live_ids,
-                    downstream_counts,
-                ));
-                out.push_str("</div>");
-            }
-            out.push_str("</div>");
-            out
-        },
-    )
-}
-
-fn render_session_hierarchy_tree_html(
-    vm: &StreamCanvasViewModel<'_>,
-    forest: &[SessionHierarchyNode<'_>],
-    live_tasks: &[&TaskSnapshot],
-    click_attr: &str,
-    empty_label: &str,
-) -> String {
-    mux::mux2_lazy(
-        forest.is_empty(),
-        (),
-        |_| format!(r#"<div class="session-empty-overview">{empty_label}</div>"#),
-        |_| {
-            let live_ids: std::collections::BTreeSet<&str> =
-                live_tasks.iter().map(|t| t.task_id.as_str()).collect();
-            let mut downstream_counts: std::collections::BTreeMap<&str, usize> =
-                std::collections::BTreeMap::new();
-            for t in live_tasks {
-                for dep in &t.depends_on {
-                    *downstream_counts.entry(dep.as_str()).or_insert(0) += 1;
-                }
-            }
-            let mut out = String::from(r#"<div class="session-tree-list">"#);
-            for root in forest {
-                let root_id = escape_html(&root.task.task_id);
-                let has_kids = mux::mux2(root.children.is_empty(), "false", "true");
-                out.push_str(&format!(
-                    r#"<div class="session-tree-group" data-tree-root="{root_id}" data-has-children="{has_kids}">"#
-                ));
-                out.push_str(&render_hierarchy_tree_row(
-                    vm,
-                    root,
-                    click_attr,
-                    &live_ids,
-                    &downstream_counts,
-                ));
-                out.push_str(&render_hierarchy_tree_children(
-                    vm,
-                    &root.children,
-                    1,
-                    click_attr,
-                    &live_ids,
-                    &downstream_counts,
-                ));
-                out.push_str("</div>");
-            }
-            out.push_str("</div>");
-            out
-        },
-    )
-}
-
-fn render_worker_focus_telemetry_bar(tele: Option<&TaskLiveTelemetry>) -> String {
-    mux::mux_opt_lazy(
-        tele,
-        |t| {
-            let mut parts: Vec<String> = Vec::new();
-            let last_in = t.last_request_input_tokens;
-            let last_cached = t.last_request_cached_input_tokens;
-            let cache_pct = mux::mux2_lazy(
-                last_in > 0 && last_cached > 0,
-                (),
-                |_| fmt_cache_pct_int(last_cached, last_in),
-                |_| fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens),
-            );
-            ha_types::circuit_ops::on_some(cache_pct, |pct| {
-                parts.push(format!(r#"<span>缓存命中 <strong>{}</strong></span>"#, escape_html(&pct)));
-            });
-            ha_types::circuit_ops::on_some(
-                t.token_speed_tps()
-                    .map(crate::store::format_token_speed_label)
-                    .filter(|s| !s.is_empty()),
-                |spd| {
-                    parts.push(format!(r#"<span>速度 <strong>{}</strong></span>"#, escape_html(&spd)));
-                },
-            );
-            mux::mux2_lazy(last_in > 0, (), |_| {
-                parts.push(format!(
-                    r#"<span>上下文 <strong>{}</strong></span>"#,
-                    escape_html(&fmt_compact_tokens_int(last_in))
-                ));
-            }, |_| ());
-            mux::mux2_lazy(!t.model.trim().is_empty(), (), |_| {
-                let model_short: String = t.model.trim().chars().take(28).collect();
-                parts.push(format!(r#"<span>模型 <strong>{}</strong></span>"#, escape_html(&model_short)));
-            }, |_| ());
-            mux::mux2_owned(
-                parts.is_empty(),
-                String::new(),
-                format!(r#"<div class="session-focus-telemetry">{}</div>"#, parts.join("")),
-            )
-        },
-        String::new,
-    )
-}
-
-fn render_worker_focus_rel_chip(
-    target: &TaskSnapshot,
-    live_ids: &std::collections::BTreeSet<&str>,
-    prefix: &str,
-) -> String {
-    let (_, role_badge) = resolve_task_role_badge(target);
-    let attr = mux::mux2(
-        live_ids.contains(target.task_id.as_str()),
-        "data-focus-worker",
-        "data-drill-task",
-    );
-    let text = format!("{prefix}{role_badge} · {}", short_task_title(target, 22));
-    format!(
-        r#"<button type="button" class="session-tree-rel-chip" {attr}="{}">{}</button>"#,
-        escape_html(&target.task_id),
-        escape_html(&text)
-    )
-}
-
-fn render_worker_focus_relations_panel(
-    vm: &StreamCanvasViewModel<'_>,
-    task: &TaskSnapshot,
-    live_tasks: &[&TaskSnapshot],
-) -> String {
-    let live_ids: std::collections::BTreeSet<&str> =
-        live_tasks.iter().map(|t| t.task_id.as_str()).collect();
-    let mut rows: Vec<String> = Vec::new();
-
-    // Parent
-    let parent_chip = task
-        .parent_task_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|pid| !pid.is_empty())
-        .and_then(|pid| vm.sse_store.get_task(pid))
-        .map(|pt| render_worker_focus_rel_chip(pt, &live_ids, ""))
-        .or_else(|| {
-            origin_delegate_label(task).map(|o| {
-                format!(r#"<span class="session-tree-rel-chip">{}</span>"#, escape_html(&o))
-            })
-        })
-        .unwrap_or_else(|| r#"<span class="session-tree-rel-chip">顶层任务</span>"#.to_string());
-    rows.push(format!(
-        r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">上级</span>{parent_chip}</div>"#
-    ));
-
-    // Siblings
-    mux::mux_opt_lazy(
-        task.parent_task_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        |pid| {
-            let siblings: Vec<&TaskSnapshot> = live_tasks
-                .iter()
-                .copied()
-                .filter(|t| t.task_id != task.task_id && t.parent_task_id.as_deref() == Some(pid))
-                .collect();
-            mux::mux2_lazy(siblings.is_empty(), (), |_| (), |_| {
-                let chips = siblings
-                    .iter()
-                    .map(|s| render_worker_focus_rel_chip(s, &live_ids, ""))
-                    .collect::<Vec<_>>()
-                    .join("");
-                rows.push(format!(
-                    r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">同级并行</span>{chips}</div>"#
-                ));
-            });
-        },
-        || (),
-    );
-
-    // Upstream depends_on
-    mux::mux2_lazy(task.depends_on.is_empty(), (), |_| (), |_| {
-        let chips = task
-            .depends_on
-            .iter()
-            .map(|dep_id| {
-                mux::mux_opt_lazy(
-                    vm.sse_store.get_task(dep_id),
-                    |dt| render_worker_focus_rel_chip(dt, &live_ids, "前置 "),
-                    || {
-                        format!(
-                            r#"<span class="session-tree-rel-chip">{}</span>"#,
-                            escape_html(dep_id)
-                        )
-                    },
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("");
-        rows.push(format!(
-            r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">前置依赖</span>{chips}</div>"#
-        ));
-    });
-
-    // Downstream tasks depending on this task
-    let downstream: Vec<&TaskSnapshot> = live_tasks
-        .iter()
-        .copied()
-        .filter(|t| t.depends_on.iter().any(|d| d == &task.task_id))
-        .collect();
-    mux::mux2_lazy(downstream.is_empty(), (), |_| (), |_| {
-        let chips = downstream
-            .iter()
-            .map(|d| render_worker_focus_rel_chip(d, &live_ids, "下游 "))
-            .collect::<Vec<_>>()
-            .join("");
-        rows.push(format!(
-            r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">下游依赖</span>{chips}</div>"#
-        ));
-    });
-
-    // Direct children
-    let children: Vec<&TaskSnapshot> = live_tasks
-        .iter()
-        .copied()
-        .filter(|t| t.parent_task_id.as_deref() == Some(task.task_id.as_str()))
-        .collect();
-    mux::mux2_lazy(children.is_empty(), (), |_| (), |_| {
-        let chips = children
-            .iter()
-            .map(|c| render_worker_focus_rel_chip(c, &live_ids, ""))
-            .collect::<Vec<_>>()
-            .join("");
-        rows.push(format!(
-            r#"<div class="session-focus-rel-row"><span class="session-focus-rel-label">下级子任务</span>{chips}</div>"#
-        ));
-    });
-
-    format!(r#"<div class="session-focus-relations">{}</div>"#, rows.join(""))
-}
-
-fn render_worker_focus_card(
-    vm: &StreamCanvasViewModel<'_>,
-    task: &TaskSnapshot,
-    live_tasks: &[&TaskSnapshot],
-) -> String {
-    let tid = escape_html(&task.task_id);
-    let title = escape_html(task.title.trim());
-    let full_note = escape_html(&worker_full_note(task));
-    let (_, role_badge) = resolve_task_role_badge(task);
-    let dot = session_task_dot(vm, task);
-    let status = escape_html(session_task_status(vm, task));
-    let back = render_chip_btn(&ChipBtn::attr("← 返回 Workers 概览", "data-session-subview", "workers", false));
-    let stop_btn = mux::mux2_lazy(
-        session_task_is_overview_live(vm, task),
-        &tid,
-        |tid| {
-            format!(
-                r#"<button type="button" class="mini-pill-action is-danger" data-task-act="stop" data-tid="{tid}" aria-label="停止该 Worker">停止</button>"#
-            )
-        },
-        |_| String::new(),
-    );
-    let drill_btn = format!(
-        r#"<button type="button" class="mini-pill-action is-primary" data-drill-task="{tid}">查看轨迹 ›</button>"#
-    );
-    let telemetry_bar = render_worker_focus_telemetry_bar(vm.task_live_telemetry.get(&task.task_id));
-    let relations_panel = render_worker_focus_relations_panel(vm, task, live_tasks);
-    format!(
-        r#"<div class="session-focus-card"><div class="session-focus-head"><div class="session-focus-main"><div class="session-focus-title"><span class="dot {dot}" aria-hidden="true"></span>{title}</div><div class="session-focus-meta">{role} · {status}</div></div>{back}</div>{telemetry_bar}{relations_panel}<div class="session-focus-note">{full_note}</div><div class="session-focus-actions">{drill_btn}{stop_btn}</div></div>"#,
-        role = escape_html(role_badge),
-    )
-}
-
-fn render_session_workers_pane(vm: &StreamCanvasViewModel<'_>) -> String {
-    let all_tasks = &vm.session_worker_tasks;
-    let listed_tasks: Vec<&TaskSnapshot> = all_tasks
-        .iter()
-        .copied()
-        .filter(|t| !t.archived)
-        .collect();
-    let live_tasks: Vec<&TaskSnapshot> = listed_tasks
-        .iter()
-        .copied()
-        .filter(|t| session_task_is_overview_live(vm, t))
-        .collect();
-    let forest = build_session_hierarchy_trees(vm, &listed_tasks);
-    let mut ordered_tasks: Vec<&TaskSnapshot> = Vec::with_capacity(listed_tasks.len());
-    collect_tree_flat_tasks(&forest, &mut ordered_tasks);
-
-    let working_count = live_tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = live_tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
-    let done_count = all_tasks
-        .iter()
-        .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
-        .count();
-    let focus_task = listed_tasks
-        .iter()
-        .copied()
-        .find(|t| t.task_id == vm.active_worker_focus);
-    let mut body = String::new();
-    body.push_str(r#"<div class="session-subview-head"><div><div class="session-subview-title">Workers 总览</div></div>"#);
-    body.push_str(&format!(
-        r#"<span class="session-subview-live"><span class="dot live" aria-hidden="true"></span>{working_count} 个 Worker 正在工作</span></div>"#
-    ));
-    body.push_str(&render_session_stat_summary(working_count, waiting_count, done_count));
-    body.push_str(r#"<div class="session-worker-tabs" role="tablist" aria-label="Worker 切换">"#);
-    let overview_cls = mux::mux2(
-        focus_task.is_none(),
-        "session-worker-tab is-active",
-        "session-worker-tab",
-    );
-    body.push_str(&format!(
-        r#"<button type="button" class="{overview_cls}" data-session-subview="workers"><span class="dot live" aria-hidden="true"></span>概览</button>"#
-    ));
-    for task in ordered_tasks.iter().copied() {
-        let tid = escape_html(&task.task_id);
-        let is_focus = focus_task.is_some_and(|f| f.task_id == task.task_id);
-        let cls = mux::mux2(is_focus, "session-worker-tab is-active", "session-worker-tab");
-        let (_, role_badge) = resolve_task_role_badge(task);
-        let short_title: String = task.title.trim().chars().take(18).collect();
-        let label = mux::mux2_owned(
-            short_title.is_empty(),
-            escape_html(role_badge),
-            escape_html(&short_title),
-        );
-        let dot = session_task_dot(vm, task);
-        body.push_str(&format!(
-            r#"<button type="button" class="{cls}" data-focus-worker="{tid}"><span class="dot {dot}" aria-hidden="true"></span><span>{label}</span></button>"#
-        ));
-    }
-    body.push_str("</div>");
-    let workers_pane_html = mux::mux_opt_lazy(
-        focus_task,
-        |task| render_worker_focus_card(vm, task, &listed_tasks),
-        || {
-            render_session_hierarchy_tree_html(
-                vm,
-                &forest,
-                &listed_tasks,
-                "data-focus-worker",
-                "当前没有派出的 Worker",
-            )
-        },
-    );
-    body.push_str(&workers_pane_html);
-    body
-}
-
-fn render_session_orchestrator_pane(vm: &StreamCanvasViewModel<'_>) -> String {
-    let all_tasks = &vm.session_worker_tasks;
-    let live_tasks: Vec<&TaskSnapshot> = all_tasks
-        .iter()
-        .copied()
-        .filter(|t| session_task_is_overview_live(vm, t))
-        .collect();
-    let forest = build_session_hierarchy_trees(vm, &live_tasks);
-    let working_count = live_tasks.iter().filter(|t| session_task_is_working(vm, t)).count();
-    let waiting_count = live_tasks.iter().filter(|t| session_task_is_waiting(vm, t)).count();
-    let done_count = all_tasks
-        .iter()
-        .filter(|t| t.status == ha_types::TaskStatus::Succeeded)
-        .count();
-    let mut body = String::new();
-    body.push_str(r#"<div class="session-subview-head"><div><div class="session-subview-title">编排总览</div></div>"#);
-    body.push_str(&format!(
-        r#"<span class="session-subview-live"><span class="dot live" aria-hidden="true"></span>{working_count} 个任务正在执行</span></div>"#
-    ));
-    body.push_str(&render_session_stat_summary(working_count, waiting_count, done_count));
-    body.push_str(&render_session_hierarchy_tree_html(
-        vm,
-        &forest,
-        &live_tasks,
-        "data-drill-task",
-        "当前没有编排任务",
-    ));
-    body
-}
-
 fn render_session_subview_pane(
     vm: &StreamCanvasViewModel<'_>,
     key: &str,
     inner: String,
 ) -> String {
-    let is_act = vm.session_subview == key;
+    let is_act = vm.session_subview == key
+        || (key == "board"
+            && (vm.session_subview == "orchestrator" || vm.session_subview == "workers"));
     let cls = mux::mux2(is_act, "session-pane is-active", "session-pane");
     format!(
         r#"<div class="{cls}" data-session-pane="{key}"><div class="session-subview-scroll"><div class="session-subview-inner">{inner}</div></div></div>"#
@@ -5067,7 +4441,10 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     );
     out.push_str(r#"<div class="session-panes">"#);
     let interactive_cls = mux::mux2(
-        !show_session_views || vm.session_subview == "interactive",
+        !show_session_views
+            || (vm.session_subview != "board"
+                && vm.session_subview != "orchestrator"
+                && vm.session_subview != "workers"),
         "session-pane is-active",
         "session-pane",
     );
@@ -5248,16 +4625,6 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         |_| {
             out.push_str(&render_session_subview_pane(
                 &vm,
-                "orchestrator",
-                render_session_orchestrator_pane(&vm),
-            ));
-            out.push_str(&render_session_subview_pane(
-                &vm,
-                "workers",
-                render_session_workers_pane(&vm),
-            ));
-            out.push_str(&render_session_subview_pane(
-                &vm,
                 "board",
                 vm.embedded_board_html.clone(),
             ));
@@ -5336,7 +4703,8 @@ mod tests {
         let proj_html = render_borderless_stream_chip(&store).unwrap();
         assert!(proj_html.contains("session-view-tabs"));
         assert!(proj_html.contains(r#"data-session-subview="interactive""#));
-        assert!(proj_html.contains(r#"data-session-subview="workers""#));
+        assert!(!proj_html.contains(r#"data-session-subview="orchestrator""#));
+        assert!(!proj_html.contains(r#"data-session-subview="workers""#));
         assert!(proj_html.contains(r#"data-session-subview="board""#));
         store
             .apply_action(UiV2Action::SetSessionSubview {
@@ -5349,9 +4717,10 @@ mod tests {
             "board subview pane must be mounted: {board_tab_html}"
         );
         assert!(
-            board_tab_html.contains("ha-board-page")
-                && board_tab_html.contains("ha-board-stats"),
-            "board subview must reuse render_board_panel vertical layout and stats: {board_tab_html}"
+            board_tab_html.contains("ha-scoped-board")
+                && board_tab_html.contains("ha-board-stats")
+                && board_tab_html.contains("ha-sb-filter-bar"),
+            "board subview must reuse unified flat Scoped Board layout: {board_tab_html}"
         );
         store
             .apply_action(UiV2Action::SetSessionSubview {
@@ -5777,18 +5146,19 @@ mod tests {
             .insert("task-offline".into(), ha_types::AgentRuntimeStatus::Offline);
 
         let html = render_borderless_stream_chip(&store).unwrap();
-        assert!(html.contains("编排总览"), "{html}");
-        assert!(html.contains(r#"<span class="session-view-count">1</span>"#), "{html}");
-        // Orchestrator overview only counts/rows genuinely live work; the Workers
-        // pane retains closed tasks for review in its own tab.
-        let orch_start = html.find(r#"data-session-pane="orchestrator""#).expect("orchestrator pane");
-        let orch_end = html.find(r#"data-session-pane="workers""#).unwrap_or(html.len());
-        let orch = &html[orch_start..orch_end];
-        assert!(orch.contains(r#"data-drill-task="task-run""#), "{orch}");
-        assert!(orch.contains(r#"data-drill-task="task-wait""#), "{orch}");
-        assert!(!orch.contains(r#"data-drill-task="task-stopped""#), "{orch}");
-        assert!(!orch.contains(r#"data-drill-task="task-succeeded""#), "{orch}");
-        assert!(!orch.contains(r#"data-drill-task="task-offline""#), "{orch}");
+        assert!(html.contains(r#"data-scoped-board="1""#), "{html}");
+        assert!(html.contains(r#"data-session-pane="board""#), "{html}");
+        assert!(!html.contains(r#"data-session-pane="orchestrator""#), "{html}");
+        assert!(!html.contains(r#"data-session-pane="workers""#), "{html}");
+        // Legacy "orchestrator" subview maps seamlessly into the unified flat Scoped Board;
+        // active holders render in the top roster strip and done tasks fold separately.
+        let board_start = html.find(r#"data-session-pane="board""#).expect("board pane");
+        let board = &html[board_start..];
+        assert!(board.contains(r#"data-drill-task="task-run""#), "{board}");
+        assert!(board.contains(r#"data-drill-task="task-wait""#), "{board}");
+        assert!(board.contains("ha-sb-filter-bar"), "{board}");
+        assert!(board.contains("ha-sb-post-bar"), "{board}");
+        assert!(board.contains(r#"data-toggle-fold="board_done_open""#), "{board}");
     }
 
     #[test]
@@ -5854,10 +5224,13 @@ mod tests {
         );
 
         let html = render_borderless_stream_chip(&store).unwrap();
-        assert!(html.contains(r#"class="session-tree-list""#), "{html}");
-        assert!(html.contains(r#"data-tree-root="imp-root""#), "{html}");
-        assert!(html.contains(r#"data-has-children="true""#), "{html}");
-        assert!(html.contains("tree-join-node"), "{html}");
+        assert!(html.contains(r#"data-scoped-board="1""#), "{html}");
+        assert!(html.contains(r#"data-roster-task="imp-root""#), "{html}");
+        assert!(html.contains(r#"data-roster-task="w-1""#), "{html}");
+        assert!(html.contains(r#"data-roster-task="w-2""#), "{html}");
+        assert!(html.contains(r#"data-roster-task="w-ext""#), "{html}");
+        assert!(html.contains(r#"← @落地生产工作区"#), "{html}");
+        assert!(html.contains(r#"← @核对并补录旧卡"#), "{html}");
         assert!(
             html.contains(r#"data-live-tile-task="imp-root""#),
             "non-interactive :implicit root must default to a compact capsule: {html}"
@@ -5877,13 +5250,10 @@ mod tests {
                 fold_key: "live_tile:imp-root".into(),
             })
             .unwrap();
-        assert!(html.contains(r#"data-tree-root="exp-root""#), "{html}");
-        assert!(html.contains("session-tree-anchor-row"), "{html}");
-        assert!(html.contains(r#"class="session-tree-branch" data-tree-depth="1""#), "{html}");
-        assert!(html.contains("由交互 Agent委托"), "{html}");
-        assert!(html.contains("依赖: 修版层级实测"), "{html}");
-        assert!(html.contains("被 1 个下游等待"), "{html}");
-        assert!(html.contains("命中 90% · 24.0 tok/s"), "{html}");
+        assert!(html.contains(r#"data-board-stream-filter="all""#), "{html}");
+        assert!(html.contains(r#"data-board-stream-filter="assign_done""#), "{html}");
+        assert!(html.contains(r#"data-board-stream-filter="mentions_me""#), "{html}");
+        assert!(html.contains(r#"data-swarm-board-post="1""#), "{html}");
         // While `imp-root` is actively outputting in the foreground, stabilized background child `w-1` stays hidden;
         // once `imp-root` settles to waiting, expanding `live_tile:w-1` shows tree lineage.
         assert!(!html.contains(r#"data-live-turn-task="w-1""#), "{html}");
@@ -5902,15 +5272,13 @@ mod tests {
         imp_running.status = ha_types::TaskStatus::Running;
         let _ = store.sse_store.upsert_task_snapshot(None, imp_running);
 
-        // Focus card shows parent, sibling, upstream dependsOn, and worker's own telemetry
-        store.active_worker_focus = "w-2".into();
-        let focus_html = render_borderless_stream_chip(&store).unwrap();
-        assert!(focus_html.contains("session-focus-relations"), "{focus_html}");
-        assert!(focus_html.contains("同级并行"), "{focus_html}");
-        assert!(focus_html.contains("前置依赖"), "{focus_html}");
-        assert!(focus_html.contains("session-focus-telemetry"), "{focus_html}");
-        assert!(focus_html.contains("缓存命中 <strong>90%</strong>"), "{focus_html}");
-        assert!(focus_html.contains("速度 <strong>24.0 tok/s</strong>"), "{focus_html}");
+        // Legacy `set_session_subview("workers")` routes into Board seamlessly
+        store
+            .apply_action(UiV2Action::SetSessionSubview {
+                subview: "workers".into(),
+            })
+            .unwrap();
+        assert_eq!(store.session_subview, "board");
     }
 
     #[test]

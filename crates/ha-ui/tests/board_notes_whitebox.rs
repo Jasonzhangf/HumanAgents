@@ -208,3 +208,25 @@ fn board_panel_hydrates_worker_notes_filters_note_only_and_refreshes_on_sse() {
         "swarm.board_message SSE on Board must queue swarm-board refresh: {sse_fx}"
     );
 }
+
+#[test]
+fn global_ceo_board_fetches_scoped_global_swarm_board() {
+    assert_eq!(
+        call_abi(json!({
+            "cmd": "boot",
+            "viewport_width_px": 1440,
+            "form_factor": "desktop",
+            "live_sync": true
+        }))["ok"],
+        true
+    );
+    let open_res = call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "board" }
+    }));
+    let open_fx = serde_json::to_string(&open_res["payload"]["httpEffects"]).unwrap_or_default();
+    assert!(
+        open_fx.contains("api/projects/global/swarm-board?scope=global&limit=60&includeRoster=true"),
+        "opening global CEO board must fetch scope=global swarm-board: {open_fx}"
+    );
+}

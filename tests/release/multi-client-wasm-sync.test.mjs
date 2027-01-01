@@ -736,16 +736,22 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   const projC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   const projC4 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c4' }).payload.html;
   assert.ok(projC3.includes('router-network'), 'Project Session must show router-network');
-  assert.ok(projC3.includes('data-session-subview="interactive"') && projC3.includes('data-session-subview="workers"'), 'Project Session must expose the second-layer overview tabs');
+  assert.ok(projC3.includes('data-session-subview="interactive"') && projC3.includes('data-session-subview="board"'), 'Project Session must expose the 2-tab interactive/Board header');
+  assert.ok(!projC3.includes('data-session-subview="orchestrator"') && !projC3.includes('data-session-subview="workers"'), 'Retired orchestrator/workers tabs must be collapsed into Board');
   assert.ok(!stripHtmlTags(projC3).includes('proj-43ed7fd5:explicit') && !stripHtmlTags(projSel.payload.shellHtml).includes('proj-43ed7fd5:explicit'), 'Project Session visible text must not leak proj-43ed7fd5:explicit');
   for (const leaked of ['(explicit)', '(implicit)', '[Agent]', 'Turn #']) {
     assert.ok(!projC3.includes(leaked) && !projSel.payload.shellHtml.includes(leaked), `Project Session must not leak ${leaked}`);
   }
   assert.ok(!projC3.includes('v2-task-dock'), 'Project Session must not render the retired executor dock');
   assert.ok(!projC3.includes('stream_live_strip'), 'Project Session must NOT inline the bulky expanded stream_live_strip tree');
-  const interactiveC3 = projC3.split('data-session-pane="orchestrator"')[0];
+  const interactiveC3 = projC3.split('data-session-pane="board"')[0];
   assert.ok(!interactiveC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Default interactive stream excludes completed history tasks');
-  assert.ok(projC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Completed tasks stay visible in the session workers overview');
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'set_session_subview', subview: 'board' } });
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'toggle_fold', fold_key: 'board_done_open' } });
+  const projBoardC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(projBoardC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Completed tasks stay reachable under Board completed fold');
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'toggle_fold', fold_key: 'board_done_open' } });
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'set_session_subview', subview: 'interactive' } });
   assert.equal((projC3.match(/data-goto-panel="history"/g) || []).length, 1, 'Project Session must have a single history footer link');
   assert.ok(projC3.includes('查看任务历史'), 'Project Session must show 查看任务历史');
   assert.ok(projC4.includes('router-network'), 'Composer c4 must show router-network');
@@ -964,10 +970,10 @@ test('shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instea
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'proj-rc' } });
 
   const c3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  const interactiveC3 = c3.split('data-session-pane="orchestrator"')[0];
+  const interactiveC3 = c3.split('data-session-pane="board"')[0];
   assert.ok(interactiveC3.includes('rc-live-1') || c3.includes('rc-live-1'), 'c3 must display active task rc-live-1');
   assert.ok(!interactiveC3.includes('rc-old-fail-1'), 'c3 default interactive pane must NOT display closed failed task rc-old-fail-1');
-  assert.ok(c3.includes('rc-old-fail-1'), 'session workers overview retains closed tasks for review');
+  assert.ok(!c3.includes('data-session-pane="workers"') && !c3.includes('data-session-pane="orchestrator"'), 'retired workers/orchestrator panes are removed in favor of Board + History');
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   assert.ok(c2.includes('routecodex') && c2.includes('1 worker') && !c2.includes('1 workers'), `c2 Sessions sidebar shows 1 worker once on its session row without duplicating on expanded header: ${c2}`);

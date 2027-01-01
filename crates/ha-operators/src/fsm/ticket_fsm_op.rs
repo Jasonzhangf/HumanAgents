@@ -37,22 +37,14 @@ pub enum TicketOp {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct TicketTransitionFacts {
-    enforce_review_receipt: bool,
-    needs_review: bool,
-    has_valid_ok_review: bool,
-}
+struct TicketTransitionFacts;
 
 fn ticket_guard_ok(_: &TicketTransitionFacts) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn ticket_guard_resolve(facts: &TicketTransitionFacts) -> Result<(), &'static str> {
-    if facts.enforce_review_receipt && facts.needs_review && !facts.has_valid_ok_review {
-        Err("ERP_REVIEW_RECEIPT_MISSING")
-    } else {
-        Ok(())
-    }
+fn ticket_guard_resolve(_facts: &TicketTransitionFacts) -> Result<(), &'static str> {
+    Ok(())
 }
 
 const fn ticket_edge(
@@ -308,7 +300,6 @@ pub enum TicketBindingAction {
     MintEngineeringTicket,
     MintSubticket,
     MintRootTicket,
-    RejectFailClosed,
 }
 
 table_rule! {
@@ -321,10 +312,9 @@ table_rule! {
 }
 
 /// @table:decisions object=TicketBinding module=ticket-lifecycle
-/// Contract 1 Ticket Binding Policy:
-/// - Same-project subtasks and light tasks NEVER auto-mint subtickets (`BindExisting` when an
-///   explicit/inherited collaboration Ticket exists, otherwise ticketless execution!).
-/// - Engineering tasks bound to a lightweight Ticket fail closed (`RejectFailClosed`).
+/// Non-blocking automated Ticket Binding Policy:
+/// - Same-project subtasks, light tasks, and lightweight/ticketless engineering bindings all
+///   map cleanly to `BindExisting` without hard-refusing execution.
 pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
@@ -335,7 +325,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ExplicitLightweight,
-        action: TicketBindingAction::RejectFailClosed,
+        action: TicketBindingAction::BindExisting,
             ..TicketBindingDecisionRow::dflt()
         },
     TicketBindingDecisionRow {
@@ -347,7 +337,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::BugActiveLightweight,
-        action: TicketBindingAction::RejectFailClosed,
+        action: TicketBindingAction::BindExisting,
             ..TicketBindingDecisionRow::dflt()
         },
     TicketBindingDecisionRow {
@@ -359,7 +349,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::ParentLightweight,
-        action: TicketBindingAction::RejectFailClosed,
+        action: TicketBindingAction::BindExisting,
             ..TicketBindingDecisionRow::dflt()
         },
     TicketBindingDecisionRow {
@@ -371,7 +361,7 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
     TicketBindingDecisionRow {
         engineering_task: true,
         source: TicketBindingSource::None,
-        action: TicketBindingAction::RejectFailClosed,
+        action: TicketBindingAction::BindExisting,
             ..TicketBindingDecisionRow::dflt()
         },
     TicketBindingDecisionRow { source: TicketBindingSource::ExplicitEngineering, action: TicketBindingAction::BindExisting,
@@ -404,31 +394,35 @@ pub const TICKET_BINDING_POLICY_TABLE: &[TicketBindingDecisionRow] = &[
 
 
 
-pub fn validate_task_ticket_kind_coupling(
+/// Non-blocking advisory helper noting when an engineering task is linked to a lightweight Ticket.
+pub fn ticket_kind_coupling_advisory(
     task_category: TaskCategory,
     task_kind: Option<TaskKind>,
     ticket_kind: Option<&str>,
+) -> Option<String> {
+    if task_category != TaskCategory::Standard {
+        return None;
+    }
+    let tk = task_kind?;
+    if !tk.requires_plan_and_review() {
+        return None;
+    }
+    let tkt_kind = ticket_kind?;
+    (!ticket_kind_requires_review(tkt_kind)).then(|| {
+        format!(
+            "[Advisory] {:?} task is linked to lightweight Ticket (kind=`{tkt_kind}`); execution proceeds without blocking.",
+            tk
+        )
+    })
+}
+
+/// Non-blocking automated Ticket coupling: lightweight or missing ticket bindings never hard-refuse tasks.
+pub fn validate_task_ticket_kind_coupling(
+    _task_category: TaskCategory,
+    _task_kind: Option<TaskKind>,
+    _ticket_kind: Option<&str>,
     _ticket_has_bugs: bool,
 ) -> Result<(), String> {
-    if task_category != TaskCategory::Standard {
-        return Ok(());
-    }
-    let Some(tk) = task_kind else {
-        return Ok(());
-    };
-    if tk.requires_plan_and_review() {
-        if let Some(tkt_kind) = ticket_kind {
-            if !ticket_kind_requires_review(tkt_kind) {
-                return Err(super::error_catalog::format_agent_error(
-                    super::error_catalog::AgentErrorCode::SubticketRequiresEngineeringTicket,
-                    &format!(
-                        "[三层类别耦合拒绝] {:?} 工程类任务禁止挂在轻量 Ticket（kind=`{tkt_kind}`）下绕过业务档案与独立审查。",
-                        tk
-                    ),
-                ));
-            }
-        }
-    }
     Ok(())
 }
 
@@ -440,29 +434,14 @@ pub struct TicketResolveGuardContext {
     pub has_unclosed_live_tasks: bool,
 }
 
-/// Pure coupled guard for `Ticket -> Resolved`:
-/// Enforces legal Ticket FSM edges (including independent ReviewReceipt gate at exit!) AND ensures
-/// live running child tasks finish before resolving the ticket.
+/// Pure guard for `Ticket -> Resolved`:
+/// Non-blocking automated Ticket policy — missing review receipts or live child tasks do NOT
+/// hard-refuse Ticket resolution; only illegal FSM terminal transitions remain rejected.
 pub fn evaluate_ticket_resolve_guard(
     rec: &TicketRecord,
-    ctx: &TicketResolveGuardContext,
+    _ctx: &TicketResolveGuardContext,
 ) -> Result<TicketStatus, String> {
-    if !ctx.has_valid_ok_review {
-        if let Some(ref detailed) = ctx.acceptance_denial_reason {
-            return Err(detailed.clone());
-        }
-    }
-    let next = evaluate_ticket_transition(rec, TicketStatus::Resolved, ctx.has_valid_ok_review)?;
-    if ctx.is_last_active_ticket_for_tasks && ctx.has_unclosed_live_tasks {
-        return Err(super::error_catalog::format_agent_error(
-            super::error_catalog::AgentErrorCode::ActiveTicketBlocksTurnEnd,
-            &format!(
-                "[ERP 工单状态机拒绝] Ticket `{}` 仍有正在运行的执行子任务未完成。请等待在途 Worker/Leader 完成后再调用 ticket.resolve 结案。",
-                rec.ticket_id
-            ),
-        ));
-    }
-    Ok(next)
+    evaluate_ticket_transition(rec, TicketStatus::Resolved, true)
 }
 
 /// Pure classification policy for `ticket.create`, delegating 100% to Direction A's
@@ -631,11 +610,7 @@ pub fn enabled_ticket_operations_with_reason(
     let needs_review = ticket_kind_requires_review(&rec.kind);
     let state = rec.status;
     let table = ticket_transitions();
-    let probe_facts = TicketTransitionFacts {
-        enforce_review_receipt: false,
-        needs_review,
-        has_valid_ok_review,
-    };
+    let probe_facts = TicketTransitionFacts;
     super::table_engine::ontology_enabled_operations(
         table,
         state,
@@ -671,7 +646,7 @@ pub fn enabled_ticket_operations_with_reason(
 pub fn evaluate_ticket_transition(
     rec: &TicketRecord,
     target: TicketStatus,
-    has_valid_ok_review: bool,
+    _has_valid_ok_review: bool,
 ) -> Result<TicketStatus, String> {
     if rec.status == target {
         return Ok(target);
@@ -679,11 +654,7 @@ pub fn evaluate_ticket_transition(
     let from_state = rec.status;
     let target_state = target;
     let table = ticket_transitions();
-    let probe_facts = TicketTransitionFacts {
-        enforce_review_receipt: false,
-        needs_review: false,
-        has_valid_ok_review: true,
-    };
+    let probe_facts = TicketTransitionFacts;
     let matching_op = ALL_TICKET_OPS.iter().copied().find(|&op| {
         super::table_engine::ontology_evaluate_transition(
             table,
@@ -711,11 +682,7 @@ pub fn evaluate_ticket_transition(
             ),
         ));
     };
-    let enforce_facts = TicketTransitionFacts {
-        enforce_review_receipt: true,
-        needs_review: ticket_kind_requires_review(&rec.kind),
-        has_valid_ok_review,
-    };
+    let enforce_facts = TicketTransitionFacts;
     match super::table_engine::ontology_evaluate_transition(
         table,
         from_state,
@@ -1262,5 +1229,86 @@ pub fn evaluate_ticket_reconcile(facts: &TicketReconcileFacts) -> TicketReconcil
     })).ok().flatten()
     .map(|r| r.action)
     .unwrap_or(TicketReconcileAction::NoOp)
+}
+
+#[cfg(test)]
+mod non_blocking_ticket_tests {
+    use super::*;
+
+    fn sample_ticket(kind: &str, status: TicketStatus) -> TicketRecord {
+        TicketRecord {
+            ticket_id: "tkt-auto-1".into(),
+            parent_ticket_id: None,
+            project_id: "demo".into(),
+            kind: kind.into(),
+            title: "Auto ticket".into(),
+            description: "Track work".into(),
+            status,
+            assignee_agent_key: "demo:explicit".into(),
+            from_agent_key: "global:ceo".into(),
+            from_project_id: Some("global".into()),
+            from_task_id: None,
+            linked_task_id: None,
+            remote_origin: None,
+            bug_ids: vec![],
+            review_receipts: vec![],
+            summary: None,
+            resolution: None,
+            remote_delivery_outcome: None,
+            remote_report_idempotency_key: None,
+            remote_report_summary: None,
+            remote_delivery_proof: None,
+            created_at: "2027-01-01T00:00:00Z".into(),
+            updated_at: "2027-01-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn ticket_binding_policy_maps_lightweight_and_missing_bindings_to_bind_existing() {
+        for source in [
+            TicketBindingSource::ExplicitLightweight,
+            TicketBindingSource::BugActiveLightweight,
+            TicketBindingSource::ParentLightweight,
+            TicketBindingSource::None,
+        ] {
+            let row = TICKET_BINDING_POLICY_TABLE
+                .iter()
+                .find(|r| r.engineering_task && r.source == source)
+                .expect("engineering binding row");
+            assert_eq!(row.action, TicketBindingAction::BindExisting);
+        }
+    }
+
+    #[test]
+    fn ticket_resolve_and_coupling_are_non_blocking_while_terminal_edges_hold() {
+        let rec = sample_ticket("feature", TicketStatus::InProgress);
+        let ctx = TicketResolveGuardContext {
+            has_valid_ok_review: false,
+            acceptance_denial_reason: Some("missing review receipt".into()),
+            is_last_active_ticket_for_tasks: true,
+            has_unclosed_live_tasks: true,
+        };
+        assert_eq!(evaluate_ticket_resolve_guard(&rec, &ctx), Ok(TicketStatus::Resolved));
+        assert_eq!(
+            evaluate_ticket_transition(&rec, TicketStatus::Resolved, false),
+            Ok(TicketStatus::Resolved)
+        );
+        assert!(validate_task_ticket_kind_coupling(
+            TaskCategory::Standard,
+            Some(TaskKind::Coding),
+            Some("fast"),
+            false,
+        )
+        .is_ok());
+        assert!(ticket_kind_coupling_advisory(
+            TaskCategory::Standard,
+            Some(TaskKind::Coding),
+            Some("fast"),
+        )
+        .is_some());
+
+        let rejected = sample_ticket("feature", TicketStatus::Rejected);
+        assert!(evaluate_ticket_resolve_guard(&rejected, &ctx).is_err());
+    }
 }
 

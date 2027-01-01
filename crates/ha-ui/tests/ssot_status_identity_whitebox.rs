@@ -174,8 +174,9 @@ fn waiting_interactive_task_is_idle_never_self_duplicated_as_capsule_and_counts_
         "actually running background Leader must still appear as compact capsule: {c3}"
     );
     assert!(
-        c3.contains(r#"data-session-subview="workers""#)
-            && c3.contains(r#"Workers</span><span class="session-view-count">1</span>"#),
-        "top Workers tab count must match single-exit working count (1), not include waiting task: {c3}"
+        c3.contains(r#"data-session-subview="board""#)
+            && !c3.contains(r#"data-session-subview="workers""#)
+            && !c3.contains(r#"data-session-subview="orchestrator""#),
+        "top session view tabs must collapse to interactive + Board: {c3}"
     );
 }

@@ -922,8 +922,8 @@ pub enum SessionSubviewWire {
 
 // @table:protocols id=ha_ui.session_subview_wire object=SessionSubviewWire module=wire_tables direction=inbound protocol=ui-session-subview-wire
 pub const SESSION_SUBVIEW_WIRE_TABLE: &[(&str, SessionSubviewWire)] = &[
-    ("orchestrator", SessionSubviewWire::Orchestrator),
-    ("workers", SessionSubviewWire::Workers),
+    ("orchestrator", SessionSubviewWire::Board),
+    ("workers", SessionSubviewWire::Board),
     ("board", SessionSubviewWire::Board),
 ];
 
@@ -934,6 +934,51 @@ pub fn parse_session_subview_wire(raw: &str) -> SessionSubviewWire {
         "SESSION_SUBVIEW_WIRE_TABLE unique",
     )
     .unwrap_or(SessionSubviewWire::Interactive)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardStreamFilterWire {
+    All,
+    AssignDone,
+    MentionsMe,
+}
+
+// @table:protocols id=ha_ui.board_stream_filter_wire object=BoardStreamFilterWire module=wire_tables direction=inbound protocol=ui-board-stream-filter-wire
+pub const BOARD_STREAM_FILTER_WIRE_TABLE: &[(&str, BoardStreamFilterWire)] = &[
+    ("all", BoardStreamFilterWire::All),
+    ("assign_done", BoardStreamFilterWire::AssignDone),
+    ("coord", BoardStreamFilterWire::AssignDone),
+    ("mentions_me", BoardStreamFilterWire::MentionsMe),
+];
+
+pub const BOARD_STREAM_FILTER_PILLS: &[(&str, &str, BoardStreamFilterWire)] = &[
+    ("all", "全部", BoardStreamFilterWire::All),
+    ("assign_done", "委派与交付", BoardStreamFilterWire::AssignDone),
+    ("mentions_me", "仅看 @我", BoardStreamFilterWire::MentionsMe),
+];
+
+pub fn parse_board_stream_filter_wire(raw: &str) -> BoardStreamFilterWire {
+    match_str(
+        BOARD_STREAM_FILTER_WIRE_TABLE,
+        raw.trim(),
+        "BOARD_STREAM_FILTER_WIRE_TABLE unique",
+    )
+    .unwrap_or(BoardStreamFilterWire::All)
+}
+
+// @table:protocols id=ha_ui.subagent_role_alias object=SubagentRole module=wire_tables direction=outbound protocol=ui-subagent-role-alias
+pub const SUBAGENT_ROLE_ALIAS_TABLE: &[(ha_types::SubagentRole, &str)] = &[
+    (ha_types::SubagentRole::Worker, "worker"),
+    (ha_types::SubagentRole::Reviewer, "reviewer"),
+    (ha_types::SubagentRole::Auditor, "auditor"),
+    (ha_types::SubagentRole::TechMaster, "tech_master"),
+];
+
+pub fn subagent_role_alias(role: ha_types::SubagentRole) -> &'static str {
+    appsdk_table_engine::find_rule(SUBAGENT_ROLE_ALIAS_TABLE, |r| r.0 == role)
+        .expect("SUBAGENT_ROLE_ALIAS_TABLE unique")
+        .map(|r| r.1)
+        .unwrap_or("worker")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

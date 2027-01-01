@@ -77,6 +77,7 @@ pub use runtime_helpers::{
     adaptive_host_profile, adaptive_host_profile_for_tier, detect_host_memory_mb,
 };
 pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProjection};
+pub use swarm_board::ScopedBoardQuery;
 pub use turn_loop::AgentDebugContextProjection;
 pub use patrol_timer_runtime::{PatrolSubscription, PatrolTickOutcome, TimerScheduleRecord};
 pub use projection::{
