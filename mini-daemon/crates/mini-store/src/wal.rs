@@ -11,7 +11,96 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
+
+const JOURNAL_TAIL_FOLD_BYTES: u64 = 256 * 1024;
+const JOURNAL_TAIL_SEQ_BYTES: u64 = 64 * 1024;
+const JOURNAL_HEAD_LINE_CAP: u64 = 32 * 1024;
+
+/// Read at most the trailing `max_bytes` of a file, dropping any partial leading line when truncated.
+fn read_tail_string(path: &Path, max_bytes: u64) -> StoreResult<(String, u64, bool)> {
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((String::new(), 0, false)),
+        Err(e) => return Err(StoreError::io(path, e)),
+    };
+    let file_len = file.metadata().map_err(|e| StoreError::io(path, e))?.len();
+    let truncated = file_len > max_bytes;
+    if truncated {
+        file.seek(SeekFrom::End(-(max_bytes as i64)))
+            .map_err(|e| StoreError::io(path, e))?;
+    }
+    let mut buf = Vec::with_capacity(file_len.min(max_bytes) as usize);
+    file.read_to_end(&mut buf)
+        .map_err(|e| StoreError::io(path, e))?;
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        if let Some(pos) = text.find('\n') {
+            text.drain(..=pos);
+        }
+    }
+    Ok((text, file_len, truncated))
+}
+
+/// Fast O(1) tail lookup of the highest `seq` in a JSONL journal file (reads <= 64 KB).
+fn read_last_seq_from_tail(path: &Path) -> StoreResult<u64> {
+    let (tail, _, _) = read_tail_string(path, JOURNAL_TAIL_SEQ_BYTES)?;
+    for line in tail.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(seq) = map.get("seq").and_then(Value::as_u64) {
+                return Ok(seq);
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn fold_journal_line<F>(
+    snap: &mut mini_config::entities::TaskSnapshot,
+    saw_any: &mut bool,
+    line_no: u64,
+    trimmed: &str,
+    folder: &F,
+) where
+    F: Fn(&mut mini_config::entities::TaskSnapshot, &JournalEntry),
+{
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(kind) = extract_json_str_field(trimmed, "\"kind\"") {
+        if SKIP_FOLD_KINDS.contains(&kind) {
+            *saw_any = true;
+            if let Some(ts) = extract_json_str_field(trimmed, "\"ts\"") {
+                if !ts.is_empty() {
+                    if snap.created_at.is_empty() {
+                        snap.created_at = ts.to_string();
+                    }
+                    snap.updated_at = ts.to_string();
+                }
+            }
+            if kind == "model.text" {
+                snap.turn_count = snap.turn_count.max(1);
+            }
+            return;
+        }
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if let Ok(entry) = value_to_journal_entry(val, line_no) {
+            *saw_any = true;
+            if !entry.ts.is_empty() {
+                if snap.created_at.is_empty() {
+                    snap.created_at = entry.ts.clone();
+                }
+                snap.updated_at = entry.ts.clone();
+            }
+            folder(snap, &entry);
+        }
+    }
+}
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -369,12 +458,7 @@ impl JsonlStore {
         let path = self.journal_path(task_id);
         let kind = kind.into();
         self.with_path_lock(&path, || {
-            let existing = match fs::read_to_string(&path) {
-                Ok(text) => parse_jsonl_crash_tolerant::<JournalEntry>(&path, &text).records,
-                Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-                Err(e) => return Err(StoreError::io(&path, e)),
-            };
-            let next_seq = existing.last().map(|e| e.seq.saturating_add(1)).unwrap_or(1);
+            let next_seq = read_last_seq_from_tail(&path)?.saturating_add(1);
             let entry = JournalEntry {
                 seq: next_seq,
                 ts: Utc::now().to_rfc3339(),
@@ -417,6 +501,37 @@ impl JsonlStore {
             Some(text) => Ok(parse_journal_lenient(&path, &text)),
             None => Ok(JsonlReplay::default()),
         }
+    }
+
+    /// Read at most the trailing `max_bytes` / `max_entries` of a task's `journal.jsonl`
+    /// without loading multi-hundred-MB history files into memory.
+    pub fn read_journal_tail(
+        &self,
+        task_id: &str,
+        max_entries: usize,
+        max_bytes: u64,
+    ) -> StoreResult<(Vec<JournalEntry>, u64, bool)> {
+        validate_safe_segment("task_id", task_id)?;
+        let path = self.journal_path(task_id);
+        if path.is_file() {
+            let (tail, total_bytes, truncated) = read_tail_string(&path, max_bytes)?;
+            let mut records = parse_journal_lenient(&path, &tail).records;
+            let limit = max_entries.max(1);
+            let entry_trunc = records.len() > limit;
+            if entry_trunc {
+                let drop_n = records.len() - limit;
+                records.drain(..drop_n);
+            }
+            return Ok((records, total_bytes, truncated || entry_trunc));
+        }
+        let mut records = self.read_journal(task_id)?.records;
+        let limit = max_entries.max(1);
+        let entry_trunc = records.len() > limit;
+        if entry_trunc {
+            let drop_n = records.len() - limit;
+            records.drain(..drop_n);
+        }
+        Ok((records, 0, entry_trunc))
     }
 
     pub fn append_trace(&self, task_id: &str, entry: &Value) -> StoreResult<()> {
@@ -500,54 +615,49 @@ impl JsonlStore {
         };
 
         if journal_path.is_file() {
-            let file = File::open(&journal_path).map_err(|e| StoreError::io(&journal_path, e))?;
-            let mut reader = BufReader::with_capacity(64 * 1024, file);
-            let mut line = String::with_capacity(1024);
+            let mut file = File::open(&journal_path).map_err(|e| StoreError::io(&journal_path, e))?;
+            let file_len = file
+                .metadata()
+                .map_err(|e| StoreError::io(&journal_path, e))?
+                .len();
             let mut snap = blank_snap(task_id);
             let mut saw_any = false;
-            let mut line_no = 0u64;
-            loop {
-                line.clear();
-                let bytes = reader
-                    .read_line(&mut line)
-                    .map_err(|e| StoreError::io(&journal_path, e))?;
-                if bytes == 0 {
-                    break;
-                }
-                line_no = line_no.saturating_add(1);
-                let trimmed = line.trim_end_matches(&['\r', '\n'][..]).trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Some(kind) = extract_json_str_field(trimmed, "\"kind\"") {
-                    if SKIP_FOLD_KINDS.contains(&kind) {
-                        saw_any = true;
-                        if let Some(ts) = extract_json_str_field(trimmed, "\"ts\"") {
-                            if !ts.is_empty() {
-                                if snap.created_at.is_empty() {
-                                    snap.created_at = ts.to_string();
-                                }
-                                snap.updated_at = ts.to_string();
-                            }
-                        }
-                        if kind == "model.text" {
-                            snap.turn_count = snap.turn_count.max(1);
-                        }
-                        continue;
+            if file_len <= JOURNAL_TAIL_FOLD_BYTES {
+                let mut reader = BufReader::with_capacity(64 * 1024, file);
+                let mut line = String::with_capacity(1024);
+                let mut line_no = 0u64;
+                loop {
+                    line.clear();
+                    let bytes = reader
+                        .read_line(&mut line)
+                        .map_err(|e| StoreError::io(&journal_path, e))?;
+                    if bytes == 0 {
+                        break;
                     }
+                    line_no = line_no.saturating_add(1);
+                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]).trim();
+                    fold_journal_line(&mut snap, &mut saw_any, line_no, trimmed, &folder);
                 }
-                if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                    if let Ok(entry) = value_to_journal_entry(val, line_no) {
-                        saw_any = true;
-                        if !entry.ts.is_empty() {
-                            if snap.created_at.is_empty() {
-                                snap.created_at = entry.ts.clone();
-                            }
-                            snap.updated_at = entry.ts.clone();
-                        }
-                        folder(&mut snap, &entry);
-                    }
-                }
+                return Ok(saw_any.then_some(snap));
+            }
+            // Giant session journal: read ONLY bounded line-1 header + trailing 256 KB tail.
+            let mut head_buf = Vec::new();
+            let mut head_reader =
+                BufReader::new(std::io::Read::by_ref(&mut file).take(JOURNAL_HEAD_LINE_CAP));
+            let _head_n = head_reader
+                .read_until(b'\n', &mut head_buf)
+                .map_err(|e| StoreError::io(&journal_path, e))?;
+            let head_str = String::from_utf8_lossy(&head_buf);
+            fold_journal_line(
+                &mut snap,
+                &mut saw_any,
+                1,
+                head_str.trim_end_matches(&['\r', '\n'][..]).trim(),
+                &folder,
+            );
+            let (tail_text, _, _) = read_tail_string(&journal_path, JOURNAL_TAIL_FOLD_BYTES)?;
+            for (idx, raw) in tail_text.lines().enumerate() {
+                fold_journal_line(&mut snap, &mut saw_any, (idx + 2) as u64, raw.trim(), &folder);
             }
             return Ok(saw_any.then_some(snap));
         }
@@ -685,5 +795,66 @@ mod tests {
         assert_eq!(rebuilt.turn_count, 1);
         assert_eq!(*seen_kinds.borrow(), vec!["task.created", "task.archived"]);
         fs::remove_dir_all(&root).expect("cleanup wal test dir");
+    }
+
+    #[test]
+    fn giant_journal_uses_head_plus_tail_and_o1_append_seq() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "wal-tail-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).expect("mkdir root");
+        let store = JsonlStore::new(&root);
+        let tid = "task-giant";
+        let tdir = root.join("tasks").join(tid);
+        fs::create_dir_all(&tdir).expect("mkdir");
+
+        let mut content = format!(
+            "{}\n",
+            json!({"seq":1,"ts":"2026-12-01T00:00:00Z","kind":"task.created","data":{"title":"Header Title"}})
+        );
+        // Write > 320 KB of filler non-lifecycle events so head+tail path triggers.
+        let chunk = "y".repeat(2048);
+        for seq in 2..=180u64 {
+            content.push_str(&format!(
+                "{}\n",
+                json!({"seq":seq,"ts":"2026-12-01T01:00:00Z","kind":"tool.result","data":{"output":chunk}})
+            ));
+        }
+        content.push_str(&format!(
+            "{}\n",
+            json!({"seq":181,"ts":"2026-12-01T02:00:00Z","kind":"task.archived","data":{}})
+        ));
+        fs::write(tdir.join("journal.jsonl"), content).expect("write giant journal");
+
+        let rebuilt = store
+            .rebuild_task_snapshot_from_journal(tid, |snap, entry| {
+                if let Some(title) = entry.data.get("title").and_then(Value::as_str) {
+                    snap.title = title.to_string();
+                }
+                if entry.kind == "task.archived" {
+                    snap.extra.insert("archived".to_string(), Value::Bool(true));
+                }
+            })
+            .expect("rebuild")
+            .expect("some snap");
+        assert_eq!(rebuilt.title, "Header Title");
+        assert_eq!(rebuilt.extra.get("archived"), Some(&Value::Bool(true)));
+        assert_eq!(rebuilt.updated_at, "2026-12-01T02:00:00Z");
+
+        let appended = store
+            .append_journal_entry(tid, "task.updated", BTreeMap::new())
+            .expect("append");
+        assert_eq!(appended.seq, 182);
+
+        let (tail_entries, total_bytes, truncated) = store
+            .read_journal_tail(tid, 5, 64 * 1024)
+            .expect("read tail");
+        assert!(truncated);
+        assert!(total_bytes > JOURNAL_TAIL_FOLD_BYTES);
+        assert_eq!(tail_entries.len(), 5);
+        assert_eq!(tail_entries.last().unwrap().seq, 182);
+        fs::remove_dir_all(&root).expect("cleanup wal tail test dir");
     }
 }

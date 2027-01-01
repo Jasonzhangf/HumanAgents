@@ -10,10 +10,10 @@
   "healthParity": {
     "engine": "rust",
     "bootReady": true,
-    "nodeId": "local-9509",
+    "nodeId": "local-68855",
     "role": "primary"
   },
-  "snapshotTasksVersion": 2,
+  "snapshotTasksVersion": 3,
   "sinceVersionUnchanged": true,
   "uiSchemaTools": 21,
   "shadowBoardAndTicketChecks": {

@@ -159,7 +159,8 @@ impl SidecarInstance {
             disposed: AtomicBool::new(false),
         });
 
-        let wait_ms = inst.manifest.health_timeout_ms.max(1_000);
+        // Allow up to 15s for macOS first-exec AMFI/Gatekeeper cold scan of newly signed sidecars.
+        let wait_ms = inst.manifest.health_timeout_ms.max(15_000);
         if let Some(sock) = &socket_path {
             wait_for_uds_socket(sock, Duration::from_millis(wait_ms)).await?;
         }

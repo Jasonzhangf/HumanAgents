@@ -232,61 +232,84 @@ impl JsonlStore {
         self.rebuild_snapshot_with_folder(|_, _| {})
     }
 
-    /// Build a fresh `RuntimeSnapshot` from disk (parallel line-filtered `journal.jsonl` fold)
-    /// without mutating `self.snapshot` yet so callers can run in-memory boot recovery before publishing.
-    pub fn build_snapshot_from_disk<F>(&self, folder: F) -> StoreResult<RuntimeSnapshot>
+    /// List task IDs under `tasks/` sorted by `journal.jsonl` (fallback dir) mtime descending
+    /// so lazy boot loads the newest active tasks first.
+    pub fn list_task_ids_by_mtime_desc(&self) -> StoreResult<Vec<String>> {
+        let ids = self.list_task_ids()?;
+        let tasks_dir = self.root_dir.join("tasks");
+        let mut keyed: Vec<(std::time::SystemTime, String)> = ids
+            .into_iter()
+            .map(|id| {
+                let tdir = tasks_dir.join(&id);
+                let mt = std::fs::metadata(tdir.join("journal.jsonl"))
+                    .or_else(|_| std::fs::metadata(&tdir))
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                (mt, id)
+            })
+            .collect();
+        keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(keyed.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// Fold a slice of task IDs in parallel across up to `max_workers` threads.
+    pub fn fold_task_ids_parallel<F>(
+        &self,
+        task_ids: &[String],
+        max_workers: usize,
+        folder: &F,
+    ) -> StoreResult<Vec<TaskSnapshot>>
     where
         F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
     {
-        let mut next = RuntimeSnapshot::empty();
-
-        // 1. Tasks: parallel fold across up to 8 worker threads.
-        let task_ids = self.list_task_ids()?;
-        if !task_ids.is_empty() {
-            let workers = std::thread::available_parallelism()
-                .map(|n| n.get().min(8))
-                .unwrap_or(4)
-                .max(1)
-                .min(task_ids.len());
-            let chunk_size = task_ids.len().div_ceil(workers);
-            let folder_ref = &folder;
-            let partial_results: Vec<StoreResult<Vec<TaskSnapshot>>> = std::thread::scope(|s| {
-                let handles: Vec<_> = task_ids
-                    .chunks(chunk_size)
-                    .map(|chunk| {
-                        s.spawn(move || {
-                            let mut local = Vec::with_capacity(chunk.len());
-                            for task_id in chunk {
-                                if let Some(task) =
-                                    self.rebuild_task_snapshot_from_journal(task_id, folder_ref)?
-                                {
-                                    local.push(task);
-                                }
-                            }
-                            Ok(local)
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join().unwrap_or_else(|_| {
-                            Err(StoreError::InvalidPath {
-                                path: self.root_dir.join("tasks"),
-                                reason: "parallel task fold worker panicked".to_string(),
-                            })
-                        })
-                    })
-                    .collect()
-            });
-            for batch in partial_results {
-                for task in batch? {
-                    next.tasks.insert(task.task_id.clone(), task);
-                }
-            }
+        if task_ids.is_empty() {
+            return Ok(Vec::new());
         }
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().min(max_workers.max(1)))
+            .unwrap_or(4)
+            .max(1)
+            .min(task_ids.len());
+        let chunk_size = task_ids.len().div_ceil(workers);
+        let partial_results: Vec<StoreResult<Vec<TaskSnapshot>>> = std::thread::scope(|s| {
+            let handles: Vec<_> = task_ids
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut local = Vec::with_capacity(chunk.len());
+                        for task_id in chunk {
+                            if let Some(task) =
+                                self.rebuild_task_snapshot_from_journal(task_id, folder)?
+                            {
+                                local.push(task);
+                            }
+                        }
+                        Ok(local)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err(StoreError::InvalidPath {
+                            path: self.root_dir.join("tasks"),
+                            reason: "parallel task fold worker panicked".to_string(),
+                        })
+                    })
+                })
+                .collect()
+        });
+        let mut out = Vec::with_capacity(task_ids.len());
+        for batch in partial_results {
+            out.extend(batch?);
+        }
+        Ok(out)
+    }
 
-        // 2. Append-Only entity ledgers (last write wins by entity ID)
+    /// Load auxiliary append-only ledgers (`sessions`, `bugs`, `tickets`, `workspaces_registry`,
+    /// `board`, `designs`, `memory`, `workspaces`) into `next`.
+    pub fn load_aux_ledgers_into(&self, next: &mut RuntimeSnapshot) -> StoreResult<()> {
         let sessions = self.read_jsonl_records::<SessionRecord>(&self.sessions_path())?;
         next.skipped_truncated_tails += usize::from(sessions.skipped_truncated_tail);
         next.corrupt_lines_count += sessions.corrupt_lines.len();
@@ -333,7 +356,135 @@ impl JsonlStore {
         for rec in workspaces.records {
             next.workspaces.insert(rec.project_id.clone(), rec);
         }
+        Ok(())
+    }
 
+    pub fn active_tasks_index_path(&self) -> std::path::PathBuf {
+        self.root_dir.join("active-tasks-index.json")
+    }
+
+    pub fn load_active_task_ids(&self) -> Vec<String> {
+        read_json_optional::<Vec<String>>(&self.active_tasks_index_path())
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn save_active_task_ids(&self, ids: &[String]) -> StoreResult<()> {
+        let path = self.active_tasks_index_path();
+        self.with_path_lock(&path, || atomic_write_json(&path, &ids))
+    }
+
+    /// Build ONLY active tasks (from `active-tasks-index.json`) plus the newest `hot_limit`
+    /// tasks (capped to `hot_limit + 200`), retaining live non-archived tasks and at most 30
+    /// newest completed tasks. NEVER scans ancient/dead tasks into RAM.
+    pub fn build_hot_snapshot_from_disk<F>(
+        &self,
+        hot_limit: usize,
+        folder: F,
+    ) -> StoreResult<RuntimeSnapshot>
+    where
+        F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
+    {
+        use mini_config::entities::TaskStatus;
+        let mut next = RuntimeSnapshot::empty();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut candidates = Vec::new();
+        for id in self.load_active_task_ids() {
+            if seen.insert(id.clone()) {
+                candidates.push(id);
+            }
+        }
+        let newest = self.list_task_ids_by_mtime_desc()?;
+        for id in newest.into_iter().take(hot_limit) {
+            if seen.insert(id.clone()) {
+                candidates.push(id);
+            }
+        }
+        candidates.truncate(hot_limit.saturating_add(200));
+
+        let mut completed: Vec<TaskSnapshot> = Vec::new();
+        for task in self.fold_task_ids_parallel(&candidates, 8, &folder)? {
+            let archived = task
+                .extra
+                .get("archived")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if archived {
+                continue;
+            }
+            let is_terminal = matches!(
+                task.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            );
+            if is_terminal {
+                completed.push(task);
+            } else {
+                next.tasks.insert(task.task_id.clone(), task);
+            }
+        }
+        completed.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        for task in completed.into_iter().take(30) {
+            next.tasks.insert(task.task_id.clone(), task);
+        }
+        next.workspaces_registry = self.load_workspaces_registry_json()?;
+        next.rebuilt_at = Utc::now().to_rfc3339();
+        Ok(next)
+    }
+
+    /// Merge lazily hydrated cold tasks without overwriting any hot or live-mutated entry.
+    pub fn merge_cold_tasks_in_memory(&self, tasks: Vec<TaskSnapshot>) {
+        if tasks.is_empty() {
+            return;
+        }
+        self.update_snapshot(|s| {
+            for task in tasks {
+                s.tasks.entry(task.task_id.clone()).or_insert(task);
+            }
+        });
+    }
+
+    /// Merge lazily hydrated auxiliary ledgers into the live snapshot without clobbering newer writes.
+    pub fn merge_aux_ledgers_in_memory(&self, aux: RuntimeSnapshot) {
+        self.update_snapshot(|s| {
+            for (k, v) in aux.sessions {
+                s.sessions.entry(k).or_insert(v);
+            }
+            for (k, v) in aux.bugs {
+                s.bugs.entry(k).or_insert(v);
+            }
+            for (k, v) in aux.tickets {
+                s.tickets.entry(k).or_insert(v);
+            }
+            if s.board.is_empty() && !aux.board.is_empty() {
+                s.board = aux.board;
+            }
+            for (k, v) in aux.designs {
+                s.designs.entry(k).or_insert(v);
+            }
+            for (k, v) in aux.memory {
+                s.memory.entry(k).or_insert(v);
+            }
+            for (k, v) in aux.workspaces {
+                s.workspaces.entry(k).or_insert(v);
+            }
+            s.skipped_truncated_tails += aux.skipped_truncated_tails;
+            s.corrupt_lines_count += aux.corrupt_lines_count;
+        });
+    }
+
+    /// Build a fresh `RuntimeSnapshot` from disk (parallel line-filtered `journal.jsonl` fold)
+    /// without mutating `self.snapshot` yet so callers can run in-memory boot recovery before publishing.
+    pub fn build_snapshot_from_disk<F>(&self, folder: F) -> StoreResult<RuntimeSnapshot>
+    where
+        F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
+    {
+        let mut next = RuntimeSnapshot::empty();
+        let task_ids = self.list_task_ids()?;
+        for task in self.fold_task_ids_parallel(&task_ids, 8, &folder)? {
+            next.tasks.insert(task.task_id.clone(), task);
+        }
+        self.load_aux_ledgers_into(&mut next)?;
         next.rebuilt_at = Utc::now().to_rfc3339();
         Ok(next)
     }
@@ -619,5 +770,86 @@ impl JsonlStore {
     pub fn save_config_toml(&self, content: &str) -> StoreResult<()> {
         let path = self.config_toml_path();
         self.with_path_lock(&path, || atomic_write_bytes(&path, content.as_bytes()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn hot_cold_split_loads_newest_and_merge_preserves_hot_entries() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "hot-cold-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).expect("mkdir");
+        let store = JsonlStore::new(&root);
+
+        for (i, id) in ["task-active-old", "task-arch", "task-mid", "task-new"]
+            .iter()
+            .enumerate()
+        {
+            let tdir = root.join("tasks").join(id);
+            fs::create_dir_all(&tdir).expect("mkdir task");
+            let kind = if *id == "task-arch" {
+                "task.archived"
+            } else {
+                "task.created"
+            };
+            let j = serde_json::json!({
+                "seq": 1,
+                "ts": format!("2026-12-0{}T00:00:00Z", i + 1),
+                "kind": kind,
+                "data": { "title": id }
+            });
+            fs::write(tdir.join("journal.jsonl"), format!("{j}\n")).expect("write journal");
+            // Ensure distinct filesystem mtimes across the journals.
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        // Persist older active task in active-tasks-index.json so it loads even outside hot_limit=2.
+        store
+            .save_active_task_ids(&["task-active-old".to_string()])
+            .expect("save active index");
+
+        let hot = store
+            .build_hot_snapshot_from_disk(2, |snap, entry| {
+                if let Some(t) = entry.data.get("title").and_then(Value::as_str) {
+                    snap.title = t.to_string();
+                }
+                if entry.kind == "task.archived" {
+                    snap.extra.insert("archived".to_string(), Value::Bool(true));
+                }
+            })
+            .expect("build hot");
+        assert!(hot.tasks.contains_key("task-new"));
+        assert!(hot.tasks.contains_key("task-mid"));
+        assert!(hot.tasks.contains_key("task-active-old"));
+        assert!(!hot.tasks.contains_key("task-arch"));
+
+        store.replace_snapshot(hot);
+        let mut stale_mid = store.snapshot().tasks["task-mid"].clone();
+        stale_mid.title = "STALE_OVERWRITE".to_string();
+        let cold_arch = store
+            .rebuild_task_snapshot_from_journal("task-arch", |snap, entry| {
+                if let Some(t) = entry.data.get("title").and_then(Value::as_str) {
+                    snap.title = t.to_string();
+                }
+                if entry.kind == "task.archived" {
+                    snap.extra.insert("archived".to_string(), Value::Bool(true));
+                }
+            })
+            .expect("fold cold")
+            .expect("some cold");
+        store.merge_cold_tasks_in_memory(vec![stale_mid, cold_arch]);
+
+        let merged = store.snapshot();
+        assert_eq!(merged.tasks.len(), 4);
+        assert_eq!(merged.tasks["task-mid"].title, "task-mid");
+        assert_eq!(merged.tasks["task-arch"].extra.get("archived"), Some(&Value::Bool(true)));
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 }

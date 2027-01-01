@@ -4,8 +4,8 @@
   "cargoTestRc": 0,
   "reuseBaselineExists": false,
   "reuseWaiversExists": false,
-  "maxRsFileLoc": 950,
-  "maxRsFile": "crates/mini-skeleton/tests/skeleton_e2e.rs",
+  "maxRsFileLoc": 957,
+  "maxRsFile": "crates/mini-skeleton/src/runtime.rs",
   "miniRollbackProdLoc": 254,
-  "durationSec": 6.83
+  "durationSec": 8.74
 }

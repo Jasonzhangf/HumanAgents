@@ -184,6 +184,16 @@ impl JsonlStore {
                     .unwrap_or("")
                     .to_string();
                 if !id.is_empty() {
+                    let extra = obj
+                        .iter()
+                        .filter(|(k, _)| {
+                            !matches!(
+                                k.as_str(),
+                                "id" | "projectId" | "name" | "cwd" | "path" | "createdAt"
+                            )
+                        })
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
                     out.push(WorkspaceRecord {
                         project_id: id.clone(),
                         name: obj.get("name").and_then(Value::as_str).unwrap_or(&id).to_string(),
@@ -193,8 +203,12 @@ impl JsonlStore {
                             .and_then(Value::as_str)
                             .unwrap_or(".")
                             .to_string(),
-                        created_at: String::new(),
-                        extra: obj.clone().into_iter().collect(),
+                        created_at: obj
+                            .get("createdAt")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        extra,
                     });
                 }
             }
@@ -391,5 +405,47 @@ impl JsonlStore {
         collect_jsonl_stems(&self.scoped_board_dir(), &mut keys)?;
         collect_jsonl_stems(&self.legacy_swarm_boards_dir(), &mut keys)?;
         Ok(keys.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_workspaces_json_serializes_without_duplicate_name_field() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "ws-dup-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).expect("mkdir");
+        let store = JsonlStore::new(&root);
+        let ws_json = serde_json::json!({
+            "globalProjects": [],
+            "workspaces": [
+                {
+                    "id": "ws-1",
+                    "name": "Alpha Workspace",
+                    "cwd": "/tmp/alpha",
+                    "projects": []
+                }
+            ]
+        });
+        fs::write(
+            store.workspaces_json_path(),
+            serde_json::to_vec(&ws_json).expect("json"),
+        )
+        .expect("write workspaces.json");
+        let records = store.load_workspaces_json().expect("load");
+        assert_eq!(records.len(), 1);
+        let encoded = serde_json::to_string(&records[0]).expect("encode");
+        assert_eq!(encoded.matches("\"name\"").count(), 1, "encoded={encoded}");
+        assert!(!records[0].extra.contains_key("name"));
+        assert!(!records[0].extra.contains_key("id"));
+        // Verify JSONL roundtrip succeeds cleanly.
+        let parsed: WorkspaceRecord = serde_json::from_str(&encoded).expect("roundtrip");
+        assert_eq!(parsed.name, "Alpha Workspace");
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 }
