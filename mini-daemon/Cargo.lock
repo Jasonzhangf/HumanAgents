@@ -930,17 +930,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plugin-pi"
-version = "0.1.0"
-dependencies = [
- "mini-config",
- "plugin-common",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "plugin-qqbot"
 version = "0.1.0"
 dependencies = [

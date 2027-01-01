@@ -9,7 +9,6 @@ members = [
   "plugins/common",
   "plugins/plugin-http-llm",
   "plugins/plugin-agy",
-  "plugins/plugin-pi",
   "plugins/plugin-qqbot",
   "plugins/plugin-zterm",
   "plugins/plugin-browser",
@@ -47,6 +46,10 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 thiserror = "2.0"
 wasmi = "2.0"
 arc-swap = "1.9"
+base64 = "0.22"
+libc = "0.2"
+core-foundation-sys = "0.8"
+url = "2"
 
 # Internal workspace crates
 mini-config = { path = "crates/mini-config" }
