@@ -538,16 +538,19 @@ pub async fn run_multi_turn_agent_with_permits(
                     .and_then(Value::as_str)
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty());
-                let is_interactive = req.role.eq_ignore_ascii_case("explicit")
-                    || req.role.eq_ignore_ascii_case("ceo");
-                if is_interactive && !delivered_user_reply {
-                    if let Some(summary) = tc
-                        .arguments
-                        .get("summary")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
+                if let Some(summary) = tc
+                    .arguments
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if final_reply.trim().is_empty() {
+                        final_reply = summary.to_string();
+                    }
+                    let is_interactive = req.role.eq_ignore_ascii_case("explicit")
+                        || req.role.eq_ignore_ascii_case("ceo");
+                    if is_interactive && !delivered_user_reply {
                         deliver_assistant_chat_message(
                             &rt,
                             &scope,

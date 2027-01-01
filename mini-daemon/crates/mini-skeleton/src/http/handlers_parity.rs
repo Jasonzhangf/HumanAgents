@@ -371,6 +371,58 @@ pub fn handle_ui_chat_submit(rt: &Arc<MiniRuntime>, body: &Value) -> (StatusCode
         }
     }
 
+    // Resume the most recent waiting task with a pending human ask/approval instead of duplicating it.
+    let waiting_tid = {
+        let mut waiting: Vec<_> = rt
+            .store
+            .snapshot()
+            .tasks
+            .values()
+            .filter(|t| {
+                !crate::projection::is_task_archived(t)
+                    && t.status == mini_config::TaskStatus::Waiting
+                    && (t.pending_ask.is_some() || t.pending_approval.is_some())
+                    && (t.current_owner == agent_key
+                        || t.extra
+                            .get("agentKey")
+                            .and_then(Value::as_str)
+                            .is_some_and(|k| k == agent_key))
+                    && t.extra
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("main")
+                        == session_id
+            })
+            .cloned()
+            .collect();
+        waiting.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        waiting.into_iter().next().map(|t| t.task_id)
+    };
+    if let Some(wtid) = waiting_tid {
+        match rt.apply_task_op(
+            &wtid,
+            "approve",
+            &json!({ "decision": "approve", "actor": "human", "note": text }),
+        ) {
+            Ok(updated) => {
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "ok": true,
+                        "resumed": true,
+                        "taskId": wtid,
+                        "task": crate::projection::project_task_for_ui(&updated),
+                        "agentKey": agent_key,
+                        "sessionId": session_id,
+                    })),
+                );
+            }
+            Err(err) => {
+                crate::util::log_warn("ui chat resume waiting task failed", err);
+            }
+        }
+    }
+
     let title = truncate_title(&text, 60);
     let mut task = match rt.create_task(title, text, project_id, Some(agent_key.clone())) {
         Ok(t) => t,

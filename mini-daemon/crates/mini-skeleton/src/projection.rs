@@ -70,6 +70,31 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.stage = TaskStage::Closed;
         let outcome = d.get("outcome").and_then(Value::as_str).unwrap_or("succeeded");
         task.status = enum_wire_lookup(CLOSED_OUTCOME_STATUS, outcome, TaskStatus::Succeeded);
+        task.pending_ask = None;
+        task.pending_approval = None;
+    } else if entry.kind == "task.waiting" {
+        task.status = TaskStatus::Waiting;
+        task.stage = TaskStage::WaitingUser;
+        if let Some(pa) = d.get("pendingAsk").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+            task.pending_ask = Some(pa);
+        }
+    } else if entry.kind == "tool.result"
+        && d.get("name").and_then(Value::as_str) == Some("ask.user")
+        && d.get("ok").and_then(Value::as_bool) == Some(true)
+    {
+        let parsed = d.get("output").and_then(|v| match v {
+            Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+            Value::Object(_) => Some(v.clone()),
+            _ => None,
+        });
+        if let Some(pa) = parsed
+            .and_then(|v| v.get("pendingAsk").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+        {
+            task.pending_ask = Some(pa);
+            task.status = TaskStatus::Waiting;
+            task.stage = TaskStage::WaitingUser;
+        }
     } else if entry.kind == "checkpoint" {
         // Fold lifecycle metadata from compact `checkpoint` entries without regressing terminal tasks.
         if let Some(s) = d.get("status").and_then(Value::as_str) {
@@ -110,6 +135,10 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.status = TaskStatus::Succeeded;
         task.stage = TaskStage::Closed;
         task.pending_ask = None;
+        task.pending_approval = None;
+    } else if matches!(entry.kind.as_str(), "task.queued" | "task.reopened" | "task.started" | "task.stopped") {
+        task.pending_ask = None;
+        task.pending_approval = None;
     } else if entry.kind == "task.steered" || entry.kind == "task.steer" {
         if task.directive.trim().is_empty() && !task.current_owner.trim().is_empty() {
             copy_str(d, "message", &mut task.directive);

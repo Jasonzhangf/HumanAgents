@@ -57,10 +57,44 @@ pub(crate) struct ResolvedHttpProvider {
 }
 
 pub(crate) fn build_resumed_tail_recap(rt: &MiniRuntime, task_id: &str) -> Option<String> {
-    let (entries, _, _) = rt.store.read_journal_tail(task_id, 16, 48 * 1024).ok()?;
+    let (entries, _, _) = rt.store.read_journal_tail(task_id, 32, 64 * 1024).ok()?;
     let mut lines = Vec::new();
     for e in entries {
         match e.kind.as_str() {
+            "task.input" => {
+                if let Some(s) = ["text", "directive", "message", "note"]
+                    .iter()
+                    .find_map(|k| e.data.get(*k).and_then(Value::as_str))
+                    .filter(|s| !s.is_empty())
+                {
+                    lines.push(format!("[human/input] {}", truncate_chars(s, 600)));
+                }
+            }
+            "task.steered" | "task.steer" => {
+                if let Some(s) = ["message", "text"]
+                    .iter()
+                    .find_map(|k| e.data.get(*k).and_then(Value::as_str))
+                    .filter(|s| !s.is_empty())
+                {
+                    lines.push(format!("[steered] {}", truncate_chars(s, 600)));
+                }
+            }
+            "task.handoff" => {
+                if let Some(s) = e
+                    .data
+                    .get("summary")
+                    .or_else(|| e.data.get("progressNote"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    lines.push(format!("[handoff] {}", truncate_chars(s, 600)));
+                }
+            }
+            "task.waiting" => {
+                if let Some(r) = e.data.get("reason").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    lines.push(format!("[waiting] {}", truncate_chars(r, 200)));
+                }
+            }
             "checkpoint" => {
                 if let Some(s) = e
                     .data

@@ -499,6 +499,70 @@ def check_gate7_cluster_qqbot_plugins(base_url, shadow=False):
     return True, ", ".join(notes) + ", plugin-pi absent"
 
 
+def check_gate8_recovery_and_approval_integrity(base_url):
+    errs = []
+    notes = []
+    try:
+        st, _, rbody = http_req(f"{base_url}/api/runtime/status", timeout=5)
+        if st != 200:
+            return False, f"/api/runtime/status HTTP {st}"
+        rdata = json.loads(rbody)
+        if not rdata.get("bootReady") or not rdata.get("fullHydrationComplete"):
+            errs.append(f"bootReady={rdata.get('bootReady')} fullHydrationComplete={rdata.get('fullHydrationComplete')}")
+        global_paused = bool((rdata.get("pauseState") or {}).get("globalPaused"))
+        notes.append(f"active={rdata.get('activeCount')}")
+    except Exception as e:
+        return False, f"/api/runtime/status err={e}"
+
+    try:
+        st, _, tbody = http_req(f"{base_url}/api/tasks", timeout=8)
+        if st != 200:
+            return False, f"/api/tasks HTTP {st}"
+        tasks = json.loads(tbody).get("tasks") or []
+    except Exception as e:
+        return False, f"/api/tasks err={e}"
+
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    live_parents = {
+        t.get("parentTaskId")
+        for t in tasks
+        if t.get("parentTaskId")
+        and not t.get("archived")
+        and t.get("status") not in ("succeeded", "stopped", "failed", "cancelled", "archived")
+    }
+    stale_queued = []
+    orphan_waiting = []
+    for t in tasks:
+        if t.get("archived"):
+            continue
+        tid = t.get("taskId")
+        status = t.get("status")
+        raw_ts = t.get("updatedAt") or ""
+        try:
+            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            age_s = (now - dt).total_seconds()
+        except Exception:
+            age_s = 0
+        if status == "queued" and not global_paused and str(t.get("directive") or "").strip() and age_s > 120:
+            stale_queued.append(f"{tid}({int(age_s)}s)")
+        if (
+            status == "waiting"
+            and t.get("pendingAsk") is None
+            and t.get("pendingApproval") is None
+            and tid not in live_parents
+            and age_s > 120
+        ):
+            orphan_waiting.append(f"{tid}({int(age_s)}s)")
+    if stale_queued:
+        errs.append(f"stale queued tasks: {', '.join(stale_queued[:5])}")
+    if orphan_waiting:
+        errs.append(f"orphan waiting tasks: {', '.join(orphan_waiting[:5])}")
+    if errs:
+        return False, "; ".join(errs)
+    return True, ", ".join(notes) + ", staleQueued=0, orphanWaiting=0"
+
+
 def build_shadow_root(live_root, shadow_root):
     os.makedirs(os.path.join(shadow_root, "tasks"), exist_ok=True)
     for fname in ["node.json", "workspaces.json", "config.toml", "inference-pause.json", "startup-inference-gate.json"]:
@@ -683,6 +747,7 @@ def run_live_gates(url, golden_dir):
         ("Gate 4: Zero-loss non-terminal recovery", *check_gate4_non_terminal_recovery(url, live_root, wait_hydration_secs=25)),
         ("Gate 5: Per-project browser coverage", *check_gate5_project_coverage(url, golden_rs)),
         ("Gate 7: Cluster, QQBot, plugin-pi retired & plugins health", *check_gate7_cluster_qqbot_plugins(url, shadow=False)),
+        ("Gate 8: Task recovery & approval integrity", *check_gate8_recovery_and_approval_integrity(url)),
     ]
     return results
 
