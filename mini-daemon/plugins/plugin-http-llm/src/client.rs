@@ -2,6 +2,7 @@
 //! client with incremental streaming SSE, tool call accumulation, cache hints, token usage,
 //! latency metrics (`ttftMs`, `durationMs`), `/models` discovery, and health probing.
 
+use crate::anthropic_cache::{apply_anthropic_bp1_bp4, build_anthropic_system_blocks};
 use crate::codex_oauth::{
     codex_responses_endpoint, get_fresh_token, CODEX_DEFAULT_BASE_URL, CODEX_OAUTH_TOKEN_URL,
 };
@@ -374,26 +375,21 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
 
     let (endpoint, body) = if resolved.protocol.contains("anthropic") {
         let ep = join_v1_endpoint(&resolved.base_url, "/messages");
-        let (sys_parts, non_sys_msgs) = convert_messages_to_anthropic(&messages);
+        let (sys_parts, mut non_sys_msgs) = convert_messages_to_anthropic(&messages);
+        let mut sys_blocks = build_anthropic_system_blocks(params, &sys_parts);
+        let mut wire_tools = tools;
+        let _bp_count = apply_anthropic_bp1_bp4(&mut sys_blocks, &mut wire_tools, &mut non_sys_msgs);
         let mut body = json!({
             "model": resolved.model,
             "max_tokens": max_tokens,
             "messages": non_sys_msgs,
             "stream": stream,
         });
-        let sys_text = opt_str(params, "system")
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .or_else(|| (!sys_parts.is_empty()).then(|| sys_parts.join("\n\n")));
-        if let Some(sys) = sys_text {
-            body["system"] = json!([{
-                "type": "text",
-                "text": sys,
-                "cache_control": { "type": "ephemeral" },
-            }]);
+        if !sys_blocks.is_empty() {
+            body["system"] = json!(sys_blocks);
         }
-        if !tools.is_empty() {
-            body["tools"] = json!(tools);
+        if !wire_tools.is_empty() {
+            body["tools"] = json!(wire_tools);
         }
         (ep, body)
     } else if is_codex {

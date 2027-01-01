@@ -2,12 +2,8 @@
 //! journal recap, and fold checkpoint helpers extracted from `turn_loop.rs`.
 
 use crate::runtime::MiniRuntime;
-use crate::util::{log_warn, now_ms, now_rfc3339};
-use mini_config::{
-    CheckpointBranchStatus, CheckpointCompactionStatus, CheckpointData, CheckpointKind,
-    CompressedCheckpoint, EventScope, MessageRole, ModelMessage, CURRENT_POLICY_VERSION,
-    CURRENT_TOOL_SCHEMA_VERSION,
-};
+use crate::util::{log_warn, now_rfc3339};
+use mini_config::{EventScope, ModelMessage};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -54,97 +50,6 @@ pub(crate) struct ResolvedHttpProvider {
     pub(crate) model: String,
     pub(crate) headers: BTreeMap<String, String>,
     pub(crate) timeout_ms: u64,
-}
-
-pub(crate) fn build_resumed_tail_recap(rt: &MiniRuntime, task_id: &str) -> Option<String> {
-    let (entries, _, _) = rt.store.read_journal_tail(task_id, 32, 64 * 1024).ok()?;
-    let mut lines = Vec::new();
-    for e in entries {
-        match e.kind.as_str() {
-            "task.input" => {
-                if let Some(s) = ["text", "directive", "message", "note"]
-                    .iter()
-                    .find_map(|k| e.data.get(*k).and_then(Value::as_str))
-                    .filter(|s| !s.is_empty())
-                {
-                    lines.push(format!("[human/input] {}", truncate_chars(s, 600)));
-                }
-            }
-            "task.steered" | "task.steer" => {
-                if let Some(s) = ["message", "text"]
-                    .iter()
-                    .find_map(|k| e.data.get(*k).and_then(Value::as_str))
-                    .filter(|s| !s.is_empty())
-                {
-                    lines.push(format!("[steered] {}", truncate_chars(s, 600)));
-                }
-            }
-            "task.handoff" => {
-                if let Some(s) = e
-                    .data
-                    .get("summary")
-                    .or_else(|| e.data.get("progressNote"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    lines.push(format!("[handoff] {}", truncate_chars(s, 600)));
-                }
-            }
-            "task.waiting" => {
-                if let Some(r) = e.data.get("reason").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    lines.push(format!("[waiting] {}", truncate_chars(r, 200)));
-                }
-            }
-            "checkpoint" => {
-                if let Some(s) = e
-                    .data
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    lines.push(format!("[checkpoint] {}", truncate_chars(s, 800)));
-                }
-            }
-            "model.text" => {
-                if let Some(s) = e
-                    .data
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    lines.push(format!("[assistant] {}", truncate_chars(s, 400)));
-                }
-            }
-            "tool.call" => {
-                if let Some(name) = e.data.get("name").and_then(Value::as_str) {
-                    lines.push(format!("[tool.call] {name}"));
-                }
-            }
-            "tool.result" => {
-                let name = e.data.get("name").and_then(Value::as_str).unwrap_or("tool");
-                let ok = e.data.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                let out = e
-                    .data
-                    .get("output")
-                    .and_then(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .or_else(|| Some(v.to_string()))
-                    })
-                    .unwrap_or_default();
-                lines.push(format!(
-                    "[tool.result {name} ok={ok}] {}",
-                    truncate_chars(&out, 400)
-                ));
-            }
-            _ => {}
-        }
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    let joined = lines.join("\n");
-    Some(truncate_chars(&joined, 6000))
 }
 
 pub(crate) fn append_journal_kv(
@@ -579,135 +484,6 @@ pub(crate) fn estimate_messages_tokens(messages: &[ModelMessage], last_input_tok
     }
 }
 
-/// Mechanically fold middle `messages[2..cut_idx]` into a persisted `CheckpointData` +
-/// `"checkpoint"` journal entry, preserving `messages[0]` (system prefix) and `messages[1]`
-/// (original user directive) plus a tool-call-paired tail of up to 6 recent messages.
-pub(crate) fn compact_messages_and_commit_checkpoint(
-    rt: &MiniRuntime,
-    task_id: &str,
-    messages: &mut Vec<ModelMessage>,
-    step: u64,
-    used_tokens: u32,
-    win_tokens: u32,
-) -> Option<String> {
-    if messages.len() <= 4 {
-        return None;
-    }
-    let mut cut_idx = messages.len().saturating_sub(6).max(2);
-    while cut_idx < messages.len() && messages[cut_idx].role == MessageRole::Tool {
-        cut_idx += 1;
-    }
-    if cut_idx >= messages.len() {
-        cut_idx = messages.len().saturating_sub(6).max(2);
-        while cut_idx > 2 && messages[cut_idx].role == MessageRole::Tool {
-            cut_idx -= 1;
-        }
-    }
-    if cut_idx <= 2 || messages[cut_idx].role == MessageRole::Tool {
-        return None;
-    }
-    let dropped_count = cut_idx - 2;
-    let mut lines = Vec::new();
-    for m in &messages[2..cut_idx] {
-        let line = match m.role {
-            MessageRole::Assistant if !m.tool_calls.is_empty() => {
-                let names: Vec<&str> = m.tool_calls.iter().map(|tc| tc.name.as_str()).collect();
-                if m.content.trim().is_empty() {
-                    format!("[tool.call] {}", names.join(", "))
-                } else {
-                    format!(
-                        "[assistant] {} | [tool.call] {}",
-                        truncate_chars(m.content.trim(), 180),
-                        names.join(", ")
-                    )
-                }
-            }
-            MessageRole::Assistant => format!("[assistant] {}", truncate_chars(m.content.trim(), 220)),
-            MessageRole::Tool => format!("[tool.result] {}", truncate_chars(m.content.trim(), 180)),
-            MessageRole::User => format!("[user] {}", truncate_chars(m.content.trim(), 220)),
-            MessageRole::System => continue,
-        };
-        lines.push(line);
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    let summary_text = truncate_chars(&lines.join("\n"), 4_000);
-    let cp_id = commit_fold_checkpoint(rt, task_id, &summary_text, step)?;
-    append_journal_kv(
-        rt,
-        task_id,
-        "checkpoint",
-        BTreeMap::from([
-            ("checkpointId".to_string(), json!(cp_id)),
-            ("summary".to_string(), json!(summary_text)),
-            ("turnCount".to_string(), json!(step)),
-            ("compactionStatus".to_string(), json!("mechanical_only")),
-            ("droppedMessages".to_string(), json!(dropped_count)),
-            ("usedTokensBefore".to_string(), json!(used_tokens)),
-            ("contextWindowTokens".to_string(), json!(win_tokens)),
-        ]),
-    );
-    if let Some(mut cur) = rt.store.snapshot().tasks.get(task_id).cloned() {
-        cur.extra
-            .insert("activeCheckpointId".to_string(), json!(cp_id));
-        rt.store.update_task_in_memory(cur);
-    }
-    let summary_msg = ModelMessage {
-        role: MessageRole::User,
-        content: format!("[Context Compaction Summary — Checkpoint {cp_id}]\n{summary_text}"),
-        images: Vec::new(),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        extra: BTreeMap::new(),
-    };
-    messages.splice(2..cut_idx, std::iter::once(summary_msg));
-    Some(cp_id)
-}
-
-pub(crate) fn commit_fold_checkpoint(
-    rt: &MiniRuntime,
-    task_id: &str,
-    summary: &str,
-    turn_count: u64,
-) -> Option<String> {
-    let cp_id = format!("cp-{}-{}", now_ms(), turn_count);
-    let cp = CheckpointData {
-        checkpoint_id: cp_id.clone(),
-        summary: summary.to_string(),
-        detail: String::new(),
-        created_at: now_rfc3339(),
-        turn_count,
-        parent_checkpoint_id: None,
-        kind: CheckpointKind::AutoRotation,
-        compaction_status: CheckpointCompactionStatus::MechanicalOnly,
-        branch_status: CheckpointBranchStatus::Active,
-        journal_from_seq: None,
-        journal_to_seq: None,
-        tags: vec!["auto".to_string()],
-        compressed: Some(CompressedCheckpoint {
-            summary: summary.to_string(),
-            purpose: None,
-            process: None,
-            result: None,
-            key_facts: Vec::new(),
-            artifacts: Vec::new(),
-            extra: BTreeMap::new(),
-        }),
-        recovery_state: None,
-        policy_version: Some(CURRENT_POLICY_VERSION.to_string()),
-        tool_schema_version: Some(CURRENT_TOOL_SCHEMA_VERSION.to_string()),
-        extra: BTreeMap::new(),
-    };
-    match rt.store.save_checkpoint(task_id, &cp) {
-        Ok(_path) => Some(cp_id),
-        Err(err) => {
-            log_warn("save fold checkpoint", err);
-            None
-        }
-    }
-}
-
 pub(crate) fn deliver_assistant_chat_message(
     rt: &MiniRuntime,
     scope: &EventScope,
@@ -770,7 +546,8 @@ mod tests {
     use super::*;
     use crate::dag_executor::ProviderMode;
     use crate::runtime::MiniRuntimeConfig;
-    use mini_config::{ProjectProviderOverrideConfig, ProviderPoolEntry, SubagentDefaultConfig};
+    use crate::util::now_ms;
+    use mini_config::{MessageRole, ProjectProviderOverrideConfig, ProviderPoolEntry, SubagentDefaultConfig};
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -911,7 +688,7 @@ mod tests {
         ];
         assert!(estimate_messages_tokens(&msgs, 210_000) >= 210_000);
 
-        let cp_id = compact_messages_and_commit_checkpoint(&rt, &task.task_id, &mut msgs, 4, 210_000, 262_144)
+        let cp_id = crate::context_assembly::compact_messages_and_commit_checkpoint(&rt, &task.task_id, &mut msgs, 4, 210_000, 262_144)
             .expect("should compact");
         assert_eq!(msgs[0].content, "SYS_PREFIX");
         assert_eq!(msgs[1].content, "USER_DIRECTIVE");
@@ -930,7 +707,7 @@ mod tests {
             mk_msg(MessageRole::Assistant, "A", vec![], None),
             mk_msg(MessageRole::User, "U2", vec![], None),
         ];
-        assert!(compact_messages_and_commit_checkpoint(&rt, &task.task_id, &mut short, 1, 100, 262_144).is_none());
+        assert!(crate::context_assembly::compact_messages_and_commit_checkpoint(&rt, &task.task_id, &mut short, 1, 100, 262_144).is_none());
 
         rt.shutdown().await;
         std::fs::remove_dir_all(&root).expect("cleanup");

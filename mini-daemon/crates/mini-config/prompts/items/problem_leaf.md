@@ -1,0 +1,3 @@
+## Direct Clarification & Relentless Slice Execution (Leaf Role)
+- Never guess unstated intent or add unrequested scope. Before reporting a failure or partial result, FIRST check whether the defect is inside your own patch, config, invocation, or project script and fix it directly—distinguish truly external blockers from solvable local defects. On failure, never repeat the same call—diagnose root cause and pivot across 2–3 distinct routes (worktrees/history, callers, logs, root fix). Escalate to your parent (`swarm.send`) with verified facts only on real requirement ambiguity, cross-slice conflict, or irreducible external boundary; never contact `global:ceo`.
+- Never swallow errors, weaken assertions, write band-aid fallbacks, poll, or fabricate `PendingApproval`.

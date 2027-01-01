@@ -140,7 +140,36 @@ pub fn decode_tool_names_in_response(
     }
 }
 
+fn push_anthropic_user_block(out: &mut Vec<Value>, block: Value) {
+    if let Some(last) = out.last_mut() {
+        if last.get("role").and_then(Value::as_str) == Some("user") {
+            let needs_upgrade = last.get("content").is_some_and(Value::is_string);
+            if needs_upgrade {
+                let prev = last
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mut blocks = Vec::new();
+                if !prev.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": prev }));
+                }
+                blocks.push(block);
+                last["content"] = Value::Array(blocks);
+            } else if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
+                arr.push(block);
+            } else {
+                last["content"] = json!([block]);
+            }
+            return;
+        }
+    }
+    out.push(json!({ "role": "user", "content": [block] }));
+}
+
 /// Convert generic internal messages into Anthropic `/v1/messages` system parts and messages.
+/// Merges consecutive `user` messages (and `tool` results following `user`) into ordered
+/// `content` block arrays so strict Anthropic gateways never reject consecutive `user` roles.
 pub fn convert_messages_to_anthropic(messages: &[Value]) -> (Vec<String>, Vec<Value>) {
     let mut sys_parts: Vec<String> = Vec::new();
     let mut out: Vec<Value> = Vec::new();
@@ -164,18 +193,7 @@ pub fn convert_messages_to_anthropic(messages: &[Value]) -> (Vec<String>, Vec<Va
                     "tool_use_id": call_id,
                     "content": content,
                 });
-                let appended = out.last_mut().and_then(|last| {
-                    if last.get("role").and_then(Value::as_str) == Some("user") {
-                        last.get_mut("content").and_then(Value::as_array_mut)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(blocks) = appended {
-                    blocks.push(block);
-                } else {
-                    out.push(json!({ "role": "user", "content": [block] }));
-                }
+                push_anthropic_user_block(&mut out, block);
             }
             "assistant" => {
                 let tcs = msg
@@ -203,6 +221,20 @@ pub fn convert_messages_to_anthropic(messages: &[Value]) -> (Vec<String>, Vec<Va
                 } else {
                     out.push(json!({ "role": "assistant", "content": content }));
                 }
+            }
+            "user" => {
+                if let Some(last) = out.last() {
+                    if last.get("role").and_then(Value::as_str) == Some("user") {
+                        if !content.is_empty() {
+                            push_anthropic_user_block(
+                                &mut out,
+                                json!({ "type": "text", "text": content }),
+                            );
+                        }
+                        continue;
+                    }
+                }
+                out.push(json!({ "role": "user", "content": content }));
             }
             _ => {
                 out.push(json!({ "role": role, "content": content }));
@@ -337,5 +369,28 @@ mod tests {
         assert_eq!(chat[2]["tool_calls"][1]["function"]["name"], "turn__end");
         assert_eq!(chat[3]["tool_call_id"], "c1");
         assert_eq!(chat[4]["tool_call_id"], "c2");
+    }
+
+    #[test]
+    fn anthropic_merges_consecutive_user_and_tool_after_user_into_ordered_blocks() {
+        let messages = vec![
+            json!({ "role": "system", "content": "SYS" }),
+            json!({ "role": "user", "content": "<project-memory-reference>mem</project-memory-reference>" }),
+            json!({ "role": "user", "content": "<historical-checkpoints-reference>cp</historical-checkpoints-reference>" }),
+            json!({ "role": "user", "content": "do task" }),
+            json!({ "role": "user", "content": "[Steering] adjust" }),
+            json!({ "role": "tool", "toolCallId": "c-orphan", "content": "res" }),
+        ];
+        let (sys, anth) = convert_messages_to_anthropic(&messages);
+        assert_eq!(sys, vec!["SYS"]);
+        assert_eq!(anth.len(), 1, "consecutive user/tool messages must merge into one user message");
+        let blocks = anth[0]["content"].as_array().expect("merged content array");
+        assert_eq!(blocks.len(), 5);
+        assert_eq!(blocks[0]["text"], "<project-memory-reference>mem</project-memory-reference>");
+        assert_eq!(blocks[1]["text"], "<historical-checkpoints-reference>cp</historical-checkpoints-reference>");
+        assert_eq!(blocks[2]["text"], "do task");
+        assert_eq!(blocks[3]["text"], "[Steering] adjust");
+        assert_eq!(blocks[4]["type"], "tool_result");
+        assert_eq!(blocks[4]["tool_use_id"], "c-orphan");
     }
 }

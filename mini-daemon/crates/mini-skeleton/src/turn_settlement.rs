@@ -447,7 +447,7 @@ pub(crate) fn handle_interrupt_signal(
                 *frozen_for_restart = true;
             } else {
                 *stopped = true;
-                *compacted_cp_id = crate::turn_telemetry::commit_fold_checkpoint(
+                *compacted_cp_id = crate::context_assembly::commit_fold_checkpoint(
                     rt,
                     task_id,
                     &format!("stopped: {reason}"),

@@ -9,12 +9,16 @@ use crate::dag_executor::{ProviderMode, TurnExecError};
 use crate::runtime::MiniRuntime;
 use crate::scheduler::{ActiveTaskGuard, SlotPermits, TaskSignal};
 use crate::tools::{execute_tool_v2, ToolExecContext};
+use crate::context_assembly::{
+    assemble_or_resume_turn_context, commit_fold_checkpoint,
+    compact_messages_and_commit_checkpoint, finalize_live_turn_context, push_steer_note,
+    LiveTurnContext,
+};
 use crate::turn_telemetry::{
-    append_journal_kv, build_resumed_tail_recap, commit_fold_checkpoint,
-    compact_messages_and_commit_checkpoint, deliver_assistant_chat_message,
-    ensure_sidecar_plugin_loaded, estimate_messages_tokens, is_recoverable_provider_error,
-    merge_reasoning_events, resolve_backend_route_from_config, truncate_chars,
-    update_task_live_progress, BackendStepMeta, ResolvedBackendRoute, StepUsageTelemetry,
+    append_journal_kv, deliver_assistant_chat_message, ensure_sidecar_plugin_loaded,
+    estimate_messages_tokens, is_recoverable_provider_error, merge_reasoning_events,
+    resolve_backend_route_from_config, truncate_chars, update_task_live_progress, BackendStepMeta,
+    ResolvedBackendRoute, StepUsageTelemetry,
 };
 use crate::util::{log_warn, now_rfc3339};
 use mini_config::{
@@ -163,49 +167,18 @@ pub async fn run_multi_turn_agent_with_permits(
         .get(&req.role)
         .map(|r| r.allowed_tools.clone())
         .unwrap_or_default();
-    let system_prefix = crate::prompt_builder::build_role_system_prompt(
+    let assembled = assemble_or_resume_turn_context(
+        &rt,
         &pinned,
-        &req.role,
-        &req.agent_key,
+        &req,
         &ctx.workspace_root,
         &role_allowed,
     );
-
-    let user_prompt = if !req.record_user_chat && req.scripted_steps.is_empty() {
-        match build_resumed_tail_recap(&rt, &req.task_id) {
-            Some(recap) => format!("{}\n\n[Prior Progress Recap]\n{}", req.message, recap),
-            None => req.message.clone(),
-        }
-    } else {
-        req.message.clone()
-    };
-
-    let mut messages = vec![
-        ModelMessage {
-            role: MessageRole::System,
-            content: system_prefix.clone(),
-            images: Vec::new(),
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            extra: BTreeMap::new(),
-        },
-        ModelMessage {
-            role: MessageRole::User,
-            content: user_prompt,
-            images: Vec::new(),
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            extra: BTreeMap::new(),
-        },
-    ];
+    let system_prefix = assembled.system.full_text.clone();
+    let prompt_cache_key = assembled.prompt_cache_key.clone();
+    let mut messages = assembled.messages;
     if req.record_user_chat {
-        if let Err(err) = rt.store.append_chat_message_envelope(
-            &req.agent_key,
-            &req.session_id,
-            "user",
-            &req.message,
-            Some(&req.task_id),
-        ) {
+        if let Err(err) = rt.store.append_chat_message_envelope(&req.agent_key, &req.session_id, "user", &req.message, Some(&req.task_id)) {
             log_warn("append user chat message", err);
         }
     }
@@ -251,28 +224,12 @@ pub async fn run_multi_turn_agent_with_permits(
                     }
                     break;
                 }
-                TaskSignal::Steer(note) => {
-                    messages.push(ModelMessage {
-                        role: MessageRole::User,
-                        content: note,
-                        images: Vec::new(),
-                        tool_calls: Vec::new(),
-                        tool_call_id: None,
-                        extra: BTreeMap::new(),
-                    });
-                }
+                TaskSignal::Steer(note) => push_steer_note(rt.data_root(), &mut messages, &note),
                 TaskSignal::None => {}
             }
         }
         for note in rt.scheduler.drain_steers(&req.task_id) {
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: note,
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-                extra: BTreeMap::new(),
-            });
+            push_steer_note(rt.data_root(), &mut messages, &note);
         }
 
         // Pure chip adjudication of context pressure before model call.
@@ -344,13 +301,14 @@ pub async fn run_multi_turn_agent_with_permits(
 
         steps_executed += 1;
         let call_started = std::time::Instant::now();
+        let res = invoke_backend_step(&rt, &pinned, &req, &messages, &assembled.system, &prompt_cache_key, step, &scope);
         let step_res = tokio::select! {
             biased;
             _ = crate::turn_settlement::wait_for_stop_or_freeze(&mut sig_rx) => {
                 crate::turn_settlement::handle_interrupt_signal(&rt, &req.task_id, step, &sig_rx, &mut frozen_for_restart, &mut stopped, &mut compacted_cp_id);
                 break;
             }
-            res = invoke_backend_step(&rt, &pinned, &req, &messages, &system_prefix, step, &scope) => res,
+            out = res => out,
         };
         let (reply_text, reasoning_text, tool_calls, used_backend, streamed_live, step_meta) =
             step_res?;
@@ -682,9 +640,9 @@ pub async fn run_multi_turn_agent_with_permits(
         }
     }
 
-    Ok(MultiTurnOutcome {
+    let outcome = MultiTurnOutcome {
         ok: true,
-        task_id: req.task_id,
+        task_id: req.task_id.clone(),
         final_reply,
         backend_used,
         steps_executed,
@@ -694,12 +652,35 @@ pub async fn run_multi_turn_agent_with_permits(
         frozen_for_restart,
         hit_step_limit,
         turn_end_status,
-        compacted_checkpoint_id: compacted_cp_id,
+        compacted_checkpoint_id: compacted_cp_id.clone(),
         pinned_bundle_version: pinned.version.clone(),
         pinned_bundle_revision: pinned.revision,
         policy_version: CURRENT_POLICY_VERSION.to_string(),
         tool_schema_version: CURRENT_TOOL_SCHEMA_VERSION.to_string(),
-    })
+    };
+    let win_tokens_final = req
+        .context_window_tokens
+        .unwrap_or_else(|| rt.kernel_config.load().context_window_tokens)
+        .max(1);
+    finalize_live_turn_context(
+        &rt,
+        &req.task_id,
+        &outcome,
+        LiveTurnContext {
+            system_prefix,
+            system_shared_prefix: assembled.system.shared_prefix,
+            system_role_suffix: assembled.system.role_suffix,
+            messages,
+            checkpoint_count: assembled.checkpoint_count,
+            seen_journal_len: assembled.seen_journal_len,
+            prompt_cache_key,
+            role: req.role,
+        },
+        usage_stats.last_input_tokens,
+        win_tokens_final,
+        compacted_cp_id.is_some(),
+    );
+    Ok(outcome)
 }
 
 async fn invoke_backend_step(
@@ -707,7 +688,8 @@ async fn invoke_backend_step(
     pinned: &Arc<crate::declarative_host::DeclarativeSnapshot>,
     req: &MultiTurnRequest,
     messages: &[ModelMessage],
-    system_prefix: &str,
+    sys: &crate::prompt_builder::AssembledSystemPrompt,
+    prompt_cache_key: &str,
     step: usize,
     scope: &EventScope,
 ) -> Result<(String, String, Vec<ModelToolCall>, String, bool, BackendStepMeta), TurnExecError> {
@@ -785,13 +767,17 @@ async fn invoke_backend_step(
             .unwrap_or(&[]);
         let tools_json = crate::tool_schemas::build_tool_defs_for_role(role_allowed);
 
-        let prompt_cache_key = format!("ha:{}:{}", req.agent_key, req.task_id);
+        let system_blocks: Vec<&str> = [sys.shared_prefix.as_str(), sys.role_suffix.as_str()]
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect();
         let base_params = json!({
             "taskId": req.task_id,
             "prompt": req.message,
             "messages": messages,
-            "system": system_prefix,
-            "systemPrefix": system_prefix,
+            "system": sys.full_text,
+            "systemPrefix": sys.full_text,
+            "systemBlocks": system_blocks,
             "promptCacheKey": prompt_cache_key,
             "maxTokens": pinned.bundle.reasoning_dag.max_output_tokens,
             "bundleVersion": pinned.version,
