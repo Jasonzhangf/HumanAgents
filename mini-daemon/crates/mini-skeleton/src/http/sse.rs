@@ -1,13 +1,22 @@
 //! Pre-encoded `Bytes` SSE replay ring broadcaster (`sinceSeq` catch-up, byte-budget
 //! eviction retaining at least 1 newest frame, and `Gap -> resync`).
 
+use axum::response::sse::Event;
+use futures_util::stream::{self, Stream};
 use mini_config::{
     EventScope, SseFrame, SseReplayOutcome, SseReplayRing, SSE_REPLAY_RING_CAPACITY,
     SSE_REPLAY_RING_MAX_BYTES,
 };
 use serde::Serialize;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
+use tokio::time::{interval, Duration};
+use tokio_stream::wrappers::{errors::BroadcastStreamRecvError, BroadcastStream};
+use tokio_stream::StreamExt;
 
 /// Shared SSE broadcaster backed by byte-capped `mini_config::SseReplayRing`.
 #[derive(Clone)]
@@ -86,4 +95,133 @@ impl SseBroadcaster {
             },
         }
     }
+}
+
+/// Build legacy `ha-ui` / `docs/ui/v2/index.html` compatible SSE events:
+/// - `event: snapshot` on fresh connect or boot/gap resync (with `tasksVersion`, `bootId`, `seq`/`latestSeq`).
+/// - `event: update` (with `id: <seq>` and JSON body containing `"kind"`) for replayed, live, and `stream.caught_up` frames.
+/// - `event: heartbeat` every 10s so browser `lastStreamActivityAt` stays fresh.
+pub fn build_legacy_sse_stream(
+    sse: &SseBroadcaster,
+    get_tasks_version: impl Fn() -> u64 + Send + Sync + 'static,
+    boot_id: String,
+    params: &BTreeMap<String, String>,
+    headers: &axum::http::HeaderMap,
+) -> impl Stream<Item = Result<Event, Infallible>> {
+    let tasks_version = get_tasks_version();
+    let since_opt = params
+        .get("sinceSeq")
+        .and_then(|s| s.parse::<u64>().ok())
+        .or_else(|| {
+            headers
+                .get("last-event-id")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+        });
+    let boot_mismatch = params
+        .get("bootId")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|client_boot| client_boot != boot_id);
+
+    let replay_since = since_opt.unwrap_or(0);
+    let outcome = sse.replay_since(replay_since);
+    let (mut initial_events, start_seq): (Vec<Result<Event, Infallible>>, u64) =
+        if boot_mismatch {
+            let latest = sse.latest_seq();
+            let lagged = latest.saturating_sub(replay_since).max(1);
+            let snap = json!({
+                "tasksVersion": tasks_version,
+                "lagged": lagged,
+                "latestSeq": latest,
+                "resync": true,
+                "bootId": boot_id,
+            });
+            (vec![Ok(Event::default().event("snapshot").data(snap.to_string()))], latest)
+        } else {
+            match outcome {
+                SseReplayOutcome::Gap(gap) => {
+                    let lagged = gap.latest_seq.saturating_sub(gap.requested_since).max(1);
+                    let snap = json!({
+                        "tasksVersion": tasks_version,
+                        "lagged": lagged,
+                        "latestSeq": gap.latest_seq,
+                        "requestedSince": gap.requested_since,
+                        "oldestRetained": gap.oldest_retained,
+                        "resync": true,
+                        "bootId": boot_id,
+                    });
+                    (
+                        vec![Ok(Event::default().event("snapshot").data(snap.to_string()))],
+                        gap.latest_seq,
+                    )
+                }
+                SseReplayOutcome::Replay { frames, latest_seq } => {
+                    let mut out = Vec::with_capacity(frames.len() + 2);
+                    if since_opt.is_none() {
+                        let snap = json!({
+                            "tasksVersion": tasks_version,
+                            "seq": latest_seq,
+                            "bootId": boot_id,
+                        });
+                        out.push(Ok(Event::default().event("snapshot").data(snap.to_string())));
+                    }
+                    let replayed = frames.len();
+                    for f in frames {
+                        let data = String::from_utf8_lossy(&f.json_bytes).into_owned();
+                        out.push(Ok(Event::default().event("update").id(f.seq.to_string()).data(data)));
+                    }
+                    if since_opt.is_some() {
+                        let caught_up = json!({
+                            "kind": "stream.caught_up",
+                            "seq": latest_seq,
+                            "replayed": replayed,
+                            "bootId": boot_id,
+                        });
+                        out.push(Ok(Event::default()
+                            .event("update")
+                            .id(latest_seq.to_string())
+                            .data(caught_up.to_string())));
+                    }
+                    (out, latest_seq)
+                }
+            }
+        };
+    if initial_events.is_empty() {
+        let snap = json!({ "tasksVersion": tasks_version, "seq": start_seq, "bootId": boot_id });
+        initial_events.push(Ok(Event::default().event("snapshot").data(snap.to_string())));
+    }
+
+    let last_seq = Arc::new(AtomicU64::new(start_seq));
+    let boot_live = boot_id;
+    let rx = sse.subscribe();
+    let live = BroadcastStream::new(rx).filter_map(move |item| match item {
+        Ok(f) => {
+            if f.seq <= last_seq.fetch_max(f.seq, Ordering::SeqCst) {
+                return None;
+            }
+            let data = String::from_utf8_lossy(&f.json_bytes).into_owned();
+            Some(Ok(Event::default().event("update").id(f.seq.to_string()).data(data)))
+        }
+        Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+            let snap = json!({
+                "lagged": skipped,
+                "resync": true,
+                "tasksVersion": get_tasks_version(),
+                "bootId": boot_live,
+            });
+            Some(Ok(Event::default().event("snapshot").data(snap.to_string())))
+        }
+    });
+    let heartbeat = stream::unfold(interval(Duration::from_secs(10)), |mut iv| async move {
+        iv.tick().await;
+        let payload = json!({ "ts": crate::util::now_ms() });
+        Some((
+            Ok::<Event, Infallible>(Event::default().event("heartbeat").data(payload.to_string())),
+            iv,
+        ))
+    });
+
+    stream::iter(initial_events).chain(futures_util::stream::select(live, heartbeat))
 }

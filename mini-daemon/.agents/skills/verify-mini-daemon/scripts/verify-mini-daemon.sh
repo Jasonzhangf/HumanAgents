@@ -963,12 +963,12 @@ def run_dim4():
         wal_file = os.path.join(d4, "tasks", task_id, "journal.jsonl")
         assert os.path.isfile(snap_file) and os.path.isfile(wal_file)
 
-        # SSE sinceSeq=0 replay + out-of-range gap resync
+        # SSE sinceSeq=0 replay + out-of-range gap resync (legacy snapshot/update protocol)
         replayed = read_sse_events(daemon.base_url, "/api/events?sinceSeq=0", min_events=2, timeout=3.0)
         assert len(replayed) >= 2, f"Expected >=2 replayed SSE events, got {replayed}"
         gap_events = read_sse_events(daemon.base_url, "/api/events?sinceSeq=999999", min_events=1, timeout=3.0)
-        assert len(gap_events) >= 1 and gap_events[0].get("event") == "resync", (
-            f"Expected SSE resync gap event, got {gap_events}"
+        assert len(gap_events) >= 1 and gap_events[0].get("event") == "snapshot" and json.loads(gap_events[0].get("data", "{}")).get("resync") is True, (
+            f"Expected SSE snapshot resync gap event, got {gap_events}"
         )
 
         # Disabled optional plugins must cleanly return 503 PLUGIN_UNAVAILABLE
@@ -1571,7 +1571,7 @@ def run_dim7():
         assert hello_content == "mini-daemon-wave3\n", f"unexpected disk content: {hello_content!r}"
 
         sse_ev = read_sse_events(daemon.base_url, f"/api/events?sinceSeq={seq_before}", min_events=12, timeout=3.0)
-        sse_kinds = sorted({e.get("event", "") for e in sse_ev})
+        sse_kinds = sorted({json.loads(e.get("data", "{}")).get("kind", e.get("event", "")) for e in sse_ev})
         for req_kind in ("assistant.delta", "reasoning.delta", "tool.started", "tool.completed"):
             assert req_kind in sse_kinds, f"missing SSE kind `{req_kind}` in {sse_kinds}"
 
@@ -2012,15 +2012,18 @@ def run_dim8():
             f"completion auto-routing entries missing for worker/reviewer: {auto_from_ids}"
         )
 
-        # 8D: Compact task.updated SSE payload + Gap->resync + SseReplayRing byte-budget eviction proof
+        # 8D: Compact task.updated SSE payload + Gap->snapshot(resync) + SseReplayRing byte-budget eviction proof
         sse_frames = read_sse_events(daemon.base_url, "/api/events?sinceSeq=0", min_events=20, timeout=3.0)
-        task_upd_frames = [e for e in sse_frames if e.get("event") == "task.updated"]
+        task_upd_frames = [
+            e for e in sse_frames
+            if e.get("event") == "update" and json.loads(e.get("data", "{}")).get("kind") == "task.updated"
+        ]
         assert len(task_upd_frames) >= 1, f"missing task.updated SSE frame: {sse_frames}"
         compact_bytes = len(task_upd_frames[0].get("data", "").encode("utf-8"))
         assert compact_bytes < 512, f"task.updated SSE frame not compact ({compact_bytes}B): {task_upd_frames[0]}"
 
         gap_ev = read_sse_events(daemon.base_url, "/api/events?sinceSeq=999999", min_events=1, timeout=3.0)
-        assert len(gap_ev) >= 1 and gap_ev[0].get("event") == "resync"
+        assert len(gap_ev) >= 1 and gap_ev[0].get("event") == "snapshot" and json.loads(gap_ev[0].get("data", "{}")).get("resync") is True
 
         byte_cap_test = subprocess.run(
             ["cargo", "test", "-p", "mini-config", "--lib", "sse_replay_ring"],

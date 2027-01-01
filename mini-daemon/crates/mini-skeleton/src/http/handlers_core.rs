@@ -6,13 +6,13 @@ use crate::tools::build_bug_record;
 use crate::turn_loop::MultiTurnRequest;
 use crate::util::{now_ms, now_rfc3339};
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
-use futures_util::stream::{self, Stream};
+use futures_util::stream::Stream;
 use mini_config::{
-    SseReplayOutcome, TaskStatus, WorkspaceRecord, CURRENT_POLICY_VERSION,
-    CURRENT_TOOL_SCHEMA_VERSION, HTTP_ROUTE_MANIFEST, KERNEL_VERSION, TOOL_SCHEMA_V2_MANIFEST,
+    TaskStatus, WorkspaceRecord, CURRENT_POLICY_VERSION, CURRENT_TOOL_SCHEMA_VERSION,
+    HTTP_ROUTE_MANIFEST, KERNEL_VERSION, TOOL_SCHEMA_V2_MANIFEST,
 };
 use mini_store::RuntimeSnapshot;
 use serde_json::{json, Value};
@@ -21,8 +21,6 @@ use std::convert::Infallible;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::time::Duration;
-use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::StreamExt;
 
 pub async fn health(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
     let decl = rt.declarative.status();
@@ -143,42 +141,19 @@ pub async fn runtime_status(
 
 pub async fn sse_events(
     State(rt): State<Arc<MiniRuntime>>,
+    headers: HeaderMap,
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let since_seq = params
-        .get("sinceSeq")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    let initial_events: Vec<Result<Event, Infallible>> = match rt.sse.replay_since(since_seq) {
-        SseReplayOutcome::Replay { frames, .. } => frames
-            .into_iter()
-            .map(|f| {
-                let data = String::from_utf8_lossy(&f.json_bytes).into_owned();
-                Ok(Event::default().id(f.seq.to_string()).event(f.kind).data(data))
-            })
-            .collect(),
-        SseReplayOutcome::Gap(gap) => {
-            let payload = json!({
-                "kind": "resync",
-                "requestedSince": gap.requested_since,
-                "oldestRetained": gap.oldest_retained,
-                "latestSeq": gap.latest_seq,
-            });
-            vec![Ok(Event::default().event("resync").data(payload.to_string()))]
-        }
-    };
-
-    let rx = rt.sse.subscribe();
-    let live = BroadcastStream::new(rx).filter_map(|item| match item {
-        Ok(f) => {
-            let data = String::from_utf8_lossy(&f.json_bytes).into_owned();
-            Some(Ok(Event::default().id(f.seq.to_string()).event(f.kind).data(data)))
-        }
-        Err(_) => None,
-    });
-
-    Sse::new(stream::iter(initial_events).chain(live)).keep_alive(
+    let boot_id = format!("{}-{}", rt.node_id, rt.started_at_ms);
+    let rt_ver = Arc::clone(&rt);
+    let body = super::sse::build_legacy_sse_stream(
+        &rt.sse,
+        move || rt_ver.tasks_version.load(Ordering::SeqCst),
+        boot_id,
+        &params,
+        &headers,
+    );
+    Sse::new(body).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("keepalive"),
@@ -377,14 +352,25 @@ pub async fn post_chat(
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("turn-{}", uuid::Uuid::new_v4().simple()));
-    let message = body.get("message").or_else(|| body.get("prompt")).and_then(Value::as_str).unwrap_or("").to_string();
+    let use_multi_turn = body.get("multiTurn").and_then(Value::as_bool).unwrap_or(false)
+        || body.get("scriptedSteps").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    let is_ui_chat = (body.get("input").is_some() || body.get("text").is_some())
+        && !use_multi_turn
+        && body.get("toolCalls").is_none();
+    if is_ui_chat {
+        return super::handlers_parity::handle_ui_chat_submit(&rt, &body);
+    }
+    let message = body
+        .get("input")
+        .or_else(|| body.get("text"))
+        .or_else(|| body.get("message"))
+        .or_else(|| body.get("prompt"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let role = body.get("role").and_then(Value::as_str).unwrap_or("explicit").to_string();
     let delay_ms = body.get("delayMs").and_then(Value::as_u64);
     let workspace_root = body.get("workspaceRoot").and_then(Value::as_str).map(std::path::PathBuf::from);
-
-    // Run real multi-turn engine when `multiTurn: true` or `scriptedSteps` supplied.
-    let use_multi_turn = body.get("multiTurn").and_then(Value::as_bool).unwrap_or(false)
-        || body.get("scriptedSteps").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
     if use_multi_turn {
         let scripted_steps = body
             .get("scriptedSteps")
