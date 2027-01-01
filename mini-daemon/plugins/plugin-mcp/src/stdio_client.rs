@@ -3,6 +3,7 @@
 
 use plugin_common::RpcServiceError;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
@@ -31,20 +32,32 @@ async fn send_rpc(
         .await
         .map_err(|e| RpcServiceError::internal(format!("MCP stdin flush failed: {e}")))?;
 
-    let mut resp_line = String::new();
-    let n = stdout
-        .read_line(&mut resp_line)
-        .await
-        .map_err(|e| RpcServiceError::internal(format!("MCP stdout read failed: {e}")))?;
-    if n == 0 {
-        return Err(RpcServiceError::internal("MCP server closed stdout unexpectedly"));
+    loop {
+        let mut resp_line = String::new();
+        let n = stdout
+            .read_line(&mut resp_line)
+            .await
+            .map_err(|e| RpcServiceError::internal(format!("MCP stdout read failed: {e}")))?;
+        if n == 0 {
+            return Err(RpcServiceError::internal(format!(
+                "MCP server closed stdout unexpectedly while awaiting `{method}` (id={id})"
+            )));
+        }
+        let trimmed = resp_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let val: Value = serde_json::from_str(trimmed)
+            .map_err(|e| RpcServiceError::internal(format!("MCP invalid JSON response: {e}")))?;
+        // Skip unsolicited server notifications lacking matching `id`.
+        if val.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        if let Some(err) = val.get("error") {
+            return Err(RpcServiceError::internal(format!("MCP error for {method}: {err}")));
+        }
+        return Ok(val.get("result").cloned().unwrap_or(Value::Null));
     }
-    let val: Value = serde_json::from_str(resp_line.trim())
-        .map_err(|e| RpcServiceError::internal(format!("MCP invalid JSON response: {e}")))?;
-    if let Some(err) = val.get("error") {
-        return Err(RpcServiceError::internal(format!("MCP error for {method}: {err}")));
-    }
-    Ok(val.get("result").cloned().unwrap_or(Value::Null))
 }
 
 async fn send_notification(
@@ -66,12 +79,14 @@ async fn send_notification(
 pub async fn run_stdio_mcp_request(
     command: &str,
     args: &[String],
+    env: &BTreeMap<String, String>,
     method: &str,
     params: Value,
     timeout_ms: u64,
-) -> Result<Value, RpcServiceError> {
+) -> Result<(Value, Value), RpcServiceError> {
     let mut cmd = Command::new(command);
     cmd.args(args)
+        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -90,7 +105,7 @@ pub async fn run_stdio_mcp_request(
     let mut reader = BufReader::new(stdout);
 
     let fut = async {
-        let _init = send_rpc(
+        let init_result = send_rpc(
             &mut stdin,
             &mut reader,
             1,
@@ -98,12 +113,13 @@ pub async fn run_stdio_mcp_request(
             json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": { "name": "mini-daemon-plugin-mcp", "version": "0.1.0" },
+                "clientInfo": { "name": "mini-daemon-plugin-mcp", "version": "0.2.0" },
             }),
         )
         .await?;
         send_notification(&mut stdin, "notifications/initialized", json!({})).await?;
-        send_rpc(&mut stdin, &mut reader, 2, method, params).await
+        let op_result = send_rpc(&mut stdin, &mut reader, 2, method, params).await?;
+        Ok::<(Value, Value), RpcServiceError>((init_result, op_result))
     };
 
     let result = timeout(Duration::from_millis(timeout_ms.max(500)), fut)
@@ -112,7 +128,7 @@ pub async fn run_stdio_mcp_request(
     drop(stdin);
     if let Err(err) = child.kill().await {
         if err.kind() != std::io::ErrorKind::InvalidInput {
-            eprintln!("[plugin-mcp] child kill warning: {}", err);
+            eprintln!("[plugin-mcp] child kill warning: {err}");
         }
     }
     result
