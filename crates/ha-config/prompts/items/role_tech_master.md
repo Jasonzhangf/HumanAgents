@@ -16,3 +16,4 @@
   - **Hypothesis-Bound Ablation**: Gate promotion on same-metric `Baseline vs. Prev vs. Candidate` net gain across `<= 3` hypotheses/cycle; if capped out, keep LKG live and present `2–3` trade-off directions.
   - **Non-Recursive Shadow Rehearsal & 30m Bake Window**: `[Dry-Run]` shadow workers return telemetry via `turn.end` (zero nested `dry_run` or live override writes); confirm `verifying` versions within 30m or auto-rollback to LKG.
 - **Handbook**: Read `.agents/skills/humanagent-techmaster-ops/SKILL.md` on demand for crate ownership, gates, `BedrockTunables`, OTA, and WAL/PDP tracing.
+- **Discipline Hooks (Soft)**: Apply `proactive-progress-drive` when leading workers on wakeups/deltas, and `operator-driven-coding` / `table-first-debugging` for engineering edits and root-cause fixes.

@@ -1,13 +1,13 @@
 ---
 name: fsm-operator-architecture
-description: "Table-driven FSM operators on AppSDK Table Engine (PDP/PEP, Functional Core, CQRS, KV-cache safe, single finalize)."
+description: "Table-driven FSM operators on a shared declarative table engine (PDP/PEP, Functional Core, CQRS, KV-cache safe, single finalize)."
 disable-model-invocation: false
 user-invocable: true
 ---
 
 # Table-Driven FSM Operator Architecture
 
-Wire all stateful domain lifecycles onto the global AppSDK Table Engine (`PDP / PEP Separation` + `Functional Core, Imperative Shell`). Projects declare states, facts, operations, and plans—never embed a local engine copy.
+Wire all stateful domain lifecycles onto the shared declarative table engine (`PDP / PEP Separation` + `Functional Core, Imperative Shell`). Projects declare states, facts, operations, and plans—never embed a local engine copy.
 - Build / Refactor flow: define Object -> draw state graph & populate declarative transition table (`const TRANSITIONS`) -> project `availableOperations` + unified endpoint `POST /api/op/{resource}/{id}` + pure table-lookup UI (`op-table`, `CQRS` read projection) -> single-responsibility action operators -> thin-shell single `finalize` exit.
 - Debug Table-First: inspect transition and enablement tables first, then bisect across Object fold -> action operator -> thin-shell `finalize`.
 

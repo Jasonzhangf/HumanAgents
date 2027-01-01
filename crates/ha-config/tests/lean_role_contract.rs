@@ -1350,3 +1350,138 @@ fn adaptive_ceremony_scales_by_tier_l0_exempt_vs_l1_l2_4d_review() {
     );
 }
 
+#[test]
+fn universal_engineering_discipline_and_vendor_neutral_skills_contract() {
+    use ha_types::{ConsoleAgentRole, SubagentRole};
+    use std::collections::BTreeMap;
+
+    let skills: BTreeMap<&str, &str> = ha_config::builtin_skill_entries().iter().copied().collect();
+    let is_cjk = |ch: char| ('\u{4e00}'..='\u{9fff}').contains(&ch);
+    let new_skills = [
+        "operator-driven-coding",
+        "table-first-debugging",
+        "proactive-progress-drive",
+    ];
+    for skill in new_skills {
+        let body = skills
+            .get(skill)
+            .unwrap_or_else(|| panic!("missing built-in skill `{skill}`"));
+        assert!(
+            body.contains(&format!("name: {skill}")),
+            "skill `{skill}` frontmatter must declare matching name"
+        );
+        let desc = body
+            .lines()
+            .find_map(|line| line.strip_prefix("description:"))
+            .map(|raw| raw.trim().trim_matches('"'))
+            .unwrap_or("");
+        assert!(
+            !desc.is_empty() && desc.chars().count() <= 165,
+            "skill `{skill}` description ({} chars) must be 1..=165 chars",
+            desc.chars().count()
+        );
+        assert!(
+            !body.chars().any(is_cjk),
+            "skill `{skill}` must be pure English"
+        );
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let discipline_item = std::fs::read_to_string(
+        manifest_dir.join("prompts/items/engineering_discipline.md"),
+    )
+    .expect("read engineering_discipline.md");
+    assert!(
+        discipline_item.contains("## Engineering Discipline (Conditional-Strict)"),
+        "engineering_discipline.md missing expected heading"
+    );
+
+    let discipline_roles = ["implicit", "worker", "reviewer", "auditor", "tech_master"];
+    let progress_roles = ["ceo", "explicit", "implicit", "tech_master"];
+    for spec in ha_config::PROMPT_ROLE_COMPOSITION_TABLE {
+        let (role, sub) = match spec.role_id {
+            "ceo" => (ConsoleAgentRole::Ceo, None),
+            "explicit" => (ConsoleAgentRole::Explicit, None),
+            "implicit" => (ConsoleAgentRole::Implicit, None),
+            "memory" => (ConsoleAgentRole::Memory, None),
+            "patrol" => (ConsoleAgentRole::Patrol, None),
+            "auditor" => (ConsoleAgentRole::Auditor, None),
+            "worker" => (ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+            "reviewer" => (ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)),
+            "tech_master" => (ConsoleAgentRole::TechMaster, None),
+            other => panic!("unmapped role_id `{other}`"),
+        };
+        let prompt = ha_config::prompt_profile(role, sub).prompt;
+        let expect_eng = discipline_roles.contains(&spec.role_id);
+        let expect_prog = progress_roles.contains(&spec.role_id);
+
+        assert_eq!(
+            prompt.contains("## Engineering Discipline (Conditional-Strict)"),
+            expect_eng,
+            "role `{}` engineering_discipline inclusion mismatch",
+            spec.role_id
+        );
+        for eng_skill in ["operator-driven-coding", "table-first-debugging"] {
+            assert_eq!(
+                spec.routed_skills.contains(&eng_skill),
+                expect_eng,
+                "role `{}` routing mismatch for `{eng_skill}`",
+                spec.role_id
+            );
+        }
+        assert_eq!(
+            spec.routed_skills.contains(&"proactive-progress-drive"),
+            expect_prog,
+            "role `{}` routing mismatch for `proactive-progress-drive`",
+            spec.role_id
+        );
+
+        let prose = prompt
+            .split("<!-- compiled-prompt:")
+            .next()
+            .unwrap_or(prompt);
+        let prose_lower = prose.to_ascii_lowercase();
+        for brand in [
+            "appsdk",
+            "appsdk_table_engine",
+            "chip-netlist",
+            "pipeline_runtime",
+            "nn-code",
+        ] {
+            assert!(
+                !prose_lower.contains(brand),
+                "compiled prompt `{}` leaked vendor brand `{brand}`",
+                spec.compiled_filename
+            );
+        }
+    }
+
+    for &(skill_name, body) in ha_config::builtin_skill_entries() {
+        let lower = body.to_ascii_lowercase();
+        for brand in [
+            "appsdk",
+            "appsdk_table_engine",
+            "chip-netlist",
+            "pipeline_runtime",
+            "nn-code",
+        ] {
+            assert!(
+                !lower.contains(brand),
+                "built-in skill `{skill_name}` leaked vendor brand `{brand}`"
+            );
+        }
+    }
+
+    for rel in ["prompts/bug_review.md", "prompts/project_code_review.md"] {
+        let body = std::fs::read_to_string(manifest_dir.join(rel))
+            .unwrap_or_else(|err| panic!("read {rel}: {err}"));
+        let lower = body.to_ascii_lowercase();
+        for brand in ["appsdk", "chip-netlist", "pipeline_runtime", "nn-code"] {
+            assert!(
+                !lower.contains(brand),
+                "`{rel}` leaked vendor brand `{brand}`"
+            );
+        }
+    }
+}
+

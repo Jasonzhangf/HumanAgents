@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 19);
+        assert_eq!(entries.len(), 22);
         assert!(
             entries.iter().any(|(name, _)| *name == "patrol-sentinel-scripts"),
             "builtin skills must bundle `patrol-sentinel-scripts`"
@@ -725,7 +725,7 @@ model = "claude-sonnet-4-6"
         assert!(!reviewer_auth.contains(&"file.deliver"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua", "nn-code", "nn-browser"][..])
+            Some(&["internal-tools", "fsm-operator-architecture", "operator-driven-coding", "table-first-debugging", "web-search", "mcp", "cua", "nn-code", "nn-browser"][..])
         );
         assert!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Patrol, None)
