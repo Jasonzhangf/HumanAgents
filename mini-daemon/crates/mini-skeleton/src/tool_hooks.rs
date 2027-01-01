@@ -469,30 +469,44 @@ impl ToolRuntimeHooks for MiniRuntime {
         let mut woke = false;
         let is_active = self.scheduler.is_active(target_task_id);
         let is_archived = crate::projection::is_task_archived(&existing);
-        let can_wake = !is_active
-            && !is_archived
-            && ((existing.status == TaskStatus::Waiting
-                && existing.pending_ask.is_none()
-                && existing.pending_approval.is_none())
-                || matches!(
-                    existing.status,
-                    TaskStatus::Created | TaskStatus::ReadyForReview
-                ));
-        if can_wake {
+        let no_human_gate = existing.pending_ask.is_none() && existing.pending_approval.is_none();
+        let wake_kind = if !is_active && !is_archived && no_human_gate {
+            if matches!(
+                existing.status,
+                TaskStatus::Waiting
+                    | TaskStatus::Created
+                    | TaskStatus::ReadyForReview
+                    | TaskStatus::Blocked
+            ) {
+                Some(("task.queued", "swarm.send_wake"))
+            } else if existing.status == TaskStatus::Succeeded && steer {
+                Some(("task.reopened", "swarm.send_reopen"))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((ev_kind, ev_reason)) = wake_kind {
+            let msg_owned = message.to_string();
             let updated = self.cas_update_task_with_retry(
                 target_task_id,
                 existing.owner_epoch,
                 |t| {
                     t.status = TaskStatus::Queued;
                     t.stage = TaskStage::Dispatching;
+                    t.last_error = None;
+                    if t.directive.trim().is_empty() && !msg_owned.trim().is_empty() {
+                        t.directive = msg_owned.clone();
+                    }
                 },
             )?;
             if let Err(err) = self.store.append_journal_entry(
                 target_task_id,
-                "task.queued",
-                BTreeMap::from([("reason".to_string(), json!("swarm.send_wake"))]),
+                ev_kind,
+                BTreeMap::from([("reason".to_string(), json!(ev_reason))]),
             ) {
-                log_warn("append swarm.send task.queued", err);
+                log_warn(&format!("append swarm.send {ev_kind}"), err);
             }
             self.sync_active_tasks_index();
             self.publish_task_updated_inline(&updated);

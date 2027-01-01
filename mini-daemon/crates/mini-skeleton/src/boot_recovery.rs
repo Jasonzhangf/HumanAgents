@@ -198,6 +198,13 @@ pub(crate) fn recover_task_map(
             && !task.directive.trim().is_empty()
             && task.crash_count < tunables.poison_pill_crash_threshold;
 
+        let is_owner_review_resumable = task.status == TaskStatus::ReadyForReview
+            && task.parent_task_id.is_none()
+            && !task.quarantined
+            && task.pending_ask.is_none()
+            && task.pending_approval.is_none()
+            && !task.directive.trim().is_empty();
+
         // Mutate in memory only so boot recovery never pollutes legacy `tasks/<id>/snapshot.json`.
         if outcome.quarantine_poison_pill && !is_blocked_resumable {
             task.quarantined = true;
@@ -209,6 +216,7 @@ pub(crate) fn recover_task_map(
             || (task.status == TaskStatus::Created && !task.directive.trim().is_empty())
             || is_orphan_waiting
             || is_blocked_resumable
+            || is_owner_review_resumable
         {
             if is_blocked_resumable {
                 task.retry_count = 0;
@@ -273,6 +281,22 @@ pub(crate) fn finalize_post_hydration_recovery(rt: &MiniRuntime) {
         if task.status == TaskStatus::Blocked && !task.directive.trim().is_empty() {
             blocked_to_resume.push(task.clone());
             continue;
+        }
+        if task.status == TaskStatus::ReadyForReview && !task.directive.trim().is_empty() {
+            let parent_terminal_or_missing = match task.parent_task_id.as_deref() {
+                None => true,
+                Some(pid) => snap.tasks.get(pid).is_none_or(|p| {
+                    is_task_archived(p)
+                        || matches!(
+                            p.status,
+                            TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                        )
+                }),
+            };
+            if parent_terminal_or_missing {
+                blocked_to_resume.push(task.clone());
+                continue;
+            }
         }
         if task.status != TaskStatus::Waiting {
             continue;

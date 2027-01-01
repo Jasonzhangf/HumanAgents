@@ -530,7 +530,14 @@ pub async fn run_multi_turn_agent_with_permits(
             }
 
             let started = std::time::Instant::now();
-            let res = execute_tool_v2(&tc.name, &tc.arguments, &ctx).await;
+            let res = tokio::select! {
+                biased;
+                _ = crate::turn_settlement::wait_for_stop_or_freeze(&mut sig_rx) => {
+                    crate::turn_settlement::handle_interrupt_signal(&rt, &req.task_id, step, &sig_rx, &mut frozen_for_restart, &mut stopped, &mut compacted_cp_id);
+                    break;
+                }
+                r = execute_tool_v2(&tc.name, &tc.arguments, &ctx) => r,
+            };
             let dur_ms = started.elapsed().as_millis() as u64;
             tool_calls_executed += 1;
             last_tool_note = Some(format!("{} ({})", tc.name, if res.ok { "ok" } else { "err" }));
