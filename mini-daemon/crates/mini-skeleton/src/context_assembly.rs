@@ -247,7 +247,7 @@ fn build_memory_reference_message(rt: &MiniRuntime, project_id: Option<&str>) ->
 }
 
 fn build_persona_and_user_reference_message(role: &str) -> Option<String> {
-    if !matches!(role, "explicit" | "ceo") {
+    if !mini_config::role_includes_persona_profile(role) {
         return None;
     }
     let home = std::env::var("HOME").ok()?;
@@ -429,11 +429,27 @@ pub fn assemble_or_resume_turn_context(
                 if !delta_lines.is_empty() {
                     tail_parts.push(format!("[Since Last Turn]\n{}", delta_lines.join("\n")));
                 }
-                if !req.message.trim().is_empty() {
-                    let already_present = delta_lines.iter().any(|l| l.contains(req.message.trim()));
-                    if !already_present {
+                let trimmed_req = req.message.trim();
+                if !trimmed_req.is_empty() {
+                    let already_in_context = cached
+                        .messages
+                        .iter()
+                        .any(|m| m.role == MessageRole::User && m.content.contains(trimmed_req))
+                        || delta_lines.iter().any(|l| l.contains(trimmed_req));
+                    if !already_in_context {
                         tail_parts.push(req.message.clone());
                     }
+                }
+                if tail_parts.is_empty()
+                    && cached
+                        .messages
+                        .last()
+                        .is_some_and(|m| m.role == MessageRole::Assistant)
+                {
+                    tail_parts.push(
+                        "[Wakeup] Continue from current verified state and advance the next concrete step."
+                            .to_string(),
+                    );
                 }
                 if !tail_parts.is_empty() {
                     let combined =
@@ -508,10 +524,7 @@ fn is_terminal_turn_outcome(rt: &MiniRuntime, task_id: &str, outcome: &MultiTurn
         return true;
     }
     if let Some(st) = outcome.turn_end_status.as_deref() {
-        if matches!(
-            st,
-            "completed" | "succeeded" | "done" | "ok" | "closed" | "resolved" | "finished"
-        ) {
+        if mini_config::is_terminal_complete_turn_end_status(st) {
             return true;
         }
     }
@@ -522,7 +535,56 @@ fn is_terminal_turn_outcome(rt: &MiniRuntime, task_id: &str, outcome: &MultiTurn
         .is_some_and(|t| matches!(t.status, TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed))
 }
 
-/// Retain or clear `LiveTurnContext` at turn exit per legacy 45% context watermark policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveContextDisposition {
+    Clear,
+    Retain,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LiveContextRetentionRule {
+    when: fn(bool, bool, bool) -> bool,
+    disposition: LiveContextDisposition,
+}
+
+// @table:decisions object=LiveTurnContextRetention module=context_assembly
+const LIVE_CONTEXT_RETENTION_TABLE: &[LiveContextRetentionRule] = &[
+    LiveContextRetentionRule {
+        when: |terminal, _, _| terminal,
+        disposition: LiveContextDisposition::Clear,
+    },
+    LiveContextRetentionRule {
+        when: |_, compacted, _| compacted,
+        disposition: LiveContextDisposition::Clear,
+    },
+    LiveContextRetentionRule {
+        when: |_, _, exceeds_watermark| exceeds_watermark,
+        disposition: LiveContextDisposition::Clear,
+    },
+    LiveContextRetentionRule {
+        when: |_, _, _| true,
+        disposition: LiveContextDisposition::Retain,
+    },
+];
+
+fn decide_live_context_disposition(
+    terminal: bool,
+    compacted_this_turn: bool,
+    exceeds_watermark: bool,
+) -> LiveContextDisposition {
+    appsdk_table_engine::decide(
+        LIVE_CONTEXT_RETENTION_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |row| (row.when)(terminal, compacted_this_turn, exceeds_watermark),
+        |row| Ok(row.disposition),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .unwrap_or(LiveContextDisposition::Clear)
+}
+
+/// Retain or clear `LiveTurnContext` at turn exit via `LIVE_CONTEXT_RETENTION_TABLE`
+/// and the hot-reloadable `BedrockTunables` context watermark (default 45%).
 pub fn finalize_live_turn_context(
     rt: &MiniRuntime,
     task_id: &str,
@@ -532,14 +594,24 @@ pub fn finalize_live_turn_context(
     context_window_tokens: usize,
     compacted_this_turn: bool,
 ) {
-    let watermark_tokens = (context_window_tokens.max(1) * DEFAULT_RETAIN_WATERMARK_PERCENT) / 100;
+    let retain_pct = rt
+        .declarative
+        .snapshot()
+        .bundle
+        .tunables
+        .context
+        .live_context_retain_watermark_percent
+        .clamp(15, 85) as usize;
+    let watermark_tokens = (context_window_tokens.max(1) * retain_pct) / 100;
     let exceeds_watermark = (latest_input_tokens as usize) >= watermark_tokens;
     let terminal = is_terminal_turn_outcome(rt, task_id, outcome);
+    let disposition =
+        decide_live_context_disposition(terminal, compacted_this_turn, exceeds_watermark);
 
     let Ok(mut map) = rt.live_turn_contexts.lock() else {
         return;
     };
-    if terminal || compacted_this_turn || exceeds_watermark {
+    if disposition == LiveContextDisposition::Clear {
         map.remove(task_id);
         return;
     }
@@ -561,7 +633,11 @@ pub fn finalize_live_turn_context(
 /// Mechanically fold middle messages into a structured persisted `CheckpointData` +
 /// `"checkpoint"` journal entry (plus `turn.compacted` with `historyThroughId` when
 /// total checkpoints exceed `HISTORY_RECENT`).
-pub(crate) fn compact_messages_and_commit_checkpoint(
+///
+/// Anti-amnesia guarantee: preserves `messages[0]` (`System`) AND every contiguous leading
+/// `User` prefix message (`<project-memory-reference>`, `<persona-and-user-profile>`,
+/// `<historical-checkpoints-reference>`, and the original directive).
+pub fn compact_messages_and_commit_checkpoint(
     rt: &MiniRuntime,
     task_id: &str,
     messages: &mut Vec<ModelMessage>,
@@ -569,25 +645,32 @@ pub(crate) fn compact_messages_and_commit_checkpoint(
     used_tokens: u32,
     win_tokens: u32,
 ) -> Option<String> {
-    if messages.len() <= 4 {
+    let mut stable_prefix_end = 1usize;
+    while stable_prefix_end < messages.len()
+        && messages[stable_prefix_end].role == MessageRole::User
+    {
+        stable_prefix_end += 1;
+    }
+    let stable_prefix_end = stable_prefix_end.max(2).min(messages.len());
+    if messages.len() <= stable_prefix_end + 2 {
         return None;
     }
-    let mut cut_idx = messages.len().saturating_sub(6).max(2);
+    let mut cut_idx = messages.len().saturating_sub(6).max(stable_prefix_end);
     while cut_idx < messages.len() && messages[cut_idx].role == MessageRole::Tool {
         cut_idx += 1;
     }
     if cut_idx >= messages.len() {
-        cut_idx = messages.len().saturating_sub(6).max(2);
-        while cut_idx > 2 && messages[cut_idx].role == MessageRole::Tool {
+        cut_idx = messages.len().saturating_sub(6).max(stable_prefix_end);
+        while cut_idx > stable_prefix_end && messages[cut_idx].role == MessageRole::Tool {
             cut_idx -= 1;
         }
     }
-    if cut_idx <= 2 || messages[cut_idx].role == MessageRole::Tool {
+    if cut_idx <= stable_prefix_end || messages[cut_idx].role == MessageRole::Tool {
         return None;
     }
-    let dropped_count = cut_idx - 2;
+    let dropped_count = cut_idx - stable_prefix_end;
     let mut lines = Vec::new();
-    for m in &messages[2..cut_idx] {
+    for m in &messages[stable_prefix_end..cut_idx] {
         let line = match m.role {
             MessageRole::Assistant if !m.tool_calls.is_empty() => {
                 let names: Vec<&str> = m.tool_calls.iter().map(|tc| tc.name.as_str()).collect();
@@ -658,7 +741,7 @@ pub(crate) fn compact_messages_and_commit_checkpoint(
     let summary_msg = user_msg(format!(
         "[Context Compaction Summary — Checkpoint {cp_id}]\n{summary_text}"
     ));
-    messages.splice(2..cut_idx, std::iter::once(summary_msg));
+    messages.splice(stable_prefix_end..cut_idx, std::iter::once(summary_msg));
     Some(cp_id)
 }
 

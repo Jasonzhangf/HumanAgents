@@ -231,11 +231,8 @@ pub async fn settle_dispatched_turn_ok(
         return;
     }
 
-    let is_clean_complete = end_st.is_empty()
-        || matches!(
-            end_st,
-            "completed" | "succeeded" | "done" | "ok" | "closed" | "resolved" | "finished"
-        );
+    let is_clean_complete =
+        end_st.is_empty() || mini_config::is_terminal_complete_turn_end_status(end_st);
     if !is_clean_complete {
         if latest
             .parent_task_id
