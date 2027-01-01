@@ -25,6 +25,7 @@ pub mod tools;
 pub mod turn_loop;
 pub mod turn_telemetry;
 pub mod util;
+pub mod zterm_relay;
 
 pub use board_ticket::{
     apply_ticket_op, dispatch_bug_to_ticket, parse_board_mentions, parse_board_screenshots,

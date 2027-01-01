@@ -94,6 +94,7 @@ pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>)
         "version": KERNEL_VERSION,
         "bootReady": boot_ready,
         "booting": !boot_ready,
+        "fullHydrationComplete": rt.full_hydration_complete.load(Ordering::SeqCst),
         "activeCount": active_count,
         "queuedCount": queued_count,
         "maxConcurrent": rt.scheduler.global_limit,
@@ -247,6 +248,10 @@ pub fn build_approvals_inbox_json(rt: &MiniRuntime) -> Value {
 /// Exact legacy parity payload for `GET /api/meta`.
 pub fn build_meta_json(rt: &MiniRuntime) -> Value {
     let ui_root = rt.resolved_ui_root().map(|p| p.display().to_string());
+    let cfg = rt.kernel_config.load();
+    let adv = cfg.advertise_url.as_deref();
+    let port = rt.gateway_port();
+    let candidates = crate::zterm_relay::detect_host_candidate_endpoints(adv, port);
     json!({
         "ok": true,
         "name": "humanagent-mini",
@@ -261,8 +266,13 @@ pub fn build_meta_json(rt: &MiniRuntime) -> Value {
         "activeCeoNodeId": rt.node_id,
         "role": rt.role,
         "mode": "standalone",
+        "ceoUrl": cfg.ceo_url,
+        "advertiseUrl": adv,
+        "relayHostId": rt.zterm_relay_host_id(),
+        "relayConnected": rt.is_zterm_relay_host_connected(),
+        "relayBaseUrl": rt.zterm_relay_base_url(),
         "capabilities": ["sse", "streaming", "multi_turn", "scoped_board", "non_blocking_ticket", "declarative_hot_reload"],
-        "candidateEndpoints": [],
+        "candidateEndpoints": candidates,
         "acp": { "enabled": true, "endpoint": "/acp", "events": "/acp/events" },
         "uiBundle": { "configured": ui_root.is_some(), "root": ui_root },
         "declarativeRevision": rt.declarative.status().revision,

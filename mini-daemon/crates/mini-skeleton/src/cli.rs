@@ -170,6 +170,7 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
     let local = listener
         .local_addr()
         .map_err(|e| format!("local_addr failed: {e}"))?;
+    rt.set_gateway_port(local.port());
 
     // Write daemon PID lock atomically.
     let pid_path = args.data_root.join("daemon.pid");
@@ -181,6 +182,12 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
     confirm_pending_if_present(&releases_dir)?;
 
     eprintln!("[humanagent-mini] listening on http://{local}");
+
+    // Start ZTerm Relay public WS host uplink (unless explicitly disabled).
+    if std::env::var("HA_DISABLE_ZTERM_RELAY").ok().as_deref() != Some("1") {
+        let relay_handle = rt.spawn_zterm_relay_host_loop();
+        rt.set_relay_handle(relay_handle);
+    }
 
     // Complete heavy parallel WAL fold, in-memory boot recovery, parallel sidecar discovery,
     // and queue_pump startup in the background without delaying HTTP bind.
@@ -204,6 +211,7 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
             .restarting_freeze
             .store(true, std::sync::atomic::Ordering::SeqCst);
         sig_rt.sse.close_all();
+        sig_rt.abort_relay();
         if sig_done_tx.send(()).is_err() {
             log_warn("signal shutdown timer", "receiver dropped");
         }

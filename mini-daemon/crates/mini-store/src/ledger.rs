@@ -449,6 +449,68 @@ impl JsonlStore {
         Ok(next)
     }
 
+    /// Background full cold scan: folds every task not in `already_loaded` using fast
+    /// parallel tail-only reads, returning `(non_terminal, project_recent_terminal)`.
+    /// NEVER drops any non-archived non-terminal or protected paused/gated task.
+    pub fn build_cold_recovery_and_project_tail_snapshot<F>(
+        &self,
+        already_loaded: &std::collections::BTreeSet<String>,
+        per_project_terminal_limit: usize,
+        max_total_terminal: usize,
+        folder: F,
+    ) -> StoreResult<(Vec<TaskSnapshot>, Vec<TaskSnapshot>)>
+    where
+        F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
+    {
+        use mini_config::entities::TaskStatus;
+        let protected_ids = self.collect_protected_pause_and_gate_task_ids();
+        let all_ids: Vec<String> = self
+            .list_task_ids_by_mtime_desc()?
+            .into_iter()
+            .filter(|id| !already_loaded.contains(id))
+            .collect();
+        if all_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        let mut non_terminal: Vec<TaskSnapshot> = Vec::new();
+        let mut by_project_terminal: std::collections::BTreeMap<String, Vec<TaskSnapshot>> =
+            std::collections::BTreeMap::new();
+        for task in self.fold_task_ids_parallel(&all_ids, 8, &folder)? {
+            let archived = task
+                .extra
+                .get("archived")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if archived {
+                continue;
+            }
+            let is_terminal = matches!(
+                task.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            );
+            if is_terminal && !protected_ids.contains(&task.task_id) {
+                let pkey = task
+                    .project_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "global".to_string());
+                by_project_terminal.entry(pkey).or_default().push(task);
+            } else {
+                non_terminal.push(task);
+            }
+        }
+
+        let mut project_recent_terminal: Vec<TaskSnapshot> = Vec::new();
+        for (_, mut list) in by_project_terminal {
+            list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            project_recent_terminal.extend(list.into_iter().take(per_project_terminal_limit));
+        }
+        project_recent_terminal.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        project_recent_terminal.truncate(max_total_terminal);
+        Ok((non_terminal, project_recent_terminal))
+    }
+
     /// Merge lazily hydrated cold tasks without overwriting any hot or live-mutated entry.
     pub fn merge_cold_tasks_in_memory(&self, tasks: Vec<TaskSnapshot>) {
         if tasks.is_empty() {

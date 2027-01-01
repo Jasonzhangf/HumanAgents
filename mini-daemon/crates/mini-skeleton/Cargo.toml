@@ -27,9 +27,8 @@ tokio-stream.workspace = true
 thiserror.workspace = true
 wasmi.workspace = true
 arc-swap.workspace = true
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
 
 [build-dependencies]
 mini-config = { path = "../mini-config", features = ["build-gate"] }
-
-[dev-dependencies]
-reqwest.workspace = true
