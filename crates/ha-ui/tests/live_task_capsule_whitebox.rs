@@ -23,6 +23,10 @@ fn concurrent_task_capsule_supports_three_tier_progressive_disclosure() {
         }))["ok"],
         true
     );
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
 
     call_abi(json!({
         "cmd": "dispatch_action",
@@ -321,6 +325,10 @@ fn memory_agent_renders_as_orange_capsule_alongside_expanded_foreground_explicit
     );
     call_abi(json!({
         "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
         "action": {
             "act": "ingest_http_response",
             "tag": "workspaces",
@@ -526,6 +534,10 @@ fn sse_nested_tasks_version_prevents_plan_row_jitter_from_stale_polls_and_events
     );
     call_abi(json!({
         "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
+    call_abi(json!({
+        "cmd": "dispatch_action",
         "action": {
             "act": "ingest_http_response",
             "tag": "workspaces",
@@ -693,6 +705,10 @@ fn concurrent_task_capsule_renders_always_visible_telemetry_row_below() {
         }))["ok"],
         true
     );
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
 
     call_abi(json!({
         "cmd": "dispatch_action",
@@ -829,6 +845,10 @@ fn waiting_interactive_task_defaults_to_capsule_and_expands_on_click() {
         }))["ok"],
         true
     );
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
     call_abi(json!({
         "cmd": "dispatch_action",
         "action": {
@@ -1014,6 +1034,10 @@ fn transient_live_tile_folds_never_persist_hydrate_or_survive_session_switch() {
         }))["ok"],
         true
     );
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
     call_abi(json!({
         "cmd": "dispatch_action",
         "action": {

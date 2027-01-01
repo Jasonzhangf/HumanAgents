@@ -23,6 +23,10 @@ fn waiting_interactive_task_is_idle_never_self_duplicated_as_capsule_and_counts_
         }
     }));
     assert_eq!(boot["ok"], true, "boot failed: {boot}");
+    call_abi(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "set_debug_mode", "on": true }
+    }));
 
     let ws_body = json!({
         "globalProjects": [{

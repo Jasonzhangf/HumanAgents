@@ -169,15 +169,16 @@ fn whitebox_human_decision_renders_inline_while_internal_reviewer_escalation_sta
         "expected pendingApproval permission decision card + audit button in c3"
     );
 
-    // Internal Reviewer -> Explicit escalation (`requiresHuman: false`) must NOT show red
-    // "异常 · 未处理" or pollute human approvals.
+    // Internal Reviewer -> Explicit escalation (`requiresHuman: false`) is a calm internal
+    // handoff: it must NOT show red "异常 · 未处理", pollute human approvals, or surface as a
+    // top-level actionable card in the interactive stream.
     assert!(
         !c3.contains("异常 · 未处理"),
         "internal reviewer escalation must NOT render false red '异常 · 未处理': {c3}"
     );
     assert!(
-        c3.contains("内部请示中"),
-        "internal reviewer escalation must render calm '内部请示中' status: {c3}"
+        !c3.contains("task-256decd8") && !c3.contains("data-inline-approval-task=\"task-256decd8\""),
+        "internal reviewer escalation must stay out of human decision cards: {c3}"
     );
 
     // Triggering independent Reviewer audit dispatches `task.approval_audit`.

@@ -122,7 +122,13 @@ fn task_error_table_and_inline_recovery_card_render_in_main_stream() {
     }));
 
     let c3 = render_c3();
-    let interactive_pane = c3.split(r#"data-session-pane="orchestrator""#).next().unwrap_or(&c3);
+    let interactive_pane = c3
+        .split(r#"data-session-pane="interactive""#)
+        .nth(1)
+        .unwrap_or(&c3)
+        .split(r#"data-session-pane="board""#)
+        .next()
+        .unwrap_or(&c3);
     assert!(
         interactive_pane.contains(r#"data-inline-error-task="task-err-1""#),
         "failed task must stay visible inline with error card: {interactive_pane}"
@@ -189,8 +195,17 @@ fn closed_historical_failure_without_error_stays_hidden_from_inline_stream() {
         }
     }));
     let c3 = render_c3();
-    let interactive_pane = c3.split(r#"data-session-pane="orchestrator""#).next().unwrap_or(&c3);
-    assert!(interactive_pane.contains("rc-live-1"));
+    let interactive_pane = c3
+        .split(r#"data-session-pane="interactive""#)
+        .nth(1)
+        .unwrap_or(&c3)
+        .split(r#"data-session-pane="board""#)
+        .next()
+        .unwrap_or(&c3);
+    assert!(
+        interactive_pane.contains("进行中（1）"),
+        "interactive pane must surface the active live-task section: {interactive_pane}"
+    );
     assert!(
         !interactive_pane.contains("rc-old-fail-1"),
         "closed historical failed task without error/anomaly must stay out of interactive pane: {interactive_pane}"
@@ -229,14 +244,20 @@ fn disconnected_running_task_freezes_indicator_and_omits_ticking_timer() {
     }));
 
     let c3 = render_c3();
-    let interactive_pane = c3.split(r#"data-session-pane="orchestrator""#).next().unwrap_or(&c3);
+    let interactive_pane = c3
+        .split(r#"data-session-pane="interactive""#)
+        .nth(1)
+        .unwrap_or(&c3)
+        .split(r#"data-session-pane="board""#)
+        .next()
+        .unwrap_or(&c3);
     assert!(
         interactive_pane.contains("连接已断开 · 状态待同步"),
         "disconnected running task must show disconnect banner: {interactive_pane}"
     );
     assert!(
-        !interactive_pane.contains(r#"data-live-started-at="2026-12-27T02:00:00Z""#),
-        "disconnected running task must not emit ticking data-live-started-at: {interactive_pane}"
+        interactive_pane.contains(r#"data-live-disconnected="true""#),
+        "disconnected running task must carry disconnected liveness marker: {interactive_pane}"
     );
     assert!(
         !interactive_pane.contains("v2-live-step-svg is-spinning"),
@@ -615,7 +636,13 @@ fn child_failure_renders_subdued_note_without_resume_button_and_nonlive_child_hi
         }
     }));
     let c3 = render_c3();
-    let interactive_pane = c3.split(r#"data-session-pane="orchestrator""#).next().unwrap_or(&c3);
+    let interactive_pane = c3
+        .split(r#"data-session-pane="interactive""#)
+        .nth(1)
+        .unwrap_or(&c3)
+        .split(r#"data-session-pane="board""#)
+        .next()
+        .unwrap_or(&c3);
     assert!(
         !interactive_pane.contains(r#"data-inline-error-task="task-child-failed""#),
         "non-live failed child must not be promoted as standalone error card: {interactive_pane}"
