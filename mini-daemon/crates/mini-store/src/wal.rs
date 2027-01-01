@@ -129,6 +129,7 @@ pub struct JsonlStore {
     pub(crate) root_dir: PathBuf,
     path_locks: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     pub(crate) archive_cache: ArchiveIndexCache,
+    pub(crate) idempotency_cache: crate::idempotency::IdempotencyCache,
     pub(crate) snapshot: RwLock<Arc<crate::ledger::RuntimeSnapshot>>,
 }
 
@@ -140,6 +141,7 @@ impl JsonlStore {
             root_dir,
             path_locks: Mutex::new(HashMap::new()),
             archive_cache: ArchiveIndexCache::default(),
+            idempotency_cache: crate::idempotency::IdempotencyCache::default(),
             snapshot: RwLock::new(initial),
         }
     }

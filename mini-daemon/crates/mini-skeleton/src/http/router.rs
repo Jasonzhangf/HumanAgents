@@ -1,8 +1,10 @@
 //! Complete Axum router implementing all 114 non-deferred routes from
 //! `HTTP_ROUTE_MANIFEST` (including unified scoped `swarm-board`).
 
+use crate::cluster;
 use crate::http::{
-    handlers_core as core, handlers_parity as parity, handlers_plugins as plugins, op_query,
+    compat_routes as compat, handlers_core as core, handlers_parity as parity,
+    handlers_plugins as plugins, op_query,
 };
 use crate::runtime::MiniRuntime;
 use axum::routing::{any, delete, get, post, put};
@@ -18,12 +20,22 @@ pub fn build_app_router(runtime: Arc<MiniRuntime>) -> Router {
         .route("/api/runtime/status", get(core::runtime_status))
         .route("/api/events", get(core::sse_events))
         // Uniform entity command & query gateways (136 ops + 40 queries)
+        .route("/api/op/cluster/{id}", post(cluster::post_cluster_op))
+        .route("/api/op/qqbot/{id}", post(compat::op_qqbot))
+        .route("/api/op/provider/{id}", post(compat::op_provider))
         .route("/api/op/{resource}/{id}", post(op_query::handle_op))
         .route("/api/query/{resource}/{view}", get(op_query::handle_query))
         // Tasks & reasoning turns & chat
         .route("/api/tasks", get(core::list_tasks).post(core::create_task))
         .route("/api/tasks/{id}", get(core::get_task))
         .route("/api/tasks/{id}/steer", post(core::task_steer))
+        .route("/api/tasks/{id}/close", post(compat::task_close))
+        .route("/api/tasks/{id}/reopen", post(compat::task_reopen))
+        .route("/api/tasks/{id}/resume", post(compat::task_resume))
+        .route("/api/tasks/{id}/stop", post(compat::task_stop))
+        .route("/api/tasks/{id}/audit", get(compat::task_audit_get).post(compat::task_audit_post))
+        .route("/api/tasks/{id}/approval", post(compat::task_approval_post))
+        .route("/api/tasks/{id}/approval/audit", get(compat::task_approval_audit_get))
         .route("/api/tasks/{id}/journal", get(core::task_journal))
         .route("/api/tasks/{id}/kernel-tool", post(core::task_kernel_tool))
         .route("/api/chat", post(core::post_chat))
@@ -36,11 +48,14 @@ pub fn build_app_router(runtime: Arc<MiniRuntime>) -> Router {
         .route("/api/agents/{key}/debug-context", get(parity::agent_debug_context))
         .route("/api/agents/{key}/paths", get(parity::agent_paths))
         .route("/api/bugs", get(core::list_bugs).post(core::create_bug))
+        .route("/api/bugs/{id}/reopen", post(compat::bug_reopen))
+        .route("/api/bugs/{id}/update", post(compat::bug_update))
         .route("/api/providers", get(core::list_providers))
         .route("/api/providers/health", get(core::providers_health))
         .route("/api/stats/usage", get(core::stats_usage))
         .route("/api/system/metrics", get(core::system_metrics))
         .route("/api/system/ui-schema", get(core::ui_schema))
+        .route("/api/system/approval-matrix", get(compat::approval_matrix))
         .route("/api/projects/{project_id}/swarm-board", get(crate::board_ticket::get_project_swarm_board))
         .route("/api/designs/{design_id}/document", get(core::design_document))
         .route("/api/memory/pending", get(core::memory_pending))
@@ -51,10 +66,11 @@ pub fn build_app_router(runtime: Arc<MiniRuntime>) -> Router {
         // Cluster, Nodes & OTA Releases
         .route("/api/nodes", get(core::nodes_list))
         .route("/api/nodes/metrics", get(parity::nodes_metrics))
-        .route("/api/nodes/{node_id}/proxy/{*rest}", any(parity::node_proxy))
+        .route("/api/nodes/{node_id}/proxy", any(cluster::node_proxy_root))
+        .route("/api/nodes/{node_id}/proxy/{*rest}", any(cluster::node_proxy))
         .route("/api/nodes/{node_id}/upgrade", post(parity::node_upgrade))
         .route("/api/nodes/upgrade-all", post(parity::nodes_upgrade_all))
-        .route("/api/cluster/status", get(core::cluster_status))
+        .route("/api/cluster/status", get(cluster::get_cluster_status))
         .route("/api/cluster/envelope", post(parity::cluster_envelope))
         .route("/api/cluster/provider-error", post(parity::cluster_provider_error))
         .route("/api/daemon/releases/artifacts", get(parity::daemon_releases_artifacts))
@@ -85,8 +101,10 @@ pub fn build_app_router(runtime: Arc<MiniRuntime>) -> Router {
         .route("/api/upgrades/{request_id}/decide", post(plugins::upgrade_decide))
         .route("/api/ui/swap", post(plugins::ui_swap))
         // Edge, Patrol, Browser, ZTerm & MCP planes (503 PLUGIN_UNAVAILABLE when removed)
+        .route("/api/qqbot/status", get(compat::qqbot_status))
         .route("/api/qqbot/inbound", post(plugins::qqbot_inbound))
         .route("/api/patrol/status", get(plugins::patrol_status))
+        .route("/api/patrol/fire", post(compat::patrol_fire))
         .route("/api/patrol/{project_id}/receive", post(parity::patrol_receive))
         .route("/api/patrol/events", get(parity::patrol_events).post(parity::patrol_events))
         .route("/api/browser/nodes", get(plugins::browser_nodes))

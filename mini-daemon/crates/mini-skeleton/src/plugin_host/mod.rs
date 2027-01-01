@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 use tokio::time::Duration;
@@ -49,9 +50,18 @@ pub struct PluginHost {
     cordis: Mutex<CordisRegistry>,
     pub wasm: Arc<WasmHost>,
     pub upgrade: Arc<UpgradeManager>,
+    gateway_port: AtomicU16,
 }
 
 impl PluginHost {
+    pub fn set_gateway_port(&self, port: u16) {
+        self.gateway_port.store(port, Ordering::Relaxed);
+    }
+
+    pub fn gateway_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.gateway_port.load(Ordering::Relaxed))
+    }
+
     pub fn new(data_root: PathBuf) -> Result<Arc<Self>, String> {
         let plugins_dir = data_root.join("plugins");
         let state_path = plugins_dir.join("state.json");
@@ -89,6 +99,7 @@ impl PluginHost {
                 DEFAULT_WASM_MAX_IO_BYTES,
             )),
             upgrade: Arc::new(UpgradeManager::new(data_root.clone(), 3)),
+            gateway_port: AtomicU16::new(10086),
             data_root,
         }))
     }
@@ -168,11 +179,15 @@ impl PluginHost {
         let version = manifest.version.clone();
         let drain_ms = manifest.drain_timeout_ms.max(200);
 
+        let mut merged_env = extra_env.clone();
+        merged_env
+            .entry("HA_GATEWAY_URL".to_string())
+            .or_insert_with(|| self.gateway_url());
         let new_inst = SidecarInstance::spawn_and_handshake(
             manifest.clone(),
             binary_path,
             &self.runtime_sock_dir,
-            extra_env,
+            &merged_env,
             required_caps,
         )
         .await?;

@@ -510,6 +510,36 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
     rt.queue_notify.notify_one();
 }
 
+/// Extract `(max_concurrency, berserk_mode)` for `project_id` from `runtime-settings.json`.
+pub(crate) fn extract_project_dispatch_override(
+    settings: Option<&Value>,
+    project_id: &str,
+) -> (Option<usize>, bool) {
+    let Some(root) = settings.and_then(Value::as_object) else {
+        return (None, false);
+    };
+    let global_berserk = root
+        .get("berserkMode")
+        .or_else(|| root.get("berserk_mode"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let proj = root
+        .get("projectOverrides")
+        .or_else(|| root.get("project_overrides"))
+        .and_then(Value::as_object)
+        .and_then(|m| m.get(project_id))
+        .and_then(Value::as_object);
+    let max_conc = proj
+        .and_then(|p| p.get("maxConcurrency").or_else(|| p.get("max_concurrency")))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let berserk = proj
+        .and_then(|p| p.get("berserkMode").or_else(|| p.get("berserk_mode")))
+        .and_then(Value::as_bool)
+        .unwrap_or(global_berserk);
+    (max_conc, berserk)
+}
+
 /// Spawn the background reconciliation loop dispatching queued tasks within scheduler bounds.
 pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
     let cooldowns: Arc<Mutex<BTreeMap<String, u64>>> = Arc::new(Mutex::new(BTreeMap::new()));
@@ -567,6 +597,7 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                 })
                 .cloned()
                 .collect();
+            let runtime_settings = rt.store.load_runtime_settings().ok().flatten();
             for mut task in round_robin_by_project(eligible, &resumed_set) {
                 if rt.scheduler.global_semaphore().available_permits() == 0 {
                     break;
@@ -576,7 +607,12 @@ pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
                     .as_deref()
                     .filter(|s| !s.is_empty())
                     .unwrap_or("global");
-                let Some(permits) = rt.scheduler.try_acquire_slot(pkey) else {
+                let (max_conc, berserk) =
+                    extract_project_dispatch_override(runtime_settings.as_ref(), pkey);
+                let Some(permits) = rt
+                    .scheduler
+                    .try_acquire_slot_with_limit(pkey, max_conc, berserk)
+                else {
                     continue;
                 };
                 if let Ok(mut guard) = rt.resumed_task_ids.lock() {
@@ -937,5 +973,20 @@ mod tests {
 
         rt.shutdown().await;
         std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn extract_project_dispatch_override_reads_max_concurrency_and_berserk() {
+        let settings = json!({
+            "berserkMode": false,
+            "projectOverrides": {
+                "alpha": { "maxConcurrency": 2, "berserkMode": true },
+                "beta": { "maxConcurrency": 1 }
+            }
+        });
+        assert_eq!(extract_project_dispatch_override(Some(&settings), "alpha"), (Some(2), true));
+        assert_eq!(extract_project_dispatch_override(Some(&settings), "beta"), (Some(1), false));
+        assert_eq!(extract_project_dispatch_override(Some(&settings), "gamma"), (None, false));
+        assert_eq!(extract_project_dispatch_override(None, "alpha"), (None, false));
     }
 }

@@ -8,6 +8,7 @@
 pub mod board_ticket;
 pub mod builtin_skills;
 pub mod cli;
+pub mod cluster;
 pub mod dag_executor;
 pub mod declarative_host;
 pub mod host_ops;

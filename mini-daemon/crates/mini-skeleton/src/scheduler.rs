@@ -12,7 +12,7 @@ use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 /// Permits held by a running task, ordered `project` before `global` to prevent
 /// global-permit starvation when one project saturates its per-project limit.
 pub struct SlotPermits {
-    _project: OwnedSemaphorePermit,
+    _project: Option<OwnedSemaphorePermit>,
     _global: OwnedSemaphorePermit,
 }
 
@@ -122,13 +122,53 @@ impl RunToYieldScheduler {
         }
     }
 
+    /// Count active executions belonging to `project_id`.
+    pub fn active_count_for_project(&self, project_id: &str) -> usize {
+        self.active
+            .lock()
+            .map(|act| {
+                act.values()
+                    .filter(|info| info.project_id.as_deref().unwrap_or("global") == project_id)
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Non-blocking permit acquisition respecting optional per-project `maxConcurrency`
+    /// and `berserkMode` overrides from `runtime-settings.json`.
+    pub fn try_acquire_slot_with_limit(
+        &self,
+        project_id: &str,
+        max_concurrency: Option<usize>,
+        berserk: bool,
+    ) -> Option<SlotPermits> {
+        let effective = if berserk {
+            self.global_limit
+        } else {
+            max_concurrency
+                .map(|n| n.max(1).min(self.global_limit))
+                .unwrap_or(self.project_limit)
+        };
+        if self.active_count_for_project(project_id) >= effective {
+            return None;
+        }
+        if berserk || max_concurrency.is_some_and(|n| n > self.project_limit) {
+            let global = self.global_semaphore().try_acquire_owned().ok()?;
+            return Some(SlotPermits {
+                _project: None,
+                _global: global,
+            });
+        }
+        self.try_acquire_slot(project_id)
+    }
+
     /// Non-blocking permit acquisition: acquires per-project permit FIRST, then global.
     /// If global is full, the project permit drops immediately (zero deadlock/starvation).
     pub fn try_acquire_slot(&self, project_id: &str) -> Option<SlotPermits> {
         let proj = self.project_semaphore(project_id).try_acquire_owned().ok()?;
         let global = self.global_semaphore().try_acquire_owned().ok()?;
         Some(SlotPermits {
-            _project: proj,
+            _project: Some(proj),
             _global: global,
         })
     }
@@ -147,7 +187,7 @@ impl RunToYieldScheduler {
             .await
             .map_err(|e| e.to_string())?;
         Ok(SlotPermits {
-            _project: proj,
+            _project: Some(proj),
             _global: global,
         })
     }
@@ -362,5 +402,21 @@ mod tests {
         assert_eq!(sched.global_limit, 32);
         assert_eq!(sched.project_limit, 8);
         assert_eq!(sched.global_semaphore().available_permits(), 32);
+    }
+
+    #[test]
+    fn try_acquire_slot_with_limit_enforces_override_and_berserk() {
+        let sched = RunToYieldScheduler::new(6, 2);
+        let p1 = sched.try_acquire_slot_with_limit("alpha", Some(1), false).expect("first alpha");
+        let _rx1 = sched.register_active("t1", Some("alpha".into()), "alpha:explicit".into());
+        assert!(sched.try_acquire_slot_with_limit("alpha", Some(1), false).is_none());
+
+        // Berserk lifts alpha above default project_limit=2 up to global_limit=6.
+        let p2 = sched.try_acquire_slot_with_limit("alpha", Some(1), true).expect("berserk 2");
+        let _rx2 = sched.register_active("t2", Some("alpha".into()), "alpha:explicit".into());
+        let p3 = sched.try_acquire_slot_with_limit("alpha", Some(1), true).expect("berserk 3");
+        let _rx3 = sched.register_active("t3", Some("alpha".into()), "alpha:explicit".into());
+        assert_eq!(sched.active_count_for_project("alpha"), 3);
+        drop((p1, p2, p3));
     }
 }

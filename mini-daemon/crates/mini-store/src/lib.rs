@@ -6,6 +6,7 @@ pub mod atomic;
 pub mod aux_ledgers;
 pub mod config_loader;
 pub mod error;
+pub(crate) mod idempotency;
 pub mod ledger;
 pub mod wal;
 pub(crate) mod wal_tail;
