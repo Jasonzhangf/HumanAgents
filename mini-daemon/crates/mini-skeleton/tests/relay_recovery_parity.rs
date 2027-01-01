@@ -180,3 +180,90 @@ async fn background_cold_hydration_recovers_all_old_non_terminal_and_project_his
     rt.shutdown().await;
     fs::remove_dir_all(&root).expect("cleanup");
 }
+
+#[tokio::test]
+async fn reopened_terminal_task_folds_non_terminal_and_emits_task_reopened() {
+    use mini_skeleton::tools::ToolRuntimeHooks;
+
+    let root = temp_root("reopen-fold");
+    let tasks_dir = root.join("tasks");
+    fs::create_dir_all(&tasks_dir).expect("mkdir tasks");
+
+    // Part A: legacy journal containing task.closed -> task.queued(op=reopen) -> task.started -> task.retry
+    let legacy_tid = "task-legacy-reopen";
+    let legacy_dir = tasks_dir.join(legacy_tid);
+    fs::create_dir_all(&legacy_dir).expect("mkdir legacy task");
+    let lines = [
+        json!({ "seq": 1, "ts": "2026-12-31T01:00:00Z", "kind": "task.created", "data": { "title": "legacy", "directive": "go", "projectId": "proj-a", "status": "queued", "stage": "dispatching" } }),
+        json!({ "seq": 2, "ts": "2026-12-31T01:01:00Z", "kind": "task.closed", "data": { "outcome": "succeeded" } }),
+        json!({ "seq": 3, "ts": "2026-12-31T01:02:00Z", "kind": "task.queued", "data": { "op": "reopen", "status": "queued" } }),
+        json!({ "seq": 4, "ts": "2026-12-31T01:03:00Z", "kind": "task.started", "data": { "holder": "proj-a:explicit" } }),
+        json!({ "seq": 5, "ts": "2026-12-31T01:04:00Z", "kind": "task.retry", "data": { "attempt": 1, "action": "failover_backend" } }),
+    ];
+    let payload = lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(legacy_dir.join("journal.jsonl"), payload).expect("write legacy journal");
+
+    let rt = MiniRuntime::boot_deferred(cfg_for(&root)).expect("boot_deferred");
+    let folded = rt
+        .store
+        .rebuild_task_snapshot_from_journal(
+            legacy_tid,
+            mini_skeleton::projection::fold_legacy_journal_entry,
+        )
+        .expect("fold ok")
+        .expect("task present");
+    assert_eq!(folded.status, TaskStatus::Queued);
+
+    let hot = rt
+        .store
+        .build_hot_snapshot_from_disk(10, mini_skeleton::projection::fold_legacy_journal_entry)
+        .expect("hot snap");
+    assert_eq!(
+        hot.tasks.get(legacy_tid).map(|t| t.status),
+        Some(TaskStatus::Queued)
+    );
+
+    // Part B: live reopen emits task.reopened and cold rebuild restores Queued.
+    let live_tid = "task-live-reopen";
+    let live_dir = tasks_dir.join(live_tid);
+    fs::create_dir_all(&live_dir).expect("mkdir live task");
+    let live_lines = [
+        json!({ "seq": 1, "ts": "2026-12-31T02:00:00Z", "kind": "task.created", "data": { "title": "live", "directive": "go", "projectId": "proj-b", "status": "queued", "stage": "dispatching" } }),
+        json!({ "seq": 2, "ts": "2026-12-31T02:01:00Z", "kind": "task.closed", "data": { "outcome": "succeeded" } }),
+    ];
+    fs::write(
+        live_dir.join("journal.jsonl"),
+        live_lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .expect("write live journal");
+
+    rt.task_op(live_tid, "reopen", &json!({}))
+        .expect("reopen live task");
+    let journal = rt.read_task_journal(live_tid);
+    assert_eq!(
+        journal.last().map(|e| e.kind.as_str()),
+        Some("task.reopened")
+    );
+    let rebuilt = rt
+        .store
+        .rebuild_task_snapshot_from_journal(
+            live_tid,
+            mini_skeleton::projection::fold_legacy_journal_entry,
+        )
+        .expect("rebuild ok")
+        .expect("rebuilt task present");
+    assert_eq!(rebuilt.status, TaskStatus::Queued);
+
+    rt.shutdown().await;
+    fs::remove_dir_all(&root).expect("cleanup");
+}

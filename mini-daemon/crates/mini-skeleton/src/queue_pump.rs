@@ -318,6 +318,9 @@ async fn run_one_dispatched_task(
             }
         }
         Err(err) => {
+            if rt.restarting_freeze.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
             log_warn(&format!("queue_pump task {task_id} failed"), &err.message);
             let mut latest = rt
                 .store

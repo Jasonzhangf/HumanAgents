@@ -102,12 +102,22 @@ impl MiniRuntime {
             }
             t.updated_at = stamp.clone();
         })?;
-        let journal_kind = match next_status {
-            Some(TaskStatus::Queued) => "task.queued",
-            Some(TaskStatus::Waiting) => "task.waiting",
-            Some(TaskStatus::Succeeded) => "task.closed",
-            Some(TaskStatus::Stopped) => "task.stopped",
-            _ => "task.updated",
+        let was_terminal = matches!(
+            existing.status,
+            TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+        );
+        let journal_kind = if sub_op == "reopen"
+            || (was_terminal && next_status == Some(TaskStatus::Queued))
+        {
+            "task.reopened"
+        } else {
+            match next_status {
+                Some(TaskStatus::Queued) => "task.queued",
+                Some(TaskStatus::Waiting) => "task.waiting",
+                Some(TaskStatus::Succeeded) => "task.closed",
+                Some(TaskStatus::Stopped) => "task.stopped",
+                _ => "task.updated",
+            }
         };
         if let Err(err) = self.store.append_journal_entry(
             task_id,
