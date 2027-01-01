@@ -664,6 +664,7 @@ impl ToolRuntimeHooks for MiniRuntime {
         self.store
             .save_checkpoint(task_id, &cp)
             .map_err(|e| e.to_string())?;
+        crate::context_assembly::record_saved_checkpoint_journal(self, task_id, &cp);
         Ok(json!({ "saved": true, "checkpoint": cp }))
     }
 

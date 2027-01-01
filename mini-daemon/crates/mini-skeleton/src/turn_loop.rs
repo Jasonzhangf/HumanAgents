@@ -264,6 +264,7 @@ pub async fn run_multi_turn_agent_with_permits(
                 plugin_id: None,
                 message: e,
             })?;
+        let mut compacted_this_step = false;
         if loop_verdict.action == TurnLoopAction::CompactCheckpoint
             && last_compacted_msg_len != Some(messages.len())
         {
@@ -276,6 +277,7 @@ pub async fn run_multi_turn_agent_with_permits(
                 win_tokens,
             ) {
                 compacted_cp_id = Some(cp_id);
+                compacted_this_step = true;
                 usage_stats.last_input_tokens = 0;
             }
             last_compacted_msg_len = Some(messages.len());
@@ -300,6 +302,16 @@ pub async fn run_multi_turn_agent_with_permits(
         }
 
         steps_executed += 1;
+        crate::context_assembly::track_turn_step_local_kv_prefix(
+            &rt,
+            &req.task_id,
+            &assembled.system,
+            &role_allowed,
+            &messages,
+            &prompt_cache_key,
+            assembled.resumed_warm && step == 0,
+            compacted_this_step,
+        );
         let call_started = std::time::Instant::now();
         let res = invoke_backend_step(&rt, &pinned, &req, &messages, &assembled.system, &prompt_cache_key, step, &scope);
         let step_res = tokio::select! {
