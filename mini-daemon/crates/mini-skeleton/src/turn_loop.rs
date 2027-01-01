@@ -901,6 +901,8 @@ async fn invoke_backend_step(
 fn is_recoverable_provider_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("sse read failed")
+        || lower.contains("sse error")
+        || lower.contains("empty sse stream")
         || lower.contains("timeout")
         || lower.contains("timed out")
         || lower.contains("error sending request")
