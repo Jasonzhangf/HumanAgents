@@ -5,18 +5,43 @@
 //! health probing, and deterministic multi-turn scripted echo mode.
 
 mod client;
+mod codex_oauth;
 mod echo;
 mod sse_parser;
 mod wire_tools;
 
 use client::{discover_models, invoke_remote_llm, probe_provider};
+use codex_oauth::{
+    get_fresh_token, import_local_auth, now_epoch_ms, remove_token, status_view,
+    CODEX_OAUTH_TOKEN_URL,
+};
 use echo::handle_echo_completion;
 use mini_config::{PluginKind, PluginRiskTier};
 use plugin_common::{
-    build_meta, is_hermetic_mode, run_sidecar_server, FnSidecarService, RpcServiceError,
-    SidecarCallContext, SidecarTransportConfig,
+    build_meta, is_hermetic_mode, opt_str, resolve_data_root, run_sidecar_server,
+    FnSidecarService, RpcServiceError, SidecarCallContext, SidecarTransportConfig,
 };
 use serde_json::{json, Value};
+use std::path::Path;
+
+fn oauth_status_json(provider_id: &str, view: &codex_oauth::CodexOAuthStatusView) -> Value {
+    json!({
+        "ok": true,
+        "providerId": provider_id,
+        "authorized": view.authorized,
+        "expired": view.expired,
+        "accountId": view.account_id,
+        "email": view.email,
+        "expiresAtMs": view.expires_at_ms,
+        "source": view.source,
+    })
+}
+
+fn oauth_provider_id(params: &Value) -> &str {
+    opt_str(params, "providerId")
+        .or_else(|| opt_str(params, "provider"))
+        .unwrap_or("codex-oauth")
+}
 
 async fn handle_method(
     method: &str,
@@ -30,11 +55,47 @@ async fn handle_method(
                 { "id": "echo", "protocol": "hermetic-echo", "streaming": true, "tools": true, "models": ["echo-v1"] },
                 { "id": "openai", "protocol": "openai-chat-completions", "streaming": true, "tools": true, "models": ["gpt-4o-mini", "gpt-4.1"] },
                 { "id": "openai-responses", "protocol": "openai-responses", "streaming": true, "tools": true, "models": ["gpt-4.1", "o4-mini"] },
+                { "id": "codex-oauth", "protocol": "codex-responses", "streaming": true, "tools": true, "models": ["gpt-5.4", "gpt-5.4-mini"] },
                 { "id": "anthropic", "protocol": "anthropic-messages", "streaming": true, "tools": true, "models": ["claude-sonnet-4-20250514"] },
             ],
             "pluginVersion": version,
             "rehearsalMode": ctx.rehearsal_mode,
         })),
+        "oauth.status" => {
+            let pid = oauth_provider_id(&params);
+            let data_root = resolve_data_root(&params);
+            let view = status_view(&data_root, pid, now_epoch_ms());
+            Ok(oauth_status_json(pid, &view))
+        }
+        "oauth.import_local" => {
+            let pid = oauth_provider_id(&params);
+            let data_root = resolve_data_root(&params);
+            let local_path = opt_str(&params, "localAuthPath").map(Path::new);
+            let view = import_local_auth(&data_root, pid, local_path)
+                .map_err(RpcServiceError::internal)?;
+            Ok(oauth_status_json(pid, &view))
+        }
+        "oauth.disconnect" => {
+            let pid = oauth_provider_id(&params);
+            let data_root = resolve_data_root(&params);
+            let removed = remove_token(&data_root, pid).map_err(RpcServiceError::internal)?;
+            Ok(json!({
+                "ok": true,
+                "providerId": pid,
+                "removed": removed,
+                "authorized": false,
+            }))
+        }
+        "oauth.refresh" => {
+            let pid = oauth_provider_id(&params);
+            let data_root = resolve_data_root(&params);
+            let token_url = opt_str(&params, "tokenUrl").unwrap_or(CODEX_OAUTH_TOKEN_URL);
+            let client = reqwest::Client::new();
+            let tok = get_fresh_token(&client, &data_root, pid, token_url, true)
+                .await
+                .map_err(RpcServiceError::internal)?;
+            Ok(oauth_status_json(pid, &tok.status_view(now_epoch_ms())))
+        }
         "provider.discover_models" => {
             if is_hermetic_mode(&params, ctx) {
                 Ok(json!({ "ok": true, "provider": "echo", "models": ["echo-v1"], "mode": "echo" }))
@@ -80,6 +141,10 @@ async fn main() -> std::io::Result<()> {
             "provider.list",
             "provider.discover_models",
             "provider.probe",
+            "oauth.status",
+            "oauth.import_local",
+            "oauth.disconnect",
+            "oauth.refresh",
             "llm.echo",
         ],
         vec![
@@ -88,6 +153,10 @@ async fn main() -> std::io::Result<()> {
             "provider.list",
             "provider.discover_models",
             "provider.probe",
+            "oauth.status",
+            "oauth.import_local",
+            "oauth.disconnect",
+            "oauth.refresh",
         ],
     );
     let version = meta.version.clone();
@@ -364,5 +433,136 @@ mod tests {
             .expect("total >300ms stream must succeed under 150ms idle timeout");
         server.await.expect("server join");
         assert_eq!(result["text"].as_str(), Some("c0c1c2c3c4"));
+    }
+
+    #[tokio::test]
+    async fn codex_responses_sends_required_headers_and_decodes_tools() {
+        let tmp = std::path::PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/plugin-http-llm-codex-{}",
+            std::process::id()
+        ));
+        if tmp.exists() {
+            std::fs::remove_dir_all(&tmp).expect("clean stale tmp");
+        }
+        codex_oauth::save_token_atomic_0600(
+            &tmp,
+            "codex-test",
+            &codex_oauth::CodexOAuthToken {
+                access_token: "codex_access_tok".to_string(),
+                refresh_token: "codex_refresh_tok".to_string(),
+                expires_at_ms: now_epoch_ms() + 3_600_000,
+                account_id: Some("acct_codex_9".to_string()),
+                email: Some("codex@example.com".to_string()),
+                source: Some("local-codex-auth".to_string()),
+            },
+        )
+        .expect("seed token");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 32768];
+            let n = sock.read(&mut buf).await.expect("read");
+            let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+            let sse = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"codex-ok\"}\n\n",
+                "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"fs__op\"}}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":3},\"output\":[{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"fs__op\",\"arguments\":\"{\\\"op\\\":\\\"list\\\"}\"}]}}\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            sock.write_all(resp.as_bytes()).await.expect("write");
+            raw
+        });
+
+        let res = invoke_remote_llm(
+            &json!({
+                "provider": "codex-test",
+                "providerId": "codex-test",
+                "protocol": "codex-responses",
+                "baseUrl": format!("http://{addr}"),
+                "dataRoot": tmp.display().to_string(),
+                "model": "gpt-5.4",
+                "tools": [{ "name": "fs.op" }],
+                "messages": [{ "role": "user", "content": "list files" }],
+            }),
+            false,
+            "0.2.0",
+        )
+        .await
+        .expect("codex-responses call");
+        let raw_req = server.await.expect("server join");
+        let req_lower = raw_req.to_ascii_lowercase();
+        assert!(raw_req.starts_with("POST /codex/responses "));
+        assert!(req_lower.contains("authorization: bearer codex_access_tok"));
+        assert!(req_lower.contains("chatgpt-account-id: acct_codex_9"));
+        assert!(req_lower.contains("openai-beta: responses=experimental"));
+        assert!(req_lower.contains("originator: codex_cli_rs"));
+        let req_body: Value = serde_json::from_str(raw_req.split("\r\n\r\n").nth(1).unwrap_or("{}")).expect("body json");
+        assert_eq!(req_body["store"].as_bool(), Some(false));
+        assert_eq!(req_body["stream"].as_bool(), Some(true));
+        assert_eq!(req_body["tools"][0]["name"].as_str(), Some("fs__op"));
+        assert_eq!(res["text"].as_str(), Some("codex-ok"));
+        assert_eq!(res["toolCalls"][0]["name"].as_str(), Some("fs.op"));
+        std::fs::remove_dir_all(&tmp).expect("cleanup tmp");
+    }
+
+    #[tokio::test]
+    async fn sse_unexpected_eof_tolerated_only_after_response_completed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            // Request 1: chunked transfer with response.completed, closed WITHOUT terminating 0\r\n\r\n chunk.
+            let (mut s1, _) = listener.accept().await.expect("accept 1");
+            let mut buf = [0u8; 4096];
+            s1.read(&mut buf).await.expect("read 1");
+            let sse_done = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done-ok\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+            );
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let frame = format!("{:x}\r\n{sse_done}\r\n", sse_done.len());
+            s1.write_all(head.as_bytes()).await.expect("write head 1");
+            s1.write_all(frame.as_bytes()).await.expect("write frame 1");
+            s1.flush().await.expect("flush 1");
+            drop(s1);
+
+            // Request 2: chunked transfer truncated mid-stream WITHOUT response.completed / [DONE].
+            let (mut s2, _) = listener.accept().await.expect("accept 2");
+            s2.read(&mut buf).await.expect("read 2");
+            let sse_partial = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"half\"}\n\n";
+            let frame2 = format!("{:x}\r\n{sse_partial}\r\n", sse_partial.len());
+            s2.write_all(head.as_bytes()).await.expect("write head 2");
+            s2.write_all(frame2.as_bytes()).await.expect("write frame 2");
+            s2.flush().await.expect("flush 2");
+            drop(s2);
+        });
+
+        let params = json!({
+            "provider": "local-eof",
+            "protocol": "openai-responses",
+            "baseUrl": format!("http://{addr}"),
+            "model": "gpt-eof",
+            "messages": [{ "role": "user", "content": "hi" }],
+        });
+        let ok_res = invoke_remote_llm(&params, true, "0.2.0")
+            .await
+            .expect("unexpected EOF after response.completed must succeed");
+        assert_eq!(ok_res["text"].as_str(), Some("done-ok"));
+        assert_eq!(ok_res["streamCompleted"].as_bool(), Some(true));
+
+        let err = invoke_remote_llm(&params, true, "0.2.0")
+            .await
+            .expect_err("mid-stream EOF without response.completed must error");
+        assert!(
+            err.message.to_ascii_lowercase().contains("unexpected eof")
+                || err.message.to_ascii_lowercase().contains("sse read failed"),
+            "unexpected error: {err}"
+        );
+        server.await.expect("server join");
     }
 }

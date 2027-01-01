@@ -2,6 +2,9 @@
 //! client with incremental streaming SSE, tool call accumulation, cache hints, token usage,
 //! latency metrics (`ttftMs`, `durationMs`), `/models` discovery, and health probing.
 
+use crate::codex_oauth::{
+    codex_responses_endpoint, get_fresh_token, CODEX_DEFAULT_BASE_URL, CODEX_OAUTH_TOKEN_URL,
+};
 use crate::echo::extract_prompt_text;
 use crate::sse_parser::SseStreamState;
 use crate::wire_tools::{
@@ -9,7 +12,7 @@ use crate::wire_tools::{
     convert_messages_to_chat_completions, decode_tool_calls_in_slice,
     decode_tool_names_in_response, encode_wire_tool_name,
 };
-use plugin_common::{emit_stream_delta, opt_bool, opt_str, RpcServiceError};
+use plugin_common::{emit_stream_delta, opt_bool, opt_str, resolve_data_root, RpcServiceError};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -195,7 +198,9 @@ pub fn resolve_provider(params: &Value, require_key: bool) -> Result<ResolvedPro
         None
     };
 
-    let default_base = if protocol.contains("anthropic") {
+    let default_base = if protocol == "codex-responses" {
+        CODEX_DEFAULT_BASE_URL
+    } else if protocol.contains("anthropic") {
         "https://api.anthropic.com"
     } else {
         "https://api.openai.com"
@@ -213,7 +218,7 @@ pub fn resolve_provider(params: &Value, require_key: bool) -> Result<ResolvedPro
         .map(str::to_string)
         .or_else(|| rcc.as_ref().map(|r| r.1.clone()).filter(|s| !s.is_empty()))
         .or_else(|| {
-            if is_local_or_private_url(&base_url) {
+            if protocol == "codex-responses" || is_local_or_private_url(&base_url) {
                 None
             } else if protocol.contains("anthropic") {
                 std::env::var("ANTHROPIC_API_KEY").ok()
@@ -223,7 +228,11 @@ pub fn resolve_provider(params: &Value, require_key: bool) -> Result<ResolvedPro
         })
         .unwrap_or_default();
 
-    if require_key && api_key.is_empty() && !is_local_or_private_url(&base_url) {
+    if require_key
+        && protocol != "codex-responses"
+        && api_key.is_empty()
+        && !is_local_or_private_url(&base_url)
+    {
         return Err(RpcServiceError::invalid_params(format!(
             "missing API key for remote provider `{provider}` (set params.apiKey or use provider=\"echo\")"
         )));
@@ -324,6 +333,32 @@ fn extract_non_stream_usage(body: &Value, protocol: &str) -> Value {
 pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> Result<Value, RpcServiceError> {
     let started = Instant::now();
     let resolved = resolve_provider(params, true)?;
+    let is_codex = resolved.protocol == "codex-responses";
+    let stream = if is_codex { true } else { stream };
+    let client = shared_stream_client()?;
+    let (auth_bearer, codex_account_id) = if is_codex {
+        if !resolved.api_key.is_empty() {
+            (
+                resolved.api_key.clone(),
+                opt_str(params, "accountId").map(str::to_string),
+            )
+        } else {
+            let data_root = resolve_data_root(params);
+            let provider_id = opt_str(params, "providerId").unwrap_or(&resolved.provider);
+            let token_url = opt_str(params, "tokenUrl").unwrap_or(CODEX_OAUTH_TOKEN_URL);
+            let tok = get_fresh_token(client, &data_root, provider_id, token_url, false)
+                .await
+                .map_err(RpcServiceError::internal)?;
+            (
+                tok.access_token,
+                opt_str(params, "accountId")
+                    .map(str::to_string)
+                    .or(tok.account_id),
+            )
+        }
+    } else {
+        (resolved.api_key.clone(), None)
+    };
     let messages = params
         .get("messages")
         .and_then(Value::as_array)
@@ -336,7 +371,6 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
     let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(90_000);
     let idle_timeout = Duration::from_millis(timeout_ms.max(100));
     let cache_key = opt_str(params, "promptCacheKey");
-    let client = shared_stream_client()?;
 
     let (endpoint, body) = if resolved.protocol.contains("anthropic") {
         let ep = join_v1_endpoint(&resolved.base_url, "/messages");
@@ -360,6 +394,25 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         }
         if !tools.is_empty() {
             body["tools"] = json!(tools);
+        }
+        (ep, body)
+    } else if is_codex {
+        let ep = codex_responses_endpoint(&resolved.base_url);
+        let (instructions, input_items) = convert_messages_to_responses_input(&messages);
+        let mut body = json!({
+            "model": resolved.model,
+            "input": input_items,
+            "store": false,
+            "stream": true,
+        });
+        if let Some(inst) = instructions {
+            body["instructions"] = json!(inst);
+        }
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+        }
+        if let Some(ck) = cache_key {
+            body["prompt_cache_key"] = json!(ck);
         }
         (ep, body)
     } else if resolved.protocol.contains("responses") {
@@ -403,13 +456,23 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         let mut b = if resolved.protocol.contains("anthropic") {
             client
                 .post(&endpoint)
-                .header("x-api-key", &resolved.api_key)
+                .header("x-api-key", &auth_bearer)
                 .header("anthropic-version", "2023-06-01")
                 .json(&body)
         } else {
             let mut req_b = client.post(&endpoint).json(&body);
-            if !resolved.api_key.is_empty() {
-                req_b = req_b.bearer_auth(&resolved.api_key);
+            if !auth_bearer.is_empty() {
+                req_b = req_b.bearer_auth(&auth_bearer);
+            }
+            if is_codex {
+                req_b = req_b
+                    .header("OpenAI-Beta", "responses=experimental")
+                    .header("originator", "codex_cli_rs");
+                if let Some(ref acct) = codex_account_id {
+                    if !acct.trim().is_empty() {
+                        req_b = req_b.header("chatgpt-account-id", acct.trim());
+                    }
+                }
             }
             req_b
         };
@@ -478,20 +541,26 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
             emit_stream_delta(ev);
         };
         loop {
-            let next_chunk = tokio::time::timeout(idle_timeout, resp.chunk())
+            let chunk_res = tokio::time::timeout(idle_timeout, resp.chunk())
                 .await
                 .map_err(|_| {
                     RpcServiceError::internal(format!(
                         "SSE stream idle timeout from {endpoint} after {}ms",
                         idle_timeout.as_millis()
                     ))
-                })?
-                .map_err(|e| {
-                    RpcServiceError::internal(format!(
-                        "SSE read failed: {}",
-                        format_error_chain(&e)
-                    ))
                 })?;
+            let next_chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    let chain = format_error_chain(&e);
+                    if state.is_completed() && chain.to_ascii_lowercase().contains("unexpected eof") {
+                        break;
+                    }
+                    return Err(RpcServiceError::internal(format!(
+                        "SSE read failed: {chain}"
+                    )));
+                }
+            };
             let Some(chunk) = next_chunk else {
                 break;
             };
