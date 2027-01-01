@@ -362,11 +362,12 @@ impl SidecarInstance {
                 "forcing shutdown",
             );
         }
+        let drain_rpc_ms = (drain_timeout.as_millis() as u64).min(1_000);
         if let Err(err) = self
             .call_raw(
                 "plugin.drain",
-                json!({ "timeoutMs": drain_timeout.as_millis() as u64 }),
-                Duration::from_millis(500),
+                json!({ "drainTimeoutMs": drain_rpc_ms, "timeoutMs": drain_rpc_ms }),
+                Duration::from_millis(drain_rpc_ms + 500),
             )
             .await
         {

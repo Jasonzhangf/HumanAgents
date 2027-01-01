@@ -181,8 +181,8 @@ pub async fn execute_tool_v2(
         "edit_file" => exec_edit_file(args, &ctx.workspace_root),
         "fs.op" => exec_fs_op(args, &ctx.workspace_root),
         "exec_command" => exec_managed_command(args, ctx).await,
-        "exec.op" => forward_tool_plugin(&ctx.plugins, "plugin-zterm", "zterm.exec", args.clone()).await,
-        "schedule.op" => forward_tool_plugin(&ctx.plugins, "plugin-patrol", "patrol.receive", args.clone()).await,
+        "exec.op" => crate::tool_routing::exec_managed_or_zterm_op(args, ctx).await,
+        "schedule.op" => crate::tool_routing::exec_schedule_op(args, ctx).await,
         "tool.call" => exec_plugin_bridge(&ctx.plugins, args).await,
         "ask.user" => exec_ask_user(args, ctx),
         "user.reply" => exec_user_output(args, ctx, false),
@@ -567,21 +567,6 @@ fn persist_job(data_root: &Path, map: &Arc<Mutex<BTreeMap<String, ManagedExecJob
     }
 }
 
-async fn forward_tool_plugin(
-    plugins: &Arc<PluginHost>,
-    plugin_id: &str,
-    method: &str,
-    params: Value,
-) -> ToolDispatchResult {
-    match plugins
-        .call_rpc(plugin_id, method, params, Duration::from_secs(15))
-        .await
-    {
-        Ok(v) => ToolDispatchResult::ok(v),
-        Err(e) => ToolDispatchResult::err(json!({ "error": e, "pluginId": plugin_id })),
-    }
-}
-
 const BUILTIN_PLUGIN_REDIRECTS: &[(&str, &str)] = &[
     ("swarm", "swarm.spawn, swarm.send, or swarm.op"),
     ("task", "task.op"),
@@ -607,7 +592,7 @@ async fn exec_plugin_bridge(plugins: &Arc<PluginHost>, args: &Value) -> ToolDisp
     if plugin_id.is_empty() || method.is_empty() {
         return ToolDispatchResult::err(json!({ "error": "missing `pluginId` or `method`" }));
     }
-    forward_tool_plugin(plugins, plugin_id, method, params).await
+    crate::tool_routing::forward_tool_plugin(plugins, plugin_id, method, params).await
 }
 
 fn exec_ask_user(args: &Value, ctx: &ToolExecContext) -> ToolDispatchResult {

@@ -6,6 +6,7 @@ pub mod handlers_parity;
 pub mod handlers_plugins;
 pub mod legacy_compat;
 pub mod op_query;
+pub(crate) mod op_query_helpers;
 pub mod router;
 pub mod sse;
 

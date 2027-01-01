@@ -85,13 +85,14 @@ pub async fn handle_op(
 
     // Plugin-plane forwarding (`plugin-patrol`, `plugin-qqbot`, `plugin-http-llm`, `plugin-zterm`).
     if outcome.handler_plane.starts_with("plugin-") {
+        let method = super::op_query_helpers::resolve_plugin_op_method(outcome.key);
         let mut params = body.clone();
         if let Some(obj) = params.as_object_mut() {
             obj.insert("id".to_string(), json!(id));
         }
         return match rt
             .plugins
-            .call_rpc(outcome.handler_plane, outcome.key, params, Duration::from_secs(20))
+            .call_rpc(outcome.handler_plane, method, params, Duration::from_secs(20))
             .await
         {
             Ok(val) => (StatusCode::OK, Json(json!({ "ok": true, "op": op_key, "result": val }))),
@@ -505,6 +506,33 @@ fn handle_agent_op(
             rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             Ok(json!({ "ok": true, "sessionId": sid, "deleted": true }))
         }
+        "agent.session_select" => {
+            let sid = body
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string();
+            ledger.last_active_by_agent.insert(id.to_string(), sid.clone());
+            if let Some(s) = ledger.sessions.get_mut(&sid) {
+                s.updated_at = ts.to_string();
+            }
+            rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Ok(json!({ "ok": true, "agentKey": id, "activeSessionId": sid }))
+        }
+        "agent.session_restore" | "agent.session_revive" => {
+            let sid = body
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string();
+            if let Some(s) = ledger.sessions.get_mut(&sid) {
+                s.archived = false;
+                s.updated_at = ts.to_string();
+            }
+            ledger.last_active_by_agent.insert(id.to_string(), sid.clone());
+            rt.store.save_chat_sessions(&ledger).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Ok(json!({ "ok": true, "agentKey": id, "sessionId": sid, "archived": false }))
+        }
         _ => Ok(json!({ "ok": true, "op": op_key, "agentKey": id })),
     }
 }
@@ -624,12 +652,7 @@ pub async fn handle_query(
 
     // Forward plugin-owned read views to their Sidecar.
     if outcome.handler_plane.starts_with("plugin-") {
-        let method = match route_key.as_str() {
-            "patrol.jobs" => "patrol.list",
-            "qqbot.status" => "channel.status",
-            "provider.quota" => "provider.list",
-            other => other,
-        };
+        let method = super::op_query_helpers::resolve_plugin_query_method(route_key.as_str());
         return match rt
             .plugins
             .call_rpc(outcome.handler_plane, method, json!(params), Duration::from_secs(10))
@@ -677,12 +700,17 @@ pub async fn handle_query(
             json!({ "declarative": rt.declarative.status(), "tunables": rt.declarative.snapshot().bundle.tunables })
         }
         "cluster.status" => json!(rt.store.load_cluster_state().unwrap_or_default()),
+        "connection_route.status" => super::op_query_helpers::query_connection_route_status(&rt),
+        "checkpoint.search" => super::op_query_helpers::query_checkpoint_search(&rt, &snap, &params),
         "daemon.permissions" => probe_macos_permissions(),
         "daemon.releases" => json!(rt.plugins.upgrade.ota_status()),
+        "daemon.snapshots" => super::op_query_helpers::query_daemon_snapshots(&rt),
         "design.list" => json!(snap.designs.values().collect::<Vec<_>>()),
         "memory.stored" | "memory.reconcile" => json!(snap.memory.values().collect::<Vec<_>>()),
         "plugin.list" | "plugin.cordis_graph" => rt.plugins.list_plugins_json(),
+        "plugin.rehearsal_receipts" => super::op_query_helpers::query_plugin_rehearsal_receipts(&rt),
         "project.center" | "project.overview" => json!({ "workspaces": snap.workspaces.values().collect::<Vec<_>>() }),
+        "task.archived" => super::op_query_helpers::query_archived_tasks(&snap),
         "task.detail" => {
             let id = params.get("id").or_else(|| params.get("taskId")).map(String::as_str).unwrap_or("");
             json!(snap.tasks.get(id))

@@ -187,8 +187,35 @@ impl MiniRuntime {
             self.clear_task_from_pause_entries(task_id);
         }
         let owner_override = args.get("owner").and_then(Value::as_str).map(ToOwned::to_owned);
+        let model_override = args.get("model").and_then(Value::as_str).map(ToOwned::to_owned);
+        let provider_override = args
+            .get("providerId")
+            .or_else(|| args.get("provider"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
         let stamp = now_rfc3339();
         let updated = self.cas_update_task_with_retry(task_id, existing.owner_epoch, |t| {
+            if sub_op == "archive" {
+                t.extra.insert("archived".to_string(), json!(true));
+                t.extra.insert("archivedAt".to_string(), json!(stamp));
+                t.stage = TaskStage::Closed;
+            } else if sub_op == "unarchive" {
+                t.extra.remove("archived");
+                t.extra.remove("archivedAt");
+                if t.stage == TaskStage::Closed
+                    && !matches!(t.status, TaskStatus::Succeeded | TaskStatus::Failed)
+                {
+                    t.stage = TaskStage::Dispatching;
+                }
+            } else if sub_op == "switch_model" {
+                if let Some(ref m) = model_override {
+                    t.extra.insert("model".to_string(), json!(m));
+                }
+                if let Some(ref p) = provider_override {
+                    t.extra.insert("providerId".to_string(), json!(p));
+                    t.extra.insert("provider".to_string(), json!(p));
+                }
+            }
             if let Some(st) = next_status {
                 t.status = st;
                 t.stage = match st {
