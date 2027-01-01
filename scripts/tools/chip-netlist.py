@@ -41,6 +41,7 @@ SKIP_DIRS = {
     "__pycache__",
     ".appsdk-control",
     ".ha-scratch",
+    "mini-daemon",
 }
 
 SCAN_EXTS = {".rs", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"}
