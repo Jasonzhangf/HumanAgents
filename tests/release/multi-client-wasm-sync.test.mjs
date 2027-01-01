@@ -438,15 +438,18 @@ test('Wave 6A parity in V2 WASM: MCP opt-in picker, Provider 32k/role routing, S
   const ex = instance.exports;
 
   const boot = callWasmJson(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true });
-  assert.ok(!boot.payload.httpEffects.some((e) => e.tag === 'mcp_servers'), 'MCP hydration is deferred until the composer/model drawer opens');
-  assert.ok(!boot.payload.httpEffects.some((e) => e.tag === 'providers_config'), 'provider config is lazy-hydrated on drawer open');
-
-  const openComposer = callWasmJson(ex, {
+  assert.ok(!boot.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
+  assert.ok(!boot.payload.httpEffects.some((e) => e.tag === 'providers_config'));
+  const openProviders = callWasmJson(ex, {
     cmd: 'dispatch_action',
-    action: { act: 'route', action_key: 'nav.composer_inject' },
+    action: { act: 'set_server_settings_tab', tab: 'providers' },
   });
-  assert.ok(openComposer.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
-  assert.ok(openComposer.payload.httpEffects.some((e) => e.tag === 'providers_config'));
+  assert.ok(openProviders.payload.httpEffects.some((e) => e.tag === 'providers_config'));
+  const openMcp = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'set_server_settings_tab', tab: 'mcp' },
+  });
+  assert.ok(openMcp.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
 
   const sel = callWasmJson(ex, {
     cmd: 'dispatch_action',
