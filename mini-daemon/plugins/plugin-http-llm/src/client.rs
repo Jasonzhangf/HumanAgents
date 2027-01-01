@@ -4,6 +4,11 @@
 
 use crate::echo::extract_prompt_text;
 use crate::sse_parser::SseStreamState;
+use crate::wire_tools::{
+    build_wire_tool_name_map, convert_messages_to_anthropic,
+    convert_messages_to_chat_completions, decode_tool_calls_in_slice,
+    decode_tool_names_in_response, encode_wire_tool_name,
+};
 use plugin_common::{emit_stream_delta, opt_bool, opt_str, RpcServiceError};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
@@ -160,7 +165,7 @@ fn convert_messages_to_responses_input(messages: &[Value]) -> (Option<String>, V
                         input.push(json!({
                             "type": "function_call",
                             "call_id": call_id,
-                            "name": name,
+                            "name": encode_wire_tool_name(name),
                             "arguments": args_str,
                         }));
                     }
@@ -256,10 +261,11 @@ fn format_tools_for_protocol(tools: Option<&Vec<Value>>, protocol: &str) -> Vec<
     };
     arr.iter()
         .filter_map(|t| {
-            let name = t
-                .get("name")
-                .or_else(|| t.get("function").and_then(|f| f.get("name")))
-                .and_then(Value::as_str)?;
+            let name = encode_wire_tool_name(
+                t.get("name")
+                    .or_else(|| t.get("function").and_then(|f| f.get("name")))
+                    .and_then(Value::as_str)?,
+            );
             let description = t
                 .get("description")
                 .or_else(|| t.get("function").and_then(|f| f.get("description")))
@@ -323,7 +329,9 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_else(|| vec![json!({ "role": "user", "content": extract_prompt_text(params) })]);
-    let tools = format_tools_for_protocol(params.get("tools").and_then(Value::as_array), &resolved.protocol);
+    let raw_tools = params.get("tools").and_then(Value::as_array);
+    let wire_to_internal = build_wire_tool_name_map(raw_tools, &messages);
+    let tools = format_tools_for_protocol(raw_tools, &resolved.protocol);
     let max_tokens = params.get("maxTokens").and_then(Value::as_u64).unwrap_or(1024);
     let timeout_ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(90_000);
     let idle_timeout = Duration::from_millis(timeout_ms.max(100));
@@ -332,24 +340,7 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
 
     let (endpoint, body) = if resolved.protocol.contains("anthropic") {
         let ep = join_v1_endpoint(&resolved.base_url, "/messages");
-        let mut sys_parts: Vec<String> = Vec::new();
-        let non_sys_msgs: Vec<Value> = messages
-            .into_iter()
-            .filter(|m| {
-                if m.get("role").and_then(Value::as_str) == Some("system") {
-                    if let Some(txt) = m
-                        .get("content")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        sys_parts.push(txt.to_string());
-                    }
-                    false
-                } else {
-                    true
-                }
-            })
-            .collect();
+        let (sys_parts, non_sys_msgs) = convert_messages_to_anthropic(&messages);
         let mut body = json!({
             "model": resolved.model,
             "max_tokens": max_tokens,
@@ -392,10 +383,11 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         (ep, body)
     } else {
         let ep = join_v1_endpoint(&resolved.base_url, "/chat/completions");
+        let wire_messages = convert_messages_to_chat_completions(&messages);
         let mut body = json!({
             "model": resolved.model,
             "max_tokens": max_tokens,
-            "messages": messages,
+            "messages": wire_messages,
             "stream": stream,
         });
         if !tools.is_empty() {
@@ -539,6 +531,7 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
                 resolved.provider
             )));
         }
+        decode_tool_names_in_response(&mut parsed, &wire_to_internal);
         let duration_ms = started.elapsed().as_millis() as u64;
         parsed["ok"] = json!(true);
         parsed["provider"] = json!(resolved.provider);
@@ -630,6 +623,7 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         msg.and_then(|m| m.get("content")).and_then(Value::as_str).unwrap_or("").to_string()
     };
 
+    decode_tool_calls_in_slice(&mut tool_calls, &wire_to_internal);
     let duration_ms = started.elapsed().as_millis() as u64;
     let usage = extract_non_stream_usage(&body, &resolved.protocol);
     Ok(json!({
@@ -800,5 +794,71 @@ mod tests {
 
         let b2: Value = serde_json::from_str(&bodies[1]).expect("b2 json");
         assert_eq!(b2["prompt_cache_key"], "ha:proj:task-123");
+    }
+
+    #[tokio::test]
+    async fn wire_tool_names_encoded_on_request_and_decoded_on_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            let responses = [
+                ("text/event-stream", concat!(
+                    "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"c_r\",\"name\":\"swarm__spawn\"}}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":9,\"output_tokens\":3},\"output\":[{\"type\":\"function_call\",\"call_id\":\"c_r\",\"name\":\"swarm__spawn\",\"arguments\":\"{\\\"title\\\":\\\"t\\\"}\"}]}}\n\n"
+                )),
+                ("application/json", r#"{"content":[{"type":"tool_use","id":"c_a","name":"fs__op","input":{"op":"list"}}],"usage":{"input_tokens":5,"output_tokens":2}}"#),
+                ("application/json", r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"c_c","type":"function","function":{"name":"turn__end","arguments":"{\"summary\":\"ok\"}"}}]}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}"#),
+            ];
+            for (ctype, payload) in responses {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 32768];
+                let n = sock.read(&mut buf).await.expect("read");
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                captured.push(body);
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+            captured
+        });
+
+        let base = format!("http://{addr}");
+        let tools = json!([{ "name": "fs.op" }, { "name": "turn.end" }, { "name": "swarm.spawn" }]);
+        let msgs = json!([
+            { "role": "user", "content": "hi" },
+            { "role": "assistant", "content": "", "toolCalls": [{ "id": "p1", "name": "fs.op", "arguments": { "op": "list" } }] },
+            { "role": "tool", "toolCallId": "p1", "content": "[]" }
+        ]);
+        let r_resp = invoke_remote_llm(&json!({ "provider": "m", "protocol": "openai-responses", "baseUrl": base, "apiKey": "k", "model": "g", "tools": tools, "messages": msgs }), true, "0.1.0").await.expect("resp");
+        assert_eq!(r_resp["toolCalls"][0]["name"], "swarm.spawn");
+        assert_eq!(r_resp["events"][0]["name"], "swarm.spawn");
+        let r_anth = invoke_remote_llm(&json!({ "provider": "m", "protocol": "anthropic-messages", "baseUrl": base, "apiKey": "k", "model": "c", "tools": tools, "messages": msgs }), false, "0.1.0").await.expect("anth");
+        assert_eq!(r_anth["toolCalls"][0]["name"], "fs.op");
+        let r_chat = invoke_remote_llm(&json!({ "provider": "m", "protocol": "openai-chat-completions", "baseUrl": base, "apiKey": "k", "model": "g", "tools": tools, "messages": msgs }), false, "0.1.0").await.expect("chat");
+        assert_eq!(r_chat["toolCalls"][0]["name"], "turn.end");
+
+        let bodies = server.await.expect("server");
+        let b0: Value = serde_json::from_str(&bodies[0]).expect("b0");
+        assert_eq!(b0["tools"][0]["name"], "fs__op");
+        assert_eq!(b0["tools"][1]["name"], "turn__end");
+        assert_eq!(b0["tools"][2]["name"], "swarm__spawn");
+        assert_eq!(b0["input"][1]["name"], "fs__op");
+        for t in b0["tools"].as_array().expect("tools") {
+            let n = t["name"].as_str().expect("name");
+            assert!(n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "bad wire name {n}");
+        }
+        let b1: Value = serde_json::from_str(&bodies[1]).expect("b1");
+        assert_eq!(b1["tools"][0]["name"], "fs__op");
+        assert_eq!(b1["messages"][1]["content"][0]["type"], "tool_use");
+        assert_eq!(b1["messages"][1]["content"][0]["name"], "fs__op");
+        assert_eq!(b1["messages"][2]["content"][0]["type"], "tool_result");
+        let b2: Value = serde_json::from_str(&bodies[2]).expect("b2");
+        assert_eq!(b2["tools"][1]["function"]["name"], "turn__end");
+        assert_eq!(b2["messages"][1]["tool_calls"][0]["function"]["name"], "fs__op");
+        assert_eq!(b2["messages"][2]["tool_call_id"], "p1");
     }
 }
