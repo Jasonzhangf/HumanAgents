@@ -487,10 +487,9 @@ impl MiniRuntime {
             let stamp = now_rfc3339();
             let updated = match self.cas_update_task_with_retry(tid, existing.owner_epoch, |t| {
                 t.status = TaskStatus::Stopped;
+                t.stage = TaskStage::Dispatching;
                 t.updated_at = stamp.clone();
-                if t.stage == TaskStage::Closed {
-                    t.stage = TaskStage::Dispatching;
-                }
+                t.extra.insert("pausedFreeze".to_string(), Value::Bool(true));
             }) {
                 Ok(u) => u,
                 Err(err) => {
@@ -501,7 +500,11 @@ impl MiniRuntime {
             if let Err(err) = self.store.append_journal_entry(
                 tid,
                 "task.stopped",
-                BTreeMap::from([("reason".to_string(), json!(reason))]),
+                BTreeMap::from([
+                    ("reason".to_string(), json!(reason)),
+                    ("paused".to_string(), json!(true)),
+                    ("stage".to_string(), json!("dispatching")),
+                ]),
             ) {
                 log_warn(&format!("append task.stopped for {tid}"), err);
             }
@@ -569,11 +572,16 @@ impl MiniRuntime {
                 continue;
             }
             let Some(existing) = task_opt else { continue };
+            let was_stopped = matches!(
+                existing.status,
+                TaskStatus::Stopped | TaskStatus::Succeeded | TaskStatus::Failed
+            );
             let stamp = now_rfc3339();
             let updated = match self.cas_update_task_with_retry(&tid, existing.owner_epoch, |t| {
                 t.status = TaskStatus::Queued;
                 t.stage = TaskStage::Dispatching;
                 t.updated_at = stamp.clone();
+                t.extra.remove("pausedFreeze");
             }) {
                 Ok(u) => u,
                 Err(err) => {
@@ -581,12 +589,22 @@ impl MiniRuntime {
                     continue;
                 }
             };
-            if let Err(err) = self.store.append_journal_entry(
-                &tid,
-                "task.queued",
-                BTreeMap::from([("reason".to_string(), json!(reason))]),
-            ) {
-                log_warn(&format!("append task.queued for {tid}"), err);
+            let (ev_kind, ev_data) = if was_stopped {
+                (
+                    "task.reopened",
+                    BTreeMap::from([
+                        ("reason".to_string(), json!(reason)),
+                        ("fromStatus".to_string(), json!("stopped")),
+                    ]),
+                )
+            } else {
+                (
+                    "task.queued",
+                    BTreeMap::from([("reason".to_string(), json!(reason))]),
+                )
+            };
+            if let Err(err) = self.store.append_journal_entry(&tid, ev_kind, ev_data) {
+                log_warn(&format!("append {ev_kind} for {tid}"), err);
             }
             if let Ok(mut guard) = self.resumed_task_ids.lock() {
                 guard.insert(tid.clone());

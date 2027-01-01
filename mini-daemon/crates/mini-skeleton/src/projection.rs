@@ -72,6 +72,7 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.status = enum_wire_lookup(CLOSED_OUTCOME_STATUS, outcome, TaskStatus::Succeeded);
         task.pending_ask = None;
         task.pending_approval = None;
+        task.extra.remove("pausedFreeze");
     } else if entry.kind == "task.waiting" {
         task.status = TaskStatus::Waiting;
         task.stage = TaskStage::WaitingUser;
@@ -136,9 +137,23 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.stage = TaskStage::Closed;
         task.pending_ask = None;
         task.pending_approval = None;
-    } else if matches!(entry.kind.as_str(), "task.queued" | "task.reopened" | "task.started" | "task.stopped") {
+    } else if entry.kind == "task.stopped" {
         task.pending_ask = None;
         task.pending_approval = None;
+        let is_paused = d.get("paused").and_then(Value::as_bool) == Some(true)
+            || d.get("stage").and_then(Value::as_str) == Some("dispatching");
+        task.status = TaskStatus::Stopped;
+        if is_paused {
+            task.stage = TaskStage::Dispatching;
+            task.extra.insert("pausedFreeze".to_string(), Value::Bool(true));
+        } else {
+            task.stage = TaskStage::Closed;
+            task.extra.remove("pausedFreeze");
+        }
+    } else if matches!(entry.kind.as_str(), "task.queued" | "task.reopened" | "task.started") {
+        task.pending_ask = None;
+        task.pending_approval = None;
+        task.extra.remove("pausedFreeze");
     } else if entry.kind == "task.steered" || entry.kind == "task.steer" {
         if task.directive.trim().is_empty() && !task.current_owner.trim().is_empty() {
             copy_str(d, "message", &mut task.directive);
@@ -164,11 +179,17 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
                 task.stage = *sg;
             }
         }
+        if let Some(pa) = d.get("pendingAsk").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+            task.pending_ask = Some(pa);
+        }
+        if let Some(pap) = d.get("pendingApproval").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+            task.pending_approval = Some(pap);
+        }
+        if let Some(le) = d.get("lastError").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+            task.last_error = Some(le);
+        }
         for (k, v) in d {
-            if !matches!(
-                k.as_str(),
-                "title" | "directive" | "projectId" | "parentTaskId" | "currentOwner" | "creatorId" | "holder" | "ownerEpoch" | "turnCount" | "bugIds" | "status" | "stage"
-            ) {
+            if !matches!(k.as_str(), "title" | "directive" | "projectId" | "parentTaskId" | "currentOwner" | "creatorId" | "holder" | "ownerEpoch" | "turnCount" | "bugIds" | "status" | "stage" | "pendingAsk" | "pendingApproval" | "lastError") {
                 task.extra.insert(k.clone(), v.clone());
             }
         }
@@ -231,38 +252,19 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
     } else if entry.kind == "task.unarchived" {
         task.extra.insert("archived".to_string(), Value::Bool(false));
     } else if entry.kind == "task.blocked" {
-        let msg = d
-            .get("reason")
-            .or_else(|| d.get("message"))
-            .and_then(Value::as_str)
-            .unwrap_or("blocked")
-            .to_string();
-        let rc_str = d
-            .get("recoveryClass")
-            .and_then(Value::as_str)
-            .unwrap_or("recoverable_infra");
-        let recovery_class = match rc_str {
+        let msg = d.get("reason").or_else(|| d.get("message")).and_then(Value::as_str).unwrap_or("blocked").to_string();
+        let recovery_class = match d.get("recoveryClass").and_then(Value::as_str).unwrap_or("recoverable_infra") {
             "terminal_logic" => mini_config::ErrorRecoveryClass::TerminalLogic,
             "requires_user_decision" => mini_config::ErrorRecoveryClass::RequiresUserDecision,
-            "recoverable_with_provider_switch" => {
-                mini_config::ErrorRecoveryClass::RecoverableWithProviderSwitch
-            }
+            "recoverable_with_provider_switch" => mini_config::ErrorRecoveryClass::RecoverableWithProviderSwitch,
             _ => mini_config::ErrorRecoveryClass::RecoverableInfra,
         };
-        let retryable = d
-            .get("retryable")
-            .and_then(Value::as_bool)
-            .unwrap_or(!matches!(
-                recovery_class,
-                mini_config::ErrorRecoveryClass::TerminalLogic
-                    | mini_config::ErrorRecoveryClass::RequiresUserDecision
-            ));
+        let retryable = d.get("retryable").and_then(Value::as_bool).unwrap_or(!matches!(
+            recovery_class,
+            mini_config::ErrorRecoveryClass::TerminalLogic | mini_config::ErrorRecoveryClass::RequiresUserDecision
+        ));
         task.last_error = Some(mini_config::TaskErrorInfo {
-            code: d
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or("task_blocked")
-                .to_string(),
+            code: d.get("code").and_then(Value::as_str).unwrap_or("task_blocked").to_string(),
             message: msg,
             retryable,
             recovery_class: Some(recovery_class),

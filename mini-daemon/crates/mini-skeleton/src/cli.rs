@@ -207,9 +207,7 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
         eprintln!(
             "[humanagent-mini] termination signal received; freezing active turns and closing SSE streams"
         );
-        sig_rt
-            .restarting_freeze
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        sig_rt.freeze_for_graceful_restart(2_500).await;
         sig_rt.sse.close_all();
         sig_rt.abort_relay();
         if sig_done_tx.send(()).is_err() {

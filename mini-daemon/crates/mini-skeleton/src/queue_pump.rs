@@ -8,10 +8,7 @@ use crate::runtime::MiniRuntime;
 use crate::scheduler::{SlotPermits, TaskSignal};
 use crate::turn_loop::{run_multi_turn_agent_with_permits, MultiTurnRequest};
 use crate::util::{log_warn, now_ms, now_rfc3339};
-use mini_config::{
-    ErrorRecoveryClass, EventScope, RetryDecisionAction, TaskErrorInfo, TaskSnapshot, TaskStage,
-    TaskStatus,
-};
+use mini_config::{ErrorRecoveryClass, TaskSnapshot, TaskStage, TaskStatus};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -222,185 +219,24 @@ async fn run_one_dispatched_task(
 
     match run_multi_turn_agent_with_permits(Arc::clone(&rt), req, Some((permits, sig_rx))).await {
         Ok(outcome) => {
-            cooldowns.lock().await.remove(&task_id);
-            let mut latest = rt
-                .store
-                .snapshot()
-                .tasks
-                .get(&task_id)
-                .cloned()
-                .unwrap_or(task);
-            // Respect explicit tool-driven transitions (`task.handoff`, `task.close`, etc.).
-            if latest.status == TaskStatus::Running {
-                latest.updated_at = now_rfc3339();
-                if outcome.stopped {
-                    // During graceful shutdown/restart freeze, leave task as `Running` so the
-                    // next boot automatically resumes it instead of marking it `Stopped`.
-                    if rt.restarting_freeze.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    latest.status = TaskStatus::Stopped;
-                    if latest.stage == TaskStage::Closed {
-                        latest.stage = TaskStage::Dispatching;
-                    }
-                    append_lifecycle_event(&rt, &task_id, "task.stopped", BTreeMap::new());
-                } else if outcome.awaiting_human {
-                    latest.status = TaskStatus::Waiting;
-                    latest.stage = TaskStage::WaitingUser;
-                    append_lifecycle_event(&rt, &task_id, "task.waiting", BTreeMap::new());
-                } else {
-                    let has_live_children = rt.store.snapshot().tasks.values().any(|c| {
-                        c.parent_task_id.as_deref() == Some(task_id.as_str())
-                            && !is_task_archived(c)
-                            && !matches!(
-                                c.status,
-                                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                            )
-                    });
-                    let end_st = outcome.turn_end_status.as_deref().unwrap_or("");
-                    let final_summary = outcome.final_reply.clone();
-                    if !final_summary.is_empty() {
-                        latest.extra.insert("summary".to_string(), Value::String(final_summary.clone()));
-                    }
-                    if matches!(end_st, "blocked" | "needs_human" | "paused") {
-                        latest.status = TaskStatus::Blocked;
-                        latest.stage = TaskStage::BlockedEscalated;
-                        latest.last_error = Some(TaskErrorInfo {
-                            code: "task_blocked".to_string(),
-                            message: if final_summary.is_empty() { end_st.to_string() } else { final_summary.clone() },
-                            retryable: false,
-                            recovery_class: Some(ErrorRecoveryClass::RequiresUserDecision),
-                            extra: BTreeMap::new(),
-                        });
-                        append_lifecycle_event(&rt, &task_id, "task.blocked", BTreeMap::from([("reason".to_string(), json!(final_summary)), ("recoveryClass".to_string(), json!("requires_user_decision")), ("retryable".to_string(), json!(false))]));
-                        rt.store.update_task_in_memory(latest.clone());
-                        rt.sync_active_tasks_index();
-                        publish_task_state(&rt, &latest);
-                        rt.handoff_completed_child_to_parent(&latest, "blocked", &final_summary);
-                        cooldowns.lock().await.remove(&task_id);
-                        rt.queue_notify.notify_one();
-                        return;
-                    }
-                    let is_failed = matches!(end_st, "failed" | "error");
-                    let yield_waiting = !is_failed && (has_live_children || matches!(end_st, "in_progress" | "active" | "waiting" | "waiting_children" | "pending" | "running" | "yield"));
-                    if yield_waiting {
-                        latest.status = TaskStatus::Waiting;
-                        latest.stage = TaskStage::WaitingUser;
-                        let reason = if end_st.is_empty() { "waiting_children" } else { end_st };
-                        append_lifecycle_event(&rt, &task_id, "task.waiting", BTreeMap::from([("reason".to_string(), json!(reason))]));
-                    } else {
-                        let out_lbl = if is_failed { "failed" } else { "succeeded" };
-                        latest.status = if is_failed { TaskStatus::Failed } else { TaskStatus::Succeeded };
-                        latest.stage = TaskStage::Closed;
-                        append_lifecycle_event(&rt, &task_id, "task.closed", BTreeMap::from([("outcome".to_string(), json!(out_lbl))]));
-                        rt.store.update_task_in_memory(latest.clone());
-                        rt.sync_active_tasks_index();
-                        publish_task_state(&rt, &latest);
-                        rt.handoff_completed_child_to_parent(&latest, out_lbl, &final_summary);
-                        cooldowns.lock().await.remove(&task_id);
-                        rt.queue_notify.notify_one();
-                        return;
-                    }
-                }
-                rt.store.update_task_in_memory(latest.clone());
-                rt.sync_active_tasks_index();
-                publish_task_state(&rt, &latest);
-            }
+            crate::turn_settlement::settle_dispatched_turn_ok(&rt, task, outcome, &cooldowns).await;
         }
         Err(err) => {
-            if rt.restarting_freeze.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            log_warn(&format!("queue_pump task {task_id} failed"), &err.message);
-            let mut latest = rt
-                .store
-                .snapshot()
-                .tasks
-                .get(&task_id)
-                .cloned()
-                .unwrap_or(task);
-            latest.retry_count = latest.retry_count.saturating_add(1);
-            latest.updated_at = now_rfc3339();
-            latest.last_error = Some(TaskErrorInfo {
-                code: err.code.to_string(),
-                message: err.message.clone(),
-                retryable: true,
-                recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
-                extra: BTreeMap::new(),
-            });
-            let retry_verdict = mini_operators::eval_transient_retry(latest.retry_count);
-            let retry_plan = match retry_verdict {
-                Ok(out) if out.action != RetryDecisionAction::QuarantineTask => Some(out),
-                Ok(_) => None,
-                Err(_) => None,
-            };
-            if let Some(out) = retry_plan {
-                let delay_ms = (out.delay_ms.saturating_mul(2)).clamp(5_000, 30_000);
-                let action_str = match out.action {
-                    RetryDecisionAction::FailoverBackend => "failover_backend",
-                    _ => "retry_same_backend",
-                };
-                cooldowns
-                    .lock()
-                    .await
-                    .insert(task_id.clone(), now_ms().saturating_add(delay_ms));
-                latest.status = TaskStatus::Queued;
-                latest.stage = TaskStage::Dispatching;
-                append_lifecycle_event(
-                    &rt,
-                    &task_id,
-                    "task.retry",
-                    BTreeMap::from([
-                        ("attempt".to_string(), json!(latest.retry_count)),
-                        ("maxRetries".to_string(), json!(10)),
-                        ("delayMs".to_string(), json!(delay_ms)),
-                        ("action".to_string(), json!(action_str)),
-                        ("error".to_string(), json!(err.message)),
-                    ]),
-                );
-                let scope = EventScope::from_project_agent(
-                    latest.project_id.as_deref(),
-                    Some(&latest.current_owner),
-                );
-                if let Err(pub_err) = rt.sse.publish(
-                    "task.retry",
-                    scope,
-                    &json!({
-                        "taskId": task_id,
-                        "attempt": latest.retry_count,
-                        "maxRetries": 10,
-                        "delayMs": delay_ms,
-                        "action": action_str,
-                        "error": err.message,
-                    }),
-                ) {
-                    log_warn("publish queue_pump task.retry sse", pub_err);
-                }
-            } else {
-                cooldowns.lock().await.remove(&task_id);
-                latest.status = TaskStatus::Blocked;
-                latest.stage = TaskStage::BlockedEscalated;
-                append_lifecycle_event(
-                    &rt,
-                    &task_id,
-                    "task.blocked",
-                    BTreeMap::from([
-                        ("reason".to_string(), json!(err.message)),
-                        ("recoveryClass".to_string(), json!("recoverable_infra")),
-                        ("retryable".to_string(), json!(true)),
-                    ]),
-                );
-            }
-            rt.store.update_task_in_memory(latest.clone());
-            rt.sync_active_tasks_index();
-            publish_task_state(&rt, &latest);
+            crate::turn_settlement::settle_dispatched_turn_err(
+                &rt,
+                task,
+                err.code,
+                &err.message,
+                &cooldowns,
+            )
+            .await;
         }
     }
-    rt.queue_notify.notify_one();
 }
 
 /// Periodically heal zombie-`Running` tasks (inactive >10s) and wake idle `Waiting`
-/// tasks (no `pending_ask`/`pending_approval`, no live children, stale >60s).
+/// tasks (no `pending_ask`/`pending_approval`, no live children, no pending timers or
+/// running managed exec jobs, stale >60s).
 pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
     let pause = InferencePauseState::load_from_store(&rt.store);
     let gate = StartupInferenceGateState::load_from_store(&rt.store);
@@ -409,18 +245,19 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
     }
     let now_utc = chrono::Utc::now();
     let snap = rt.store.snapshot();
-    let parents_with_live_children: BTreeSet<String> = snap
-        .tasks
-        .values()
-        .filter(|child| {
-            !is_task_archived(child)
-                && !matches!(
-                    child.status,
-                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                )
+    let parents_with_live_children =
+        crate::boot_recovery::collect_parents_with_live_children(&snap.tasks);
+    let pending_timer_tids = crate::boot_recovery::load_pending_timer_task_ids(&rt.store);
+    let running_exec_tids: BTreeSet<String> = rt
+        .exec_jobs
+        .lock()
+        .map(|jobs| {
+            jobs.values()
+                .filter(|j| j.status.eq_ignore_ascii_case("running"))
+                .map(|j| j.task_id.clone())
+                .collect()
         })
-        .filter_map(|child| child.parent_task_id.clone())
-        .collect();
+        .unwrap_or_default();
 
     let mut reconciled: Vec<(TaskSnapshot, &'static str)> = Vec::new();
     for task in snap.tasks.values() {
@@ -451,6 +288,8 @@ pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
             && task.pending_ask.is_none()
             && task.pending_approval.is_none()
             && !parents_with_live_children.contains(&task.task_id)
+            && !pending_timer_tids.contains(&task.task_id)
+            && !running_exec_tids.contains(&task.task_id)
             && !task.directive.trim().is_empty()
             && age_secs > IDLE_WAITING_STALE_SECS
         {
@@ -920,7 +759,7 @@ mod tests {
         rec_blk.stage = TaskStage::BlockedEscalated;
         rec_blk.retry_count = 10;
         rec_blk.updated_at = old_90s.clone();
-        rec_blk.last_error = Some(TaskErrorInfo {
+        rec_blk.last_error = Some(mini_config::TaskErrorInfo {
             code: "BACKEND_RPC_FAILED".into(),
             message: "RCC restarting".into(),
             retryable: true,
@@ -937,7 +776,7 @@ mod tests {
         max_wave.stage = TaskStage::BlockedEscalated;
         max_wave.updated_at = old_90s;
         max_wave.extra.insert("autoRecoveryWaves".into(), json!(3));
-        max_wave.last_error = Some(TaskErrorInfo {
+        max_wave.last_error = Some(mini_config::TaskErrorInfo {
             code: "BACKEND_RPC_FAILED".into(),
             message: "still failing".into(),
             retryable: true,

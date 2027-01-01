@@ -45,12 +45,13 @@ impl Drop for ActiveTaskGuard {
     }
 }
 
-/// Live control signal sent to an active task loop via `steer`/`stop`.
+/// Live control signal sent to an active task loop via `steer`/`stop`/`freeze`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskSignal {
     None,
     Steer(String),
     Stop(String),
+    Freeze,
 }
 
 /// One queued user message held inside an agent's `chat_queue`.
@@ -83,6 +84,7 @@ pub struct RunToYieldScheduler {
     global_sem: Arc<Semaphore>,
     project_sems: Mutex<BTreeMap<String, Arc<Semaphore>>>,
     signals: Mutex<BTreeMap<String, watch::Sender<TaskSignal>>>,
+    done_notifies: Mutex<BTreeMap<String, watch::Sender<bool>>>,
     active: Mutex<BTreeMap<String, ActiveTaskInfo>>,
     steer_inboxes: Mutex<BTreeMap<String, VecDeque<String>>>,
     chat_queues: Mutex<BTreeMap<String, VecDeque<QueuedChatItem>>>,
@@ -102,6 +104,7 @@ impl RunToYieldScheduler {
             global_sem: Arc::new(Semaphore::new(global_limit.max(1))),
             project_sems: Mutex::new(BTreeMap::new()),
             signals: Mutex::new(BTreeMap::new()),
+            done_notifies: Mutex::new(BTreeMap::new()),
             active: Mutex::new(BTreeMap::new()),
             steer_inboxes: Mutex::new(BTreeMap::new()),
             chat_queues: Mutex::new(BTreeMap::new()),
@@ -203,6 +206,10 @@ impl RunToYieldScheduler {
         if let Ok(mut map) = self.signals.lock() {
             map.insert(task_id.to_string(), tx);
         }
+        if let Ok(mut notifies) = self.done_notifies.lock() {
+            let (done_tx, _done_rx) = watch::channel(false);
+            notifies.insert(task_id.to_string(), done_tx);
+        }
         let now = now_ms();
         if let Ok(mut act) = self.active.lock() {
             act.insert(
@@ -236,6 +243,25 @@ impl RunToYieldScheduler {
         if let Ok(mut act) = self.active.lock() {
             act.remove(task_id);
         }
+        if let Ok(mut notifies) = self.done_notifies.lock() {
+            if let Some(tx) = notifies.remove(task_id) {
+                tx.send_replace(true);
+            }
+        }
+    }
+
+    /// Broadcast `TaskSignal::Freeze` to all active tasks and return race-free sticky
+    /// completion receivers resolved when each `ActiveTaskGuard` drops.
+    pub fn signal_freeze_all(&self) -> Vec<(String, watch::Receiver<bool>)> {
+        if let Ok(map) = self.signals.lock() {
+            for tx in map.values() {
+                tx.send_replace(TaskSignal::Freeze);
+            }
+        }
+        self.done_notifies
+            .lock()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.subscribe())).collect())
+            .unwrap_or_default()
     }
 
     /// Send a mid-run `steer` message (also queued in inbox if task is between steps).

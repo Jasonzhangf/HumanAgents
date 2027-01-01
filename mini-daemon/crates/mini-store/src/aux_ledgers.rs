@@ -399,14 +399,75 @@ impl JsonlStore {
         })
     }
 
+    /// Normalize a session map key/record into its canonical bare `sessionId`,
+    /// rejecting empty IDs and internal `task-*` chat logs.
+    fn canonical_sidebar_session_id(map_key: &str, agent_key: &str, raw_sid: &str) -> Option<String> {
+        let trimmed = raw_sid.trim();
+        let prefix = format!("{agent_key}#");
+        let sid = if !trimmed.is_empty() {
+            trimmed
+        } else {
+            map_key.strip_prefix(&prefix).unwrap_or(map_key).trim()
+        };
+        if sid.is_empty() || sid.starts_with("task-") {
+            return None;
+        }
+        Some(sid.to_string())
+    }
+
+    fn prefer_session_value(existing: &Value, candidate: &Value) -> bool {
+        let e_arch = existing.get("archived").and_then(Value::as_bool).unwrap_or(false);
+        let c_arch = candidate.get("archived").and_then(Value::as_bool).unwrap_or(false);
+        let e_ts = existing.get("updatedAt").and_then(Value::as_str).unwrap_or("");
+        let c_ts = candidate.get("updatedAt").and_then(Value::as_str).unwrap_or("");
+        match c_ts.cmp(e_ts) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => e_arch && !c_arch,
+        }
+    }
+
+    /// Sort sidebar sessions deterministically: non-archived first, `isMain` first,
+    /// newest `updatedAt` first, then `sessionId` descending.
+    pub fn sort_sidebar_sessions(items: &mut [Value]) {
+        items.sort_by(|a, b| {
+            let a_arch = a.get("archived").and_then(Value::as_bool).unwrap_or(false);
+            let b_arch = b.get("archived").and_then(Value::as_bool).unwrap_or(false);
+            let a_main = a.get("isMain").and_then(Value::as_bool).unwrap_or(false);
+            let b_main = b.get("isMain").and_then(Value::as_bool).unwrap_or(false);
+            let a_ts = a.get("updatedAt").and_then(Value::as_str).unwrap_or("");
+            let b_ts = b.get("updatedAt").and_then(Value::as_str).unwrap_or("");
+            let a_sid = a.get("sessionId").and_then(Value::as_str).unwrap_or("");
+            let b_sid = b.get("sessionId").and_then(Value::as_str).unwrap_or("");
+            a_arch
+                .cmp(&b_arch)
+                .then_with(|| b_main.cmp(&a_main))
+                .then_with(|| b_ts.cmp(a_ts))
+                .then_with(|| b_sid.cmp(a_sid))
+        });
+    }
+
     /// List chat sessions for `agent_key`, merging `chat-sessions.json` with existing
-    /// `chat/<agent>.jsonl` and `chat/<agent>__*.jsonl` files on disk.
+    /// `chat/<agent>.jsonl` and non-task `chat/<agent>__*.jsonl` files on disk,
+    /// strictly deduplicated by bare `sessionId`.
     pub fn list_chat_sessions_for_agent(&self, agent_key: &str) -> Vec<Value> {
         let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
         if let Ok(ledger) = self.load_chat_sessions() {
-            for (sid, rec) in ledger.sessions {
-                if rec.agent_key == agent_key {
-                    if let Ok(v) = serde_json::to_value(rec) {
+            for (map_key, mut rec) in ledger.sessions {
+                if rec.agent_key != agent_key {
+                    continue;
+                }
+                let Some(sid) =
+                    Self::canonical_sidebar_session_id(&map_key, agent_key, &rec.session_id)
+                else {
+                    continue;
+                };
+                rec.session_id = sid.clone();
+                if let Ok(v) = serde_json::to_value(rec) {
+                    let replace = by_id
+                        .get(&sid)
+                        .is_none_or(|existing| Self::prefer_session_value(existing, &v));
+                    if replace {
                         by_id.insert(sid, v);
                     }
                 }
@@ -429,7 +490,10 @@ impl JsonlStore {
                             })
                         });
                     } else if let Some(rest) = fname.strip_prefix(&prefix) {
-                        if let Some(sid) = rest.strip_suffix(".jsonl").filter(|s| !s.is_empty()) {
+                        if let Some(sid) = rest
+                            .strip_suffix(".jsonl")
+                            .filter(|s| !s.is_empty() && !s.starts_with("task-"))
+                        {
                             by_id.entry(sid.to_string()).or_insert_with(|| {
                                 json!({
                                     "sessionId": sid,
@@ -444,7 +508,9 @@ impl JsonlStore {
                 }
             }
         }
-        by_id.into_values().collect()
+        let mut out: Vec<Value> = by_id.into_values().collect();
+        Self::sort_sidebar_sessions(&mut out);
+        out
     }
 
     pub fn read_chat_history(&self, agent_key: &str, session_id: &str) -> StoreResult<JsonlReplay<ModelMessage>> {
@@ -774,6 +840,67 @@ mod tests {
             .collect();
         assert!(sids.contains(&"main"), "missing main in {sids:?}");
         assert!(sids.contains(&"sess-abc"), "missing sess-abc in {sids:?}");
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn list_chat_sessions_dedups_composite_keys_and_filters_task_chats() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "chat-dedup-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(root.join("chat")).expect("mkdir chat");
+        fs::create_dir_all(root.join("sessions")).expect("mkdir sessions");
+        let store = JsonlStore::new(&root);
+        let agent = "proj-x:explicit";
+        let ledger = serde_json::json!({
+            "sessions": {
+                "proj-x:explicit#main": {
+                    "sessionId": "main",
+                    "agentKey": agent,
+                    "projectId": "proj-x",
+                    "role": "explicit",
+                    "isMain": true,
+                    "isSubSession": false,
+                    "title": "Custom Main Title",
+                    "createdAt": "2027-01-01T01:00:00Z",
+                    "updatedAt": "2027-01-01T02:00:00Z",
+                    "archived": false
+                },
+                "proj-x:explicit#task-ignored": {
+                    "sessionId": "task-ignored",
+                    "agentKey": agent,
+                    "projectId": "proj-x",
+                    "role": "explicit",
+                    "isMain": false,
+                    "isSubSession": true,
+                    "title": "Internal",
+                    "createdAt": "2027-01-01T01:00:00Z",
+                    "updatedAt": "2027-01-01T03:00:00Z",
+                    "archived": false
+                }
+            }
+        });
+        fs::write(
+            store.chat_sessions_path(),
+            serde_json::to_vec(&ledger).expect("encode ledger"),
+        )
+        .expect("write ledger");
+        let main_path = store.chat_history_path(agent, "main").expect("main path");
+        let task_path = store.chat_history_path(agent, "task-abc123").expect("task path");
+        let sess_path = store.chat_history_path(agent, "sess-2").expect("sess-2 path");
+        for p in [&main_path, &task_path, &sess_path] {
+            fs::write(p, "{}\n").expect("write chat file");
+        }
+
+        let sessions = store.list_chat_sessions_for_agent(agent);
+        let sids: Vec<&str> = sessions
+            .iter()
+            .filter_map(|s| s.get("sessionId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(sids, vec!["main", "sess-2"]);
+        assert_eq!(sessions[0]["title"], "Custom Main Title");
         fs::remove_dir_all(&root).expect("cleanup");
     }
 }
