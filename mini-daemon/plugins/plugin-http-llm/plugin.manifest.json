@@ -9,12 +9,12 @@
   "protocolMinor": 0,
   "minKernelCompat": "0.1.0",
   "maxKernelCompat": "0.9.9",
-  "capabilities": ["llm.complete", "llm.stream", "provider.list", "llm.echo", "codex.oauth", "oauth.status", "oauth.import_local", "oauth.disconnect", "oauth.refresh"],
+  "capabilities": ["llm.complete", "llm.stream", "provider.list", "provider.probe", "provider.health_probe", "llm.echo", "codex.oauth", "oauth.start", "oauth.status", "oauth.import_local", "oauth.disconnect", "oauth.refresh", "provider.oauth_start", "provider.oauth_import_local", "provider.oauth_disconnect"],
   "compat": {
     "protocolMajor": 1,
     "protocolMinor": 0,
     "minKernelCompat": "0.1.0",
     "maxKernelCompat": "0.9.9",
-    "capabilitySet": ["llm.complete", "llm.stream", "provider.list", "llm.echo", "codex.oauth", "oauth.status", "oauth.import_local", "oauth.disconnect", "oauth.refresh"]
+    "capabilitySet": ["llm.complete", "llm.stream", "provider.list", "provider.probe", "provider.health_probe", "llm.echo", "codex.oauth", "oauth.start", "oauth.status", "oauth.import_local", "oauth.disconnect", "oauth.refresh", "provider.oauth_start", "provider.oauth_import_local", "provider.oauth_disconnect"]
   }
 }
