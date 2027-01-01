@@ -39,6 +39,107 @@ fn load_rcc_provider(provider_hint: Option<&str>) -> Option<(String, String, Str
     Some((base, api_key, model))
 }
 
+fn is_local_or_private_url(url: &str) -> bool {
+    let stripped = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url);
+    let host_port = stripped.split('/').next().unwrap_or(stripped);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let lower = host.to_ascii_lowercase();
+    if matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0") {
+        return true;
+    }
+    if lower.starts_with("10.") || lower.starts_with("192.168.") || lower.starts_with("100.") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("172.") {
+        if let Some(octet) = rest.split('.').next().and_then(|s| s.parse::<u8>().ok()) {
+            if (16..=31).contains(&octet) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn join_v1_endpoint(base_url: &str, suffix: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        format!("{trimmed}{suffix}")
+    } else {
+        format!("{trimmed}/v1{suffix}")
+    }
+}
+
+fn convert_messages_to_responses_input(messages: &[Value]) -> (Option<String>, Vec<Value>) {
+    let mut instructions: Option<String> = None;
+    let mut input = Vec::new();
+    for msg in messages {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+        let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
+        match role {
+            "system" => {
+                if !content.is_empty() {
+                    match &mut instructions {
+                        Some(buf) => {
+                            buf.push_str("\n\n");
+                            buf.push_str(content);
+                        }
+                        None => instructions = Some(content.to_string()),
+                    }
+                }
+            }
+            "tool" => {
+                let call_id = msg
+                    .get("toolCallId")
+                    .or_else(|| msg.get("tool_call_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": content,
+                }));
+            }
+            "assistant" => {
+                if !content.is_empty() {
+                    input.push(json!({ "role": "assistant", "content": content }));
+                }
+                let tcs = msg
+                    .get("toolCalls")
+                    .or_else(|| msg.get("tool_calls"))
+                    .and_then(Value::as_array);
+                if let Some(arr) = tcs {
+                    for tc in arr {
+                        let call_id = tc.get("id").and_then(Value::as_str).unwrap_or("");
+                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
+                        let args_val = tc.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                        let args_str = match args_val {
+                            Value::String(s) => s,
+                            other => other.to_string(),
+                        };
+                        input.push(json!({
+                            "type": "function_call",
+                            "call_id": call_id,
+                            "name": name,
+                            "arguments": args_str,
+                        }));
+                    }
+                }
+            }
+            _ => {
+                input.push(json!({ "role": role, "content": content }));
+            }
+        }
+    }
+    (instructions, input)
+}
+
 pub fn resolve_provider(params: &Value, require_key: bool) -> Result<ResolvedProvider, RpcServiceError> {
     let provider = opt_str(params, "provider").unwrap_or("openai").to_string();
     let protocol = opt_str(params, "protocol")
@@ -69,10 +170,13 @@ pub fn resolve_provider(params: &Value, require_key: bool) -> Result<ResolvedPro
         .to_string();
 
     let api_key = opt_str(params, "apiKey")
+        .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| rcc.as_ref().map(|r| r.1.clone()).filter(|s| !s.is_empty()))
         .or_else(|| {
-            if protocol.contains("anthropic") {
+            if is_local_or_private_url(&base_url) {
+                None
+            } else if protocol.contains("anthropic") {
                 std::env::var("ANTHROPIC_API_KEY").ok()
             } else {
                 std::env::var("OPENAI_API_KEY").ok()
@@ -80,7 +184,7 @@ pub fn resolve_provider(params: &Value, require_key: bool) -> Result<ResolvedPro
         })
         .unwrap_or_default();
 
-    if require_key && api_key.is_empty() {
+    if require_key && api_key.is_empty() && !is_local_or_private_url(&base_url) {
         return Err(RpcServiceError::invalid_params(format!(
             "missing API key for remote provider `{provider}` (set params.apiKey or use provider=\"echo\")"
         )));
@@ -239,12 +343,124 @@ pub fn parse_sse_stream(raw: &str, protocol: &str) -> Value {
                 }
             }
             if protocol.contains("responses") {
-                if val.get("type").and_then(Value::as_str) == Some("response.output_text.delta") {
-                    if let Some(d) = val.get("delta").and_then(Value::as_str) {
-                        text.push_str(d);
-                        chunks.push(d.to_string());
-                        events.push(json!({ "type": "assistant.delta", "delta": d }));
+                let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+                match kind {
+                    "response.output_text.delta" => {
+                        if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                            text.push_str(d);
+                            chunks.push(d.to_string());
+                            events.push(json!({ "type": "assistant.delta", "delta": d }));
+                        }
                     }
+                    "response.reasoning_summary_text.delta" | "response.reasoning.delta" => {
+                        if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                            reasoning.push_str(d);
+                            events.push(json!({ "type": "reasoning.delta", "delta": d }));
+                        }
+                    }
+                    "response.output_item.added" => {
+                        if let Some(item) = val.get("item") {
+                            if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                                let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                let id = item
+                                    .get("call_id")
+                                    .or_else(|| item.get("id"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                                events.push(json!({ "type": "tool.started", "id": id, "name": name }));
+                                tool_map.insert(idx, ToolCallAcc { id, name, args_buf: String::new() });
+                            }
+                        }
+                    }
+                    "response.function_call_arguments.delta" => {
+                        let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                            tool_map.entry(idx).or_default().args_buf.push_str(d);
+                        }
+                    }
+                    "response.function_call_arguments.done" => {
+                        let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let entry = tool_map.entry(idx).or_default();
+                        if let Some(id) = val.get("call_id").and_then(Value::as_str) {
+                            if entry.id.is_empty() {
+                                entry.id = id.to_string();
+                            }
+                        }
+                        if let Some(name) = val.get("name").and_then(Value::as_str) {
+                            if entry.name.is_empty() {
+                                entry.name = name.to_string();
+                            }
+                        }
+                        if let Some(args) = val.get("arguments").and_then(Value::as_str) {
+                            entry.args_buf = args.to_string();
+                        }
+                    }
+                    "response.output_item.done" => {
+                        if let Some(item) = val.get("item") {
+                            if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                                let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                let entry = tool_map.entry(idx).or_default();
+                                if let Some(id) = item.get("call_id").or_else(|| item.get("id")).and_then(Value::as_str) {
+                                    if entry.id.is_empty() {
+                                        entry.id = id.to_string();
+                                    }
+                                }
+                                if let Some(name) = item.get("name").and_then(Value::as_str) {
+                                    if entry.name.is_empty() {
+                                        entry.name = name.to_string();
+                                    }
+                                }
+                                if let Some(args) = item.get("arguments").and_then(Value::as_str) {
+                                    if entry.args_buf.is_empty() {
+                                        entry.args_buf = args.to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "response.completed" | "response.done" => {
+                        if let Some(resp) = val.get("response") {
+                            if let Some(u) = resp.get("usage") {
+                                usage["inputTokens"] = u.get("input_tokens").cloned().unwrap_or(usage["inputTokens"].clone());
+                                usage["outputTokens"] = u.get("output_tokens").cloned().unwrap_or(usage["outputTokens"].clone());
+                                if let Some(cached) = u.get("input_tokens_details").and_then(|d| d.get("cached_tokens")) {
+                                    usage["cacheReadTokens"] = cached.clone();
+                                }
+                            }
+                            if text.is_empty() {
+                                if let Some(ot) = resp.get("output_text").and_then(Value::as_str) {
+                                    text.push_str(ot);
+                                    events.push(json!({ "type": "assistant.delta", "delta": ot }));
+                                }
+                            }
+                            if let Some(outputs) = resp.get("output").and_then(Value::as_array) {
+                                for (idx, item) in outputs.iter().enumerate() {
+                                    let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
+                                    if itype == "function_call" && tool_map.is_empty() {
+                                        let id = item.get("call_id").or_else(|| item.get("id")).and_then(Value::as_str).unwrap_or("").to_string();
+                                        let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                                        let args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}").to_string();
+                                        tool_map.insert(idx, ToolCallAcc { id, name, args_buf: args });
+                                    } else if itype == "message" && text.is_empty() {
+                                        if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                                            for part in parts {
+                                                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                                                    text.push_str(t);
+                                                    events.push(json!({ "type": "assistant.delta", "delta": t }));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !tool_map.is_empty() {
+                            stop_reason = "tool_use".to_string();
+                        }
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -335,22 +551,30 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
             .json(&body);
         (ep, b)
     } else if resolved.protocol.contains("responses") {
-        let ep = format!("{}/v1/responses", resolved.base_url);
+        let ep = join_v1_endpoint(&resolved.base_url, "/responses");
+        let (instructions, input_items) = convert_messages_to_responses_input(&messages);
         let mut body = json!({
             "model": resolved.model,
-            "input": messages,
+            "input": input_items,
             "max_output_tokens": max_tokens,
             "stream": stream,
         });
+        if let Some(inst) = instructions {
+            body["instructions"] = json!(inst);
+        }
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
         if let Some(ck) = cache_key {
             body["prompt_cache_key"] = json!(ck);
         }
-        (ep, client.post(&format!("{}/v1/responses", resolved.base_url)).bearer_auth(&resolved.api_key).json(&body))
+        let mut b = client.post(&ep).json(&body);
+        if !resolved.api_key.is_empty() {
+            b = b.bearer_auth(&resolved.api_key);
+        }
+        (ep, b)
     } else {
-        let ep = format!("{}/v1/chat/completions", resolved.base_url);
+        let ep = join_v1_endpoint(&resolved.base_url, "/chat/completions");
         let mut body = json!({
             "model": resolved.model,
             "max_tokens": max_tokens,
@@ -363,7 +587,11 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         if let Some(ck) = cache_key {
             body["prompt_cache_key"] = json!(ck);
         }
-        (ep, client.post(&format!("{}/v1/chat/completions", resolved.base_url)).bearer_auth(&resolved.api_key).json(&body))
+        let mut b = client.post(&ep).json(&body);
+        if !resolved.api_key.is_empty() {
+            b = b.bearer_auth(&resolved.api_key);
+        }
+        (ep, b)
     };
 
     if let Some(headers) = params.get("headers").and_then(Value::as_object) {
@@ -410,7 +638,37 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         .await
         .map_err(|e| RpcServiceError::internal(format!("invalid JSON from {endpoint}: {e}")))?;
     let mut tool_calls = Vec::new();
-    let text = if resolved.protocol.contains("anthropic") {
+    let text = if resolved.protocol.contains("responses") {
+        let mut buf = body
+            .get("output_text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if let Some(outputs) = body.get("output").and_then(Value::as_array) {
+            for item in outputs {
+                let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
+                if itype == "function_call" {
+                    let raw_args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
+                    let args = serde_json::from_str::<Value>(raw_args)
+                        .unwrap_or_else(|_| json!({ "raw": raw_args }));
+                    tool_calls.push(json!({
+                        "id": item.get("call_id").or_else(|| item.get("id")).cloned().unwrap_or(Value::Null),
+                        "name": item.get("name").cloned().unwrap_or(Value::Null),
+                        "arguments": args,
+                    }));
+                } else if itype == "message" && buf.is_empty() {
+                    if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                        for part in parts {
+                            if let Some(t) = part.get("text").and_then(Value::as_str) {
+                                buf.push_str(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        buf
+    } else if resolved.protocol.contains("anthropic") {
         let mut buf = String::new();
         if let Some(blocks) = body.get("content").and_then(Value::as_array) {
             for b in blocks {
@@ -462,7 +720,7 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
 pub async fn discover_models(params: &Value) -> Result<Value, RpcServiceError> {
     let resolved = resolve_provider(params, false)?;
     let client = build_http_client(params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(8_000))?;
-    let endpoint = format!("{}/v1/models", resolved.base_url);
+    let endpoint = join_v1_endpoint(&resolved.base_url, "/models");
     let mut req = client.get(&endpoint);
     if !resolved.api_key.is_empty() {
         req = if resolved.protocol.contains("anthropic") {
@@ -500,7 +758,7 @@ pub async fn probe_provider(params: &Value) -> Result<Value, RpcServiceError> {
     let resolved = resolve_provider(params, false)?;
     let started = Instant::now();
     let client = build_http_client(params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(5_000))?;
-    let endpoint = format!("{}/v1/models", resolved.base_url);
+    let endpoint = join_v1_endpoint(&resolved.base_url, "/models");
     let mut req = client.get(&endpoint);
     if !resolved.api_key.is_empty() {
         req = req.bearer_auth(&resolved.api_key);

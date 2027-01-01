@@ -1016,6 +1016,8 @@ def run_dim5():
     d5_crash = os.path.join(RUN_DIR, "d5_crash")
     os.makedirs(os.path.join(d5_crash, "tasks", "task-inflight-unknown"), exist_ok=True)
     os.makedirs(os.path.join(d5_crash, "tasks", "task-poison-pill"), exist_ok=True)
+    with open(os.path.join(d5_crash, "inference-pause.json"), "w", encoding="utf-8") as fh:
+        json.dump({"paused": True}, fh)
 
     ts_now = "2026-12-31T18:00:00Z"
     inflight_snap = {
@@ -1043,7 +1045,8 @@ def run_dim5():
         json.dump(inflight_snap, fh, indent=2)
     with open(os.path.join(d5_crash, "tasks", "task-inflight-unknown", "journal.jsonl"), "w", encoding="utf-8") as fh:
         fh.write(json.dumps({"seq": 1, "ts": ts_now, "kind": "task.created", "data": {}, "futureJournalKey": "ok"}) + "\n")
-        fh.write('{"seq":2,"ts":"2026-12-31T18:00:01Z","kind":"truncated-tail\n')
+        fh.write(json.dumps({"seq": 2, "ts": ts_now, "kind": "task.snapshot", "data": inflight_snap}) + "\n")
+        fh.write('{"seq":3,"ts":"2026-12-31T18:00:01Z","kind":"truncated-tail\n')
 
     poison_snap = {
         "taskId": "task-poison-pill",
@@ -1468,6 +1471,9 @@ def run_dim6():
 def run_dim7():
     ws7 = os.path.join(RUN_DIR, "ws7")
     os.makedirs(ws7, exist_ok=True)
+    os.makedirs(D7_DIR, exist_ok=True)
+    with open(os.path.join(D7_DIR, "inference-pause.json"), "w", encoding="utf-8") as fh:
+        json.dump({"paused": True}, fh)
     daemon = ManagedDaemon("dim7_multiturn", D7_DIR, provider_mode="plugin")
     try:
         health = daemon.start()

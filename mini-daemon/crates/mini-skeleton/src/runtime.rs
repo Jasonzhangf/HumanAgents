@@ -26,6 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 /// Boot recovery report summarizing poison-pill quarantines and lease reconciliations.
@@ -47,6 +48,7 @@ pub struct MiniRuntimeConfig {
     pub plugins_search_dir: Option<PathBuf>,
     pub auto_load_plugins: bool,
     pub watch_declarative: bool,
+    pub enable_queue_pump: bool,
 }
 
 impl MiniRuntimeConfig {
@@ -58,6 +60,7 @@ impl MiniRuntimeConfig {
             plugins_search_dir: None,
             auto_load_plugins: false,
             watch_declarative: false,
+            enable_queue_pump: false,
         }
     }
 }
@@ -73,20 +76,22 @@ pub struct MiniRuntime {
     pub exec_jobs: Arc<Mutex<BTreeMap<String, ManagedExecJob>>>,
     pub kernel_config: ArcSwap<KernelConfigFile>,
     pub rcc_config: ArcSwap<Option<RccConfigFile>>,
-    pub boot_report: BootRecoveryReport,
+    pub boot_report: Mutex<BootRecoveryReport>,
     pub boot_ready: AtomicBool,
     pub restarting_freeze: AtomicBool,
     pub tasks_version: AtomicU64,
+    pub queue_notify: Arc<Notify>,
     pub node_id: String,
     pub role: String,
     pub started_at_ms: u64,
     watcher_handle: Mutex<Option<JoinHandle<()>>>,
+    pump_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MiniRuntime {
-    /// Boot the runtime, load `config.toml`/`~/.rcc`, fold `journal.jsonl` via
-    /// `mini_operators::fold_journal_event_to_status`, and run poison-pill `boot_recovery`.
-    pub async fn boot(config: MiniRuntimeConfig) -> Result<Arc<Self>, String> {
+    /// Fast sub-second synchronous runtime setup so HTTP listeners can bind immediately
+    /// while `complete_deferred_boot` finishes parallel WAL replay and sidecar spawning.
+    pub fn boot_deferred(config: MiniRuntimeConfig) -> Result<Arc<Self>, String> {
         fs::create_dir_all(&config.data_root)
             .map_err(|e| format!("create data_root {} failed: {e}", config.data_root.display()))?;
         for sub in ["tasks", "archive", "plugins", "declarative", "releases"] {
@@ -109,32 +114,9 @@ impl MiniRuntime {
                 load_rcc_config(&p).ok().flatten()
             });
 
-        // Fold legacy `journal.jsonl`-only tasks through `projection::fold_legacy_journal_entry`
-        // (backed by `mini_operators::JournalFoldChip` + full UI metadata extraction).
-        let snap = store
-            .rebuild_snapshot_with_folder(crate::projection::fold_legacy_journal_entry)
-            .map_err(|e| format!("rebuild_snapshot failed: {e}"))?;
-
-        let boot_report = run_boot_recovery(&store, &snap, &declarative)?;
-
-        // Seed workspaces from `workspaces.json` if present.
-        if let Ok(ws_list) = store.load_workspaces_json() {
-            let cur = store.snapshot();
-            for ws in ws_list {
-                if !cur.workspaces.contains_key(&ws.project_id) {
-                    if let Err(err) = store.upsert_workspace(&ws) {
-                        log_warn("seed workspace from workspaces.json", err);
-                    }
-                }
-            }
-        }
-
-        // Load persisted managed exec jobs.
-        let mut jobs_map = BTreeMap::new();
-        if let Ok(jobs) = store.load_managed_exec_jobs() {
-            for j in jobs {
-                jobs_map.insert(j.job_id.clone(), j);
-            }
+        // Preload `workspaces.json` so `/api/workspaces` responds immediately during boot.
+        if let Ok(reg) = store.load_workspaces_registry_json() {
+            store.set_workspaces_registry_in_memory(reg);
         }
 
         let watcher = if config.watch_declarative {
@@ -155,40 +137,130 @@ impl MiniRuntime {
             cluster.role
         };
 
-        let rt = Arc::new(Self {
+        Ok(Arc::new(Self {
             config,
             store,
             declarative,
             plugins,
             scheduler: Arc::new(RunToYieldScheduler::default()),
             sse: SseBroadcaster::default(),
-            exec_jobs: Arc::new(Mutex::new(jobs_map)),
+            exec_jobs: Arc::new(Mutex::new(BTreeMap::new())),
             kernel_config: ArcSwap::from_pointee(kernel_cfg),
             rcc_config: ArcSwap::from_pointee(rcc_cfg),
-            boot_report,
-            boot_ready: AtomicBool::new(true),
+            boot_report: Mutex::new(BootRecoveryReport::default()),
+            boot_ready: AtomicBool::new(false),
             restarting_freeze: AtomicBool::new(false),
             tasks_version: AtomicU64::new(1),
+            queue_notify: Arc::new(Notify::new()),
             node_id,
             role,
             started_at_ms: now_ms(),
             watcher_handle: Mutex::new(watcher),
-        });
+            pump_handle: Mutex::new(None),
+        }))
+    }
 
-        if rt.config.auto_load_plugins {
-            if let Some(dir) = &rt.config.plugins_search_dir {
+    /// Complete parallel line-filtered WAL fold, in-memory `boot_recovery` (never writes
+    /// dirty `snapshot.json` files), parallel sidecar discovery, and optional `queue_pump`.
+    pub async fn complete_deferred_boot(self: &Arc<Self>) -> Result<(), String> {
+        let boot_t0 = now_ms();
+        let store_c = Arc::clone(&self.store);
+        let decl_c = Arc::clone(&self.declarative);
+
+        let (snap, report, jobs_map) = tokio::task::spawn_blocking(move || {
+            let mut snap = store_c
+                .build_snapshot_from_disk(crate::projection::fold_legacy_journal_entry)
+                .map_err(|e| format!("rebuild_snapshot failed: {e}"))?;
+            let report = run_boot_recovery(&mut snap, &decl_c)?;
+            let mut jobs_map = BTreeMap::new();
+            if let Ok(jobs) = store_c.load_managed_exec_jobs() {
+                for j in jobs {
+                    jobs_map.insert(j.job_id.clone(), j);
+                }
+            }
+            Ok::<_, String>((snap, report, jobs_map))
+        })
+        .await
+        .map_err(|e| format!("deferred boot task join failed: {e}"))??;
+
+        let scanned = report.scanned_tasks;
+        let requeued = report.requeued_tasks;
+        let quarantined = report.quarantined_tasks.len();
+        self.store.replace_snapshot(snap);
+        if let Ok(mut guard) = self.boot_report.lock() {
+            *guard = report;
+        }
+        if let Ok(mut guard) = self.exec_jobs.lock() {
+            *guard = jobs_map;
+        }
+
+        // Seed workspaces from `workspaces.json` if missing in `workspaces.jsonl`.
+        if let Ok(ws_list) = self.store.load_workspaces_json() {
+            let cur = self.store.snapshot();
+            for ws in ws_list {
+                if !cur.workspaces.contains_key(&ws.project_id) {
+                    if let Err(err) = self.store.upsert_workspace(&ws) {
+                        log_warn("seed workspace from workspaces.json", err);
+                    }
+                }
+            }
+        }
+
+        if self.config.auto_load_plugins {
+            if let Some(dir) = &self.config.plugins_search_dir {
                 let exe_dir = std::env::current_exe()
                     .ok()
                     .and_then(|p| p.parent().map(Path::to_path_buf))
                     .unwrap_or_else(|| PathBuf::from("."));
-                let loaded = rt.plugins.auto_discover_and_load(dir, &exe_dir).await;
+                let loaded = self.plugins.auto_discover_and_load(dir, &exe_dir).await;
                 if !loaded.is_empty() {
                     eprintln!("[mini-daemon] auto-loaded plugins: {}", loaded.join(", "));
                 }
             }
         }
 
+        self.boot_ready.store(true, Ordering::SeqCst);
+        let ver = self.bump_tasks_version();
+        if let Err(err) = self.sse.publish(
+            "boot.ready",
+            EventScope::default(),
+            &json!({
+                "tasksVersion": ver,
+                "scannedTasks": scanned,
+                "requeuedTasks": requeued,
+                "quarantinedTasks": quarantined,
+                "elapsedMs": now_ms().saturating_sub(boot_t0),
+            }),
+        ) {
+            log_warn("publish boot.ready sse", err);
+        }
+        eprintln!(
+            "[mini-daemon] boot ready in {}ms (scanned={scanned}, requeued={requeued}, quarantined={quarantined})",
+            now_ms().saturating_sub(boot_t0)
+        );
+
+        if self.config.enable_queue_pump {
+            let handle = crate::queue_pump::spawn_queue_pump(Arc::clone(self));
+            if let Ok(mut guard) = self.pump_handle.lock() {
+                *guard = Some(handle);
+            }
+            self.queue_notify.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Boot the runtime synchronously (used by tests and one-shot CLI commands).
+    pub async fn boot(config: MiniRuntimeConfig) -> Result<Arc<Self>, String> {
+        let rt = Self::boot_deferred(config)?;
+        rt.complete_deferred_boot().await?;
         Ok(rt)
+    }
+
+    pub fn boot_report_snapshot(&self) -> BootRecoveryReport {
+        self.boot_report
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn data_root(&self) -> &Path {
@@ -239,11 +311,17 @@ impl MiniRuntime {
     /// Persist a task snapshot atomically via `mini_store` and publish SSE update.
     pub fn upsert_task(&self, task: TaskSnapshot) -> Result<TaskSnapshot, String> {
         self.store.save_task(&task).map_err(|e| e.to_string())?;
-        let data = BTreeMap::from([
+        let mut data = BTreeMap::from([
+            ("title".to_string(), json!(task.title)),
+            ("directive".to_string(), json!(task.directive)),
             ("status".to_string(), json!(task.status)),
             ("stage".to_string(), json!(task.stage)),
-            ("owner".to_string(), json!(task.current_owner)),
+            ("currentOwner".to_string(), json!(task.current_owner)),
+            ("ownerEpoch".to_string(), json!(task.owner_epoch)),
         ]);
+        if let Some(pid) = &task.project_id {
+            data.insert("projectId".to_string(), json!(pid));
+        }
         if let Err(err) = self.store.append_journal_entry(&task.task_id, "task.snapshot", data) {
             log_warn("append task.snapshot journal", err);
         }
@@ -260,6 +338,9 @@ impl MiniRuntime {
             }),
         ) {
             log_warn("publish task.updated sse", err);
+        }
+        if task.status == TaskStatus::Queued {
+            self.queue_notify.notify_one();
         }
         Ok(task)
     }
@@ -399,6 +480,11 @@ impl MiniRuntime {
     }
 
     pub async fn shutdown(&self) {
+        if let Ok(mut guard) = self.pump_handle.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
         if let Ok(mut guard) = self.watcher_handle.lock() {
             if let Some(handle) = guard.take() {
                 handle.abort();
@@ -633,8 +719,7 @@ impl ToolRuntimeHooks for MiniRuntime {
 }
 
 fn run_boot_recovery(
-    store: &JsonlStore,
-    snap: &RuntimeSnapshot,
+    snap: &mut RuntimeSnapshot,
     declarative: &DeclarativeHost,
 ) -> Result<BootRecoveryReport, String> {
     let mut report = BootRecoveryReport {
@@ -653,12 +738,17 @@ fn run_boot_recovery(
         ..mini_operators::DEFAULT_BOOT_RECONCILE_POLICY
     };
 
-    for task in snap.tasks.values() {
+    for task in snap.tasks.values_mut() {
         report.scanned_tasks += 1;
-        let is_terminal = matches!(
-            task.status,
-            TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-        );
+        let archived = crate::projection::is_task_archived(task);
+        let is_terminal = archived
+            || matches!(
+                task.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            );
+        if archived {
+            continue;
+        }
         let waiting_human = task.status == TaskStatus::Waiting && task.pending_ask.is_some();
         let outcome = chip
             .run(
@@ -677,20 +767,17 @@ fn run_boot_recovery(
             )
             .map_err(|e| format!("boot_reconcile_chip failed for {}: {e}", task.task_id))?;
 
+        // Mutate in memory only so boot recovery never pollutes legacy `tasks/<id>/snapshot.json`.
         if outcome.quarantine_poison_pill {
-            let mut next = task.clone();
-            next.quarantined = true;
-            next.status = TaskStatus::Blocked;
-            next.stage = TaskStage::BlockedEscalated;
-            next.owner_epoch = outcome.next_epoch.max(task.owner_epoch.saturating_add(1));
-            store.save_task(&next).map_err(|e| e.to_string())?;
-            report.quarantined_tasks.push(next.task_id);
+            task.quarantined = true;
+            task.status = TaskStatus::Blocked;
+            task.stage = TaskStage::BlockedEscalated;
+            task.owner_epoch = outcome.next_epoch.max(task.owner_epoch.saturating_add(1));
+            report.quarantined_tasks.push(task.task_id.clone());
         } else if !is_terminal && task.status == TaskStatus::Running {
-            let mut next = task.clone();
-            next.status = TaskStatus::Queued;
-            next.stage = TaskStage::Dispatching;
-            next.owner_epoch = outcome.next_epoch;
-            store.save_task(&next).map_err(|e| e.to_string())?;
+            task.status = TaskStatus::Queued;
+            task.stage = TaskStage::Dispatching;
+            task.owner_epoch = outcome.next_epoch;
             report.requeued_tasks += 1;
         }
     }

@@ -14,9 +14,9 @@
   "idempotencyDedupExecuted": 1,
   "askUserAwaitingHuman": true,
   "askUserResolvedStatus": "queued",
-  "swarmSpawnChildTaskId": "task-9bad29c571fc4fc88f9d6a0b84be6425",
+  "swarmSpawnChildTaskId": "task-e796c346434b42a4bbe6a5fb4c419d0c",
   "steerSignaled": true,
-  "stopCloseoutCheckpointId": "cp-1798775458558-1",
-  "contextCompactionCheckpointId": "cp-1798775458574-0",
+  "stopCloseoutCheckpointId": "cp-1798776815397-1",
+  "contextCompactionCheckpointId": "cp-1798776815410-0",
   "dagCheckpointRotated": true
 }

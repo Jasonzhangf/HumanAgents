@@ -281,14 +281,37 @@ pub fn kernel_config_from_toml_map(mut root: BTreeMap<String, Value>) -> KernelC
 
     for (sec, mut map) in sections {
         if sec == "provider" {
-            let entry = parse_provider_entry("default".to_string(), map);
             if cfg.default_provider_id.is_none() {
-                cfg.default_provider_id = Some(entry.id.clone());
+                cfg.default_provider_id =
+                    take_str(&mut map, &["default_provider", "defaultProvider", "default_provider_id", "defaultProviderId"]);
             }
             if cfg.default_model_id.is_none() {
-                cfg.default_model_id = entry.model.clone();
+                cfg.default_model_id =
+                    take_str(&mut map, &["default_model", "defaultModel", "default_model_id", "defaultModelId"]);
             }
-            cfg.provider_pool.insert(entry.id.clone(), entry);
+            if cfg.default_fallback_provider_id.is_none() {
+                cfg.default_fallback_provider_id =
+                    take_str(&mut map, &["default_fallback_provider", "defaultFallbackProvider", "default_fallback_provider_id", "defaultFallbackProviderId"]);
+            }
+            if cfg.default_fallback_model_id.is_none() {
+                cfg.default_fallback_model_id =
+                    take_str(&mut map, &["default_fallback_model", "defaultFallbackModel", "default_fallback_model_id", "defaultFallbackModelId"]);
+            }
+            let has_flat_provider = ["base_url", "baseUrl", "api_key", "apiKey", "kind"]
+                .iter()
+                .any(|k| map.contains_key(*k));
+            if has_flat_provider {
+                let entry = parse_provider_entry("default".to_string(), map);
+                if cfg.default_provider_id.is_none() {
+                    cfg.default_provider_id = Some(entry.id.clone());
+                }
+                if cfg.default_model_id.is_none() {
+                    cfg.default_model_id = entry.model.clone();
+                }
+                cfg.provider_pool.insert(entry.id.clone(), entry);
+            } else if !map.is_empty() {
+                cfg.extra.insert(sec, Value::Object(map));
+            }
         } else if let Some(id) = sec
             .strip_prefix("providers.")
             .or_else(|| sec.strip_prefix("provider_pool."))
@@ -301,12 +324,24 @@ pub fn kernel_config_from_toml_map(mut root: BTreeMap<String, Value>) -> KernelC
         {
             cfg.subagent_defaults
                 .insert(role.trim().to_string(), parse_subagent_default(map));
-        } else if let Some(proj) = sec
+        } else if let Some(proj_rest) = sec
             .strip_prefix("projects.")
             .or_else(|| sec.strip_prefix("project_provider_overrides."))
         {
-            cfg.project_provider_overrides
-                .insert(proj.trim().to_string(), parse_project_override(map));
+            if let Some((proj, role)) = proj_rest.split_once(".subagents.") {
+                cfg.project_provider_overrides
+                    .entry(proj.trim().to_string())
+                    .or_default()
+                    .subagent_defaults
+                    .insert(role.trim().to_string(), parse_subagent_default(map));
+            } else {
+                let key = proj_rest.trim().to_string();
+                let mut parsed = parse_project_override(map);
+                if let Some(prev) = cfg.project_provider_overrides.remove(&key) {
+                    parsed.subagent_defaults = prev.subagent_defaults;
+                }
+                cfg.project_provider_overrides.insert(key, parsed);
+            }
         } else if sec == "runtime" {
             if cfg.host.is_none() {
                 cfg.host = take_str(&mut map, &["host"]);
@@ -379,6 +414,56 @@ pub fn load_rcc_config(path: &Path) -> StoreResult<Option<RccConfigFile>> {
         providers,
         extra: obj.into_iter().collect(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_real_provider_pointer_sections_and_project_subagents() {
+        let toml = r#"
+[provider]
+defaultProvider = "rcc-responses"
+defaultModel = "auto"
+defaultFallbackProvider = "rcc-10000"
+defaultFallbackModel = "omlx-fallback"
+
+[providers.rcc-responses]
+baseUrl = "http://127.0.0.1:4444"
+enabled = true
+kind = "http"
+model = "auto"
+protocol = "responses"
+
+[subagents.explicit]
+provider = "rcc-responses"
+model = "auto"
+fallbackProvider = "rcc-10000"
+
+[projects.proj-abc.subagents.worker]
+provider = "rcc-10000"
+model = "worker-model"
+"#;
+        let cfg = kernel_config_from_toml_map(parse_simple_toml(toml));
+        assert_eq!(cfg.default_provider_id.as_deref(), Some("rcc-responses"));
+        assert_eq!(cfg.default_model_id.as_deref(), Some("auto"));
+        assert_eq!(cfg.default_fallback_provider_id.as_deref(), Some("rcc-10000"));
+        assert_eq!(cfg.default_fallback_model_id.as_deref(), Some("omlx-fallback"));
+        assert!(!cfg.provider_pool.contains_key("default"));
+        assert!(cfg.provider_pool.contains_key("rcc-responses"));
+        assert_eq!(
+            cfg.subagent_defaults.get("explicit").and_then(|s| s.provider.as_deref()),
+            Some("rcc-responses")
+        );
+        assert_eq!(
+            cfg.project_provider_overrides
+                .get("proj-abc")
+                .and_then(|p| p.subagent_defaults.get("worker"))
+                .and_then(|s| s.model.as_deref()),
+            Some("worker-model")
+        );
+    }
 }
 
 impl JsonlStore {

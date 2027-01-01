@@ -1,5 +1,5 @@
 === check-governance.sh ===
-[governance] root=/Volumes/extension/playground/humanagent/mini-daemon-ui-parity-20261231/mini-daemon
+[governance] root=/Volumes/extension/playground/humanagent/mini-daemon-boot-dispatch-20261231/mini-daemon
 [OK] LOC checks passed (mini-rollback prod LOC=254/300)
 [governance] validating DAGPipe graphs...
 valid DAG: 启动对账与毒丸隔离图@1.0.0 (5 nodes, 4 edges, 5 waves)
@@ -13,8 +13,8 @@ operator bindings are syntactically present; project compile() remains the autho
 [OK] 4 DAGPipe graphs validated
 [governance] running table_tool.py check-standard & extract...
 Table Standard v1 Check: PASS
-Root: /Volumes/extension/playground/humanagent/mini-daemon-ui-parity-20261231/mini-daemon | Files: 100 | @table tags: 37 | Findings: 0
-Extracted tables from /Volumes/extension/playground/humanagent/mini-daemon-ui-parity-20261231/mini-daemon: {'objects': 14, 'relations': 16, 'transitions': 74, 'decisions': 98, 'protocols': 398, 'events': 6, 'permissions': 14, 'resources': 5, 'config': 5, 'chips': 19}
+Root: /Volumes/extension/playground/humanagent/mini-daemon-boot-dispatch-20261231/mini-daemon | Files: 101 | @table tags: 37 | Findings: 0
+Extracted tables from /Volumes/extension/playground/humanagent/mini-daemon-boot-dispatch-20261231/mini-daemon: {'objects': 14, 'relations': 16, 'transitions': 74, 'decisions': 98, 'protocols': 398, 'events': 6, 'permissions': 14, 'resources': 5, 'config': 5, 'chips': 19}
 
 ## Objects (14)
 
@@ -726,14 +726,14 @@ Extracted tables from /Volumes/extension/playground/humanagent/mini-daemon-ui-pa
 [governance] running chip-netlist build...
 [OK] chip-netlist passed
 [governance] running appsdk verify...
-{"blackbox_test_command":"bash .agents/skills/verify-mini-daemon/scripts/verify-mini-daemon.sh","blackbox_test_status":"configured","config":"crates/mini-config","evidence_scope":"project_layout","operators":"crates/mini-operators","project_id":"mini-daemon","project_root":"/Volumes/extension/playground/humanagent/mini-daemon-ui-parity-20261231/mini-daemon","requirements_version":null,"reuse_baseline_count":0,"reuse_findings_count":0,"reuse_status":"clean","reuse_waiver_count":0,"skeleton":"crates/mini-skeleton","status":"ok","verification_feature_count":9,"verification_skill":".agents/skills/verify-mini-daemon","verification_skill_status":"configured"}
+{"blackbox_test_command":"bash .agents/skills/verify-mini-daemon/scripts/verify-mini-daemon.sh","blackbox_test_status":"configured","config":"crates/mini-config","evidence_scope":"project_layout","operators":"crates/mini-operators","project_id":"mini-daemon","project_root":"/Volumes/extension/playground/humanagent/mini-daemon-boot-dispatch-20261231/mini-daemon","requirements_version":null,"reuse_baseline_count":0,"reuse_findings_count":0,"reuse_status":"clean","reuse_waiver_count":0,"skeleton":"crates/mini-skeleton","status":"ok","verification_feature_count":9,"verification_skill":".agents/skills/verify-mini-daemon","verification_skill_status":"configured"}
 [OK] appsdk verify passed
 [governance] running nn-code check...
 [governance] running cargo check --workspace...
 [OK] all mini-daemon governance gates passed
 
-[WARN] nn-code check incomplete (RC=2): {"adaptiveStepsExecuted":177,"binaryVersion":"2.0.0-single-table+fad7d67","candidateCount":114,"configSource":".nncode/checks.toml","dismissedCount":113,"durationMs":3476,"executionTrace":{"graphId":"code-adaptive-check","steps":[{"node":"ResolveDiffOrScopeTargets"},{"node":"ProbeStructuralAstCandidates"},{"node":"AdaptiveVerifyAndAdjustLoop"},{"node":"EmitAdaptiveCheckReport"}]},"gaps":[{"code":"CHECK_STEP_BUDGET_EXHAUSTED","file":"crates/mini-skeleton/src/http/handlers_plugins.rs","line":317,"ruleId":"unhandled-error-binding"}],"microChipUsed":true,"mode":"all_files","modelDigest":"e1ced698832662bfdfea9e1943dce2b20e7c39cac247a19e4eebb29652eca32d","modelSource":"local_flywheel","passed":false,"queryKind":"check","runId":"nn-code-1798775447585-1ead60d6","schema":"nnanything.nn-code.check.v1","status":"incomplete","telemetry":{"callerApp":"unknown","dbPath":"/Users/fanzhang/.nn-node/nn_code_state.sqlite3","modelSource":"local_flywheel","status":"persisted"},"verdictAuthority":"deterministic_symbolic_receipts","violationCount":0,"violations":[]}
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+[WARN] nn-code check incomplete (RC=2): {"adaptiveStepsExecuted":193,"binaryVersion":"2.0.0-single-table+fad7d67","candidateCount":135,"configSource":".nncode/checks.toml","dismissedCount":129,"durationMs":3878,"executionTrace":{"graphId":"code-adaptive-check","steps":[{"node":"ResolveDiffOrScopeTargets"},{"node":"ProbeStructuralAstCandidates"},{"node":"AdaptiveVerifyAndAdjustLoop"},{"node":"EmitAdaptiveCheckReport"}]},"gaps":[{"code":"CHECK_STEP_BUDGET_EXHAUSTED","file":"crates/mini-skeleton/src/http/handlers_core.rs","line":259,"ruleId":"unhandled-error-binding"},{"code":"CHECK_STEP_BUDGET_EXHAUSTED","file":"crates/mini-skeleton/src/http/handlers_plugins.rs","line":64,"ruleId":"unhandled-error-binding"},{"code":"CHECK_STEP_BUDGET_EXHAUSTED","file":"crates/mini-skeleton/src/http/handlers_plugins.rs","line":172,"ruleId":"unhandled-error-binding"},{"code":"CHECK_STEP_BUDGET_EXHAUSTED","file":"crates/mini-skeleton/src/http/handlers_plugins.rs","line":309,"ruleId":"unhandled-error-binding"},{"code":"CHECK_STEP_BUDGET_EXHAUSTED","file":"crates/mini-skeleton/src/http/handlers_plugins.rs","line":317,"ruleId":"unhandled-error-binding"},{"code":"CHECK_STEP_BUDGET_EXHAUSTED","file":"crates/mini-skeleton/src/http/op_query.rs","line":185,"ruleId":"unhandled-error-binding"}],"microChipUsed":true,"mode":"all_files","modelDigest":"e1ced698832662bfdfea9e1943dce2b20e7c39cac247a19e4eebb29652eca32d","modelSource":"local_flywheel","passed":false,"queryKind":"check","runId":"nn-code-1798776804256-493371e0","schema":"nnanything.nn-code.check.v1","status":"incomplete","telemetry":{"callerApp":"unknown","dbPath":"/Users/fanzhang/.nn-node/nn_code_state.sqlite3","modelSource":"local_flywheel","status":"persisted"},"verdictAuthority":"deterministic_symbolic_receipts","violationCount":0,"violations":[]}
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.26s
 
 === cargo test --workspace --lib --bins --tests ===
 
@@ -756,10 +756,10 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 9 tests
 test bp1_bp4_budget_rotation_and_output_cap ... ok
 test boot_reconcile_and_recovery_quarantine_poison_pills_and_enforce_cas ... ok
-test compat_gate_fails_closed_on_major_range_caps_and_malformed ... ok
 test permission_gate_enforces_tech_master_human_ui_redlines_and_ambiguity ... ok
 test plugin_lifecycle_triggers_observation_rollback_lkg_seal_and_cordis_cascade ... ok
 test table_driven_policy_change_alters_outputs ... ok
+test compat_gate_fails_closed_on_major_range_caps_and_malformed ... ok
 test reasoning_turn_and_entity_engine_and_all_7_fsms_work ... ok
 test upgrade_gate_sub_chip_checks_risk_tier_and_cascade ... ok
 test declarative_validator_rejects_cycles_bad_thresholds_and_invalid_tables ... ok
@@ -770,10 +770,10 @@ test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 8 tests
 test non_blocking_ticket_chip_covers_binding_transitions_advisory_and_issuer_return ... ok
 test journal_fold_chip_folds_legacy_events_and_preserves_terminal_until_reopen ... ok
-test review_gate_decouples_delivery_acceptance_from_turn_end ... ok
 test provider_route_chip_fails_over_and_reports_exhaustion ... ok
 test self_source_tech_master_chip_enforces_dual_interactive_and_plugin_write_ban ... ok
 test turn_loop_step_chip_emits_all_7_control_words ... ok
+test review_gate_decouples_delivery_acceptance_from_turn_end ... ok
 test scoped_board_route_chip_covers_all_11_kinds_16_completions_lanes_and_model_switch ... ok
 test op_and_query_adjudicate_chips_cover_all_145_ops_and_40_queries ... ok
 
@@ -785,7 +785,7 @@ test tests::flip_fails_closed_when_lkg_missing ... ok
 test tests::stage_confirm_and_flip_to_lkg ... ok
 test tests::auto_rollback_on_crash_threshold_deadline_and_stale_heartbeat ... ok
 
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
 
 
 running 0 tests
@@ -796,12 +796,16 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 1 test
 test cli_status_force_and_check_roundtrip ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
 
 
-running 0 tests
+running 4 tests
+test projection::tests::archived_task_is_excluded_from_ui_projection ... ok
+test projection::tests::closed_outcome_maps_terminal_status ... ok
+test projection::tests::handoff_respects_stage_and_to_owner ... ok
+test queue_pump::tests::queue_pump_dispatches_queued_and_skips_archived ... ok
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 
 
 running 0 tests
@@ -812,8 +816,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 8 tests
 test cordis_lifo_and_cascade_modes ... ok
 test dag_validator_and_handle_arena_and_host_safety ... ok
-test humanagent_mini_binary_serves_health_and_exits_cleanly ... ok
 test sidecar_uds_handshake_compat_reject_drain_and_unload ... ok
+test humanagent_mini_binary_serves_health_and_exits_cleanly ... ok
 test upgrade_gates_ui_swap_and_boot_recovery_quarantine ... ok
 test wave2_multi_turn_tools_idempotency_and_deferred_domains ... ok
 test wasm_both_abis_and_auto_rollback_on_faulty_v2 ... ok
@@ -822,9 +826,11 @@ test declarative_hot_reload_epoch_pinning_fail_closed_and_rollback ... ok
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
 
 
-running 0 tests
+running 2 tests
+test config_loader::tests::parses_real_provider_pointer_sections_and_project_subagents ... ok
+test wal::tests::journal_overrides_stale_snapshot_and_skips_giant_non_lifecycle_lines ... ok
 
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
 
 running 2 tests
@@ -841,7 +847,7 @@ test lease_cas_transfers_and_rejects_stale_epoch ... ok
 test unknown_fields_preserved_roundtrip_and_cow_snapshot_rebuild ... ok
 test immutable_version_dirs_reject_overwrite_and_prune_n3_keeping_pins ... ok
 
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
 
 
 running 3 tests
@@ -878,17 +884,18 @@ test tests::cua_signing_vscreen_and_fail_closed_act ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 
 
-running 2 tests
+running 3 tests
+test tests::parses_responses_sse_and_allows_local_empty_api_key ... ok
 test tests::parses_openai_and_anthropic_sse_tool_deltas_and_usage ... ok
 test tests::echo_scripted_multiturn_tool_call_and_inline_trigger ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
 
 running 1 test
 test tests::mcp_real_stdio_server_roundtrip_and_persistence ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
 
 
 running 1 test
@@ -915,7 +922,7 @@ test tests::zterm_blocks_dangerous_and_supports_peer_and_hub ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
 
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s
      Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/build/mini-config/f254169a4a33943d/out/mini_config-f254169a4a33943d)
      Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/build/mini-operators/96b9ead0f16e1f7a/out/mini_operators-96b9ead0f16e1f7a)
      Running tests/operators_behavioral.rs (/Volumes/Intel/cargo-target/debug/build/mini-operators/60ce6a14d58c64ce/out/operators_behavioral-60ce6a14d58c64ce)

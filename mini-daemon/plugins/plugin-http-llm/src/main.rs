@@ -175,4 +175,49 @@ mod tests {
         assert_eq!(parsed_a["usage"]["cacheReadTokens"].as_u64(), Some(8));
         assert_eq!(parsed_a["usage"]["outputTokens"].as_u64(), Some(7));
     }
+
+    #[test]
+    fn parses_responses_sse_and_allows_local_empty_api_key() {
+        let local = client::resolve_provider(
+            &json!({
+                "provider": "rcc-responses",
+                "protocol": "openai-responses",
+                "baseUrl": "http://127.0.0.1:4444",
+                "model": "auto"
+            }),
+            true,
+        )
+        .expect("local provider without apiKey should succeed");
+        assert_eq!(local.base_url, "http://127.0.0.1:4444");
+        assert!(local.api_key.is_empty());
+
+        if std::env::var_os("OPENAI_API_KEY").is_none() {
+            assert!(client::resolve_provider(
+                &json!({
+                    "provider": "openai",
+                    "protocol": "openai-responses",
+                    "baseUrl": "https://api.openai.com/v1"
+                }),
+                true,
+            )
+            .is_err());
+        }
+
+        let sse = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\"}\n\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_9\",\"name\":\"read_file\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"call_id\":\"call_9\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":9,\"output_tokens\":4}}}\n\n"
+        );
+        let parsed = parse_sse_stream(sse, "openai-responses");
+        assert_eq!(parsed["text"].as_str(), Some("Hello"));
+        assert_eq!(parsed["stopReason"].as_str(), Some("tool_use"));
+        assert_eq!(parsed["toolCalls"][0]["id"].as_str(), Some("call_9"));
+        assert_eq!(parsed["toolCalls"][0]["name"].as_str(), Some("read_file"));
+        assert_eq!(parsed["toolCalls"][0]["arguments"]["path"].as_str(), Some("a.rs"));
+        assert_eq!(parsed["usage"]["inputTokens"].as_u64(), Some(9));
+        assert_eq!(parsed["usage"]["outputTokens"].as_u64(), Some(4));
+    }
 }

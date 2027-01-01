@@ -149,8 +149,9 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
         plugins_search_dir: args.plugins_dir.clone(),
         auto_load_plugins: args.auto_load_plugins,
         watch_declarative: args.watch_declarative,
+        enable_queue_pump: true,
     };
-    let rt = MiniRuntime::boot(cfg).await?;
+    let rt = MiniRuntime::boot_deferred(cfg)?;
 
     let addr: SocketAddr = args
         .bind
@@ -169,10 +170,19 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
     let port_path = args.data_root.join("daemon.addr");
     atomic_write_ptr(&port_path, &format!("http://{local}"))?;
 
-    // Confirm pending release once listener is bound and runtime is healthy.
+    // Confirm pending release once listener is bound and HTTP server is ready.
     confirm_pending_if_present(&releases_dir)?;
 
     eprintln!("[humanagent-mini] listening on http://{local}");
+
+    // Complete heavy parallel WAL fold, in-memory boot recovery, parallel sidecar discovery,
+    // and queue_pump startup in the background without delaying HTTP bind.
+    let boot_rt = Arc::clone(&rt);
+    tokio::spawn(async move {
+        if let Err(err) = boot_rt.complete_deferred_boot().await {
+            log_warn("deferred boot failed", err);
+        }
+    });
 
     let app = build_app_router(Arc::clone(&rt));
     let shutdown_rt = Arc::clone(&rt);
@@ -249,6 +259,7 @@ async fn run_acp(args: CliArgs) -> Result<(), String> {
         plugins_search_dir: args.plugins_dir,
         auto_load_plugins: args.auto_load_plugins,
         watch_declarative: false,
+        enable_queue_pump: false,
     })
     .await?;
     let outcome = rt
@@ -278,7 +289,7 @@ async fn run_doctor(args: &CliArgs) -> Result<(), String> {
         "ok": true,
         "dataRoot": args.data_root.display().to_string(),
         "declarative": rt.declarative.status(),
-        "bootRecovery": rt.boot_report,
+        "bootRecovery": rt.boot_report_snapshot(),
         "ota": rt.plugins.upgrade.ota_status(),
     });
     println!(
@@ -379,6 +390,7 @@ async fn run_send(args: &CliArgs) -> Result<(), String> {
         plugins_search_dir: args.plugins_dir.clone(),
         auto_load_plugins: args.auto_load_plugins,
         watch_declarative: false,
+        enable_queue_pump: false,
     })
     .await?;
     let task = rt.create_task("CLI message".to_string(), msg, None, None)?;

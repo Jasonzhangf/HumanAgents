@@ -180,6 +180,12 @@ async fn dispatch_kernel_op(
                     }
                 })
                 .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+            if let Ok(Value::Object(snap_map)) = serde_json::to_value(&updated) {
+                let data: std::collections::BTreeMap<String, Value> = snap_map.into_iter().collect();
+                if let Err(err) = rt.append_task_journal(&updated.task_id, "task.snapshot", data) {
+                    crate::util::log_warn("append task.snapshot on task op", err);
+                }
+            }
             rt.bump_tasks_version();
             Ok(json!({ "ok": true, "op": op_key, "entity": updated }))
         }

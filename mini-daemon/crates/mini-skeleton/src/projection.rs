@@ -69,6 +69,25 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
                 task.stage = *next_stage;
             }
         }
+    } else if entry.kind == "task.snapshot" {
+        if let Some(s) = d.get("status").and_then(Value::as_str) {
+            if let Some((st, _)) = TASK_STATUS_WIRE.iter().find(|(_, w)| *w == s) {
+                task.status = *st;
+            }
+        }
+        if let Some(s) = d.get("stage").and_then(Value::as_str) {
+            if let Some((sg, _)) = TASK_STAGE_WIRE.iter().find(|(_, w)| *w == s) {
+                task.stage = *sg;
+            }
+        }
+        for (k, v) in d {
+            if !matches!(
+                k.as_str(),
+                "title" | "directive" | "projectId" | "parentTaskId" | "currentOwner" | "creatorId" | "holder" | "ownerEpoch" | "turnCount" | "bugIds" | "status" | "stage"
+            ) {
+                task.extra.insert(k.clone(), v.clone());
+            }
+        }
     }
 
     copy_str(d, "title", &mut task.title);
@@ -124,6 +143,7 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
     }
     if entry.kind == "task.archived" {
         task.extra.insert("archived".to_string(), Value::Bool(true));
+        task.stage = TaskStage::Closed;
     } else if entry.kind == "task.unarchived" {
         task.extra.insert("archived".to_string(), Value::Bool(false));
     }
@@ -184,6 +204,11 @@ fn status_str(status: TaskStatus) -> &'static str {
 
 fn stage_str(stage: TaskStage) -> &'static str {
     enum_wire_str(TASK_STAGE_WIRE, &stage, "dispatching")
+}
+
+/// Returns `true` when `task.archived` has been folded onto this snapshot.
+pub fn is_task_archived(t: &TaskSnapshot) -> bool {
+    task_archived(t)
 }
 
 fn task_archived(t: &TaskSnapshot) -> bool {
@@ -315,6 +340,9 @@ pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value
     let mut global_waiting = 0usize;
 
     for t in tasks {
+        if task_archived(t) {
+            continue;
+        }
         let lane = task_lane(t);
         if !matches!(
             lane,
@@ -408,6 +436,9 @@ pub fn build_ui_state_snapshot(rt: &MiniRuntime, active_limit: usize) -> Value {
     let mut active_tasks: Vec<&TaskSnapshot> = all_tasks
         .into_iter()
         .filter(|t| {
+            if task_archived(t) {
+                return false;
+            }
             let lane = task_lane(t);
             matches!(
                 lane,
@@ -440,6 +471,9 @@ pub fn build_workspaces_response(rt: &MiniRuntime) -> Value {
     let mut reg = snap.workspaces_registry.clone();
     let mut live_by_proj: BTreeMap<String, usize> = BTreeMap::new();
     for t in snap.tasks.values() {
+        if task_archived(t) {
+            continue;
+        }
         let lane = task_lane(t);
         if matches!(
             lane,
@@ -568,5 +602,21 @@ mod tests {
             assert_eq!(t.status, expected, "outcome={outcome}");
             assert_eq!(t.stage, TaskStage::Closed);
         }
+    }
+
+    #[test]
+    fn archived_task_is_excluded_from_ui_projection() {
+        let mut t = blank_task("task-arch");
+        fold_legacy_journal_entry(
+            &mut t,
+            &journal_ev(1, "task.started", json!({"holder": "p:explicit"})),
+        );
+        fold_legacy_journal_entry(&mut t, &journal_ev(2, "task.archived", json!({})));
+        assert!(is_task_archived(&t));
+        assert_eq!(t.stage, TaskStage::Closed);
+        assert_eq!(task_lane(&t), BoardLane::Archived);
+        let proj = build_ui_projection(&[&t], 1);
+        assert_eq!(proj["global"]["liveCount"], 0);
+        assert_eq!(proj["global"]["waitingCount"], 0);
     }
 }

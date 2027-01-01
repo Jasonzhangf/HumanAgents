@@ -404,6 +404,94 @@ pub async fn run_multi_turn_agent(
     })
 }
 
+fn normalize_wire_protocol(raw: Option<&str>) -> &'static str {
+    let lower = raw.unwrap_or("").trim().to_ascii_lowercase();
+    if lower.contains("anthropic") {
+        "anthropic-messages"
+    } else if lower.contains("responses") {
+        "openai-responses"
+    } else {
+        "openai-chat-completions"
+    }
+}
+
+struct ResolvedHttpProvider {
+    provider_id: String,
+    protocol: &'static str,
+    base_url: String,
+    api_key: String,
+    model: String,
+    headers: BTreeMap<String, String>,
+    timeout_ms: u64,
+}
+
+fn resolve_http_provider_from_config(
+    rt: &MiniRuntime,
+    project_id: Option<&str>,
+    role: &str,
+) -> Option<ResolvedHttpProvider> {
+    let cfg = rt.kernel_config.load();
+    let proj_ov = project_id.and_then(|p| cfg.project_provider_overrides.get(p));
+    let proj_role = proj_ov.and_then(|p| p.subagent_defaults.get(role));
+    let role_def = cfg.subagent_defaults.get(role);
+
+    let mut provider_candidates: Vec<(String, Option<String>)> = Vec::new();
+    let mut push_cand = |pid: Option<&String>, model: Option<&String>| {
+        if let Some(id) = pid.filter(|s| !s.is_empty()) {
+            provider_candidates.push((id.clone(), model.cloned()));
+        }
+    };
+    if let Some(pr) = proj_role {
+        push_cand(pr.provider.as_ref(), pr.model.as_ref());
+        push_cand(pr.fallback_provider.as_ref(), pr.fallback_model.as_ref());
+    }
+    if let Some(rd) = role_def {
+        push_cand(rd.provider.as_ref(), rd.model.as_ref());
+        push_cand(rd.fallback_provider.as_ref(), rd.fallback_model.as_ref());
+    }
+    if let Some(po) = proj_ov {
+        push_cand(po.default_provider.as_ref(), po.default_model.as_ref());
+        push_cand(
+            po.default_fallback_provider.as_ref(),
+            po.default_fallback_model.as_ref(),
+        );
+    }
+    push_cand(cfg.default_provider_id.as_ref(), cfg.default_model_id.as_ref());
+    push_cand(
+        cfg.default_fallback_provider_id.as_ref(),
+        cfg.default_fallback_model_id.as_ref(),
+    );
+
+    for (pid, model_hint) in provider_candidates {
+        let Some(entry) = cfg.provider_pool.get(&pid) else {
+            continue;
+        };
+        if !entry.enabled || !matches!(entry.kind.as_str(), "http" | "openai" | "anthropic" | "") {
+            continue;
+        }
+        let Some(base_url) = entry.base_url.as_ref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let model = model_hint
+            .filter(|s| !s.is_empty())
+            .or_else(|| entry.model.clone().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| "auto".to_string());
+        return Some(ResolvedHttpProvider {
+            provider_id: pid,
+            protocol: normalize_wire_protocol(entry.protocol.as_deref()),
+            base_url: base_url.clone(),
+            api_key: entry.api_key.clone().unwrap_or_default(),
+            model,
+            headers: entry.headers.clone(),
+            timeout_ms: entry
+                .timeout_ms
+                .unwrap_or(entry.first_response_timeout_ms)
+                .max(30_000),
+        });
+    }
+    None
+}
+
 async fn invoke_backend_step(
     rt: &MiniRuntime,
     pinned: &Arc<crate::declarative_host::DeclarativeSnapshot>,
@@ -445,7 +533,32 @@ async fn invoke_backend_step(
         } else {
             "backend.complete"
         };
-        let params = json!({
+        let use_echo = rt.config.provider_mode == ProviderMode::FakeEcho
+            || !req.scripted_steps.is_empty();
+        let resolved_http = if pid == "plugin-http-llm" && !use_echo {
+            resolve_http_provider_from_config(rt, req.project_id.as_deref(), &req.role)
+        } else {
+            None
+        };
+        let role_allowed = pinned
+            .bundle
+            .role_prompts
+            .get(&req.role)
+            .map(|r| r.allowed_tools.as_slice())
+            .unwrap_or(&[]);
+        let tools_json: Vec<Value> = TOOL_SCHEMA_V2_MANIFEST
+            .iter()
+            .filter(|t| role_allowed.is_empty() || role_allowed.iter().any(|a| a == t.name))
+            .map(|t| {
+                json!({
+                    "name": t.name,
+                    "description": t.summary,
+                    "parameters": { "type": "object", "properties": {}, "additionalProperties": true },
+                })
+            })
+            .collect();
+
+        let mut params = json!({
             "taskId": req.task_id,
             "prompt": req.message,
             "messages": messages,
@@ -456,11 +569,27 @@ async fn invoke_backend_step(
             "scriptedSteps": req.scripted_steps,
             "step": step,
         });
-        match rt
-            .plugins
-            .call_rpc(&pid, method, params, Duration::from_secs(30))
-            .await
-        {
+        let mut rpc_timeout = Duration::from_secs(30);
+        if let Some(hp) = resolved_http {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("provider".to_string(), json!(hp.provider_id));
+                obj.insert("protocol".to_string(), json!(hp.protocol));
+                obj.insert("baseUrl".to_string(), json!(hp.base_url));
+                obj.insert("apiKey".to_string(), json!(hp.api_key));
+                obj.insert("model".to_string(), json!(hp.model));
+                obj.insert("timeoutMs".to_string(), json!(hp.timeout_ms));
+                obj.insert("tools".to_string(), json!(tools_json));
+                if !hp.headers.is_empty() {
+                    obj.insert("headers".to_string(), json!(hp.headers));
+                }
+            }
+            rpc_timeout = Duration::from_millis(hp.timeout_ms.max(90_000));
+        } else if pid == "plugin-http-llm" && use_echo {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("provider".to_string(), json!("echo"));
+            }
+        }
+        match rt.plugins.call_rpc(&pid, method, params, rpc_timeout).await {
             Ok(val) => {
                 let text = val
                     .get("text")

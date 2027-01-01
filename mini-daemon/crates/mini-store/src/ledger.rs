@@ -206,23 +206,83 @@ impl JsonlStore {
         *guard = Arc::new(next);
     }
 
+    /// Atomically replace the in-memory immutable COW `RuntimeSnapshot` (without disk writes).
+    pub fn replace_snapshot(&self, next: RuntimeSnapshot) -> Arc<RuntimeSnapshot> {
+        let arc = Arc::new(next);
+        *self.snapshot.write().unwrap_or_else(|e| e.into_inner()) = arc.clone();
+        arc
+    }
+
+    /// Update only the in-memory snapshot for one task (no `snapshot.json` written on disk).
+    pub fn update_task_in_memory(&self, task: TaskSnapshot) {
+        self.update_snapshot(|s| {
+            s.tasks.insert(task.task_id.clone(), task);
+        });
+    }
+
+    /// Set the in-memory `workspaces_registry` JSON so `/api/workspaces` works before boot finishes.
+    pub fn set_workspaces_registry_in_memory(&self, reg: Value) {
+        self.update_snapshot(|s| {
+            s.workspaces_registry = reg;
+        });
+    }
+
     /// Replay all WAL ledgers and task snapshots from disk to rebuild `RuntimeSnapshot`.
     pub fn rebuild_snapshot(&self) -> StoreResult<Arc<RuntimeSnapshot>> {
         self.rebuild_snapshot_with_folder(|_, _| {})
     }
 
-    /// Replay all WAL ledgers and fold `tasks/<id>/journal.jsonl` (when `snapshot.json` is
-    /// absent or stale) using a caller-supplied pure fold closure.
-    pub fn rebuild_snapshot_with_folder<F>(&self, folder: F) -> StoreResult<Arc<RuntimeSnapshot>>
+    /// Build a fresh `RuntimeSnapshot` from disk (parallel line-filtered `journal.jsonl` fold)
+    /// without mutating `self.snapshot` yet so callers can run in-memory boot recovery before publishing.
+    pub fn build_snapshot_from_disk<F>(&self, folder: F) -> StoreResult<RuntimeSnapshot>
     where
-        F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry),
+        F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
     {
         let mut next = RuntimeSnapshot::empty();
 
-        // 1. Tasks (`tasks/<id>/snapshot.json` and legacy `journal.jsonl`-only dirs)
-        for task_id in self.list_task_ids()? {
-            if let Some(task) = self.rebuild_task_snapshot_from_journal(&task_id, &folder)? {
-                next.tasks.insert(task.task_id.clone(), task);
+        // 1. Tasks: parallel fold across up to 8 worker threads.
+        let task_ids = self.list_task_ids()?;
+        if !task_ids.is_empty() {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get().min(8))
+                .unwrap_or(4)
+                .max(1)
+                .min(task_ids.len());
+            let chunk_size = task_ids.len().div_ceil(workers);
+            let folder_ref = &folder;
+            let partial_results: Vec<StoreResult<Vec<TaskSnapshot>>> = std::thread::scope(|s| {
+                let handles: Vec<_> = task_ids
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        s.spawn(move || {
+                            let mut local = Vec::with_capacity(chunk.len());
+                            for task_id in chunk {
+                                if let Some(task) =
+                                    self.rebuild_task_snapshot_from_journal(task_id, folder_ref)?
+                                {
+                                    local.push(task);
+                                }
+                            }
+                            Ok(local)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err(StoreError::InvalidPath {
+                                path: self.root_dir.join("tasks"),
+                                reason: "parallel task fold worker panicked".to_string(),
+                            })
+                        })
+                    })
+                    .collect()
+            });
+            for batch in partial_results {
+                for task in batch? {
+                    next.tasks.insert(task.task_id.clone(), task);
+                }
             }
         }
 
@@ -275,9 +335,17 @@ impl JsonlStore {
         }
 
         next.rebuilt_at = Utc::now().to_rfc3339();
-        let arc = Arc::new(next);
-        *self.snapshot.write().unwrap_or_else(|e| e.into_inner()) = arc.clone();
-        Ok(arc)
+        Ok(next)
+    }
+
+    /// Replay all WAL ledgers and fold `tasks/<id>/journal.jsonl` using a caller-supplied
+    /// pure fold closure, then atomically publish the rebuilt snapshot into memory.
+    pub fn rebuild_snapshot_with_folder<F>(&self, folder: F) -> StoreResult<Arc<RuntimeSnapshot>>
+    where
+        F: Fn(&mut TaskSnapshot, &mini_config::entities::JournalEntry) + Sync,
+    {
+        let next = self.build_snapshot_from_disk(folder)?;
+        Ok(self.replace_snapshot(next))
     }
 
     // ---- Generic EntityLedger API keyed by EntityKind ----
@@ -379,12 +447,16 @@ impl JsonlStore {
         validate_safe_segment("task_id", task_id)?;
         let path = self.task_snapshot_path(task_id);
         let updated = self.with_path_lock(&path, || {
-            let mut task = read_json_optional::<TaskSnapshot>(&path)?.ok_or_else(|| {
-                StoreError::NotFound {
-                    kind: "task".to_string(),
-                    id: task_id.to_string(),
-                }
-            })?;
+            let in_mem = self.snapshot.read().ok().and_then(|s| s.tasks.get(task_id).cloned());
+            let mut task = match in_mem {
+                Some(t) => t,
+                None => read_json_optional::<TaskSnapshot>(&path)?.ok_or_else(|| {
+                    StoreError::NotFound {
+                        kind: "task".to_string(),
+                        id: task_id.to_string(),
+                    }
+                })?,
+            };
             if task.owner_epoch != expected_epoch {
                 return Err(StoreError::LeaseConflict {
                     entity_id: task_id.to_string(),
