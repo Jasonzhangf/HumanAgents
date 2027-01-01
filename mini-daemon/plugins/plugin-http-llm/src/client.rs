@@ -1,19 +1,12 @@
 //! Real HTTP OpenAI (`/v1/chat/completions`, `/v1/responses`) and Anthropic (`/v1/messages`)
-//! client with streaming SSE, tool call accumulation, cache hints, token usage, `/models`
-//! discovery, and health probing.
+//! client with incremental streaming SSE, tool call accumulation, cache hints, token usage,
+//! latency metrics (`ttftMs`, `durationMs`), `/models` discovery, and health probing.
 
 use crate::echo::extract_prompt_text;
-use plugin_common::{opt_bool, opt_str, RpcServiceError};
+use crate::sse_parser::SseStreamState;
+use plugin_common::{emit_stream_delta, opt_bool, opt_str, RpcServiceError};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-
-#[derive(Default)]
-struct ToolCallAcc {
-    id: String,
-    name: String,
-    args_buf: String,
-}
 
 pub struct ResolvedProvider {
     pub provider: String,
@@ -249,271 +242,40 @@ fn format_tools_for_protocol(tools: Option<&Vec<Value>>, protocol: &str) -> Vec<
         .collect()
 }
 
-fn finalize_tool_calls(map: BTreeMap<usize, ToolCallAcc>) -> Vec<Value> {
-    map.into_values()
-        .map(|tc| {
-            let args = serde_json::from_str::<Value>(&tc.args_buf)
-                .unwrap_or_else(|_| json!({ "raw": tc.args_buf }));
-            json!({ "id": tc.id, "name": tc.name, "arguments": args })
+fn extract_non_stream_usage(body: &Value, protocol: &str) -> Value {
+    let Some(u) = body.get("usage") else {
+        return json!({
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+        });
+    };
+    if protocol.contains("anthropic") {
+        json!({
+            "inputTokens": u.get("input_tokens").cloned().unwrap_or(json!(0)),
+            "outputTokens": u.get("output_tokens").cloned().unwrap_or(json!(0)),
+            "cacheReadTokens": u.get("cache_read_input_tokens").cloned().unwrap_or(json!(0)),
+            "cacheWriteTokens": u.get("cache_creation_input_tokens").cloned().unwrap_or(json!(0)),
         })
-        .collect()
-}
-
-pub fn parse_sse_stream(raw: &str, protocol: &str) -> Value {
-    let mut chunks = Vec::new();
-    let mut events = Vec::new();
-    let mut text = String::new();
-    let mut reasoning = String::new();
-    let mut tool_map: BTreeMap<usize, ToolCallAcc> = BTreeMap::new();
-    let mut usage = json!({
-        "inputTokens": 0,
-        "outputTokens": 0,
-        "cacheReadTokens": 0,
-        "cacheWriteTokens": 0,
-    });
-    let mut stop_reason = "stop".to_string();
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        let Some(data) = trimmed.strip_prefix("data:") else {
-            continue;
-        };
-        let payload = data.trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(payload) else {
-            continue;
-        };
-
-        if protocol.contains("anthropic") {
-            let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
-            match kind {
-                "message_start" => {
-                    if let Some(u) = val.get("message").and_then(|m| m.get("usage")) {
-                        usage["inputTokens"] = u.get("input_tokens").cloned().unwrap_or(json!(0));
-                        usage["cacheReadTokens"] = u.get("cache_read_input_tokens").cloned().unwrap_or(json!(0));
-                        usage["cacheWriteTokens"] = u.get("cache_creation_input_tokens").cloned().unwrap_or(json!(0));
-                    }
-                }
-                "content_block_start" => {
-                    let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    if let Some(block) = val.get("content_block") {
-                        if block.get("type").and_then(Value::as_str) == Some("tool_use") {
-                            let id = block.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                            let name = block.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                            events.push(json!({ "type": "tool.started", "id": id, "name": name }));
-                            tool_map.insert(idx, ToolCallAcc { id, name, args_buf: String::new() });
-                        }
-                    }
-                }
-                "content_block_delta" => {
-                    let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    if let Some(delta) = val.get("delta") {
-                        if let Some(t) = delta.get("text").and_then(Value::as_str) {
-                            text.push_str(t);
-                            chunks.push(t.to_string());
-                            events.push(json!({ "type": "assistant.delta", "delta": t }));
-                        } else if let Some(th) = delta.get("thinking").and_then(Value::as_str) {
-                            reasoning.push_str(th);
-                            events.push(json!({ "type": "reasoning.delta", "delta": th }));
-                        } else if let Some(part) = delta.get("partial_json").and_then(Value::as_str) {
-                            let entry = tool_map.entry(idx).or_default();
-                            entry.args_buf.push_str(part);
-                        }
-                    }
-                }
-                "message_delta" => {
-                    if let Some(sr) = val.get("delta").and_then(|d| d.get("stop_reason")).and_then(Value::as_str) {
-                        stop_reason = sr.to_string();
-                    }
-                    if let Some(u) = val.get("usage") {
-                        usage["outputTokens"] = u.get("output_tokens").cloned().unwrap_or(usage["outputTokens"].clone());
-                    }
-                }
-                _ => {}
-            }
-        } else {
-            // OpenAI chat completions & responses SSE
-            if let Some(u) = val.get("usage") {
-                usage["inputTokens"] = u.get("prompt_tokens").or_else(|| u.get("input_tokens")).cloned().unwrap_or(usage["inputTokens"].clone());
-                usage["outputTokens"] = u.get("completion_tokens").or_else(|| u.get("output_tokens")).cloned().unwrap_or(usage["outputTokens"].clone());
-                if let Some(cached) = u.get("prompt_tokens_details").and_then(|d| d.get("cached_tokens")) {
-                    usage["cacheReadTokens"] = cached.clone();
-                }
-            }
-            if protocol.contains("responses") {
-                let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
-                match kind {
-                    "response.output_text.delta" => {
-                        if let Some(d) = val.get("delta").and_then(Value::as_str) {
-                            text.push_str(d);
-                            chunks.push(d.to_string());
-                            events.push(json!({ "type": "assistant.delta", "delta": d }));
-                        }
-                    }
-                    "response.reasoning_summary_text.delta" | "response.reasoning.delta" => {
-                        if let Some(d) = val.get("delta").and_then(Value::as_str) {
-                            reasoning.push_str(d);
-                            events.push(json!({ "type": "reasoning.delta", "delta": d }));
-                        }
-                    }
-                    "response.output_item.added" => {
-                        if let Some(item) = val.get("item") {
-                            if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                                let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                                let id = item
-                                    .get("call_id")
-                                    .or_else(|| item.get("id"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                                events.push(json!({ "type": "tool.started", "id": id, "name": name }));
-                                tool_map.insert(idx, ToolCallAcc { id, name, args_buf: String::new() });
-                            }
-                        }
-                    }
-                    "response.function_call_arguments.delta" => {
-                        let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        if let Some(d) = val.get("delta").and_then(Value::as_str) {
-                            tool_map.entry(idx).or_default().args_buf.push_str(d);
-                        }
-                    }
-                    "response.function_call_arguments.done" => {
-                        let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        let entry = tool_map.entry(idx).or_default();
-                        if let Some(id) = val.get("call_id").and_then(Value::as_str) {
-                            if entry.id.is_empty() {
-                                entry.id = id.to_string();
-                            }
-                        }
-                        if let Some(name) = val.get("name").and_then(Value::as_str) {
-                            if entry.name.is_empty() {
-                                entry.name = name.to_string();
-                            }
-                        }
-                        if let Some(args) = val.get("arguments").and_then(Value::as_str) {
-                            entry.args_buf = args.to_string();
-                        }
-                    }
-                    "response.output_item.done" => {
-                        if let Some(item) = val.get("item") {
-                            if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                                let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                                let entry = tool_map.entry(idx).or_default();
-                                if let Some(id) = item.get("call_id").or_else(|| item.get("id")).and_then(Value::as_str) {
-                                    if entry.id.is_empty() {
-                                        entry.id = id.to_string();
-                                    }
-                                }
-                                if let Some(name) = item.get("name").and_then(Value::as_str) {
-                                    if entry.name.is_empty() {
-                                        entry.name = name.to_string();
-                                    }
-                                }
-                                if let Some(args) = item.get("arguments").and_then(Value::as_str) {
-                                    if entry.args_buf.is_empty() {
-                                        entry.args_buf = args.to_string();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    "response.completed" | "response.done" => {
-                        if let Some(resp) = val.get("response") {
-                            if let Some(u) = resp.get("usage") {
-                                usage["inputTokens"] = u.get("input_tokens").cloned().unwrap_or(usage["inputTokens"].clone());
-                                usage["outputTokens"] = u.get("output_tokens").cloned().unwrap_or(usage["outputTokens"].clone());
-                                if let Some(cached) = u.get("input_tokens_details").and_then(|d| d.get("cached_tokens")) {
-                                    usage["cacheReadTokens"] = cached.clone();
-                                }
-                            }
-                            if text.is_empty() {
-                                if let Some(ot) = resp.get("output_text").and_then(Value::as_str) {
-                                    text.push_str(ot);
-                                    events.push(json!({ "type": "assistant.delta", "delta": ot }));
-                                }
-                            }
-                            if let Some(outputs) = resp.get("output").and_then(Value::as_array) {
-                                for (idx, item) in outputs.iter().enumerate() {
-                                    let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
-                                    if itype == "function_call" && tool_map.is_empty() {
-                                        let id = item.get("call_id").or_else(|| item.get("id")).and_then(Value::as_str).unwrap_or("").to_string();
-                                        let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                                        let args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}").to_string();
-                                        tool_map.insert(idx, ToolCallAcc { id, name, args_buf: args });
-                                    } else if itype == "message" && text.is_empty() {
-                                        if let Some(parts) = item.get("content").and_then(Value::as_array) {
-                                            for part in parts {
-                                                if let Some(t) = part.get("text").and_then(Value::as_str) {
-                                                    text.push_str(t);
-                                                    events.push(json!({ "type": "assistant.delta", "delta": t }));
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !tool_map.is_empty() {
-                            stop_reason = "tool_use".to_string();
-                        }
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            if let Some(choice) = val.get("choices").and_then(Value::as_array).and_then(|a| a.first()) {
-                if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
-                    stop_reason = fr.to_string();
-                }
-                if let Some(delta) = choice.get("delta") {
-                    if let Some(r) = delta.get("reasoning_content").and_then(Value::as_str) {
-                        reasoning.push_str(r);
-                        events.push(json!({ "type": "reasoning.delta", "delta": r }));
-                    }
-                    if let Some(c) = delta.get("content").and_then(Value::as_str) {
-                        text.push_str(c);
-                        chunks.push(c.to_string());
-                        events.push(json!({ "type": "assistant.delta", "delta": c }));
-                    }
-                    if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
-                        for tc in tcs {
-                            let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                            let entry = tool_map.entry(idx).or_default();
-                            if let Some(id) = tc.get("id").and_then(Value::as_str) {
-                                entry.id = id.to_string();
-                            }
-                            if let Some(f) = tc.get("function") {
-                                if let Some(name) = f.get("name").and_then(Value::as_str) {
-                                    entry.name.push_str(name);
-                                    events.push(json!({ "type": "tool.started", "id": entry.id, "name": entry.name }));
-                                }
-                                if let Some(args) = f.get("arguments").and_then(Value::as_str) {
-                                    entry.args_buf.push_str(args);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    } else {
+        let cached = u
+            .get("input_tokens_details")
+            .or_else(|| u.get("prompt_tokens_details"))
+            .and_then(|d| d.get("cached_tokens"))
+            .cloned()
+            .unwrap_or(json!(0));
+        json!({
+            "inputTokens": u.get("input_tokens").or_else(|| u.get("prompt_tokens")).cloned().unwrap_or(json!(0)),
+            "outputTokens": u.get("output_tokens").or_else(|| u.get("completion_tokens")).cloned().unwrap_or(json!(0)),
+            "cacheReadTokens": cached,
+            "cacheWriteTokens": 0,
+        })
     }
-
-    let tool_calls = finalize_tool_calls(tool_map);
-    json!({
-        "text": text,
-        "reasoning": reasoning,
-        "toolCalls": tool_calls,
-        "usage": usage,
-        "stopReason": stop_reason,
-        "chunks": chunks,
-        "events": events,
-    })
 }
 
 pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> Result<Value, RpcServiceError> {
+    let started = Instant::now();
     let resolved = resolve_provider(params, true)?;
     let messages = params
         .get("messages")
@@ -527,7 +289,7 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
     let client = build_http_client(timeout_ms)?;
 
     let (endpoint, mut req) = if resolved.protocol.contains("anthropic") {
-        let ep = format!("{}/v1/messages", resolved.base_url);
+        let ep = join_v1_endpoint(&resolved.base_url, "/messages");
         let mut body = json!({
             "model": resolved.model,
             "max_tokens": max_tokens,
@@ -616,20 +378,30 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
     }
 
     if stream {
-        let mut raw_sse = String::new();
+        let mut state = SseStreamState::new(&resolved.protocol);
+        let mut ttft_ms: Option<u64> = None;
+        let mut on_delta = |ev: Value| {
+            if ttft_ms.is_none() {
+                ttft_ms = Some(started.elapsed().as_millis() as u64);
+            }
+            emit_stream_delta(ev);
+        };
         while let Some(chunk) = resp
             .chunk()
             .await
             .map_err(|e| RpcServiceError::internal(format!("SSE read failed: {e}")))?
         {
-            raw_sse.push_str(&String::from_utf8_lossy(&chunk));
+            state.push_bytes(&chunk, &mut on_delta);
         }
-        let mut parsed = parse_sse_stream(&raw_sse, &resolved.protocol);
+        let mut parsed = state.finish(&mut on_delta);
+        let duration_ms = started.elapsed().as_millis() as u64;
         parsed["ok"] = json!(true);
         parsed["provider"] = json!(resolved.provider);
         parsed["model"] = json!(resolved.model);
         parsed["pluginVersion"] = json!(version);
         parsed["mode"] = json!("http_stream");
+        parsed["ttftMs"] = json!(ttft_ms.unwrap_or(duration_ms));
+        parsed["durationMs"] = json!(duration_ms);
         return Ok(parsed);
     }
 
@@ -703,6 +475,8 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         msg.and_then(|m| m.get("content")).and_then(Value::as_str).unwrap_or("").to_string()
     };
 
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let usage = extract_non_stream_usage(&body, &resolved.protocol);
     Ok(json!({
         "ok": true,
         "provider": resolved.provider,
@@ -712,6 +486,9 @@ pub async fn invoke_remote_llm(params: &Value, stream: bool, version: &str) -> R
         "text": text,
         "reasoning": "",
         "toolCalls": tool_calls,
+        "usage": usage,
+        "ttftMs": duration_ms,
+        "durationMs": duration_ms,
         "events": [{ "type": "assistant.delta", "delta": text }],
         "raw": body,
     }))

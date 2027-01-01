@@ -42,6 +42,10 @@ const CLOSED_OUTCOME_STATUS: &[(&str, TaskStatus)] = &[
 /// refines `task.closed` outcome and `task.handoff` stage (`closed`/`ready_for_review`),
 /// and preserves all UI metadata fields.
 pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) {
+    let was_terminal = matches!(
+        task.status,
+        TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+    );
     if let Ok(folded) = mini_operators::fold_journal_event_to_status(
         &mini_operators::DEFAULT_JOURNAL_FOLD_POLICY,
         &entry.kind,
@@ -59,6 +63,42 @@ pub fn fold_legacy_journal_entry(task: &mut TaskSnapshot, entry: &JournalEntry) 
         task.stage = TaskStage::Closed;
         let outcome = d.get("outcome").and_then(Value::as_str).unwrap_or("succeeded");
         task.status = enum_wire_lookup(CLOSED_OUTCOME_STATUS, outcome, TaskStatus::Succeeded);
+    } else if entry.kind == "checkpoint" {
+        // Fold lifecycle metadata from compact `checkpoint` entries without regressing terminal tasks.
+        if let Some(s) = d.get("status").and_then(Value::as_str) {
+            if let Some((st, _)) = TASK_STATUS_WIRE.iter().find(|(_, w)| *w == s) {
+                let next_is_terminal = matches!(
+                    st,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                );
+                if next_is_terminal || !was_terminal {
+                    task.status = *st;
+                }
+            }
+        }
+        if let Some(outcome) = d.get("outcome").and_then(Value::as_str) {
+            let mapped = enum_wire_lookup(CLOSED_OUTCOME_STATUS, outcome, TaskStatus::Succeeded);
+            if matches!(
+                outcome,
+                "succeeded" | "completed" | "stopped" | "cancelled" | "aborted" | "failed" | "error"
+            ) {
+                task.status = mapped;
+                task.stage = TaskStage::Closed;
+            }
+        }
+        if let Some(s) = d.get("stage").and_then(Value::as_str) {
+            if let Some((sg, _)) = TASK_STAGE_WIRE.iter().find(|(_, w)| *w == s) {
+                if *sg == TaskStage::Closed || !was_terminal {
+                    task.stage = *sg;
+                }
+            }
+        }
+        if let Some(arch) = d.get("archived").and_then(Value::as_bool) {
+            task.extra.insert("archived".to_string(), Value::Bool(arch));
+            if arch {
+                task.stage = TaskStage::Closed;
+            }
+        }
     } else if entry.kind == "task.handoff" {
         copy_str(d, "toOwner", &mut task.current_owner);
         if let Some(st) = d.get("stage").and_then(Value::as_str) {
@@ -234,7 +274,53 @@ fn task_lane(t: &TaskSnapshot) -> BoardLane {
         .unwrap_or(BoardLane::Waiting)
 }
 
-/// Project one `TaskSnapshot` into the 47-field `ha-ui` `ProjectedTask` JSON shape.
+fn semantic_stage_label(status: TaskStatus, stage: TaskStage, archived: bool) -> &'static str {
+    if archived {
+        return "已归档";
+    }
+    match (status, stage) {
+        (TaskStatus::Running, _) => "执行中",
+        (TaskStatus::Queued, _) | (TaskStatus::Created, _) => "排队中",
+        (TaskStatus::Waiting, _) | (TaskStatus::Blocked, _) => "等待处理",
+        (TaskStatus::ReadyForReview, _) | (_, TaskStage::ReadyForReview) => "待验收",
+        (TaskStatus::Succeeded, _) => "已完成",
+        (TaskStatus::Stopped, _) => "已停止",
+        (TaskStatus::Failed, _) => "执行失败",
+    }
+}
+
+fn enrich_live_stats(t: &TaskSnapshot) -> Value {
+    let raw = t.extra.get("liveStats").and_then(Value::as_object);
+    let get_val = |k: &str, def: Value| raw.and_then(|m| m.get(k)).cloned().unwrap_or(def);
+    let input_tok = get_val("inputTokens", json!(0));
+    let output_tok = get_val("outputTokens", json!(0));
+    let cached_tok = get_val("cachedInputTokens", json!(0));
+    let total_tok = get_val(
+        "totalTokens",
+        json!(input_tok.as_u64().unwrap_or(0).saturating_add(output_tok.as_u64().unwrap_or(0))),
+    );
+    json!({
+        "model": get_val("model", Value::Null),
+        "providerId": get_val("providerId", Value::Null),
+        "modelCalls": get_val("modelCalls", json!(0)),
+        "toolCalls": get_val("toolCalls", json!(0)),
+        "step": get_val("step", json!(t.turn_count)),
+        "inputTokens": input_tok,
+        "outputTokens": output_tok,
+        "cachedInputTokens": cached_tok,
+        "totalTokens": total_tok,
+        "lastRequestInputTokens": get_val("lastRequestInputTokens", json!(0)),
+        "lastRequestOutputTokens": get_val("lastRequestOutputTokens", json!(0)),
+        "lastRequestCachedInputTokens": get_val("lastRequestCachedInputTokens", json!(0)),
+        "lastRequestLatencyMs": get_val("lastRequestLatencyMs", json!(0)),
+        "totalLatencyMs": get_val("totalLatencyMs", json!(0)),
+        "lastStepLabel": get_val("lastStepLabel", Value::Null),
+        "lastActivityAt": get_val("lastActivityAt", json!(t.updated_at)),
+        "lastExecutionAt": get_val("lastExecutionAt", json!(t.updated_at)),
+    })
+}
+
+/// Project one `TaskSnapshot` into the `ha-ui` `ProjectedTask` JSON shape.
 pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
     let archived = task_archived(t);
     let lane = task_lane(t);
@@ -246,14 +332,14 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         t.status,
         TaskStatus::Running | TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::ReadyForReview
     ) && !archived;
-    let runtime_status = if t.status == TaskStatus::Running {
-        "reasoning"
-    } else if matches!(t.status, TaskStatus::Queued | TaskStatus::Waiting) {
-        "waiting"
-    } else if is_terminal {
-        "released"
+    let runtime_status = if archived || is_terminal {
+        "offline"
+    } else if t.status == TaskStatus::Running {
+        "busy"
+    } else if is_live {
+        "idle"
     } else {
-        "not_started"
+        "offline"
     };
     let agent_key = task_agent_key(t);
     let proj_id = t.project_id.clone().unwrap_or_else(|| {
@@ -264,25 +350,37 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         .next()
         .unwrap_or("worker")
         .to_string();
-    let ops: Vec<&str> = if is_terminal {
-        vec!["reopen", "archive"]
+    let ops: Vec<Value> = if is_terminal {
+        vec![
+            json!({ "op": "reopen", "enabled": true }),
+            json!({ "op": "archive", "enabled": !archived }),
+        ]
     } else {
-        vec!["stop", "close", "inspect_stall"]
+        vec![
+            json!({ "op": "stop", "enabled": true }),
+            json!({ "op": "close", "enabled": true }),
+            json!({ "op": "inspect_stall", "enabled": true }),
+        ]
     };
     let output = t
         .extra
         .get("summary")
         .cloned()
         .unwrap_or_else(|| Value::String(String::new()));
+    let review_receipts = t
+        .extra
+        .get("reviewReceipts")
+        .cloned()
+        .unwrap_or_else(|| serde_json::to_value(&t.review_receipts).unwrap_or_else(|_| json!([])));
 
     let mut obj = Map::new();
-    let pairs: [(&str, Value); 47] = [
+    let pairs: [(&str, Value); 60] = [
         ("taskId", json!(t.task_id)),
         ("title", json!(t.title)),
         ("directive", json!(t.directive)),
         ("status", json!(status_str(t.status))),
         ("stage", json!(stage_str(t.stage))),
-        ("semanticStage", json!(stage_str(t.stage))),
+        ("semanticStage", json!(semantic_stage_label(t.status, t.stage, archived))),
         ("executionPhase", json!(if t.status == TaskStatus::Running { "executing" } else if is_terminal { "closed" } else { "queued" })),
         ("runtimeStatus", json!(runtime_status)),
         ("boardLane", json!(lane_str(lane))),
@@ -310,7 +408,7 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         ("lastActivityAt", json!(t.updated_at)),
         ("lastExecutionAt", json!(t.updated_at)),
         ("availableOperations", json!(ops)),
-        ("liveStats", t.extra.get("liveStats").cloned().unwrap_or_else(|| json!({}))),
+        ("liveStats", enrich_live_stats(t)),
         ("treeDescendantCount", json!(0)),
         ("treeLiveDescendantCount", json!(0)),
         ("treeEffectiveStatus", json!(status_str(t.status))),
@@ -324,6 +422,19 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
         ("requiresCreatorClose", json!(t.extra.get("requiresCreatorClose").and_then(Value::as_bool).unwrap_or(false))),
         ("requiresManagerAcceptance", json!(false)),
         ("activeGoalPatchSeq", json!(0)),
+        ("planSteps", t.extra.get("planSteps").cloned().unwrap_or_else(|| json!([]))),
+        ("reviewReceipts", review_receipts),
+        ("changedFiles", t.extra.get("changedFiles").cloned().unwrap_or_else(|| json!([]))),
+        ("proseUpdates", t.extra.get("proseUpdates").cloned().unwrap_or_else(|| json!([]))),
+        ("waitDetail", t.extra.get("waitDetail").cloned().unwrap_or(Value::Null)),
+        ("taskKind", t.extra.get("taskKind").cloned().unwrap_or_else(|| json!(t.kind))),
+        ("originTaskId", t.extra.get("originTaskId").cloned().unwrap_or(Value::Null)),
+        ("leaderAgentKey", t.extra.get("leaderAgentKey").cloned().unwrap_or(Value::Null)),
+        ("activeCheckpointId", t.extra.get("activeCheckpointId").cloned().unwrap_or(Value::Null)),
+        ("resumeCheckpointId", t.extra.get("resumeCheckpointId").cloned().unwrap_or(Value::Null)),
+        ("deliveryOutcome", t.extra.get("deliveryOutcome").cloned().unwrap_or(Value::Null)),
+        ("lastBoardSeq", t.extra.get("lastBoardSeq").cloned().unwrap_or(Value::Null)),
+        ("wakeOnBoard", t.extra.get("wakeOnBoard").cloned().unwrap_or(Value::Null)),
     ];
     for (k, v) in pairs {
         obj.insert(k.to_string(), v);
@@ -331,9 +442,10 @@ pub fn project_task_for_ui(t: &TaskSnapshot) -> Value {
     Value::Object(obj)
 }
 
-/// Build the exact `ha-ui` `projection` object `{ tasksVersion, global, projects, agents }`.
+/// Build the exact `ha-ui` `projection` object `{ tasksVersion, global, projects, agents }`
+/// matching `ha_types::AuthoritativeStatusProjection` 1:1.
 pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value {
-    let mut projects_map: BTreeMap<String, (usize, usize, Vec<String>)> = BTreeMap::new();
+    let mut projects_map: BTreeMap<String, (usize, usize, Vec<Value>)> = BTreeMap::new();
     let mut agents_map: BTreeMap<String, (usize, usize, usize, Vec<String>)> = BTreeMap::new();
     let mut active_projects = BTreeSet::new();
     let mut global_live = 0usize;
@@ -354,6 +466,13 @@ pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value
         let proj_id = t.project_id.clone().unwrap_or_else(|| {
             agent_key.split(':').next().unwrap_or("global").to_string()
         });
+        let subagent_role = t
+            .extra
+            .get("subagentRole")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| agent_key.rsplit(':').next().filter(|s| !s.is_empty()).map(str::to_string));
         let is_running = lane == BoardLane::Running;
         let is_waiting = lane == BoardLane::Waiting;
         global_live += 1;
@@ -367,7 +486,12 @@ pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value
             p.1 += 1;
         }
         if is_running {
-            p.2.push(t.task_id.clone());
+            p.2.push(json!({
+                "agentKey": agent_key,
+                "taskId": t.task_id,
+                "title": if t.title.is_empty() { Value::Null } else { json!(t.title) },
+                "subagentRole": subagent_role,
+            }));
         }
         let a = agents_map.entry(agent_key).or_default();
         a.0 += 1;
@@ -395,11 +519,11 @@ pub fn build_ui_projection(tasks: &[&TaskSnapshot], tasks_version: u64) -> Value
     let mut agents_json = Map::new();
     for (key, (live, reasoning, waiting, ids)) in agents_map {
         let rt_status = if reasoning > 0 {
-            "reasoning"
-        } else if waiting > 0 {
-            "waiting"
-        } else {
+            "busy"
+        } else if live > 0 {
             "idle"
+        } else {
+            "offline"
         };
         agents_json.insert(
             key,
@@ -618,5 +742,48 @@ mod tests {
         let proj = build_ui_projection(&[&t], 1);
         assert_eq!(proj["global"]["liveCount"], 0);
         assert_eq!(proj["global"]["waitingCount"], 0);
+    }
+
+    #[test]
+    fn checkpoint_folds_terminal_status_and_projection_matches_ha_ui_schema() {
+        let mut done = blank_task("task-done");
+        fold_legacy_journal_entry(
+            &mut done,
+            &journal_ev(5, "checkpoint", json!({ "status": "succeeded", "stage": "closed", "turnCount": 7 })),
+        );
+        assert_eq!(done.status, TaskStatus::Succeeded);
+        assert_eq!(done.stage, TaskStage::Closed);
+        assert_eq!(done.turn_count, 7);
+        // Non-terminal checkpoint after terminal MUST NOT regress status back to live.
+        fold_legacy_journal_entry(
+            &mut done,
+            &journal_ev(6, "checkpoint", json!({ "status": "running", "stage": "executing" })),
+        );
+        assert_eq!(done.status, TaskStatus::Succeeded);
+        let p_done = project_task_for_ui(&done);
+        assert_eq!(p_done["runtimeStatus"], "offline");
+        assert_eq!(p_done["semanticStage"], "已完成");
+        assert!(p_done["availableOperations"][0].is_object());
+
+        let mut running = blank_task("task-run");
+        running.project_id = Some("proj-a".to_string());
+        running.current_owner = "proj-a:worker".to_string();
+        let mut waiting = blank_task("task-wait");
+        waiting.status = TaskStatus::Queued;
+        waiting.stage = TaskStage::Dispatching;
+        waiting.project_id = Some("proj-b".to_string());
+        waiting.current_owner = "proj-b:explicit".to_string();
+        let proj = build_ui_projection(&[&running, &waiting], 42);
+        let rt_arr = proj["projects"]["proj-a"]["reasoningTasks"]
+            .as_array()
+            .expect("reasoningTasks array");
+        assert_eq!(rt_arr.len(), 1);
+        assert_eq!(rt_arr[0]["agentKey"], "proj-a:worker");
+        assert_eq!(rt_arr[0]["taskId"], "task-run");
+        assert_eq!(proj["agents"]["proj-a:worker"]["runtimeStatus"], "busy");
+        assert_eq!(proj["agents"]["proj-b:explicit"]["runtimeStatus"], "idle");
+        let p_run = project_task_for_ui(&running);
+        assert_eq!(p_run["runtimeStatus"], "busy");
+        assert_eq!(p_run["semanticStage"], "执行中");
     }
 }

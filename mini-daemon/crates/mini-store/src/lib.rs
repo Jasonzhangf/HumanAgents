@@ -8,6 +8,7 @@ pub mod config_loader;
 pub mod error;
 pub mod ledger;
 pub mod wal;
+pub(crate) mod wal_tail;
 
 pub use archive::{append_archive_pack_entry, ArchiveIndexCache, ArchivePackSlice};
 pub use atomic::{

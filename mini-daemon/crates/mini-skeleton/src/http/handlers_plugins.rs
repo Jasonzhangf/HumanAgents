@@ -524,7 +524,8 @@ pub async fn skills_list(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
         .keys()
         .cloned()
         .collect();
-    Json(json!({ "ok": true, "skills": [], "rolePrompts": roles }))
+    let skills = crate::builtin_skills::list_skills_json(rt.data_root());
+    Json(json!({ "ok": true, "skills": skills, "count": skills.len(), "rolePrompts": roles }))
 }
 
 pub async fn safety_guard_status() -> Json<Value> {

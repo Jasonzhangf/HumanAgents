@@ -6,6 +6,7 @@
 //! - Drop-in HTTP/SSE gateway & CLI (`serve`, `daemon`, `acp`, `doctor`, etc.)
 
 pub mod board_ticket;
+pub mod builtin_skills;
 pub mod cli;
 pub mod dag_executor;
 pub mod declarative_host;
@@ -13,11 +14,14 @@ pub mod host_ops;
 pub mod http;
 pub mod plugin_host;
 pub mod projection;
+pub mod prompt_builder;
 pub mod queue_pump;
 pub mod runtime;
 pub mod scheduler;
+pub mod tool_schemas;
 pub mod tools;
 pub mod turn_loop;
+pub mod turn_telemetry;
 pub mod util;
 
 pub use board_ticket::{

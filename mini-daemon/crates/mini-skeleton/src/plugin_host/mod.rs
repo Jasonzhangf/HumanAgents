@@ -291,6 +291,23 @@ impl PluginHost {
         params: Value,
         rpc_timeout: Duration,
     ) -> Result<Value, String> {
+        self.call_rpc_stream(plugin_id, method, params, rpc_timeout, |_| {})
+            .await
+    }
+
+    /// Forward a streaming RPC call to the active Sidecar instance for `plugin_id`,
+    /// invoking `on_notify` immediately for each interleaved `stream.delta` notification.
+    pub async fn call_rpc_stream<F>(
+        &self,
+        plugin_id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        on_notify: F,
+    ) -> Result<Value, String>
+    where
+        F: FnMut(Value) + Send,
+    {
         let inst = {
             let guard = self.sidecars.read().await;
             guard
@@ -300,7 +317,7 @@ impl PluginHost {
         let Some(inst) = inst else {
             return Err(format!("PLUGIN_UNAVAILABLE:{plugin_id}"));
         };
-        inst.call(method, params, rpc_timeout).await
+        inst.call_stream(method, params, timeout, on_notify).await
     }
 
     /// Unload/disable a plugin slot immediately (gracefully draining active Sidecar if running).

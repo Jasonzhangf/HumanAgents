@@ -141,5 +141,6 @@ pub fn build_app_router(runtime: Arc<MiniRuntime>) -> Router {
         .route("/api/safety-guard", get(plugins::safety_guard_status).put(plugins::safety_guard_status))
         // Live mtime-aware static UI serving
         .fallback(get(plugins::serve_static_ui))
+        .layer(axum::middleware::from_fn(super::legacy_compat::cors_middleware))
         .with_state(runtime)
 }

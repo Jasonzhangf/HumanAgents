@@ -1,0 +1,252 @@
+//! Complete JSON Schema parameter definitions for all 21 `tool-schema-v2` primitives,
+//! matching the exact argument keys read by `tools::execute_tool_v2`.
+
+use mini_config::TOOL_SCHEMA_V2_MANIFEST;
+use serde_json::{json, Value};
+
+/// Return the JSON Schema `parameters` object for a single `tool-schema-v2` tool.
+pub fn tool_parameters_schema(name: &str) -> Value {
+    match name {
+        "read_file" => json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "File path relative to workspace root or absolute path." },
+                "startLine": { "type": "integer", "description": "1-indexed start line (inclusive)." },
+                "endLine": { "type": "integer", "description": "1-indexed end line (inclusive)." }
+            },
+            "required": ["path"]
+        }),
+        "read_image" => json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Image file path relative to workspace root or absolute path." }
+            },
+            "required": ["path"]
+        }),
+        "write_file" => json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Destination file path." },
+                "content": { "type": "string", "description": "Full UTF-8 file contents to write atomically." }
+            },
+            "required": ["path", "content"]
+        }),
+        "edit_file" => json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Target file path." },
+                "target": { "type": "string", "description": "Exact existing text slice to replace." },
+                "replacement": { "type": "string", "description": "Replacement text." }
+            },
+            "required": ["path", "target", "replacement"]
+        }),
+        "fs.op" => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "enum": ["list", "stat", "mkdir", "search"], "description": "Filesystem operation." },
+                "path": { "type": "string", "description": "Directory or file path (defaults to workspace root)." },
+                "query": { "type": "string", "description": "Substring query when op is search." }
+            },
+            "required": ["op"]
+        }),
+        "exec_command" => json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string", "description": "Shell command line to execute under host safety guard." },
+                "cwd": { "type": "string", "description": "Optional working directory." },
+                "timeoutMs": { "type": "integer", "description": "Timeout in milliseconds (default 30000, max 300000)." }
+            },
+            "required": ["command"]
+        }),
+        "exec.op" => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "description": "Remote/managed execution operation forwarded to plugin-zterm." },
+                "command": { "type": "string", "description": "Command line to run." },
+                "target": { "type": "string", "description": "Optional remote node or session target." },
+                "timeoutMs": { "type": "integer", "description": "Optional execution timeout in milliseconds." }
+            },
+            "required": ["op"]
+        }),
+        "schedule.op" => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "description": "Patrol/timer/schedule action forwarded to plugin-patrol." },
+                "name": { "type": "string", "description": "Schedule or timer identifier." },
+                "cron": { "type": "string", "description": "Optional cron expression." },
+                "payload": { "type": "object", "description": "Optional action payload." }
+            },
+            "required": ["op"]
+        }),
+        "tool.call" => json!({
+            "type": "object",
+            "properties": {
+                "pluginId": { "type": "string", "description": "Target plugin identifier." },
+                "method": { "type": "string", "description": "JSON-RPC method name." },
+                "params": { "type": "object", "description": "Method parameters object." }
+            },
+            "required": ["pluginId", "method"]
+        }),
+        "ask.user" => json!({
+            "type": "object",
+            "properties": {
+                "question": { "type": "string", "description": "Clarification question for the user." },
+                "options": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional selectable answer labels."
+                },
+                "multiSelect": { "type": "boolean", "description": "Allow multiple selected options." }
+            },
+            "required": ["question"]
+        }),
+        "user.reply" => json!({
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "description": "Concise progress reply text for the user." },
+                "message": { "type": "string", "description": "Alias for text." }
+            },
+            "required": ["text"]
+        }),
+        "user.present" => json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "Artifact or report title." },
+                "text": { "type": "string", "description": "Structured report or artifact content." },
+                "content": { "type": "string", "description": "Alias for text." }
+            },
+            "required": ["text"]
+        }),
+        "turn.end" => json!({
+            "type": "object",
+            "properties": {
+                "summary": { "type": "string", "description": "Final summary of the turn outcome." },
+                "status": { "type": "string", "description": "Completion status (e.g. completed, blocked)." }
+            },
+            "required": ["summary"]
+        }),
+        "swarm.spawn" => json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "Short child task title." },
+                "directive": { "type": "string", "description": "Full instructions for the spawned child task." },
+                "projectId": { "type": "string", "description": "Optional target project ID." },
+                "owner": { "type": "string", "description": "Optional assignee agent key." }
+            },
+            "required": ["title", "directive"]
+        }),
+        "swarm.send" => json!({
+            "type": "object",
+            "properties": {
+                "taskId": { "type": "string", "description": "Target task ID." },
+                "message": { "type": "string", "description": "Message or steering instruction." },
+                "steer": { "type": "boolean", "description": "If true, deliver as an active steer signal." }
+            },
+            "required": ["taskId", "message"]
+        }),
+        "swarm.stop" => json!({
+            "type": "object",
+            "properties": {
+                "taskId": { "type": "string", "description": "Target task ID to stop." },
+                "reason": { "type": "string", "description": "Short stop reason." }
+            },
+            "required": ["taskId"]
+        }),
+        "swarm.op" => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "enum": ["list", "status", "children", "wait"], "description": "Swarm inspection operation." }
+            },
+            "required": ["op"]
+        }),
+        "task.op" => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "description": "Task operation (status, enqueue, start, wait, review, complete, stop, fail, plan)." },
+                "taskId": { "type": "string", "description": "Target task ID (defaults to current task)." },
+                "status": { "type": "string", "description": "Optional target status." },
+                "summary": { "type": "string", "description": "Optional status/closeout summary." }
+            },
+            "required": ["op"]
+        }),
+        "checkpoint.op" => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "enum": ["list", "load", "save"], "description": "Checkpoint operation." },
+                "taskId": { "type": "string", "description": "Target task ID (defaults to current task)." },
+                "summary": { "type": "string", "description": "Checkpoint summary when op is save." },
+                "detail": { "type": "string", "description": "Detailed checkpoint notes." },
+                "purpose": { "type": "string", "description": "Optional goal/purpose section." },
+                "process": { "type": "string", "description": "Optional process/steps section." },
+                "result": { "type": "string", "description": "Optional result/verification section." },
+                "turnCount": { "type": "integer", "description": "Optional turn count." }
+            },
+            "required": ["op"]
+        }),
+        "ledger.op" => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "description": "Ledger operation (bug.list, bug.create, bug.update, ticket.list, ticket.create, ticket.update)." },
+                "id": { "type": "string", "description": "Optional bug or ticket ID." },
+                "projectId": { "type": "string", "description": "Optional project ID." },
+                "title": { "type": "string", "description": "Record title for create/update." },
+                "description": { "type": "string", "description": "Record description." },
+                "status": { "type": "string", "description": "Optional target status." }
+            },
+            "required": ["op"]
+        }),
+        "code.op" => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "enum": ["search", "symbols"], "description": "Code intelligence operation." },
+                "query": { "type": "string", "description": "Symbol or text query." },
+                "symbol": { "type": "string", "description": "Alias for query." }
+            },
+            "required": ["query"]
+        }),
+        _ => json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "description": "Operation name." }
+            }
+        }),
+    }
+}
+
+/// Build OpenAI/Anthropic-compatible tool definitions filtered to a role's allowed tool list.
+/// An empty `allowed_tools` slice exposes all 21 `tool-schema-v2` primitives.
+pub fn build_tool_defs_for_role(allowed_tools: &[String]) -> Vec<Value> {
+    TOOL_SCHEMA_V2_MANIFEST
+        .iter()
+        .filter(|spec| allowed_tools.is_empty() || allowed_tools.iter().any(|a| a == spec.name))
+        .map(|spec| {
+            json!({
+                "name": spec.name,
+                "description": spec.summary,
+                "parameters": tool_parameters_schema(spec.name),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_21_tool_schemas_have_non_empty_properties() {
+        assert_eq!(TOOL_SCHEMA_V2_MANIFEST.len(), 21);
+        for spec in TOOL_SCHEMA_V2_MANIFEST {
+            let schema = tool_parameters_schema(spec.name);
+            let props = schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("tool {} missing properties object", spec.name));
+            assert!(!props.is_empty(), "tool {} has empty properties", spec.name);
+        }
+        let all = build_tool_defs_for_role(&[]);
+        assert_eq!(all.len(), 21);
+        let filtered = build_tool_defs_for_role(&["read_file".to_string(), "turn.end".to_string()]);
+        assert_eq!(filtered.len(), 2);
+    }
+}

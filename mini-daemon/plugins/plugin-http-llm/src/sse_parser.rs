@@ -1,0 +1,454 @@
+//! Stateful incremental SSE parser for `openai-responses`, `openai-chat-completions`,
+//! and `anthropic-messages`.
+//!
+//! Parses complete lines as each HTTP body chunk arrives, immediately emitting
+//! `{"kind":"reasoning","delta":"..."}` or `{"kind":"text","delta":"..."}` via the
+//! caller-supplied callback while accumulating tool calls and token usage.
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+struct ToolCallAcc {
+    id: String,
+    name: String,
+    args_buf: String,
+}
+
+fn finalize_tool_calls(map: BTreeMap<usize, ToolCallAcc>) -> Vec<Value> {
+    map.into_values()
+        .map(|tc| {
+            let args = serde_json::from_str::<Value>(&tc.args_buf)
+                .unwrap_or_else(|_| json!({ "raw": tc.args_buf }));
+            json!({ "id": tc.id, "name": tc.name, "arguments": args })
+        })
+        .collect()
+}
+
+pub struct SseStreamState {
+    protocol: String,
+    line_buf: Vec<u8>,
+    chunks: Vec<String>,
+    events: Vec<Value>,
+    text: String,
+    reasoning: String,
+    tool_map: BTreeMap<usize, ToolCallAcc>,
+    usage: Value,
+    stop_reason: String,
+}
+
+impl SseStreamState {
+    pub fn new(protocol: impl Into<String>) -> Self {
+        Self {
+            protocol: protocol.into(),
+            line_buf: Vec::new(),
+            chunks: Vec::new(),
+            events: Vec::new(),
+            text: String::new(),
+            reasoning: String::new(),
+            tool_map: BTreeMap::new(),
+            usage: json!({
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+            }),
+            stop_reason: "stop".to_string(),
+        }
+    }
+
+    /// Feed raw HTTP chunk bytes; parses and emits deltas for every completed line immediately.
+    pub fn push_bytes(&mut self, bytes: &[u8], on_delta: &mut impl FnMut(Value)) {
+        self.line_buf.extend_from_slice(bytes);
+        while let Some(pos) = self.line_buf.iter().position(|&b| b == b'\n') {
+            let raw_line: Vec<u8> = self.line_buf.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&raw_line);
+            self.process_line(&line, on_delta);
+        }
+    }
+
+    /// Flush any trailing unterminated line and return the normalized completion payload.
+    pub fn finish(mut self, on_delta: &mut impl FnMut(Value)) -> Value {
+        if !self.line_buf.is_empty() {
+            let tail = std::mem::take(&mut self.line_buf);
+            let line = String::from_utf8_lossy(&tail);
+            self.process_line(&line, on_delta);
+        }
+        let tool_calls = finalize_tool_calls(self.tool_map);
+        json!({
+            "text": self.text,
+            "reasoning": self.reasoning,
+            "toolCalls": tool_calls,
+            "usage": self.usage,
+            "stopReason": self.stop_reason,
+            "chunks": self.chunks,
+            "events": self.events,
+        })
+    }
+
+    fn emit_delta(
+        &mut self,
+        delta: &str,
+        event_type: &str,
+        kind: &str,
+        is_text: bool,
+        on_delta: &mut impl FnMut(Value),
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        if is_text {
+            self.text.push_str(delta);
+            self.chunks.push(delta.to_string());
+        } else {
+            self.reasoning.push_str(delta);
+        }
+        self.events.push(json!({ "type": event_type, "delta": delta }));
+        on_delta(json!({ "kind": kind, "delta": delta }));
+    }
+
+    fn emit_text(&mut self, delta: &str, on_delta: &mut impl FnMut(Value)) {
+        self.emit_delta(delta, "assistant.delta", "text", true, on_delta);
+    }
+
+    fn emit_reasoning(&mut self, delta: &str, on_delta: &mut impl FnMut(Value)) {
+        self.emit_delta(delta, "reasoning.delta", "reasoning", false, on_delta);
+    }
+
+    fn process_line(&mut self, line: &str, on_delta: &mut impl FnMut(Value)) {
+        let trimmed = line.trim();
+        let Some(data) = trimmed.strip_prefix("data:") else {
+            return;
+        };
+        let payload = data.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(payload) else {
+            return;
+        };
+
+        if self.protocol.contains("anthropic") {
+            self.process_anthropic_event(&val, on_delta);
+        } else if self.protocol.contains("responses") {
+            self.process_openai_usage(&val);
+            self.process_responses_event(&val, on_delta);
+        } else {
+            self.process_openai_usage(&val);
+            self.process_chat_completions_event(&val, on_delta);
+        }
+    }
+
+    fn process_openai_usage(&mut self, val: &Value) {
+        if let Some(u) = val.get("usage") {
+            self.usage["inputTokens"] = u
+                .get("prompt_tokens")
+                .or_else(|| u.get("input_tokens"))
+                .cloned()
+                .unwrap_or_else(|| self.usage["inputTokens"].clone());
+            self.usage["outputTokens"] = u
+                .get("completion_tokens")
+                .or_else(|| u.get("output_tokens"))
+                .cloned()
+                .unwrap_or_else(|| self.usage["outputTokens"].clone());
+            if let Some(cached) = u
+                .get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+            {
+                self.usage["cacheReadTokens"] = cached.clone();
+            }
+        }
+    }
+
+    fn process_anthropic_event(&mut self, val: &Value, on_delta: &mut impl FnMut(Value)) {
+        let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "message_start" => {
+                if let Some(u) = val.get("message").and_then(|m| m.get("usage")) {
+                    self.usage["inputTokens"] = u.get("input_tokens").cloned().unwrap_or(json!(0));
+                    self.usage["cacheReadTokens"] = u
+                        .get("cache_read_input_tokens")
+                        .cloned()
+                        .unwrap_or(json!(0));
+                    self.usage["cacheWriteTokens"] = u
+                        .get("cache_creation_input_tokens")
+                        .cloned()
+                        .unwrap_or(json!(0));
+                }
+            }
+            "content_block_start" => {
+                let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(block) = val.get("content_block") {
+                    if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                        let id = block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        self.events
+                            .push(json!({ "type": "tool.started", "id": id, "name": name }));
+                        self.tool_map.insert(
+                            idx,
+                            ToolCallAcc {
+                                id,
+                                name,
+                                args_buf: String::new(),
+                            },
+                        );
+                    }
+                }
+            }
+            "content_block_delta" => {
+                let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(delta) = val.get("delta") {
+                    if let Some(t) = delta.get("text").and_then(Value::as_str) {
+                        self.emit_text(t, on_delta);
+                    } else if let Some(th) = delta.get("thinking").and_then(Value::as_str) {
+                        self.emit_reasoning(th, on_delta);
+                    } else if let Some(part) = delta.get("partial_json").and_then(Value::as_str) {
+                        self.tool_map.entry(idx).or_default().args_buf.push_str(part);
+                    }
+                }
+            }
+            "message_delta" => {
+                if let Some(sr) = val
+                    .get("delta")
+                    .and_then(|d| d.get("stop_reason"))
+                    .and_then(Value::as_str)
+                {
+                    self.stop_reason = sr.to_string();
+                }
+                if let Some(u) = val.get("usage") {
+                    self.usage["outputTokens"] = u
+                        .get("output_tokens")
+                        .cloned()
+                        .unwrap_or_else(|| self.usage["outputTokens"].clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn process_responses_event(&mut self, val: &Value, on_delta: &mut impl FnMut(Value)) {
+        let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "response.output_text.delta" => {
+                if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                    self.emit_text(d, on_delta);
+                }
+            }
+            "response.reasoning_summary_text.delta" | "response.reasoning.delta" => {
+                if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                    self.emit_reasoning(d, on_delta);
+                }
+            }
+            "response.output_item.added" => {
+                if let Some(item) = val.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        let idx =
+                            val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let id = item
+                            .get("call_id")
+                            .or_else(|| item.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        self.events
+                            .push(json!({ "type": "tool.started", "id": id, "name": name }));
+                        self.tool_map.insert(
+                            idx,
+                            ToolCallAcc {
+                                id,
+                                name,
+                                args_buf: String::new(),
+                            },
+                        );
+                    }
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                    self.tool_map.entry(idx).or_default().args_buf.push_str(d);
+                }
+            }
+            "response.function_call_arguments.done" => {
+                let idx = val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let entry = self.tool_map.entry(idx).or_default();
+                if let Some(id) = val.get("call_id").and_then(Value::as_str) {
+                    if entry.id.is_empty() {
+                        entry.id = id.to_string();
+                    }
+                }
+                if let Some(name) = val.get("name").and_then(Value::as_str) {
+                    if entry.name.is_empty() {
+                        entry.name = name.to_string();
+                    }
+                }
+                if let Some(args) = val.get("arguments").and_then(Value::as_str) {
+                    entry.args_buf = args.to_string();
+                }
+            }
+            "response.output_item.done" => {
+                if let Some(item) = val.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        let idx =
+                            val.get("output_index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let entry = self.tool_map.entry(idx).or_default();
+                        if let Some(id) = item
+                            .get("call_id")
+                            .or_else(|| item.get("id"))
+                            .and_then(Value::as_str)
+                        {
+                            if entry.id.is_empty() {
+                                entry.id = id.to_string();
+                            }
+                        }
+                        if let Some(name) = item.get("name").and_then(Value::as_str) {
+                            if entry.name.is_empty() {
+                                entry.name = name.to_string();
+                            }
+                        }
+                        if let Some(args) = item.get("arguments").and_then(Value::as_str) {
+                            if entry.args_buf.is_empty() {
+                                entry.args_buf = args.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            "response.completed" | "response.done" => {
+                if let Some(resp) = val.get("response") {
+                    if let Some(u) = resp.get("usage") {
+                        self.usage["inputTokens"] = u
+                            .get("input_tokens")
+                            .cloned()
+                            .unwrap_or_else(|| self.usage["inputTokens"].clone());
+                        self.usage["outputTokens"] = u
+                            .get("output_tokens")
+                            .cloned()
+                            .unwrap_or_else(|| self.usage["outputTokens"].clone());
+                        if let Some(cached) = u
+                            .get("input_tokens_details")
+                            .and_then(|d| d.get("cached_tokens"))
+                        {
+                            self.usage["cacheReadTokens"] = cached.clone();
+                        }
+                    }
+                    if self.text.is_empty() {
+                        if let Some(ot) = resp.get("output_text").and_then(Value::as_str) {
+                            self.emit_text(ot, on_delta);
+                        }
+                    }
+                    if let Some(outputs) = resp.get("output").and_then(Value::as_array) {
+                        for (idx, item) in outputs.iter().enumerate() {
+                            let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
+                            if itype == "function_call" && self.tool_map.is_empty() {
+                                let id = item
+                                    .get("call_id")
+                                    .or_else(|| item.get("id"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let name = item
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let args = item
+                                    .get("arguments")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("{}")
+                                    .to_string();
+                                self.tool_map.insert(
+                                    idx,
+                                    ToolCallAcc {
+                                        id,
+                                        name,
+                                        args_buf: args,
+                                    },
+                                );
+                            } else if itype == "message" && self.text.is_empty() {
+                                if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                                    for part in parts {
+                                        if let Some(t) = part.get("text").and_then(Value::as_str) {
+                                            self.emit_text(t, on_delta);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !self.tool_map.is_empty() {
+                    self.stop_reason = "tool_use".to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn process_chat_completions_event(
+        &mut self,
+        val: &Value,
+        on_delta: &mut impl FnMut(Value),
+    ) {
+        if let Some(choice) = val
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+        {
+            if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+                self.stop_reason = fr.to_string();
+            }
+            if let Some(delta) = choice.get("delta") {
+                if let Some(r) = delta.get("reasoning_content").and_then(Value::as_str) {
+                    self.emit_reasoning(r, on_delta);
+                }
+                if let Some(c) = delta.get("content").and_then(Value::as_str) {
+                    self.emit_text(c, on_delta);
+                }
+                if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+                    for tc in tcs {
+                        let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let entry = self.tool_map.entry(idx).or_default();
+                        if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                            entry.id = id.to_string();
+                        }
+                        if let Some(f) = tc.get("function") {
+                            if let Some(name) = f.get("name").and_then(Value::as_str) {
+                                entry.name.push_str(name);
+                                self.events.push(json!({
+                                    "type": "tool.started",
+                                    "id": entry.id,
+                                    "name": entry.name,
+                                }));
+                            }
+                            if let Some(args) = f.get("arguments").and_then(Value::as_str) {
+                                entry.args_buf.push_str(args);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Convenience helper parsing a complete SSE buffer via [`SseStreamState`].
+#[cfg(test)]
+pub fn parse_sse_stream(raw: &str, protocol: &str) -> Value {
+    let mut state = SseStreamState::new(protocol);
+    state.push_bytes(raw.as_bytes(), &mut |_| {});
+    state.finish(&mut |_| {})
+}
