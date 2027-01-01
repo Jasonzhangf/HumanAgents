@@ -1,0 +1,409 @@
+//! Single-owner turn outcome settlement for `queue_pump`.
+//!
+//! Guarantees:
+//! - During graceful restart freeze (`restarting_freeze` or `outcome.frozen_for_restart`),
+//!   NEVER writes `task.stopped` / `task.closed` / `task.failed` — keeps task `Running`.
+//! - NEVER prematurely closes a turn that hit `max_steps`, exited empty without progress,
+//!   still awaits human input, or still has live children, pending timers, or running exec jobs.
+
+use crate::boot_recovery::load_pending_timer_task_ids;
+use crate::projection::is_task_archived;
+use crate::runtime::MiniRuntime;
+use crate::turn_loop::MultiTurnOutcome;
+use crate::util::{log_warn, now_ms, now_rfc3339};
+use mini_config::{
+    ErrorRecoveryClass, EventScope, RetryDecisionAction, TaskErrorInfo, TaskSnapshot, TaskStage,
+    TaskStatus,
+};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use tokio::sync::Mutex;
+
+fn append_ev(rt: &MiniRuntime, task_id: &str, kind: &str, data: BTreeMap<String, Value>) {
+    if let Err(err) = rt.store.append_journal_entry(task_id, kind, data) {
+        log_warn(&format!("turn_settlement append {kind} for {task_id}"), err);
+    }
+}
+
+fn has_running_exec_job(rt: &MiniRuntime, task_id: &str) -> bool {
+    rt.exec_jobs
+        .lock()
+        .map(|jobs| {
+            jobs.values()
+                .any(|j| j.task_id == task_id && j.status.eq_ignore_ascii_case("running"))
+        })
+        .unwrap_or(false)
+}
+
+/// Settle a completed `run_multi_turn_agent_with_permits` call cleanly.
+pub async fn settle_dispatched_turn_ok(
+    rt: &MiniRuntime,
+    original_task: TaskSnapshot,
+    outcome: MultiTurnOutcome,
+    cooldowns: &Mutex<BTreeMap<String, u64>>,
+) {
+    // 1. Graceful restart freeze MUST be the very first check: zero WAL/status mutations.
+    if rt.restarting_freeze.load(Ordering::SeqCst) || outcome.frozen_for_restart {
+        return;
+    }
+
+    let task_id = original_task.task_id.clone();
+    cooldowns.lock().await.remove(&task_id);
+
+    let mut latest = rt
+        .store
+        .snapshot()
+        .tasks
+        .get(&task_id)
+        .cloned()
+        .unwrap_or(original_task);
+
+    // 2. Respect explicit tool-driven transitions (`task.close`, `task.handoff`, `pause`).
+    if latest.status != TaskStatus::Running {
+        return;
+    }
+
+    latest.updated_at = now_rfc3339();
+    let final_summary = outcome.final_reply.clone();
+    if !final_summary.is_empty() {
+        latest
+            .extra
+            .insert("summary".to_string(), Value::String(final_summary.clone()));
+    }
+
+    // 3. Explicit user stop (not restart freeze).
+    if outcome.stopped {
+        latest.status = TaskStatus::Stopped;
+        if latest.stage == TaskStage::Closed {
+            latest.stage = TaskStage::Dispatching;
+        }
+        append_ev(rt, &task_id, "task.stopped", BTreeMap::new());
+        commit_and_publish(rt, &latest);
+        return;
+    }
+
+    // 4. Pending human input / approval.
+    if outcome.awaiting_human || latest.pending_ask.is_some() || latest.pending_approval.is_some() {
+        latest.status = TaskStatus::Waiting;
+        latest.stage = TaskStage::WaitingUser;
+        append_ev(rt, &task_id, "task.waiting", BTreeMap::new());
+        commit_and_publish(rt, &latest);
+        return;
+    }
+
+    // 5. Reached per-turn step cap without ending -> continue in next dispatch cycle.
+    if outcome.hit_step_limit {
+        latest.status = TaskStatus::Queued;
+        latest.stage = TaskStage::Dispatching;
+        append_ev(
+            rt,
+            &task_id,
+            "task.queued",
+            BTreeMap::from([("reason".to_string(), json!("continue_after_step_limit"))]),
+        );
+        commit_and_publish(rt, &latest);
+        rt.queue_notify.notify_one();
+        return;
+    }
+
+    // 6. Empty / zero-progress turn MUST NOT falsely close as succeeded.
+    let is_empty_exit = outcome.steps_executed == 0
+        || (outcome.final_reply.trim().is_empty()
+            && outcome.tool_calls_executed == 0
+            && outcome.turn_end_status.is_none());
+    if is_empty_exit {
+        latest.retry_count = latest.retry_count.saturating_add(1);
+        match mini_operators::eval_transient_retry(latest.retry_count) {
+            Ok(out) if out.action != RetryDecisionAction::QuarantineTask => {
+                cooldowns
+                    .lock()
+                    .await
+                    .insert(task_id.clone(), now_ms().saturating_add(5_000));
+                latest.status = TaskStatus::Queued;
+                latest.stage = TaskStage::Dispatching;
+                append_ev(
+                    rt,
+                    &task_id,
+                    "task.retry",
+                    BTreeMap::from([
+                        ("reason".to_string(), json!("empty_turn_output")),
+                        ("attempt".to_string(), json!(latest.retry_count)),
+                    ]),
+                );
+            }
+            _ => {
+                latest.status = TaskStatus::Blocked;
+                latest.stage = TaskStage::BlockedEscalated;
+                latest.last_error = Some(TaskErrorInfo {
+                    code: "empty_turn_output".to_string(),
+                    message: "repeated empty turn output without progress".to_string(),
+                    retryable: true,
+                    recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
+                    extra: BTreeMap::new(),
+                });
+                append_ev(
+                    rt,
+                    &task_id,
+                    "task.blocked",
+                    BTreeMap::from([
+                        ("reason".to_string(), json!("empty_turn_output")),
+                        ("recoveryClass".to_string(), json!("recoverable_infra")),
+                        ("retryable".to_string(), json!(true)),
+                    ]),
+                );
+            }
+        }
+        commit_and_publish(rt, &latest);
+        rt.queue_notify.notify_one();
+        return;
+    }
+
+    // 7. Explicit `turn.end` status handling.
+    let end_st = outcome.turn_end_status.as_deref().unwrap_or("");
+    if matches!(end_st, "blocked" | "needs_human" | "paused") {
+        latest.status = TaskStatus::Blocked;
+        latest.stage = TaskStage::BlockedEscalated;
+        latest.last_error = Some(TaskErrorInfo {
+            code: "task_blocked".to_string(),
+            message: if final_summary.is_empty() {
+                end_st.to_string()
+            } else {
+                final_summary.clone()
+            },
+            retryable: false,
+            recovery_class: Some(ErrorRecoveryClass::RequiresUserDecision),
+            extra: BTreeMap::new(),
+        });
+        append_ev(
+            rt,
+            &task_id,
+            "task.blocked",
+            BTreeMap::from([
+                ("reason".to_string(), json!(final_summary)),
+                ("recoveryClass".to_string(), json!("requires_user_decision")),
+                ("retryable".to_string(), json!(false)),
+            ]),
+        );
+        commit_and_publish(rt, &latest);
+        rt.handoff_completed_child_to_parent(&latest, "blocked", &final_summary);
+        rt.queue_notify.notify_one();
+        return;
+    }
+
+    let is_failed = matches!(end_st, "failed" | "error");
+    if is_failed {
+        latest.status = TaskStatus::Failed;
+        latest.stage = TaskStage::Closed;
+        append_ev(
+            rt,
+            &task_id,
+            "task.closed",
+            BTreeMap::from([("outcome".to_string(), json!("failed"))]),
+        );
+        commit_and_publish(rt, &latest);
+        rt.handoff_completed_child_to_parent(&latest, "failed", &final_summary);
+        rt.queue_notify.notify_one();
+        return;
+    }
+
+    // 8. Live dependency guards: never close while children, timers, or exec jobs are active.
+    let has_live_children = rt.store.snapshot().tasks.values().any(|c| {
+        c.parent_task_id.as_deref() == Some(task_id.as_str())
+            && !is_task_archived(c)
+            && !matches!(
+                c.status,
+                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+            )
+    });
+    let has_pending_timer = load_pending_timer_task_ids(&rt.store).contains(&task_id);
+    let has_exec_job = has_running_exec_job(rt, &task_id);
+    let explicit_wait = matches!(
+        end_st,
+        "in_progress" | "active" | "waiting" | "waiting_children" | "pending" | "running" | "yield"
+    );
+    if has_live_children || has_pending_timer || has_exec_job || explicit_wait {
+        let reason = if !end_st.is_empty() {
+            end_st
+        } else if has_live_children {
+            "waiting_children"
+        } else if has_pending_timer {
+            "waiting_timer"
+        } else {
+            "waiting_managed_exec"
+        };
+        latest.status = TaskStatus::Waiting;
+        latest.stage = TaskStage::WaitingUser;
+        append_ev(
+            rt,
+            &task_id,
+            "task.waiting",
+            BTreeMap::from([("reason".to_string(), json!(reason))]),
+        );
+        commit_and_publish(rt, &latest);
+        return;
+    }
+
+    // 9. Substantive clean completion.
+    latest.status = TaskStatus::Succeeded;
+    latest.stage = TaskStage::Closed;
+    append_ev(
+        rt,
+        &task_id,
+        "task.closed",
+        BTreeMap::from([("outcome".to_string(), json!("succeeded"))]),
+    );
+    commit_and_publish(rt, &latest);
+    rt.handoff_completed_child_to_parent(&latest, "succeeded", &final_summary);
+    rt.queue_notify.notify_one();
+}
+
+/// Settle a failed turn with bounded transient backoff; never mutates state during restart freeze.
+pub async fn settle_dispatched_turn_err(
+    rt: &MiniRuntime,
+    original_task: TaskSnapshot,
+    err_code: &str,
+    err_message: &str,
+    cooldowns: &Mutex<BTreeMap<String, u64>>,
+) {
+    if rt.restarting_freeze.load(Ordering::SeqCst) {
+        return;
+    }
+    let task_id = original_task.task_id.clone();
+    log_warn(&format!("queue_pump task {task_id} failed"), err_message);
+    let mut latest = rt
+        .store
+        .snapshot()
+        .tasks
+        .get(&task_id)
+        .cloned()
+        .unwrap_or(original_task);
+    latest.retry_count = latest.retry_count.saturating_add(1);
+    latest.updated_at = now_rfc3339();
+    latest.last_error = Some(TaskErrorInfo {
+        code: err_code.to_string(),
+        message: err_message.to_string(),
+        retryable: true,
+        recovery_class: Some(ErrorRecoveryClass::RecoverableInfra),
+        extra: BTreeMap::new(),
+    });
+    let retry_plan = match mini_operators::eval_transient_retry(latest.retry_count) {
+        Ok(out) if out.action != RetryDecisionAction::QuarantineTask => Some(out),
+        _ => None,
+    };
+    if let Some(out) = retry_plan {
+        let delay_ms = (out.delay_ms.saturating_mul(2)).clamp(5_000, 30_000);
+        let action_str = match out.action {
+            RetryDecisionAction::FailoverBackend => "failover_backend",
+            _ => "retry_same_backend",
+        };
+        cooldowns
+            .lock()
+            .await
+            .insert(task_id.clone(), now_ms().saturating_add(delay_ms));
+        latest.status = TaskStatus::Queued;
+        latest.stage = TaskStage::Dispatching;
+        append_ev(
+            rt,
+            &task_id,
+            "task.retry",
+            BTreeMap::from([
+                ("attempt".to_string(), json!(latest.retry_count)),
+                ("maxRetries".to_string(), json!(10)),
+                ("delayMs".to_string(), json!(delay_ms)),
+                ("action".to_string(), json!(action_str)),
+                ("error".to_string(), json!(err_message)),
+            ]),
+        );
+        let scope = EventScope::from_project_agent(
+            latest.project_id.as_deref(),
+            Some(&latest.current_owner),
+        );
+        if let Err(pub_err) = rt.sse.publish(
+            "task.retry",
+            scope,
+            &json!({
+                "taskId": task_id,
+                "attempt": latest.retry_count,
+                "maxRetries": 10,
+                "delayMs": delay_ms,
+                "action": action_str,
+                "error": err_message,
+            }),
+        ) {
+            log_warn("publish queue_pump task.retry sse", pub_err);
+        }
+    } else {
+        cooldowns.lock().await.remove(&task_id);
+        latest.status = TaskStatus::Blocked;
+        latest.stage = TaskStage::BlockedEscalated;
+        append_ev(
+            rt,
+            &task_id,
+            "task.blocked",
+            BTreeMap::from([
+                ("reason".to_string(), json!(err_message)),
+                ("recoveryClass".to_string(), json!("recoverable_infra")),
+                ("retryable".to_string(), json!(true)),
+            ]),
+        );
+    }
+    commit_and_publish(rt, &latest);
+    rt.queue_notify.notify_one();
+}
+
+fn commit_and_publish(rt: &MiniRuntime, task: &TaskSnapshot) {
+    rt.store.update_task_in_memory(task.clone());
+    rt.sync_active_tasks_index();
+    rt.publish_task_updated_inline(task);
+}
+
+/// Wait until a task watch channel receives `Stop` or `Freeze`.
+/// Never wakes on `Steer` or channel closure so active turns are not spuriously aborted.
+pub(crate) async fn wait_for_stop_or_freeze(
+    rx: &mut tokio::sync::watch::Receiver<crate::scheduler::TaskSignal>,
+) {
+    use crate::scheduler::TaskSignal;
+    loop {
+        if matches!(*rx.borrow(), TaskSignal::Stop(_) | TaskSignal::Freeze) {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Classify a `Stop`/`Freeze` interruption without marking restart freezes as stopped.
+pub(crate) fn handle_interrupt_signal(
+    rt: &MiniRuntime,
+    task_id: &str,
+    step: usize,
+    sig_rx: &tokio::sync::watch::Receiver<crate::scheduler::TaskSignal>,
+    frozen_for_restart: &mut bool,
+    stopped: &mut bool,
+    compacted_cp_id: &mut Option<String>,
+) {
+    use crate::scheduler::TaskSignal;
+    match sig_rx.borrow().clone() {
+        TaskSignal::Freeze => *frozen_for_restart = true,
+        TaskSignal::Stop(reason) => {
+            if rt.restarting_freeze.load(Ordering::SeqCst) {
+                *frozen_for_restart = true;
+            } else {
+                *stopped = true;
+                *compacted_cp_id = crate::turn_telemetry::commit_fold_checkpoint(
+                    rt,
+                    task_id,
+                    &format!("stopped: {reason}"),
+                    step as u64,
+                );
+            }
+        }
+        TaskSignal::None | TaskSignal::Steer(_) => {
+            if rt.restarting_freeze.load(Ordering::SeqCst) {
+                *frozen_for_restart = true;
+            }
+        }
+    }
+}

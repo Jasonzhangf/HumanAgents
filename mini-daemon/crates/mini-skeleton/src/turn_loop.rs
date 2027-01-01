@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::time::{sleep, Duration};
@@ -88,6 +89,10 @@ pub struct MultiTurnOutcome {
     pub tool_calls_executed: usize,
     pub stopped: bool,
     pub awaiting_human: bool,
+    #[serde(default)]
+    pub frozen_for_restart: bool,
+    #[serde(default)]
+    pub hit_step_limit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_end_status: Option<String>,
     pub compacted_checkpoint_id: Option<String>,
@@ -210,6 +215,8 @@ pub async fn run_multi_turn_agent_with_permits(
     let mut tool_calls_executed = 0usize;
     let mut steps_executed = 0usize;
     let mut stopped = false;
+    let mut frozen_for_restart = false;
+    let mut hit_step_limit = false;
     let mut awaiting_human = false;
     let mut delivered_user_reply = false;
     let mut turn_end_status: Option<String> = None;
@@ -220,14 +227,28 @@ pub async fn run_multi_turn_agent_with_permits(
     let step_limit = if req.max_steps == 0 { usize::MAX } else { req.max_steps };
 
     for step in 0..step_limit {
+        if rt.restarting_freeze.load(Ordering::SeqCst)
+            || matches!(*sig_rx.borrow(), TaskSignal::Freeze)
+        {
+            frozen_for_restart = true;
+            break;
+        }
         rt.scheduler.mark_step(&req.task_id, (step + 1) as u32);
-        // Check mid-run stop / steer signals.
+        // Check mid-run stop / freeze / steer signals.
         if sig_rx.has_changed().unwrap_or(false) {
             let sig = sig_rx.borrow_and_update().clone();
             match sig {
+                TaskSignal::Freeze => {
+                    frozen_for_restart = true;
+                    break;
+                }
                 TaskSignal::Stop(reason) => {
-                    stopped = true;
-                    compacted_cp_id = commit_fold_checkpoint(&rt, &req.task_id, &format!("stopped: {reason}"), step as u64);
+                    if rt.restarting_freeze.load(Ordering::SeqCst) {
+                        frozen_for_restart = true;
+                    } else {
+                        stopped = true;
+                        compacted_cp_id = commit_fold_checkpoint(&rt, &req.task_id, &format!("stopped: {reason}"), step as u64);
+                    }
                     break;
                 }
                 TaskSignal::Steer(note) => {
@@ -304,13 +325,35 @@ pub async fn run_multi_turn_agent_with_permits(
         }
 
         if let Some(d) = req.delay_ms.filter(|d| *d > 0) {
-            sleep(Duration::from_millis(d.min(30_000))).await;
+            tokio::select! {
+                biased;
+                _ = crate::turn_settlement::wait_for_stop_or_freeze(&mut sig_rx) => {
+                    crate::turn_settlement::handle_interrupt_signal(&rt, &req.task_id, step, &sig_rx, &mut frozen_for_restart, &mut stopped, &mut compacted_cp_id);
+                    break;
+                }
+                _ = sleep(Duration::from_millis(d.min(30_000))) => {}
+            }
+        }
+
+        if rt.restarting_freeze.load(Ordering::SeqCst)
+            || matches!(*sig_rx.borrow(), TaskSignal::Freeze)
+        {
+            frozen_for_restart = true;
+            break;
         }
 
         steps_executed += 1;
         let call_started = std::time::Instant::now();
+        let step_res = tokio::select! {
+            biased;
+            _ = crate::turn_settlement::wait_for_stop_or_freeze(&mut sig_rx) => {
+                crate::turn_settlement::handle_interrupt_signal(&rt, &req.task_id, step, &sig_rx, &mut frozen_for_restart, &mut stopped, &mut compacted_cp_id);
+                break;
+            }
+            res = invoke_backend_step(&rt, &pinned, &req, &messages, &system_prefix, step, &scope) => res,
+        };
         let (reply_text, reasoning_text, tool_calls, used_backend, streamed_live, step_meta) =
-            invoke_backend_step(&rt, &pinned, &req, &messages, &system_prefix, step, &scope).await?;
+            step_res?;
         // Reset transient retry/recovery state once a step succeeds.
         if let Some(mut cur) = rt.store.snapshot().tasks.get(&req.task_id).cloned() {
             let had_error_state = cur.retry_count > 0
@@ -428,6 +471,12 @@ pub async fn run_multi_turn_agent_with_permits(
             extra: BTreeMap::new(),
         });
         for tc in tool_calls {
+            if rt.restarting_freeze.load(Ordering::SeqCst)
+                || matches!(*sig_rx.borrow(), TaskSignal::Freeze)
+            {
+                frozen_for_restart = true;
+                break;
+            }
             let known = TOOL_SCHEMA_V2_MANIFEST.iter().any(|t| t.name == tc.name);
             let allowed = known && (role_allowed.is_empty() || role_allowed.contains(&tc.name));
             if !allowed {
@@ -587,15 +636,26 @@ pub async fn run_multi_turn_agent_with_permits(
             Some(&usage_stats),
             last_tool_note.as_deref().or(if reply_text.is_empty() { None } else { Some(&reply_text) }),
         );
+        if frozen_for_restart {
+            break;
+        }
         if ended_turn {
             break;
+        }
+        if req.max_steps > 0 && step + 1 == step_limit {
+            hit_step_limit = true;
         }
     }
 
     drop(active_guard);
 
+    if rt.restarting_freeze.load(Ordering::SeqCst) {
+        frozen_for_restart = true;
+        stopped = false;
+    }
+
     // Wire `ScopedBoardRouteChip` completion auto-mention routing when task exists in store.
-    if !stopped && !awaiting_human {
+    if !stopped && !awaiting_human && !frozen_for_restart {
         if let Some(task_snap) = rt.store.snapshot().tasks.get(&req.task_id).cloned() {
             if let Err(err) = crate::board_ticket::route_swarm_completion(
                 &rt,
@@ -624,6 +684,8 @@ pub async fn run_multi_turn_agent_with_permits(
         tool_calls_executed,
         stopped,
         awaiting_human,
+        frozen_for_restart,
+        hit_step_limit,
         turn_end_status,
         compacted_checkpoint_id: compacted_cp_id,
         pinned_bundle_version: pinned.version.clone(),

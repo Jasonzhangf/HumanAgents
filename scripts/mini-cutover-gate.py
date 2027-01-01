@@ -694,6 +694,7 @@ def run_shadow_gates(binary, golden_dir):
         results.append(("Gate 4: Zero-loss non-terminal recovery", *check_gate4_non_terminal_recovery(base_url, shadow_root, wait_hydration_secs=20)))
         results.append(("Gate 5: Per-project browser coverage", *check_gate5_project_coverage(base_url, golden_rs)))
         results.append(("Gate 7: Cluster, QQBot, plugin-pi retired & plugins health", *check_gate7_cluster_qqbot_plugins(base_url, shadow=True)))
+        results.append(("Gate 9: Sidebar sessions dedup & task-* hidden", *check_gate9_sidebar_sessions_dedup(base_url)))
 
         # Gate 6: Hot boot <2s + graceful SIGTERM while SSE open
         g6_errs = []
@@ -736,6 +737,53 @@ def run_shadow_gates(binary, golden_dir):
     return results
 
 
+def check_gate9_sidebar_sessions_dedup(base_url):
+    """Gate 9: zero duplicate sessionId entries and zero leaked task-* chat sessions."""
+    errs = []
+    try:
+        st, _, body = http_req(f"{base_url}/api/query/agent/sessions", timeout=5)
+        if st != 200:
+            return False, f"/api/query/agent/sessions HTTP {st}"
+        data = json.loads(body)
+    except Exception as e:
+        return False, f"/api/query/agent/sessions err={e}"
+    by_agent = data.get("byAgent") or {}
+    checked_agents = []
+    for ak, sessions in by_agent.items():
+        if not isinstance(sessions, list):
+            continue
+        checked_agents.append(ak)
+        seen = set()
+        for s in sessions:
+            sid = (s.get("sessionId") or "").strip() if isinstance(s, dict) else ""
+            if sid.startswith("task-"):
+                errs.append(f"{ak} leaked internal session {sid}")
+            if sid in seen:
+                errs.append(f"{ak} duplicate sessionId={sid}")
+            seen.add(sid)
+    for ak in checked_agents[:5]:
+        try:
+            q = urllib.parse.urlencode({"agentKey": ak})
+            st, _, body = http_req(f"{base_url}/api/query/agent/sessions?{q}", timeout=5)
+            if st != 200:
+                errs.append(f"agentKey={ak} HTTP {st}")
+                continue
+            one = json.loads(body).get("sessions") or []
+            seen = set()
+            for s in one:
+                sid = (s.get("sessionId") or "").strip() if isinstance(s, dict) else ""
+                if sid.startswith("task-"):
+                    errs.append(f"query {ak} leaked internal session {sid}")
+                if sid in seen:
+                    errs.append(f"query {ak} duplicate sessionId={sid}")
+                seen.add(sid)
+        except Exception as e:
+            errs.append(f"agentKey={ak} err={e}")
+    if errs:
+        return False, "; ".join(errs[:10])
+    return True, f"checked {len(checked_agents)} agents (0 duplicates, 0 task-* leaks)"
+
+
 def run_live_gates(url, golden_dir):
     golden_meta = json.load(open(os.path.join(golden_dir, "meta.json")))
     golden_rs = json.load(open(os.path.join(golden_dir, "runtime-status.json")))
@@ -748,6 +796,7 @@ def run_live_gates(url, golden_dir):
         ("Gate 5: Per-project browser coverage", *check_gate5_project_coverage(url, golden_rs)),
         ("Gate 7: Cluster, QQBot, plugin-pi retired & plugins health", *check_gate7_cluster_qqbot_plugins(url, shadow=False)),
         ("Gate 8: Task recovery & approval integrity", *check_gate8_recovery_and_approval_integrity(url)),
+        ("Gate 9: Sidebar sessions dedup & task-* hidden", *check_gate9_sidebar_sessions_dedup(url)),
     ]
     return results
 

@@ -200,14 +200,17 @@ pub fn build_agent_sessions_query(rt: &MiniRuntime, agent_key: Option<&str>) -> 
         });
     }
     let mut by_agent: Map<String, Value> = Map::new();
-    let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for rec in ledger.sessions.values() {
-        if let Ok(v) = serde_json::to_value(rec) {
-            grouped.entry(rec.agent_key.clone()).or_default().push(v);
+    let agent_keys: std::collections::BTreeSet<String> = ledger
+        .sessions
+        .values()
+        .map(|rec| rec.agent_key.clone())
+        .filter(|ak| !ak.trim().is_empty())
+        .collect();
+    for ak in agent_keys {
+        let sessions = rt.store.list_chat_sessions_for_agent(&ak);
+        if !sessions.is_empty() {
+            by_agent.insert(ak, Value::Array(sessions));
         }
-    }
-    for (ak, list) in grouped {
-        by_agent.insert(ak, Value::Array(list));
     }
     json!({ "ok": true, "byAgent": by_agent })
 }

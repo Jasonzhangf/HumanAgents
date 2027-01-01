@@ -6,6 +6,7 @@
 //! - Drop-in HTTP/SSE gateway & CLI (`serve`, `daemon`, `acp`, `doctor`, etc.)
 
 pub mod board_ticket;
+pub mod boot_recovery;
 pub mod builtin_skills;
 pub mod cli;
 pub mod cluster;
@@ -24,6 +25,7 @@ mod tool_hooks;
 pub mod tool_schemas;
 pub mod tools;
 pub mod turn_loop;
+pub mod turn_settlement;
 pub mod turn_telemetry;
 pub mod util;
 pub mod zterm_relay;

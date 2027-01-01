@@ -16,7 +16,6 @@ use mini_config::{
     TaskSnapshot, TaskStage, TaskStatus, WorkspaceRecord,
 };
 use mini_store::{load_rcc_config, JsonlStore, RuntimeSnapshot};
-use pipeline_runtime::ontology::CompositeChip;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -208,7 +207,8 @@ impl MiniRuntime {
                         crate::projection::fold_legacy_journal_entry,
                     )
                     .map_err(|e| format!("build_hot_snapshot failed: {e}"))?;
-                let (report, resumed_ids) = run_boot_recovery(&mut snap, &store_c, &decl_c)?;
+                let (report, resumed_ids) =
+                    crate::boot_recovery::run_boot_recovery(&mut snap, &store_c, &decl_c)?;
                 Ok::<_, String>((snap, report, resumed_ids))
             })
             .await
@@ -232,7 +232,9 @@ impl MiniRuntime {
                 }
             }
 
-            self.boot_ready.store(true, Ordering::SeqCst);
+            self.full_hydration_complete.store(true, Ordering::SeqCst);
+        crate::boot_recovery::finalize_post_hydration_recovery(self);
+        self.boot_ready.store(true, Ordering::SeqCst);
             let ver = self.bump_tasks_version();
             if let Err(err) = self.sse.publish(
                 "boot.ready",
@@ -293,6 +295,10 @@ impl MiniRuntime {
                             jobs_map.insert(j.job_id.clone(), j);
                         }
                     }
+                    let _interrupted = crate::boot_recovery::mark_interrupted_exec_jobs_on_boot(
+                        &store_aux,
+                        &mut jobs_map,
+                    );
                     Ok::<_, String>((aux, jobs_map))
                 })
                 .await
@@ -333,7 +339,7 @@ impl MiniRuntime {
                         .map(|t| (t.task_id.clone(), t))
                         .collect();
                     let (cold_report, cold_resumed) =
-                        recover_task_map(&mut nt_map, &store_cold, &decl_cold)?;
+                        crate::boot_recovery::recover_task_map(&mut nt_map, &store_cold, &decl_cold)?;
                     let recovered_list: Vec<TaskSnapshot> = nt_map.into_values().collect();
                     Ok::<_, String>((recovered_list, proj_hist, cold_report, cold_resumed))
                 })
@@ -353,7 +359,7 @@ impl MiniRuntime {
                             guard.extend(cold_resumed);
                         }
                         rt_bg.full_hydration_complete.store(true, Ordering::SeqCst);
-                        rt_bg.sync_active_tasks_index();
+                        crate::boot_recovery::finalize_post_hydration_recovery(&rt_bg);
                         let ver = rt_bg.bump_tasks_version();
                         let total_loaded = rt_bg.store.snapshot().tasks.len();
                         if let Err(err) = rt_bg.sse.publish(
@@ -378,10 +384,12 @@ impl MiniRuntime {
                     Ok(Err(err)) => {
                         log_warn("background cold task hydration failed", err);
                         rt_bg.full_hydration_complete.store(true, Ordering::SeqCst);
+                        crate::boot_recovery::finalize_post_hydration_recovery(&rt_bg);
                     }
                     Err(err) => {
                         log_warn("background cold task hydration join failed", err);
                         rt_bg.full_hydration_complete.store(true, Ordering::SeqCst);
+                        crate::boot_recovery::finalize_post_hydration_recovery(&rt_bg);
                     }
                 }
                 eprintln!(
@@ -399,13 +407,16 @@ impl MiniRuntime {
             let mut snap = store_c
                 .build_snapshot_from_disk(crate::projection::fold_legacy_journal_entry)
                 .map_err(|e| format!("rebuild_snapshot failed: {e}"))?;
-            let (report, resumed_ids) = run_boot_recovery(&mut snap, &store_c, &decl_c)?;
+            let (report, resumed_ids) =
+                crate::boot_recovery::run_boot_recovery(&mut snap, &store_c, &decl_c)?;
             let mut jobs_map = BTreeMap::new();
             if let Ok(jobs) = store_c.load_managed_exec_jobs() {
                 for j in jobs {
                     jobs_map.insert(j.job_id.clone(), j);
                 }
             }
+            let _interrupted =
+                crate::boot_recovery::mark_interrupted_exec_jobs_on_boot(&store_c, &mut jobs_map);
             Ok::<_, String>((snap, report, resumed_ids, jobs_map))
         })
         .await
@@ -438,6 +449,8 @@ impl MiniRuntime {
             }
         }
 
+        self.full_hydration_complete.store(true, Ordering::SeqCst);
+        crate::boot_recovery::finalize_post_hydration_recovery(self);
         self.boot_ready.store(true, Ordering::SeqCst);
         let ver = self.bump_tasks_version();
         if let Err(err) = self.sse.publish(
@@ -527,10 +540,10 @@ impl MiniRuntime {
             .values()
             .filter(|t| {
                 !crate::projection::is_task_archived(t)
-                    && !matches!(
+                    && (!matches!(
                         t.status,
                         TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                    )
+                    ) || (t.status == TaskStatus::Stopped && t.stage == TaskStage::Dispatching))
             })
             .map(|t| t.task_id.clone())
             .collect();
@@ -614,6 +627,15 @@ impl MiniRuntime {
         }
         if let Some(parent) = &task.parent_task_id {
             data.insert("parentTaskId".to_string(), json!(parent));
+        }
+        if let Some(pa) = &task.pending_ask {
+            data.insert("pendingAsk".to_string(), json!(pa));
+        }
+        if let Some(pap) = &task.pending_approval {
+            data.insert("pendingApproval".to_string(), json!(pap));
+        }
+        if let Some(le) = &task.last_error {
+            data.insert("lastError".to_string(), json!(le));
         }
         if let Err(err) = self.store.append_journal_entry(&task.task_id, journal_kind, data) {
             log_warn(&format!("append {journal_kind} journal"), err);
@@ -769,6 +791,55 @@ impl MiniRuntime {
             .or_else(|| self.config.ui_root.clone())
     }
 
+    /// Gracefully freeze active tasks before daemon shutdown:
+    /// 1. Set `restarting_freeze = true` and stop `queue_pump` from dispatching new tasks.
+    /// 2. Broadcast `TaskSignal::Freeze` to all active tasks and wait up to `max_wait_ms`.
+    /// 3. Flush `active-tasks-index.json` so every frozen `Running` and paused task loads hot next boot.
+    pub async fn freeze_for_graceful_restart(&self, max_wait_ms: u64) {
+        let t0 = now_ms();
+        self.restarting_freeze.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = self.pump_handle.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        let waiters = self.scheduler.signal_freeze_all();
+        let frozen_count = waiters.len();
+        if !waiters.is_empty() {
+            let mut join_set = tokio::task::JoinSet::new();
+            for (_tid, mut done_rx) in waiters {
+                join_set.spawn(async move {
+                    while !*done_rx.borrow() {
+                        if done_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            let wait_all = async {
+                while let Some(res) = join_set.join_next().await {
+                    if let Err(err) = res {
+                        log_warn("freeze waiter join failed", err);
+                    }
+                }
+            };
+            if tokio::time::timeout(std::time::Duration::from_millis(max_wait_ms), wait_all)
+                .await
+                .is_err()
+            {
+                log_warn(
+                    "graceful restart freeze timeout",
+                    format!("waited {max_wait_ms}ms with {frozen_count} active task(s)"),
+                );
+            }
+        }
+        self.sync_active_tasks_index();
+        eprintln!(
+            "[mini-daemon] graceful restart freeze complete (frozen_active={frozen_count}, waited_ms={})",
+            now_ms().saturating_sub(t0)
+        );
+    }
+
     pub async fn shutdown(&self) {
         self.abort_relay();
         if let Ok(mut guard) = self.lazy_handle.lock() {
@@ -788,114 +859,4 @@ impl MiniRuntime {
         }
         self.plugins.shutdown_all().await;
     }
-}
-
-fn recover_task_map(
-    tasks: &mut BTreeMap<String, TaskSnapshot>,
-    store: &JsonlStore,
-    declarative: &DeclarativeHost,
-) -> Result<(BootRecoveryReport, Vec<String>), String> {
-    let mut report = BootRecoveryReport::default();
-    let mut resumed_ids = Vec::new();
-    let tunables = declarative.snapshot().bundle.tunables.storage_and_boot.clone();
-    let pause = crate::pause_control::reconcile_pause_state_in_store(store, tasks);
-    let gate = crate::pause_control::StartupInferenceGateState::load_from_store(store);
-
-    let chip = mini_operators::boot_reconcile_chip();
-    let policy = mini_operators::BootReconcilePolicy {
-        guard: mini_operators::GuardPolicy {
-            poison_crash_threshold: tunables.poison_pill_crash_threshold,
-            poison_retry_threshold: tunables.poison_pill_retry_threshold,
-            ..mini_operators::DEFAULT_GUARD_POLICY
-        },
-        ..mini_operators::DEFAULT_BOOT_RECONCILE_POLICY
-    };
-
-    let parents_with_live_children: BTreeSet<String> = tasks
-        .values()
-        .filter(|child| {
-            !crate::projection::is_task_archived(child)
-                && !matches!(
-                    child.status,
-                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-                )
-        })
-        .filter_map(|child| child.parent_task_id.clone())
-        .collect();
-
-    for task in tasks.values_mut() {
-        report.scanned_tasks += 1;
-        let archived = crate::projection::is_task_archived(task);
-        let is_terminal = archived
-            || matches!(
-                task.status,
-                TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
-            );
-        if archived {
-            continue;
-        }
-        let ak = crate::pause_control::infer_task_agent_key(task);
-        if pause.is_task_paused(task, &ak) || gate.is_task_gated(&task.task_id) {
-            continue;
-        }
-        let waiting_human = task.status == TaskStatus::Waiting && task.pending_ask.is_some();
-        let outcome = chip
-            .run(
-                &policy,
-                mini_operators::BootReconcileRequest {
-                    is_terminal,
-                    waiting_human,
-                    crash_count: task.crash_count,
-                    retry_count: task.retry_count,
-                    recent_startup_crashes: 0,
-                    task_age_days: 0,
-                    hours_since_compaction: 0,
-                    current_epoch: task.owner_epoch,
-                    last_applied_epoch: task.owner_epoch,
-                },
-            )
-            .map_err(|e| format!("boot_reconcile_chip failed for {}: {e}", task.task_id))?;
-
-        let is_orphan_waiting = task.status == TaskStatus::Waiting
-            && task.pending_ask.is_none()
-            && task.pending_approval.is_none()
-            && !parents_with_live_children.contains(&task.task_id)
-            && !task.directive.trim().is_empty();
-        let is_rec_blocked = crate::queue_pump::is_recoverable_blocked_task(task)
-            && task.crash_count < tunables.poison_pill_crash_threshold;
-
-        // Mutate in memory only so boot recovery never pollutes legacy `tasks/<id>/snapshot.json`.
-        if outcome.quarantine_poison_pill && !is_rec_blocked {
-            task.quarantined = true;
-            task.status = TaskStatus::Blocked;
-            task.stage = TaskStage::BlockedEscalated;
-            task.owner_epoch = outcome.next_epoch.max(task.owner_epoch.saturating_add(1));
-            report.quarantined_tasks.push(task.task_id.clone());
-        } else if !is_terminal
-            && (task.status == TaskStatus::Running
-                || (task.status == TaskStatus::Created && !task.directive.trim().is_empty())
-                || is_orphan_waiting
-                || is_rec_blocked)
-        {
-            if is_rec_blocked {
-                task.retry_count = 0;
-            }
-            task.status = TaskStatus::Queued;
-            task.stage = TaskStage::Dispatching;
-            task.owner_epoch = outcome.next_epoch;
-            report.requeued_tasks += 1;
-            resumed_ids.push(task.task_id.clone());
-        }
-    }
-    Ok((report, resumed_ids))
-}
-
-fn run_boot_recovery(
-    snap: &mut RuntimeSnapshot,
-    store: &JsonlStore,
-    declarative: &DeclarativeHost,
-) -> Result<(BootRecoveryReport, Vec<String>), String> {
-    let (mut report, resumed_ids) = recover_task_map(&mut snap.tasks, store, declarative)?;
-    report.skipped_corrupt_lines = snap.skipped_truncated_tails + snap.corrupt_lines_count;
-    Ok((report, resumed_ids))
 }
