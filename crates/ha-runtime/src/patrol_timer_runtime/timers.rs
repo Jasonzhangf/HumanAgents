@@ -225,22 +225,13 @@ impl KernelRuntime {
             }
         };
         let now = chrono::Utc::now();
-        for mut rec in items {
+        for rec in items {
             let remaining_secs = match chrono::DateTime::parse_from_rfc3339(&rec.fire_at) {
                 Ok(dt) => {
                     let secs = dt
                         .with_timezone(&chrono::Utc)
                         .signed_duration_since(now)
                         .num_seconds();
-                    if secs <= 0 && rec.recurring {
-                        if let Some(ref sched) = rec.schedule {
-                            if let Ok(next_dt) =
-                                ha_operators::patrol_op::compute_next_run_at(sched, now)
-                            {
-                                rec.fire_at = next_dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                            }
-                        }
-                    }
                     secs.max(1) as u64
                 }
                 Err(_) => 1,
@@ -300,6 +291,20 @@ impl KernelRuntime {
                         if !rt.read_exec_pool().pending_timers.contains_key(&rec.timer_id) {
                             return Ok(Inactive);
                         }
+                        // Once enqueued, receipt settlement is independent of slot busy state.
+                        // Busy/paused cannot turn the bounded receipt budget into an infinite wait.
+                        if rec.task_id.is_none() && rt.timer_wake_has_attempt(&rec) {
+                            match rt.settle_agent_timer_wake(&rec, &subject, &notice, chrono::Utc::now().timestamp()) {
+                                Ok(ha_types::TimerWakeAction::Retry | ha_types::TimerWakeAction::Wait) => {
+                                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                                    continue;
+                                }
+                                Ok(_) => return Ok(Sent),
+                                Err(err) => return Err(RetryError {
+                                    code: "timer.delivery".into(), retryable: matches!(err, KernelError::Io(_)), message: err.to_string(),
+                                }),
+                            }
+                        }
                         // A queued sibling may be waiting on this task. Only the scheduler
                         // decides when a bound wake can run alongside other work.
                         let outcome = if let Some(tid) = &rec.task_id {
@@ -347,14 +352,13 @@ impl KernelRuntime {
                                 Ok(
                                     ha_operators::fsm::TimerFireAdmissionAction::DeferBusyOrJitter,
                                 ) => Ok(DeferredBusy),
-                                Ok(ha_operators::fsm::TimerFireAdmissionAction::FireNow) => rt
-                                    .send_agent_comm(
-                                        "timer-wakeup",
-                                        &rec.holder_agent,
-                                        &subject,
-                                        &notice,
-                                    )
-                                    .map(|()| Sent),
+                                Ok(ha_operators::fsm::TimerFireAdmissionAction::FireNow) => {
+                                    match rt.settle_agent_timer_wake(&rec, &subject, &notice, chrono::Utc::now().timestamp()) {
+                                        Ok(ha_types::TimerWakeAction::Retry | ha_types::TimerWakeAction::Wait) => Ok(DeferredBusy),
+                                        Ok(_) => Ok(Sent),
+                                        Err(err) => Err(err),
+                                    }
+                                }
                                 Err(err) => Err(err),
                             }
                         };
@@ -471,6 +475,7 @@ impl KernelRuntime {
                                 "holderAgent": rec.holder_agent,
                                 "taskId": rec.task_id,
                                 "recurring": true,
+                                "wakeStatus": rt.timer_wake_status(&rec),
                             }),
                         );
                         if let Some(next_rec) = next_rec_opt {
@@ -494,6 +499,7 @@ impl KernelRuntime {
                     "holderAgent": rec.holder_agent,
                     "taskId": rec.task_id,
                     "recurring": false,
+                    "wakeStatus": rt.timer_wake_status(&rec),
                 }),
             );
         });
