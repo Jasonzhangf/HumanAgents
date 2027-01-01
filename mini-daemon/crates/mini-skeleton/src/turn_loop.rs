@@ -207,6 +207,7 @@ pub async fn run_multi_turn_agent_with_permits(
     let mut steps_executed = 0usize;
     let mut stopped = false;
     let mut awaiting_human = false;
+    let mut delivered_user_reply = false;
     let mut compacted_cp_id: Option<String> = None;
     let mut usage_stats = StepUsageTelemetry::default();
     let chip = turn_loop_step_chip();
@@ -354,15 +355,14 @@ pub async fn run_multi_turn_agent_with_permits(
 
         if tool_calls.is_empty() {
             if !final_reply.is_empty() {
-                if let Err(err) = rt.store.append_chat_message_envelope(
+                deliver_assistant_chat_message(
+                    &rt,
+                    &scope,
                     &req.agent_key,
                     &req.session_id,
-                    "assistant",
+                    &req.task_id,
                     &final_reply,
-                    Some(&req.task_id),
-                ) {
-                    log_warn("append final assistant chat message", err);
-                }
+                );
             }
             update_task_live_progress(
                 &rt,
@@ -489,6 +489,32 @@ pub async fn run_multi_turn_agent_with_permits(
                 log_warn("publish tool.completed", err);
             }
 
+            if (tc.name == "user.reply" || tc.name == "user.present") && res.ok {
+                delivered_user_reply = true;
+            }
+            if tc.name == "turn.end" && res.ok {
+                let is_interactive = req.role.eq_ignore_ascii_case("explicit")
+                    || req.role.eq_ignore_ascii_case("ceo");
+                if is_interactive && !delivered_user_reply {
+                    if let Some(summary) = tc
+                        .arguments
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        deliver_assistant_chat_message(
+                            &rt,
+                            &scope,
+                            &req.agent_key,
+                            &req.session_id,
+                            &req.task_id,
+                            summary,
+                        );
+                        delivered_user_reply = true;
+                    }
+                }
+            }
             if tc.name == "ask.user" {
                 awaiting_human = true;
             }
@@ -707,32 +733,29 @@ async fn invoke_backend_step(
                     .cloned()
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
-                let mut reasoning_acc = val
+                let initial_reasoning = val
                     .get("reasoning")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let (reasoning_acc, legacy_deltas) = merge_reasoning_events(
+                    initial_reasoning,
+                    val.get("events").and_then(Value::as_array).map(Vec::as_slice),
+                    streamed_live,
+                );
                 if let Some(usage) = val.get("usage") {
                     step_meta.input_tokens = usage.get("inputTokens").and_then(Value::as_u64).unwrap_or(0);
                     step_meta.output_tokens = usage.get("outputTokens").and_then(Value::as_u64).unwrap_or(0);
                     step_meta.cached_input_tokens = usage.get("cacheReadTokens").or_else(|| usage.get("cachedInputTokens")).and_then(Value::as_u64).unwrap_or(0);
                 }
                 step_meta.latency_ms = val.get("durationMs").and_then(Value::as_u64);
-                if let Some(events) = val.get("events").and_then(Value::as_array) {
-                    for ev in events {
-                        let ev_type = ev.get("type").and_then(Value::as_str);
-                        if matches!(ev_type, Some("reasoning.delta" | "reasoning_delta")) {
-                            if let Some(d) = ev.get("delta").and_then(Value::as_str) {
-                                reasoning_acc.push_str(d);
-                            }
-                            if let Err(err) = rt.sse.publish(
-                                "reasoning.delta",
-                                scope.clone(),
-                                &json!({ "taskId": req.task_id, "delta": ev["delta"] }),
-                            ) {
-                                log_warn("publish reasoning.delta", err);
-                            }
-                        }
+                for delta in legacy_deltas {
+                    if let Err(err) = rt.sse.publish(
+                        "reasoning.delta",
+                        scope.clone(),
+                        &json!({ "taskId": req.task_id, "delta": delta }),
+                    ) {
+                        log_warn("publish reasoning.delta", err);
                     }
                 }
                 return Ok((text, reasoning_acc, calls, pid, streamed_live, step_meta));
@@ -774,4 +797,83 @@ async fn invoke_backend_step(
         plugin_id: Some(pinned.bundle.reasoning_dag.default_backend_plugin.clone()),
         message: "no ExecutionBackend plugin loaded".to_string(),
     })
+}
+
+fn deliver_assistant_chat_message(
+    rt: &MiniRuntime,
+    scope: &EventScope,
+    agent_key: &str,
+    session_id: &str,
+    task_id: &str,
+    content: &str,
+) {
+    if let Err(err) = rt
+        .store
+        .append_chat_message_envelope(agent_key, session_id, "assistant", content, Some(task_id))
+    {
+        log_warn("append final assistant chat message", err);
+    }
+    if let Err(err) = rt.sse.publish(
+        "chat.message",
+        scope.clone(),
+        &json!({
+            "agentKey": agent_key,
+            "sessionId": session_id,
+            "taskId": task_id,
+            "role": "assistant",
+            "content": content,
+        }),
+    ) {
+        log_warn("publish chat.message", err);
+    }
+}
+
+/// Deduplicate backend reasoning text and legacy `reasoning.delta` SSE emissions:
+/// only fold `events` deltas when `initial_reasoning` is empty, and only emit legacy
+/// SSE frames when `!streamed_live`.
+fn merge_reasoning_events(
+    mut reasoning_acc: String,
+    events: Option<&[Value]>,
+    streamed_live: bool,
+) -> (String, Vec<Value>) {
+    let should_accumulate = reasoning_acc.is_empty();
+    let mut legacy_deltas = Vec::new();
+    if let Some(list) = events {
+        for ev in list {
+            let ev_type = ev.get("type").and_then(Value::as_str);
+            if matches!(ev_type, Some("reasoning.delta" | "reasoning_delta")) {
+                if should_accumulate {
+                    if let Some(d) = ev.get("delta").and_then(Value::as_str) {
+                        reasoning_acc.push_str(d);
+                    }
+                }
+                if !streamed_live {
+                    legacy_deltas.push(ev["delta"].clone());
+                }
+            }
+        }
+    }
+    (reasoning_acc, legacy_deltas)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_reasoning_events_avoids_doubling_and_skips_legacy_sse_when_streamed() {
+        let events = vec![
+            json!({ "type": "reasoning.delta", "delta": "think-" }),
+            json!({ "type": "reasoning_delta", "delta": "step" }),
+        ];
+        // Populated initial reasoning must NOT be doubled by events.
+        let (acc, sse) = merge_reasoning_events("think-step".to_string(), Some(&events), false);
+        assert_eq!(acc, "think-step");
+        assert_eq!(sse.len(), 2);
+
+        // When streamed live, legacy SSE deltas are suppressed.
+        let (acc_live, sse_live) = merge_reasoning_events(String::new(), Some(&events), true);
+        assert_eq!(acc_live, "think-step");
+        assert!(sse_live.is_empty());
+    }
 }

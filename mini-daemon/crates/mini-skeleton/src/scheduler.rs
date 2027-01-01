@@ -90,7 +90,7 @@ pub struct RunToYieldScheduler {
 
 impl Default for RunToYieldScheduler {
     fn default() -> Self {
-        Self::new(8, 3)
+        Self::new(32, 8)
     }
 }
 
@@ -349,5 +349,18 @@ impl RunToYieldScheduler {
         };
         deque.push_back(item.clone());
         Some(item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_scheduler_limits_match_legacy_concurrency_parity() {
+        let sched = RunToYieldScheduler::default();
+        assert_eq!(sched.global_limit, 32);
+        assert_eq!(sched.project_limit, 8);
+        assert_eq!(sched.global_semaphore().available_permits(), 32);
     }
 }

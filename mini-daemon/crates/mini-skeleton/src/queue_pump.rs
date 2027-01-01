@@ -7,7 +7,7 @@ use crate::runtime::MiniRuntime;
 use crate::scheduler::{SlotPermits, TaskSignal};
 use crate::turn_loop::{run_multi_turn_agent_with_permits, MultiTurnRequest};
 use crate::util::{log_warn, now_ms, now_rfc3339};
-use mini_config::{EventScope, TaskErrorInfo, TaskSnapshot, TaskStage, TaskStatus};
+use mini_config::{TaskErrorInfo, TaskSnapshot, TaskStage, TaskStatus};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -20,6 +20,9 @@ use tokio::time::{interval, Duration};
 const MAX_AUTO_RETRIES: u32 = 3;
 const BACKOFF_MS: &[u64] = &[5_000, 15_000, 45_000];
 const RECONCILE_TICK_SECS: u64 = 2;
+const STALLED_RECONCILE_EVERY_TICKS: u64 = 5;
+const ZOMBIE_RUNNING_STALE_SECS: i64 = 10;
+const IDLE_WAITING_STALE_SECS: i64 = 60;
 
 #[derive(Default)]
 struct PauseState {
@@ -113,25 +116,7 @@ fn infer_agent_and_role(task: &TaskSnapshot) -> (String, String) {
 }
 
 fn publish_task_state(rt: &MiniRuntime, task: &TaskSnapshot) {
-    let ver = rt.bump_tasks_version();
-    let snap = rt.store.snapshot();
-    let all: Vec<_> = snap.tasks.values().collect();
-    let projection = crate::projection::build_ui_projection(&all, ver);
-    if let Err(err) = rt.sse.publish(
-        "task.updated",
-        EventScope::from_project_agent(task.project_id.as_deref(), Some(&task.current_owner)),
-        &json!({
-            "taskId": task.task_id,
-            "status": task.status,
-            "stage": task.stage,
-            "ownerEpoch": task.owner_epoch,
-            "tasksVersion": ver,
-            "task": crate::projection::project_task_for_ui(task),
-            "projection": projection,
-        }),
-    ) {
-        log_warn("queue_pump publish task.updated", err);
-    }
+    rt.publish_task_updated_inline(task);
 }
 
 fn resolve_project_workspace_cwd(rt: &MiniRuntime, project_id: Option<&str>) -> Option<PathBuf> {
@@ -371,15 +356,94 @@ async fn run_one_dispatched_task(
     rt.queue_notify.notify_one();
 }
 
+/// Periodically heal zombie-`Running` tasks (inactive >10s) and wake idle `Waiting`
+/// tasks (no `pending_ask`/`pending_approval`, no live children, stale >60s).
+pub(crate) fn reconcile_stalled_tasks(rt: &MiniRuntime) {
+    let now_utc = chrono::Utc::now();
+    let snap = rt.store.snapshot();
+    let parents_with_live_children: BTreeSet<String> = snap
+        .tasks
+        .values()
+        .filter(|child| {
+            !is_task_archived(child)
+                && !matches!(
+                    child.status,
+                    TaskStatus::Succeeded | TaskStatus::Stopped | TaskStatus::Failed
+                )
+        })
+        .filter_map(|child| child.parent_task_id.clone())
+        .collect();
+
+    let mut reconciled: Vec<(TaskSnapshot, &'static str)> = Vec::new();
+    for task in snap.tasks.values() {
+        if task.quarantined || is_task_archived(task) {
+            continue;
+        }
+        let Ok(updated) = chrono::DateTime::parse_from_rfc3339(&task.updated_at) else {
+            continue;
+        };
+        let age_secs = now_utc
+            .signed_duration_since(updated.with_timezone(&chrono::Utc))
+            .num_seconds();
+        let reason = if task.status == TaskStatus::Running
+            && !rt.scheduler.is_active(&task.task_id)
+            && age_secs > ZOMBIE_RUNNING_STALE_SECS
+        {
+            Some("reconcile_zombie_running")
+        } else if task.status == TaskStatus::Waiting
+            && task.pending_ask.is_none()
+            && task.pending_approval.is_none()
+            && !parents_with_live_children.contains(&task.task_id)
+            && age_secs > IDLE_WAITING_STALE_SECS
+        {
+            Some("reconcile_idle_waiting")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            reconciled.push((task.clone(), reason));
+        }
+    }
+
+    if reconciled.is_empty() {
+        return;
+    }
+    let stamp = now_rfc3339();
+    for (mut task, reason) in reconciled {
+        task.status = TaskStatus::Queued;
+        task.stage = TaskStage::Dispatching;
+        task.updated_at = stamp.clone();
+        rt.store.update_task_in_memory(task.clone());
+        append_lifecycle_event(
+            rt,
+            &task.task_id,
+            "task.queued",
+            BTreeMap::from([("reason".to_string(), json!(reason))]),
+        );
+        publish_task_state(rt, &task);
+    }
+    rt.sync_active_tasks_index();
+    rt.queue_notify.notify_one();
+}
+
 /// Spawn the background reconciliation loop dispatching queued tasks within scheduler bounds.
 pub fn spawn_queue_pump(rt: Arc<MiniRuntime>) -> JoinHandle<()> {
     let cooldowns: Arc<Mutex<BTreeMap<String, u64>>> = Arc::new(Mutex::new(BTreeMap::new()));
     tokio::spawn(async move {
         let mut ticker = interval(Duration::from_secs(RECONCILE_TICK_SECS));
+        let mut tick_count: u64 = 0;
         loop {
             tokio::select! {
                 _ = rt.queue_notify.notified() => {}
-                _ = ticker.tick() => {}
+                _ = ticker.tick() => {
+                    tick_count = tick_count.wrapping_add(1);
+                    if tick_count % STALLED_RECONCILE_EVERY_TICKS == 0
+                        && rt.boot_ready.load(Ordering::SeqCst)
+                        && !rt.restarting_freeze.load(Ordering::SeqCst)
+                    {
+                        reconcile_stalled_tasks(&rt);
+                    }
+                }
             }
             if !rt.boot_ready.load(Ordering::SeqCst) || rt.restarting_freeze.load(Ordering::SeqCst) {
                 continue;
@@ -662,5 +726,88 @@ mod tests {
         let ids: Vec<&str> = ordered.iter().map(|t| t.task_id.as_str()).collect();
         // Round 0: proj-c (resumed), proj-a (newest non-resumed), proj-b; Round 1: a2.
         assert_eq!(ids, vec!["c1", "a1", "b1", "a2"]);
+    }
+
+    #[tokio::test]
+    async fn reconcile_stalled_tasks_heals_zombies_and_wakes_only_idle_waiters() {
+        let root = PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "qp-reconcile-test-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let cfg = MiniRuntimeConfig {
+            data_root: root.clone(),
+            ui_root: None,
+            provider_mode: ProviderMode::FakeEcho,
+            plugins_search_dir: None,
+            auto_load_plugins: false,
+            watch_declarative: false,
+            enable_queue_pump: false,
+        };
+        let rt = MiniRuntime::boot(cfg).await.expect("boot");
+        let old_30s = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+        let old_90s = (chrono::Utc::now() - chrono::Duration::seconds(90)).to_rfc3339();
+
+        // 1. Zombie Running (>10s, inactive) -> Queued
+        let mut zombie = rt
+            .create_task("zombie".into(), "run".into(), Some("p1".into()), None)
+            .expect("zombie");
+        zombie.status = TaskStatus::Running;
+        zombie.stage = TaskStage::Executing;
+        zombie.updated_at = old_30s.clone();
+        rt.store.update_task_in_memory(zombie.clone());
+
+        // 2. Idle Waiting (>60s, no pending_ask, no live child) -> Queued
+        let mut idle_wait = rt
+            .create_task("idle-wait".into(), "run".into(), Some("p1".into()), None)
+            .expect("idle_wait");
+        idle_wait.status = TaskStatus::Waiting;
+        idle_wait.stage = TaskStage::WaitingUser;
+        idle_wait.updated_at = old_90s.clone();
+        rt.store.update_task_in_memory(idle_wait.clone());
+
+        // 3. Waiting with live child (>60s) -> stays Waiting
+        let mut parent_wait = rt
+            .create_task("parent-wait".into(), "run".into(), Some("p1".into()), None)
+            .expect("parent_wait");
+        parent_wait.status = TaskStatus::Waiting;
+        parent_wait.stage = TaskStage::WaitingUser;
+        parent_wait.updated_at = old_90s.clone();
+        rt.store.update_task_in_memory(parent_wait.clone());
+        let mut child = rt
+            .create_task("child".into(), "run".into(), Some("p1".into()), None)
+            .expect("child");
+        child.parent_task_id = Some(parent_wait.task_id.clone());
+        child.status = TaskStatus::Queued;
+        child.updated_at = old_30s;
+        rt.store.update_task_in_memory(child);
+
+        // 4. Waiting with pending_ask (>60s) -> stays Waiting
+        let mut ask_wait = rt
+            .create_task("ask-wait".into(), "run".into(), Some("p1".into()), None)
+            .expect("ask_wait");
+        ask_wait.status = TaskStatus::Waiting;
+        ask_wait.stage = TaskStage::WaitingUser;
+        ask_wait.updated_at = old_90s;
+        ask_wait.pending_ask = Some(mini_config::PendingAsk {
+            question: "confirm?".to_string(),
+            options: Vec::new(),
+            asked_by: Some("p1:explicit".to_string()),
+            multi_select: false,
+            extra: BTreeMap::new(),
+        });
+        rt.store.update_task_in_memory(ask_wait.clone());
+
+        reconcile_stalled_tasks(&rt);
+
+        let snap = rt.store.snapshot();
+        assert_eq!(snap.tasks[&zombie.task_id].status, TaskStatus::Queued);
+        assert_eq!(snap.tasks[&idle_wait.task_id].status, TaskStatus::Queued);
+        assert_eq!(snap.tasks[&parent_wait.task_id].status, TaskStatus::Waiting);
+        assert_eq!(snap.tasks[&ask_wait.task_id].status, TaskStatus::Waiting);
+
+        rt.shutdown().await;
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

@@ -18,6 +18,7 @@ pub mod prompt_builder;
 pub mod queue_pump;
 pub mod runtime;
 pub mod scheduler;
+mod tool_hooks;
 pub mod tool_schemas;
 pub mod tools;
 pub mod turn_loop;
@@ -46,5 +47,5 @@ pub use plugin_host::{
 };
 pub use runtime::{BootRecoveryReport, MiniRuntime, MiniRuntimeConfig};
 pub use scheduler::{ActiveTaskInfo, QueuedChatItem, RunToYieldScheduler, TaskSignal};
-pub use tools::{execute_tool_v2, ToolDispatchResult, ToolExecContext, ToolRuntimeHooks};
+pub use tools::{execute_tool_v2, SpawnChildRequest, ToolDispatchResult, ToolExecContext, ToolRuntimeHooks};
 pub use turn_loop::{run_multi_turn_agent, MultiTurnOutcome, MultiTurnRequest};

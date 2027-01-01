@@ -129,9 +129,19 @@ pub fn tool_parameters_schema(name: &str) -> Value {
             "type": "object",
             "properties": {
                 "title": { "type": "string", "description": "Short child task title." },
-                "directive": { "type": "string", "description": "Full instructions for the spawned child task." },
+                "directive": { "type": "string", "description": "Full instructions for the spawned child task (required, non-empty)." },
                 "projectId": { "type": "string", "description": "Optional target project ID." },
-                "owner": { "type": "string", "description": "Optional assignee agent key." }
+                "owner": { "type": "string", "description": "Optional assignee agent key." },
+                "agentKey": { "type": "string", "description": "Alias for owner agent key." },
+                "subagentRole": { "type": "string", "description": "Optional subagent role (worker, reviewer, auditor)." },
+                "taskKind": { "type": "string", "description": "Optional task kind metadata." },
+                "bugIds": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional linked bug IDs."
+                },
+                "workspaceCwd": { "type": "string", "description": "Optional working directory path." },
+                "sessionId": { "type": "string", "description": "Optional chat session ID." }
             },
             "required": ["title", "directive"]
         }),
