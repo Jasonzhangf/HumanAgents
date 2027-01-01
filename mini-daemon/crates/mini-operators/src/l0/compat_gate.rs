@@ -1,18 +1,21 @@
 // @chip:circuit-pure
 //! L0 SemVer protocol & capability Fail-Closed negotiation chip.
 //!
-//! Rejects protocol major mismatch, out-of-range `[min_kernel_compat, max_kernel_compat]`,
-//! or missing required capabilities (returning structured `CompatNegotiationResult`).
+//! Delegates strict SemVer parsing, capability bitmask encoding, and
+//! protocol/kernel/capability negotiation to `pipeline_runtime::operators::compat`.
 
 use mini_config::{
     CompatHandshake, CompatManifest, CompatNegotiationResult, CompatNegotiationStatus, SemVer,
     KERNEL_PROTOCOL_MAJOR, KERNEL_PROTOCOL_MINOR, KERNEL_VERSION,
 };
 use pipeline_runtime::operators::{
-    cmp::{eq, ge, le, lt},
+    cmp::eq,
+    compat::{
+        self as core_compat, CompatPolicy as CoreCompatPolicy, CompatRequest as CoreCompatRequest,
+        CompatVerdict, SemVer as CoreSemVer,
+    },
     logic::{and, not, or},
     mux::{mux2, mux2_owned, require},
-    parse_gate::parse_semver_core,
 };
 
 /// Cold policy governing kernel SemVer compatibility negotiation.
@@ -70,36 +73,77 @@ impl CompatWire {
     }
 }
 
-/// Pure helper converting `parse_semver_core` result into `mini_config::SemVer`.
-pub fn parse_semver_strict(raw: &str) -> Result<SemVer, &'static str> {
-    parse_semver_core(raw).and_then(|(maj, min, pat)| {
-        let maj_u32 = u32::try_from(maj).map_err(|_| "PARSE_SEMVER_OVERFLOW")?;
-        let min_u32 = u32::try_from(min).map_err(|_| "PARSE_SEMVER_OVERFLOW")?;
-        let pat_u32 = u32::try_from(pat).map_err(|_| "PARSE_SEMVER_OVERFLOW")?;
-        Ok(SemVer::new(maj_u32, min_u32, pat_u32))
-    })
+const MAX_SEMVER: CoreSemVer = CoreSemVer::new(u32::MAX, u32::MAX, u32::MAX);
+
+#[inline(always)]
+const fn to_core_semver(v: SemVer) -> CoreSemVer {
+    CoreSemVer::new(v.major, v.minor, v.patch)
 }
 
-/// Encode string capabilities into a 64-bit mask against a static capability catalog.
+#[inline(always)]
+fn eval_core_verdict(
+    policy: &CompatPolicy,
+    min_kernel: SemVer,
+    max_kernel: Option<SemVer>,
+    plugin_major: u32,
+    plugin_minor: u32,
+    provided_caps: u64,
+    required_caps: u64,
+) -> Result<CompatVerdict, &'static str> {
+    let core_policy = CoreCompatPolicy {
+        protocol_major: policy.protocol_major,
+        min_protocol_minor: 0,
+        max_protocol_minor: policy.protocol_minor,
+        min_kernel: to_core_semver(min_kernel),
+        max_kernel: max_kernel.map(to_core_semver).unwrap_or(MAX_SEMVER),
+        required_capabilities: required_caps,
+    };
+    let req = CoreCompatRequest {
+        protocol_major: plugin_major,
+        protocol_minor: plugin_minor,
+        kernel: to_core_semver(policy.kernel_version),
+        provided_capabilities: provided_caps,
+    };
+    core_compat::negotiate_compat(&core_policy, &req)
+}
+
+/// Pure helper converting `core_compat::parse_semver_strict` into `mini_config::SemVer`.
+pub fn parse_semver_strict(raw: &str) -> Result<SemVer, &'static str> {
+    core_compat::parse_semver_strict(raw)
+        .map(|v| SemVer::new(v.major, v.minor, v.patch))
+        .map_err(|err| mux2(eq(err, "COMPAT_SEMVER_OVERFLOW"), "PARSE_SEMVER_OVERFLOW", err))
+}
+
+/// Encode string capabilities (trimmed, ASCII case-insensitive) into a 64-bit mask.
 pub fn encode_capability_mask(caps: &[String], catalog: &[&str]) -> u64 {
-    caps.iter().fold(0u64, |acc, cap| {
-        let pos = catalog
-            .iter()
-            .position(|entry| entry.eq_ignore_ascii_case(cap.trim()));
-        let bit = pos
-            .filter(|&i| i < 64)
-            .map(|i| 1u64 << i)
-            .unwrap_or(0u64);
-        acc | bit
-    })
+    let lower_catalog_owned: Vec<String> = catalog.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
+    let lower_catalog: Vec<&str> = lower_catalog_owned.iter().map(String::as_str).collect();
+    let lower_caps: Vec<String> = caps.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
+    core_compat::encode_capability_mask(&lower_caps, &lower_catalog)
 }
 
 /// Step 1: Verify protocol major match and monotonic minor version compatibility.
 pub fn compat_check_protocol(policy: &CompatPolicy, wire: CompatWire) -> Result<CompatWire, String> {
-    let major_ok = eq(wire.plugin_major, policy.protocol_major);
-    let minor_ok = le(wire.plugin_minor, policy.protocol_minor);
-    require(major_ok, "COMPAT_PROTOCOL_MAJOR_MISMATCH").map_err(str::to_string)?;
-    require(minor_ok, "COMPAT_PROTOCOL_MINOR_UNSUPPORTED").map_err(str::to_string)?;
+    let verdict = eval_core_verdict(
+        policy,
+        wire.min_kernel,
+        Some(wire.min_kernel),
+        wire.plugin_major,
+        wire.plugin_minor,
+        0,
+        0,
+    )
+    .map_err(str::to_string)?;
+    require(
+        not(eq(verdict, CompatVerdict::ProtocolMajorMismatch)),
+        "COMPAT_PROTOCOL_MAJOR_MISMATCH",
+    )
+    .map_err(str::to_string)?;
+    require(
+        not(eq(verdict, CompatVerdict::ProtocolMinorUnsupported)),
+        "COMPAT_PROTOCOL_MINOR_UNSUPPORTED",
+    )
+    .map_err(str::to_string)?;
     Ok(wire)
 }
 
@@ -108,15 +152,18 @@ pub fn compat_check_kernel_range(
     policy: &CompatPolicy,
     wire: CompatWire,
 ) -> Result<CompatWire, String> {
-    let min_ok = ge(policy.kernel_version, wire.min_kernel);
-    let max_ok = wire
-        .max_kernel
-        .is_none_or(|upper| le(policy.kernel_version, upper));
-    let bounds_ok = wire
-        .max_kernel
-        .is_none_or(|upper| not(lt(upper, wire.min_kernel)));
+    let verdict = eval_core_verdict(
+        policy,
+        wire.min_kernel,
+        wire.max_kernel,
+        policy.protocol_major,
+        policy.protocol_minor,
+        0,
+        0,
+    )
+    .map_err(|_| "COMPAT_KERNEL_VERSION_OUT_OF_RANGE".to_string())?;
     require(
-        and(bounds_ok, and(min_ok, max_ok)),
+        not(eq(verdict, CompatVerdict::KernelOutOfRange)),
         "COMPAT_KERNEL_VERSION_OUT_OF_RANGE",
     )
     .map_err(str::to_string)?;
@@ -129,8 +176,7 @@ pub fn compat_check_capabilities(
     mut wire: CompatWire,
 ) -> Result<CompatWire, String> {
     let required = policy.required_caps_mask | wire.required_caps_mask;
-    let missing_mask = required & !wire.provided_caps_mask;
-    let has_missing = missing_mask != 0;
+    let has_missing = core_compat::missing_capabilities_mask(required, wire.provided_caps_mask) != 0;
     let rejected = and(has_missing, policy.fail_closed_on_missing_cap);
     require(not(rejected), "COMPAT_MISSING_REQUIRED_CAPABILITY").map_err(str::to_string)?;
     wire.status = mux2(
@@ -175,61 +221,70 @@ pub fn negotiate_compat_manifest(
         .map(parse_semver_strict)
         .transpose();
 
-    let pair_res = min_res.and_then(|min_v| max_res.map(|max_v| (min_v, max_v)));
-    pair_res
+    min_res
+        .and_then(|min_v| max_res.map(|max_v| (min_v, max_v)))
         .map(|(min_v, max_v)| {
             let missing_capabilities: Vec<String> = required_caps
                 .iter()
                 .filter(|req| {
-                    not(manifest
-                        .capability_set
-                        .iter()
-                        .any(|cap| cap.eq_ignore_ascii_case(req.trim())))
+                    let trimmed = req.trim();
+                    let present = manifest.capability_set.iter().fold(false, |acc, cap| {
+                        or(acc, cap.eq_ignore_ascii_case(trimmed))
+                    });
+                    not(present)
                 })
                 .map(|s| (*s).to_string())
                 .collect();
             let granted_capabilities: Vec<String> = manifest.capability_set.clone();
+            let required_flag = u64::from(not(missing_capabilities.is_empty()));
 
-            let major_mismatch = not(eq(manifest.protocol_major, policy.protocol_major));
-            let minor_too_new = not(le(manifest.protocol_minor, policy.protocol_minor));
-            let min_fail = not(ge(policy.kernel_version, min_v));
-            let max_fail = max_v.is_some_and(|upper| not(le(policy.kernel_version, upper)));
-            let range_inverted = max_v.is_some_and(|upper| lt(upper, min_v));
-            let kernel_fail = or(range_inverted, or(min_fail, max_fail));
-            let caps_missing = not(missing_capabilities.is_empty());
+            let verdict = eval_core_verdict(
+                policy,
+                min_v,
+                max_v,
+                manifest.protocol_major,
+                manifest.protocol_minor,
+                0,
+                required_flag,
+            )
+            .unwrap_or(CompatVerdict::KernelOutOfRange);
+
+            let is_major = eq(verdict, CompatVerdict::ProtocolMajorMismatch);
+            let is_minor = eq(verdict, CompatVerdict::ProtocolMinorUnsupported);
+            let is_kernel = eq(verdict, CompatVerdict::KernelOutOfRange);
+            let is_caps = eq(verdict, CompatVerdict::MissingCapabilities);
 
             let status = mux2(
-                or(major_mismatch, minor_too_new),
+                is_major,
                 CompatNegotiationStatus::IncompatibleProtocolMajor,
                 mux2(
-                    kernel_fail,
-                    CompatNegotiationStatus::IncompatibleKernelVersion,
+                    is_minor,
+                    CompatNegotiationStatus::IncompatibleProtocolMajor,
                     mux2(
-                        caps_missing,
-                        CompatNegotiationStatus::DegradedCapabilities,
-                        CompatNegotiationStatus::Compatible,
+                        is_kernel,
+                        CompatNegotiationStatus::IncompatibleKernelVersion,
+                        mux2(
+                            is_caps,
+                            CompatNegotiationStatus::DegradedCapabilities,
+                            CompatNegotiationStatus::Compatible,
+                        ),
                     ),
                 ),
             );
-            let compatible = and(
-                eq(status, CompatNegotiationStatus::Compatible),
-                true,
-            ) || and(
-                eq(status, CompatNegotiationStatus::DegradedCapabilities),
-                not(policy.fail_closed_on_missing_cap),
-            );
+            let compatible = eq(verdict, CompatVerdict::Compatible)
+                || and(is_caps, not(policy.fail_closed_on_missing_cap));
             let reason = mux2_owned(
                 compatible,
                 None,
                 Some(
                     mux2(
-                        major_mismatch,
+                        is_major,
                         "protocol major mismatch",
                         mux2(
-                            minor_too_new,
+                            is_minor,
                             "protocol minor newer than kernel",
                             mux2(
-                                kernel_fail,
+                                is_kernel,
                                 "kernel version outside [min_kernel_compat, max_kernel_compat]",
                                 "missing required capabilities",
                             ),

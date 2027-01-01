@@ -19,3 +19,63 @@ node "$ROOT/scripts/chip-freeze-gate.mjs" "$@"
 node "$ROOT/scripts/slow-evolution-gate.mjs" "$@"
 node "$ROOT/scripts/permission-tool-gate.mjs" --staged
 node "$ROOT/scripts/quality-gates.mjs"
+
+run_nn_code_check() {
+  local nn_scope="$1"
+  local nn_config="$2"
+  local nn_bin=""
+
+  if command -v nn-code >/dev/null 2>&1; then
+    nn_bin="$(command -v nn-code)"
+  elif [ -x "$HOME/.local/bin/nn-code" ]; then
+    nn_bin="$HOME/.local/bin/nn-code"
+  else
+    if [ "${NN_CODE_REQUIRED:-0}" = "1" ]; then
+      echo "[pre-commit] nn-code not installed and NN_CODE_REQUIRED=1" >&2
+      exit 1
+    fi
+    echo "[pre-commit] nn-code not installed, skipping local AST/flow check" >&2
+    return 0
+  fi
+
+  local nn_out=""
+  local nn_rc=0
+  set +e
+  if [ -n "$nn_scope" ]; then
+    nn_out="$("$nn_bin" check --repo "$ROOT" --staged --scope "$nn_scope" --config "$nn_config" --compact 2>&1)"
+  else
+    nn_out="$("$nn_bin" check --repo "$ROOT" --staged --config "$nn_config" --compact 2>&1)"
+  fi
+  nn_rc=$?
+  set -e
+
+  case "$nn_rc" in
+    0)
+      return 0
+      ;;
+    1|4)
+      printf '%s\n' "$nn_out" >&2
+      exit "$nn_rc"
+      ;;
+    2)
+      echo "[pre-commit] nn-code check incomplete (RC=2); gaps detected:" >&2
+      printf '%s\n' "$nn_out" >&2
+      if [ "${NN_CODE_CHECK_STRICT_INCOMPLETE:-0}" = "1" ]; then
+        exit 2
+      fi
+      return 0
+      ;;
+    *)
+      printf '%s\n' "$nn_out" >&2
+      exit "$nn_rc"
+      ;;
+  esac
+}
+
+if [ -f "$ROOT/mini-daemon/.nncode/checks.toml" ] && [ -n "$(git -C "$ROOT" diff --cached --name-only -- mini-daemon)" ]; then
+  run_nn_code_check "mini-daemon" "mini-daemon/.nncode/checks.toml"
+fi
+
+if [ -f "$ROOT/.nncode/checks.toml" ] && [ -n "$(git -C "$ROOT" diff --cached --name-only -- . ':(exclude)mini-daemon')" ]; then
+  run_nn_code_check "" ".nncode/checks.toml"
+fi

@@ -1,17 +1,17 @@
 // @chip:circuit-pure
 //! L0 canonical actor/project/session attribution and scope boundary check chip.
 //!
-//! Uses `pipeline_runtime::operators::{identity, parse_gate, logic, mux, cmp}`.
+//! Uses `pipeline_runtime::operators::{identity, parse_gate, logic, cmp}`.
 
 use mini_config::{SidecarPrefixTarget, ENTITY_ALIASES, SIDECAR_METHOD_PREFIXES};
 use pipeline_runtime::operators::{
     cmp::eq,
-    identity::{canonical_key, key_eq, AliasRow},
-    logic::{and, not, or},
-    mux::{mux2, require},
-    parse_gate::{
-        path_within_prefixes, prefix_route_lut, split_kv_pair, strip_prefix_gate, PrefixRouteRow,
+    identity::{
+        canonical_key, check_external_suffix_boundary, key_eq, split_scoped_key,
+        validate_non_empty_trimmed, AliasRow,
     },
+    logic::or,
+    parse_gate::{path_within_prefixes, prefix_route_lut, strip_prefix_gate, PrefixRouteRow},
 };
 
 /// Cold policy for identity canonicalization and scope boundary checks.
@@ -64,18 +64,20 @@ pub fn scope_check_boundary<'a>(
     policy: &ScopePolicy,
     mut wire: ScopeWire<'a>,
 ) -> Result<ScopeWire<'a>, String> {
-    let actor = wire.actor.trim();
-    let project = wire.project_id.trim();
-    require(not(actor.is_empty()), "SCOPE_ACTOR_EMPTY").map_err(str::to_string)?;
-    require(not(project.is_empty()), "SCOPE_PROJECT_EMPTY").map_err(str::to_string)?;
-
-    let targets_implicit = actor.ends_with(policy.implicit_role_suffix);
-    let external_channel = or(wire.is_external, key_eq(wire.channel, policy.external_channel));
-    let forbidden_implicit = and(external_channel, targets_implicit);
-    require(not(forbidden_implicit), "SCOPE_EXTERNAL_IMPLICIT_FORBIDDEN")
+    let actor = validate_non_empty_trimmed(wire.actor, "SCOPE_ACTOR_EMPTY")
         .map_err(str::to_string)?;
+    validate_non_empty_trimmed(wire.project_id, "SCOPE_PROJECT_EMPTY")
+        .map_err(str::to_string)?;
+    let external_channel = or(wire.is_external, key_eq(wire.channel, policy.external_channel));
+    check_external_suffix_boundary(
+        actor,
+        policy.implicit_role_suffix,
+        external_channel,
+        "SCOPE_EXTERNAL_IMPLICIT_FORBIDDEN",
+    )
+    .map_err(str::to_string)?;
 
-    wire.scope_valid = mux2(not(forbidden_implicit), true, false);
+    wire.scope_valid = true;
     Ok(wire)
 }
 
@@ -94,7 +96,7 @@ pub fn scope_route_sidecar_method(
 
 /// Split `<project>:<role>` agent keys into `(project, role)` deterministically.
 pub fn scope_split_agent_key(agent_key: &str) -> Result<(&str, &str), &'static str> {
-    split_kv_pair(agent_key, ':')
+    split_scoped_key(agent_key, ':')
 }
 
 /// Verify actor belongs to target project (`global:ceo` or exact matching project prefix).

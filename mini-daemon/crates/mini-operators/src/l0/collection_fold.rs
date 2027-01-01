@@ -1,13 +1,13 @@
 // @chip:circuit-pure
 //! L0 collection dedup, ranking, filtering, pagination, and snapshot diff chip.
 //!
-//! Uses `pipeline_runtime::operators::{fold, ring_dedup, arith}`.
+//! Uses `pipeline_runtime::operators::{fold, ring_dedup}`.
 
 use pipeline_runtime::operators::{
-    arith::clamp_u64,
     fold::{
-        coalesce_by_key, diff_keyed_snapshots, filter_rank_indices, fold_bools, paginate_slice,
-        prioritize_and_take, topk_indices_by, KeyedDiffEntry, LaneFold, PageSlice,
+        clamp_page_query, coalesce_by_key, diff_keyed_snapshots, filter_rank_indices, fold_bools,
+        paginate_clamped, prioritize_and_take, topk_indices_by, KeyedDiffEntry, LaneFold,
+        PageLimitPolicy, PageSlice,
     },
     ring_dedup::{idempotent_marker_classify, idempotent_seen_check, ring_slot_next, MarkerClass},
 };
@@ -25,6 +25,14 @@ pub const DEFAULT_COLLECTION_POLICY: CollectionPolicy = CollectionPolicy {
     max_limit: 500,
     dedup_ring_capacity: 256,
 };
+
+#[inline(always)]
+fn page_limit_policy(policy: &CollectionPolicy) -> PageLimitPolicy {
+    PageLimitPolicy {
+        default_limit: policy.default_limit.max(1),
+        max_limit: policy.max_limit.max(1),
+    }
+}
 
 /// Compact `Copy` wire for pagination & query cursor clamping (`<= 64` bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,21 +64,17 @@ impl PageQueryWire {
 
 /// Clamp pagination offset/limit against cold `CollectionPolicy`.
 pub fn fold_clamp_page(policy: &CollectionPolicy, mut wire: PageQueryWire) -> PageQueryWire {
-    let raw_limit = u64::from(wire.requested_limit);
-    let fallback_limit = u64::from(policy.default_limit.max(1));
-    let effective = pipeline_runtime::operators::mux::mux2(
-        raw_limit == 0,
-        fallback_limit,
-        raw_limit,
+    let limits = page_limit_policy(policy);
+    let bounds = clamp_page_query(
+        &limits,
+        wire.total_items,
+        wire.requested_offset,
+        wire.requested_limit,
     );
-    let limit = clamp_u64(effective, 1, u64::from(policy.max_limit.max(1)));
-    let offset = wire.requested_offset.min(wire.total_items);
-    let end = offset.saturating_add(limit).min(wire.total_items);
-    let has_more = end < wire.total_items;
-    wire.clamped_offset = offset;
-    wire.clamped_limit = limit as u32;
-    wire.has_more = has_more;
-    wire.next_offset = has_more.then_some(end);
+    wire.clamped_offset = bounds.clamped_offset;
+    wire.clamped_limit = bounds.clamped_limit;
+    wire.has_more = bounds.has_more;
+    wire.next_offset = bounds.next_offset;
     wire
 }
 
@@ -81,11 +85,8 @@ pub fn fold_paginate<'a, T>(
     offset: usize,
     limit: usize,
 ) -> PageSlice<'a, T> {
-    let clamped = fold_clamp_page(
-        policy,
-        PageQueryWire::new(items.len() as u64, offset as u64, limit as u32),
-    );
-    paginate_slice(items, clamped.clamped_offset as usize, clamped.clamped_limit as usize)
+    let limits = page_limit_policy(policy);
+    paginate_clamped(&limits, items, offset, limit)
 }
 
 /// Deduplicate items by key keeping first-seen order and merging duplicates.

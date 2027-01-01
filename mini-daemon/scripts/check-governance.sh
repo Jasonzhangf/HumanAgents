@@ -121,8 +121,14 @@ echo "[OK] appsdk verify passed"
 # 7. nn-code incremental/repo check (if installed)
 if [[ -x "${NN_CODE}" ]]; then
   echo "[governance] running nn-code check..."
+  GIT_ROOT="$(git -C "${ROOT}" rev-parse --show-toplevel 2>/dev/null || echo "${ROOT}")"
   set +e
-  nn_out="$("${NN_CODE}" check --repo "${ROOT}" --compact 2>&1)"
+  if [[ "${GIT_ROOT}" != "${ROOT}" && "${ROOT}" == "${GIT_ROOT}/"* ]]; then
+    REL_SCOPE="${ROOT#${GIT_ROOT}/}"
+    nn_out="$("${NN_CODE}" check --repo "${GIT_ROOT}" --scope "${REL_SCOPE}" --config "${REL_SCOPE}/.nncode/checks.toml" --all-files --max-steps 256 --compact 2>&1)"
+  else
+    nn_out="$("${NN_CODE}" check --repo "${ROOT}" --config ".nncode/checks.toml" --all-files --max-steps 256 --compact 2>&1)"
+  fi
   nn_rc=$?
   set -e
   case "${nn_rc}" in

@@ -29,8 +29,8 @@ license = "MIT"
 [workspace.dependencies]
 # Pinned AppSDK symbolic substrate (zero dependency on ../crates/ha-*)
 appsdk-table-engine = { git = "https://github.com/Jasonzhangf/routecodex.git", rev = "c1a255e95c34f57a87df61ed36e4897f766c4b09" }
-pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b" }
-appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b" }
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c3063eaeecfde9c9cf684356de8f10a589c54709" }
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c3063eaeecfde9c9cf684356de8f10a589c54709" }
 
 # Core serialization, async runtime, HTTP/SSE, Wasm sandbox, and lock-free state
 serde = { version = "1.0", features = ["derive"] }
