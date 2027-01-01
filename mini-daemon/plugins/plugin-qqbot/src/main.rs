@@ -279,7 +279,17 @@ async fn handle_method(
 async fn main() -> std::io::Result<()> {
     let data_root = resolve_data_root(&json!({}));
     let config = RuntimeConfig::from_env(&data_root);
+    let state_dir = config.state_dir.clone();
     let state = Arc::new(Mutex::new(SharedQqState::new(config)));
+    let disable_autostart = std::env::var("HA_QQBOT_DISABLE_AUTOSTART").as_deref() == Ok("1");
+    let in_rehearsal = !std::env::var("HA_REHEARSAL_MODE").unwrap_or_default().is_empty();
+    if !disable_autostart && !in_rehearsal {
+        if let Ok(creds) = load_active_credentials(&state_dir) {
+            if let Err(err) = spawn_gateway(&state, creds) {
+                eprintln!("[plugin-qqbot] auto-start gateway failed: {err}");
+            }
+        }
+    }
     let meta = build_meta(
         "plugin-qqbot",
         "0.2.0",

@@ -136,12 +136,7 @@ pub fn decode_tool_names_in_response(
         decode_tool_calls_in_slice(arr, wire_to_internal);
     }
     if let Some(events) = parsed.get_mut("events").and_then(Value::as_array_mut) {
-        for ev in events {
-            if let Some(raw_name) = ev.get("name").and_then(Value::as_str).map(str::to_string) {
-                let decoded = decode_wire_tool_name(&raw_name, wire_to_internal);
-                ev["name"] = json!(decoded);
-            }
-        }
+        decode_tool_calls_in_slice(events, wire_to_internal);
     }
 }
 

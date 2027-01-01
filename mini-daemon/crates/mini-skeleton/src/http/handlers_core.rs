@@ -147,7 +147,13 @@ fn get_snapshot_response<T: serde::Serialize>(
 }
 
 pub async fn list_tasks(State(rt): State<Arc<MiniRuntime>>) -> Json<Value> {
-    list_snapshot_response(&rt, "tasks", |s| s.tasks.values().cloned().collect())
+    list_snapshot_response(&rt, "tasks", |s| {
+        s.tasks
+            .values()
+            .filter(|t| !crate::projection::is_phantom_uncreated_task(t))
+            .cloned()
+            .collect()
+    })
 }
 
 pub async fn create_task(

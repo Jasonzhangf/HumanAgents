@@ -104,6 +104,8 @@ pub fn build_app_router(runtime: Arc<MiniRuntime>) -> Router {
         .route("/api/qqbot/status", get(compat::qqbot_status))
         .route("/api/qqbot/inbound", post(plugins::qqbot_inbound))
         .route("/api/patrol/status", get(plugins::patrol_status))
+        .route("/api/patrol/jobs", get(compat::list_patrol_jobs))
+        .route("/api/timers", get(compat::list_timers))
         .route("/api/patrol/fire", post(compat::patrol_fire))
         .route("/api/patrol/{project_id}/receive", post(parity::patrol_receive))
         .route("/api/patrol/events", get(parity::patrol_events).post(parity::patrol_events))

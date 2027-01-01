@@ -62,6 +62,15 @@ pub fn sanitize_provider_pool(rt: &MiniRuntime) -> (Vec<Value>, Map<String, Valu
     (list, map)
 }
 
+/// Read a JSON array file from disk, falling back to an empty vec if absent or invalid.
+pub(crate) fn read_json_array_file(path: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
 /// Exact legacy parity payload for `GET /api/runtime/status`.
 pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>) -> Value {
     let include_tasks = q.get("includeTasks").map(|s| s == "true" || s == "1").unwrap_or(false);
@@ -77,6 +86,23 @@ pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>)
     let (providers_vec, _) = sanitize_provider_pool(rt);
     let pause_state = rt.load_inference_pause_state();
     let startup_gate = rt.load_startup_gate_state();
+    let runtime_settings = rt.store.load_runtime_settings().ok().flatten();
+    let busy_input_mode = runtime_settings
+        .as_ref()
+        .and_then(|s| s.get("busyInputMode"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("steer")
+        .to_string();
+    let sandbox_mode = runtime_settings
+        .as_ref()
+        .and_then(|s| s.get("sandboxMode"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("normal")
+        .to_string();
+    let patrol_jobs = read_json_array_file(&rt.data_root().join("patrol-jobs.json"));
+    let pending_timers = read_json_array_file(&rt.data_root().join("pending-timers.json"));
     let active_count = all_tasks.iter().filter(|t| t.status == TaskStatus::Running && !crate::projection::is_task_archived(t)).count();
     let queued_count = all_tasks
         .iter()
@@ -103,12 +129,12 @@ pub fn build_runtime_status_json(rt: &MiniRuntime, q: &BTreeMap<String, String>)
         "defaultModel": cfg.default_model_id,
         "providers": providers_vec,
         "pauseState": pause_state,
-        "busyInputMode": "steer",
+        "busyInputMode": busy_input_mode,
         "contextWindowTokens": 262_144,
         "restartingFreeze": rt.restarting_freeze.load(Ordering::SeqCst),
-        "sandboxMode": "normal",
-        "patrolJobs": [],
-        "pendingTimers": [],
+        "sandboxMode": sandbox_mode,
+        "patrolJobs": patrol_jobs,
+        "pendingTimers": pending_timers,
         "startupGate": startup_gate,
         "uptimeMs": now_ms().saturating_sub(rt.started_at_ms),
         "tasksVersion": tasks_version,
@@ -559,6 +585,36 @@ mod tests {
         }
         assert!(saw_model_text, "expected model.text frame");
         assert!(saw_task_updated, "expected task.updated frame");
+
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            eprintln!("cleanup {dir:?} warning: {e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_status_surfaces_pending_timers_and_patrol_jobs_from_disk() {
+        let (rt, dir) = test_runtime("timers-patrol").await;
+        std::fs::write(
+            dir.join("pending-timers.json"),
+            r#"[{"timerId":"t1","title":"Morning"}]"#,
+        )
+        .expect("write timers");
+        std::fs::write(
+            dir.join("patrol-jobs.json"),
+            r#"[{"id":"p1","title":"Daily"}]"#,
+        )
+        .expect("write patrol");
+        std::fs::write(
+            dir.join("runtime-settings.json"),
+            r#"{"busyInputMode":"queue","sandboxMode":"turbo"}"#,
+        )
+        .expect("write settings");
+
+        let status = build_runtime_status_json(&rt, &BTreeMap::new());
+        assert_eq!(status["pendingTimers"].as_array().map(Vec::len), Some(1));
+        assert_eq!(status["patrolJobs"].as_array().map(Vec::len), Some(1));
+        assert_eq!(status["busyInputMode"], "queue");
+        assert_eq!(status["sandboxMode"], "turbo");
 
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             eprintln!("cleanup {dir:?} warning: {e}");
