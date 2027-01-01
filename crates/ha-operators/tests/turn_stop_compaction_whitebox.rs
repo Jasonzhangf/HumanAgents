@@ -454,6 +454,8 @@ fn boot_recovery_notice_and_interrupted_resume_tables_behave_once_per_restart() 
         ReopenHandoffKind::InterruptedResume,
     );
     assert!(interrupted_resume.contains("原始主干目标尚未完成"));
+    assert!(interrupted_resume.contains("阶段完成不等于任务完成"));
+    assert!(interrupted_resume.contains("严格按原始总目标继续推进"));
     assert!(!interrupted_resume.contains("无关则忽略"));
 }
 

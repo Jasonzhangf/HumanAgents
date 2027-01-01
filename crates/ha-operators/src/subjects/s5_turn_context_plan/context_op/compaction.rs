@@ -112,11 +112,11 @@ struct CompactionResumeTemplateRow {
 const COMPACTION_RESUME_TEMPLATE_TABLE: &[CompactionResumeTemplateRow] = &[
     CompactionResumeTemplateRow {
         kind: crate::checkpoint_op::ReopenHandoffKind::ActiveContinuation,
-        header_note: "前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请先查看交接中的已核验事实与文件查询历史，沿交接与后续原始记录继续执行，不重复已完成的工作",
+        header_note: "前段已压缩到上述 Checkpoint，最近 {retained_steps} 轮按原样保留。请先对照原始总目标与交接中的已核验事实、文件查询历史继续推进，不重复已完成的工作；阶段完成不等于任务完成，总目标未全部验证完成且无在途子任务/定时器时，严禁做阶段总结后调用 `turn.end` 或纯文本停机",
     },
     CompactionResumeTemplateRow {
         kind: crate::checkpoint_op::ReopenHandoffKind::InterruptedResume,
-        header_note: "任务上次在未完成状态下暂停或中断，原始主干目标尚未完成。前段已压缩到上述 Checkpoint，中断前最近 {retained_steps} 轮记录已按原样保留。请沿原始主干目标与已核验事实继续推进，不要当作已完成忽略",
+        header_note: "任务上次在未完成状态下暂停或中断，原始主干目标尚未完成。前段已压缩到上述 Checkpoint，中断前最近 {retained_steps} 轮记录已按原样保留。请沿原始主干目标与已核验事实继续推进，不要当作已完成忽略；阶段完成不等于任务完成，未全部验证完成前严禁停止",
     },
     CompactionResumeTemplateRow {
         kind: crate::checkpoint_op::ReopenHandoffKind::CompletedDeliveryReference,
@@ -136,7 +136,7 @@ pub fn build_compaction_resume_instruction_with_kind(
         .header_note
         .replace("{retained_steps}", &retained_steps.to_string());
     format!(
-        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n{header}；新检查点返回后已将最新任务表（`<task-portfolio-ledger>`）重新组装在 `Checkpoints` 后面，继续执行前请先 Review 任务表（主任务/子任务状态，需要更新或关闭时调用内建工具）；重新搜索或重读文件前，优先调用 `checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查流水与原始输出；查兄弟/前任任务流水直接传 `taskId=\"task-...\"` 调用 `checkpoint.op(action=\"trace\", ...)`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
+        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n{header}；新检查点返回后已将最新任务表（`<task-portfolio-ledger>`）重新组装在 `Checkpoints` 后面，继续执行前请先 Review 任务表（核对所有未完成目标与子任务状态，需要更新或关闭时调用内建工具），并严格按原始总目标继续推进直到全部完成验证；重新搜索或重读文件前，优先调用 `checkpoint.op(action=\"trace\", checkpointId=\"{checkpoint_id}\", keyword=\"...\")`、`checkpoint.op(action=\"trace\", seq=<seq>, full=true)` 或 `checkpoint.op(action=\"read\", checkpointId=\"{checkpoint_id}\", includeTrace=true)` 回查流水与原始输出；查兄弟/前任任务流水直接传 `taskId=\"task-...\"` 调用 `checkpoint.op(action=\"trace\", ...)`，禁止用 shell/python 手翻 `~/.humanagent/tasks/`，禁止盲猜或重跑重型命令。\n</checkpoint-resume>"
     )
 }
 
