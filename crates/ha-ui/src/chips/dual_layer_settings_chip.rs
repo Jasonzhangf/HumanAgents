@@ -3433,10 +3433,12 @@ fn render_background_tools_sub_tab() -> String {
 fn render_appearance_sub_tab(store: &UiV2AppStore) -> String {
     let ver = escape_html(&store.remote_flags.active_daemon_version);
     let host_esc = escape_html(&store.conn.connected_host_id);
+    let debug_aria = mux::mux2(store.debug_mode, "true", "false");
+    let debug_lbl = mux::mux2(store.debug_mode, "ON", "OFF");
     let mut out = render_sec_label("外观与显示", "Theme");
-    out.push_str(
-        r#"<div class="group-box"><button type="button" class="group-item" data-ui-act="toggle-theme" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>切换深色 / 浅色主题</span><span style="font-size:12px;color:var(--text-2);">切换</span></button><button type="button" class="group-item" id="ha-debug-toggle" data-ui-act="toggle-debug" aria-pressed="false" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>调试模式</span><span class="debug-only">ON</span></button></div>"#,
-    );
+    out.push_str(&format!(
+        r#"<div class="group-box"><button type="button" class="group-item" data-ui-act="toggle-theme" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>切换深色 / 浅色主题</span><span style="font-size:12px;color:var(--text-2);">切换</span></button><button type="button" class="group-item" id="ha-debug-toggle" data-ui-act="toggle-debug" aria-pressed="{debug_aria}" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;"><span>调试模式</span><span data-debug-state-lbl="1">{debug_lbl}</span></button></div>"#,
+    ));
     out.push_str(&render_sec_label("版本与节点", "Info"));
     out.push_str(&format!(
         r#"<div class="group-box"><div class="mono-field-row" style="font-size:12px;color:var(--text-2);display:flex;flex-direction:column;gap:4px;"><div>当前节点：<span style="font-family:var(--mono);color:var(--text);">{host_esc}</span></div><div>内核版本：<span style="font-family:var(--mono);color:var(--text);">{ver}</span></div></div></div>"#

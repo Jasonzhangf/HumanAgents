@@ -1377,3 +1377,75 @@ pub fn parse_preview_drawer_kind_wire(raw: &str) -> crate::ops::DrawerKind {
     )
     .unwrap_or(crate::ops::DrawerKind::ChangesDiff)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiPresentationModePolicy {
+    pub debug_mode: bool,
+    pub show_debug_strip: bool,
+    pub show_scope_debug_entries: bool,
+    pub show_inline_telemetry: bool,
+    pub show_inline_thinking: bool,
+    pub show_inline_tree_chrome: bool,
+    pub show_inline_trace_link: bool,
+    pub show_step_speed_telemetry: bool,
+    pub collapse_background_tasks_bar: bool,
+    pub show_historical_tool_traces: bool,
+    pub show_full_conclusion_chrome: bool,
+    pub show_board_member_telemetry: bool,
+}
+
+// @table:decisions id=ha_ui.presentation_mode_policy object=UiPresentationModePolicy module=wire_tables
+pub const UI_PRESENTATION_MODE_POLICY_TABLE: &[UiPresentationModePolicy] = &[
+    UiPresentationModePolicy {
+        debug_mode: false,
+        show_debug_strip: false,
+        show_scope_debug_entries: false,
+        show_inline_telemetry: false,
+        show_inline_thinking: false,
+        show_inline_tree_chrome: false,
+        show_inline_trace_link: false,
+        show_step_speed_telemetry: false,
+        collapse_background_tasks_bar: true,
+        show_historical_tool_traces: false,
+        show_full_conclusion_chrome: false,
+        show_board_member_telemetry: false,
+    },
+    UiPresentationModePolicy {
+        debug_mode: true,
+        show_debug_strip: true,
+        show_scope_debug_entries: true,
+        show_inline_telemetry: true,
+        show_inline_thinking: true,
+        show_inline_tree_chrome: true,
+        show_inline_trace_link: true,
+        show_step_speed_telemetry: true,
+        collapse_background_tasks_bar: false,
+        show_historical_tool_traces: true,
+        show_full_conclusion_chrome: true,
+        show_board_member_telemetry: true,
+    },
+];
+
+pub fn resolve_ui_presentation_policy(debug_mode: bool) -> &'static UiPresentationModePolicy {
+    match appsdk_table_engine::find_rule(UI_PRESENTATION_MODE_POLICY_TABLE, |r| {
+        r.debug_mode == debug_mode
+    }) {
+        Ok(Some(policy)) => policy,
+        _ => &UI_PRESENTATION_MODE_POLICY_TABLE[0],
+    }
+}
+
+// @table:protocols id=ha_ui.board_subview_wire object=BoardSubviewWire module=wire_tables direction=inbound protocol=ui-board-subview-wire
+pub const BOARD_SUBVIEW_WIRE_TABLE: &[(&str, &str)] = &[
+    ("list", "list"),
+    ("dag", "dag"),
+];
+
+pub fn normalize_board_subview(raw: &str) -> &'static str {
+    match_str(
+        BOARD_SUBVIEW_WIRE_TABLE,
+        raw.trim(),
+        "BOARD_SUBVIEW_WIRE_TABLE unique",
+    )
+    .unwrap_or("list")
+}

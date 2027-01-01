@@ -201,6 +201,7 @@ fn render_scope_menu(
     total_pending_cnt: usize,
     live_drill_tid: Option<&str>,
 ) -> String {
+    let policy = crate::wire_tables::resolve_ui_presentation_policy(store.debug_mode);
     let proj_esc = escape_html(proj_label);
     let sess_cur = mux::mux2(store.active_center_tab == "session", "当前", "切换");
     let board_cur = mux::mux2(store.active_center_tab == "board", "当前", "L3 ›");
@@ -222,8 +223,18 @@ fn render_scope_menu(
         "",
         r#"<button type="button" class="pop-row" role="menuitem" data-open-drawer="mobile_exec"><span>手机执行（屏幕/Shell/浏览器）</span><span class="muted">L3 ›</span></button>"#,
     );
+    let debug_section_html = mux::mux2_lazy(
+        policy.show_scope_debug_entries,
+        (),
+        |_| {
+            format!(
+                r#"<div class="pop-title pop-title-debug"><span>调试与运维</span><span>Debug</span></div><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button>{mobile_exec_item}<button type="button" class="pop-row" role="menuitem" data-route="nav.bento_hub"><span>更多工作台面板 ›</span><span class="muted">全部</span></button>"#,
+            )
+        },
+        |_| String::new(),
+    );
     format!(
-        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="global_workers"><span>全局 Workers 分布</span><span class="muted">分布 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" {trace_attr}><span>任务轨迹</span><span class="muted">L3 ›</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="context"><span>四层上下文与分支树</span><span class="muted">{ctx_pct}% ›</span></button>{mobile_exec_item}<button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button><button type="button" class="pop-row" role="menuitem" data-route="nav.bento_hub"><span>更多工作台面板 ›</span><span class="muted">全部</span></button></div></div>"#
+        r#"<div class="scope-menu" id="ha-scope-menu" role="menu" aria-label="当前空间视角"><div class="pop-title"><span>当前空间视角</span><span>{proj_esc}</span></div><div class="pop-list"><button type="button" class="pop-row" role="menuitem" data-center-tab="session" data-goto-panel="session"><span>Session 会话流</span><span class="muted">{sess_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="board" data-goto-panel="board"><span>Board 看板</span><span class="muted">{board_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="approvals"><span>审批收件箱</span><span class="muted">{appr_meta}</span></button><button type="button" class="pop-row" role="menuitem" data-open-drawer="global_workers"><span>全局 Workers 分布</span><span class="muted">分布 ›</span></button><button type="button" class="pop-row" role="menuitem" data-center-tab="stats" data-goto-panel="stats"><span>用量统计</span><span class="muted">{stats_cur}</span></button><button type="button" class="pop-row" role="menuitem" data-ui-act="open-project-search"><span>搜索当前项目历史会话</span><span class="muted">检索 ›</span></button>{debug_section_html}</div></div>"#
     )
 }
 
@@ -441,8 +452,9 @@ fn step_assemble_slots_opts(
         pending_items.len(),
         store.sse_store.tasks().len(),
     );
+    let ui_policy = crate::wire_tables::resolve_ui_presentation_policy(store.debug_mode);
     let debug_strip_html = mux::mux2_lazy(
-        store.debug_mode,
+        ui_policy.show_debug_strip,
         (),
         |_| {
             format!(
@@ -513,8 +525,11 @@ fn step_assemble_slots_opts(
     let machine_switch_html = format!(
         r#"<button type="button" class="machine-switch-btn" id="btn-machine-switcher" data-ui-act="open-machine-switcher" title="切换机器" aria-label="切换机器"><span class="{machine_dot_cls}" id="ha-machine-dot" aria-hidden="true"></span><span class="machine-switch-name" id="ha-machine-name">{machine_label_esc}</span><span class="scope-caret" aria-hidden="true">▾</span></button>"#,
     );
+    let debug_btn_cls = mux::mux2(store.debug_mode, " is-active", "");
+    let debug_aria = mux::mux2(store.debug_mode, "true", "false");
+    let debug_dot_cls = mux::mux2(store.debug_mode, "dot live", "dot idle");
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row ha-topbar-single"><div class="group ha-topbar-left">{mobile_space_btn}{center_back_btn}<button type="button" class="scope-trigger" id="btn-scope-trigger" data-ui-act="toggle-scope-menu" aria-expanded="{scope_expanded}" aria-controls="ha-scope-menu"><span class="scope-title" id="btn-tr-session-identity">{header_title_esc}</span>{scope_sub_html}<span class="scope-caret" aria-hidden="true">▾</span></button></div><div class="group ha-topbar-right" id="header-right-actions">{ota_btn}{busy_pill_html}{machine_switch_html}<button type="button" class="subtle-btn icon-only-btn" id="btn-open-search" data-ui-act="open-global-search" title="搜索历史会话" aria-label="搜索历史会话">{search_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div>{scope_menu_html}{l2_bar_html}{debug_strip_html}</header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row ha-topbar-single"><div class="group ha-topbar-left">{mobile_space_btn}{center_back_btn}<button type="button" class="scope-trigger" id="btn-scope-trigger" data-ui-act="toggle-scope-menu" aria-expanded="{scope_expanded}" aria-controls="ha-scope-menu"><span class="scope-title" id="btn-tr-session-identity">{header_title_esc}</span>{scope_sub_html}<span class="scope-caret" aria-hidden="true">▾</span></button></div><div class="group ha-topbar-right" id="header-right-actions">{ota_btn}{busy_pill_html}{machine_switch_html}<button type="button" class="subtle-btn icon-only-btn" id="btn-open-search" data-ui-act="open-global-search" title="搜索历史会话" aria-label="搜索历史会话">{search_ic}</button><button type="button" class="subtle-btn icon-only-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">{theme_ic}</button><button type="button" class="subtle-btn debug-mode-btn{debug_btn_cls}" id="btn-debug-toggle" data-ui-act="toggle-debug" aria-pressed="{debug_aria}" title="切换正常 / Debug 模式" aria-label="切换正常 / Debug 模式"><span class="{debug_dot_cls}" aria-hidden="true"></span><span class="debug-mode-btn-lbl">Debug</span></button><button type="button" class="subtle-btn icon-only-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">{gear_ic}</button></div></div>{scope_menu_html}{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
     let left_visible = proj.left_space_docked || proj.left_sheet_overlay_open;
@@ -971,6 +986,7 @@ mod tests {
     #[test]
     fn scope_menu_hides_mobile_exec_on_harmony_remote_ui_only() {
         let mut store = UiV2AppStore::new(390);
+        store.debug_mode = true;
         store.bootstrap.platform = crate::ops::ClientPlatform::Harmony;
         store.bootstrap.mode = "remote-ui-only".to_string();
         store.bootstrap.capabilities.remote_ui_only = true;

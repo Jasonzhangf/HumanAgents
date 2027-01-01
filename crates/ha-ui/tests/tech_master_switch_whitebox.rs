@@ -54,14 +54,12 @@ fn render_surface(surface: &str) -> String {
 fn persistent_mode_switch_renders_in_pinned_tabs_and_composer_and_toggles_submit_payload() {
     boot_project_tm();
 
-    // Pinned .session-view-tabs bar (outside scrollable #chat-feed / .scene-head) has the switch
+    // Pinned .session-view-tabs bar (outside scrollable #chat-feed / .scene-head) must NOT duplicate the mode switcher
     let c3 = render_surface("c3");
     let before_feed = c3.split(r#"id="chat-feed""#).next().unwrap_or("");
     assert!(
-        before_feed.contains(r#"class="v2-mode-switch""#)
-            && before_feed.contains(r#"data-set-agent-mode="normal""#)
-            && before_feed.contains(r#"data-set-agent-mode="tech_master""#),
-        "pinned session-view-tabs must expose always-visible mode switcher outside chat-feed: {before_feed}"
+        !before_feed.contains(r#"class="v2-mode-switch""#),
+        "mode switcher must live only in composer toolbar (no duplicate in session-view-tabs): {before_feed}"
     );
 
     // Composer toolbar (c4) shows current mode dropdown directly (never "切技术大师")

@@ -1171,6 +1171,9 @@ pub enum UiV2Action {
     SetDebugMode {
         on: bool,
     },
+    SetBoardSubview {
+        subview: String,
+    },
     SelectDebugRequest {
         index: usize,
     },
@@ -1492,6 +1495,9 @@ const UI_V2_ACTION_WIRE_DECODER_TABLE: &[(&str, fn(&serde_json::Value) -> UiV2Ac
     ("set_debug_mode", |v| UiV2Action::SetDebugMode {
         on: act_bool_field(v, "on", false),
     }),
+    ("set_board_subview", |v| UiV2Action::SetBoardSubview {
+        subview: act_str_field(v, "subview"),
+    }),
     ("select_debug_request", |v| UiV2Action::SelectDebugRequest {
         index: act_lenient_u64(v, "req_index").unwrap_or(0) as usize,
     }),
@@ -1805,6 +1811,7 @@ pub struct UiV2AppStore {
     pub board_selected_node_id: Option<String>,
     pub board_project_filter: String,
     pub board_comm_filter: String,
+    pub board_subview: String,
     pub scroll_anchor: ScrollAnchorState,
     pub hosts: Vec<DiscoveredHostNode>,
     pub node_metrics: Vec<NodeMetricRow>,
@@ -2068,6 +2075,7 @@ impl UiV2AppStore {
             board_selected_node_id: None,
             board_project_filter: String::new(),
             board_comm_filter: "all".to_string(),
+            board_subview: "list".to_string(),
             scroll_anchor: ScrollAnchorState::default(),
             hosts: Vec::new(),
             node_metrics: Vec::new(),
@@ -2583,6 +2591,7 @@ impl UiV2AppStore {
             board_selected_node_id: None,
             board_project_filter: String::new(),
             board_comm_filter: "all".to_string(),
+            board_subview: "list".to_string(),
             scroll_anchor: ScrollAnchorState::default(),
             hosts,
             node_metrics: Vec::new(),
@@ -5067,6 +5076,13 @@ impl UiV2AppStore {
             }
             UiV2Action::SetDebugMode { on } => {
                 self.debug_mode = on;
+            }
+            UiV2Action::SetBoardSubview { subview } => {
+                let norm = crate::wire_tables::normalize_board_subview(&subview);
+                self.board_subview = norm.to_string();
+                if norm == "list" {
+                    self.board_selected_root_task_id = None;
+                }
             }
             UiV2Action::SelectDebugRequest { index } => {
                 self.debug_context.selected_index = Some(index);
