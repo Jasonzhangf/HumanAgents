@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="a6b00c7d22607826" />
+  <meta name="ha-ui-build-id" content="5cb2163025948bb9" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -89,6 +89,7 @@
     let machineModalMode = 'list';
     let harmonyFloatEnabled = false;
     let harmonyAutoFloatEnabled = Boolean(window.__HA_CLIENT_BOOTSTRAP__?.preferences?.autoFloatOnExit);
+    let harmonyAutoCheckUiOtaEnabled = window.__HA_CLIENT_BOOTSTRAP__?.preferences?.autoCheckUiOta !== false;
     const STREAM_STALE_TIMEOUT_MS = 22000;
     const STREAM_RESUME_STALE_MS = 8000;
     const RELAY_DIRECT_UPGRADE_INTERVAL_MS = 30000;
@@ -849,7 +850,7 @@
               this.sendSseSub(true);
               if (wasmExports) dispatchAction({ act: 'refresh_live_state' }, true);
             }
-            if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+            if (harmonyAutoCheckUiOtaEnabled && window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
               if (Date.now() - lastHarmonyRelayOtaAt >= 300000) {
                 lastHarmonyRelayOtaAt = Date.now();
                 void runHarmonyRelayUiOta(false).catch(() => {});
@@ -3928,6 +3929,17 @@
       return true;
     }
 
+    function syncHarmonyPreferenceBadges() {
+      const autoOtaBtn = document.querySelector('[data-ui-act="harmony-toggle-auto-ota"] .group-item-trail');
+      if (autoOtaBtn) {
+        autoOtaBtn.textContent = harmonyAutoCheckUiOtaEnabled ? '已开启' : '已关闭';
+      }
+      const autoFloatBtn = document.querySelector('[data-ui-act="harmony-toggle-auto-float"] .group-item-trail');
+      if (autoFloatBtn) {
+        autoFloatBtn.textContent = harmonyAutoFloatEnabled ? '已开启' : '已关闭';
+      }
+    }
+
     function processWasmResponse(res, debounceGets = false, isUserAction = true) {
       if (!res || !res.ok || !res.payload) return res;
       if (res.payload.sessionSeenAt && typeof res.payload.sessionSeenAt === 'object') {
@@ -3987,6 +3999,7 @@
       if (uiUpdated) {
         resizeComposerInput();
         syncMachineSwitcherChrome();
+        syncHarmonyPreferenceBadges();
       }
       return res;
     }
@@ -5588,7 +5601,16 @@
         if (ds.uiAct === 'harmony-toggle-auto-float') {
           harmonyAutoFloatEnabled = !harmonyAutoFloatEnabled;
           callHarmonyBridge({ action: 'setAutoFloatOnExit', enabled: harmonyAutoFloatEnabled });
+          syncHarmonyPreferenceBadges();
           setOtaToast(harmonyAutoFloatEnabled ? '已开启退出后自动变为悬浮球' : '已关闭退出后自动变为悬浮球');
+          setTimeout(() => setOtaToast(''), 2400);
+          return;
+        }
+        if (ds.uiAct === 'harmony-toggle-auto-ota') {
+          harmonyAutoCheckUiOtaEnabled = !harmonyAutoCheckUiOtaEnabled;
+          callHarmonyBridge({ action: 'setAutoCheckUiOta', enabled: harmonyAutoCheckUiOtaEnabled });
+          syncHarmonyPreferenceBadges();
+          setOtaToast(harmonyAutoCheckUiOtaEnabled ? '已开启自动检查界面 OTA' : '已关闭自动检查界面 OTA');
           setTimeout(() => setOtaToast(''), 2400);
           return;
         }

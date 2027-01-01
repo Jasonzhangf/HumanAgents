@@ -210,15 +210,7 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         |_| None,
     );
     let drill_owner_label = drill_owner_session.map(|ak| store.session_display_label(ak));
-    let limit = store.provider_model.context_limit_tokens;
-    let context_pct = mux::mux2_lazy(
-        limit == 0,
-        limit,
-        |_| 0,
-        |limit| {
-            (u64::from(store.provider_model.context_used_tokens) * 100 / u64::from(limit)).min(100)
-        },
-    );
+    let (_, _, context_pct) = store.resolve_active_context_usage();
     let ak = store.active_agent_key.as_str();
     let session_has_live_task =
         store.session_has_live_execution(ak, &store.active_session_id);
@@ -1300,5 +1292,79 @@ mod tests {
 
         store.apply_action(UiV2Action::CloseTransientPopovers).unwrap();
         assert!(!store.composer_effort_open);
+    }
+
+    #[test]
+    fn composer_context_ring_tracks_live_root_and_focused_task_telemetry() {
+        let mut store = UiV2AppStore::new(390);
+        store.scene = PrimaryScene::ProjectExplicitSession;
+        store.active_project_id = "proj-news".into();
+        store.active_agent_key = "proj-news:explicit".into();
+        store.active_session_id = "main".into();
+        store.provider_model.context_used_tokens = 16_312;
+        store.provider_model.context_limit_tokens = 262_144;
+
+        let mk = |tid: &str, ak: &str, parent: Option<&str>, role: Option<&str>, status: &str| -> ha_types::TaskSnapshot {
+            serde_json::from_value(serde_json::json!({
+                "taskId": tid,
+                "projectId": "proj-news",
+                "parentTaskId": parent,
+                "subagentRole": role,
+                "agentKey": ak,
+                "currentOwner": ak,
+                "sessionId": "main",
+                "ownerEpoch": 1,
+                "title": tid,
+                "directive": "run",
+                "status": status,
+                "createdAt": "2026-12-31T00:00:00Z",
+                "updatedAt": "2026-12-31T00:01:00Z"
+            }))
+            .unwrap()
+        };
+
+        // Fallback when no live task telemetry exists: 16312 / 262144 = 6%.
+        let fallback_html = render_composer_dock_chip(&store).unwrap();
+        assert!(fallback_html.contains("上下文占用 6%"), "{fallback_html}");
+
+        // Live own root task in Running/Waiting with telemetry overrides stale snapshot: 71480 / 262144 = 27%.
+        let _m = store.sse_store.upsert_task_snapshot(
+            None,
+            mk("task-exp", "proj-news:explicit", None, None, "waiting"),
+        );
+        store.task_live_telemetry.insert(
+            "task-exp".into(),
+            crate::store::TaskLiveTelemetry {
+                last_request_input_tokens: 71_480,
+                context_window_tokens: 0,
+                ..Default::default()
+            },
+        );
+        let live_html = render_composer_dock_chip(&store).unwrap();
+        assert!(live_html.contains("上下文占用 27%"), "{live_html}");
+
+        // Focused worker / drill task uses its own telemetry & window.
+        let _m = store.sse_store.upsert_task_snapshot(
+            None,
+            mk("task-w1", "proj-news:implicit", Some("task-exp"), Some("worker"), "running"),
+        );
+        store.task_live_telemetry.insert(
+            "task-w1".into(),
+            crate::store::TaskLiveTelemetry {
+                last_request_input_tokens: 32_000,
+                context_window_tokens: 96_000,
+                ..Default::default()
+            },
+        );
+        store.session_subview = "workers".into();
+        store.active_worker_focus = "task-w1".into();
+        let worker_html = render_composer_dock_chip(&store).unwrap();
+        assert!(worker_html.contains("上下文占用 33%"), "{worker_html}");
+
+        store.session_subview = "chat".into();
+        store.active_worker_focus.clear();
+        store.scene = PrimaryScene::ImplicitReadonlyDrill;
+        store.active_drill_task_id = Some("task-w1".into());
+        assert_eq!(store.resolve_active_context_usage().2, 33);
     }
 }

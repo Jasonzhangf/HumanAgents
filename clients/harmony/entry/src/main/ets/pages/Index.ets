@@ -32,6 +32,7 @@ import {
 // Serve bundled OfflineUI assets under one local virtual origin so UI opens instantaneously offline.
 const APP_ORIGIN = 'http://humanagent.localhost/';
 const LOCAL_ORIGIN_RULE = 'http://humanagent.localhost';
+const AUTO_OTA_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const NATIVE_FOREGROUND_RESUME_SCRIPT =
   'window.__HA_NATIVE_LIFECYCLE__ && window.__HA_NATIVE_LIFECYCLE__.notifyForegroundResume && window.__HA_NATIVE_LIFECYCLE__.notifyForegroundResume()';
 const NATIVE_NETWORK_CHANGE_SCRIPT =
@@ -139,6 +140,7 @@ class WebSession {
     endpoints: string[],
     bridge: EndpointPickerBridge,
     autoFloatOnExit: boolean,
+    autoCheckUiOta: boolean,
     relayConfig: RelayConfig | null,
   ) {
     this.id = id;
@@ -146,6 +148,7 @@ class WebSession {
     this.origin = LOCAL_ORIGIN_RULE;
     this.script = bootstrapScriptForOrigin(this.endpoint, this.origin, endpoints, {
       autoFloatOnExit,
+      autoCheckUiOta,
       offlineOrigin: true,
       ztermRelay: relayConfig,
     });
@@ -192,6 +195,8 @@ struct Index {
   private pendingRecreate: boolean = false;
   private autoRecreateCount: number = 0;
   private renderProbeAttempt: number = 0;
+  private autoCheckUiOta: boolean = true;
+  private lastAutoOtaCheckAt: number = 0;
 
   @State private sessions: WebSession[] = [];
   @State private endpoints: string[] = [];
@@ -213,6 +218,7 @@ struct Index {
       this.uiOtaUpdater = new UiOtaUpdater(this.context);
       const saved = this.store.load();
       this.autoFloatEnabled = this.store.loadAutoFloatOnExit();
+      this.autoCheckUiOta = this.store.loadAutoCheckUiOta();
       const relayConfig = this.store.loadRelayConfig();
       const candidates = mergeCandidateEndpoints(saved, DEFAULT_PRESET_ENDPOINTS);
       this.endpoints = candidates;
@@ -321,6 +327,7 @@ struct Index {
       session.controller.runJavaScript(NATIVE_FOREGROUND_RESUME_SCRIPT).catch((error: Object) => {
         hilog.warn(0x0000, 'HumanAgent', 'Foreground resume JS failed: %{public}s', String(error));
       });
+      this.maybeRunAutoUiOtaCheck();
     }
   }
 
@@ -520,10 +527,42 @@ struct Index {
         };
         return this.uiOtaUpdater?.getStatus() ?? fallbackStatus;
       },
+      (enabled: boolean) => {
+        ensureCurrentSession();
+        this.applyAutoCheckUiOta(enabled);
+      },
     );
     this.latestFloatingSnapshot = createIdleCeoFloatingSnapshot(endpoints[0] ?? '');
     this.floatingController?.update(this.latestFloatingSnapshot);
-    return new WebSession(id, endpoints, bridge, this.autoFloatEnabled, relayConfig);
+    return new WebSession(id, endpoints, bridge, this.autoFloatEnabled, this.autoCheckUiOta, relayConfig);
+  }
+
+  private applyAutoCheckUiOta(enabled: boolean): void {
+    this.autoCheckUiOta = enabled;
+    void this.store?.saveAutoCheckUiOta(enabled).catch((error: Object) => {
+      hilog.warn(0x0000, 'HumanAgent', 'saveAutoCheckUiOta failed: %{public}s', String(error));
+    });
+    this.showDropNotice(enabled ? '已开启自动检查界面更新' : '已关闭自动检查界面更新');
+    if (enabled) {
+      this.lastAutoOtaCheckAt = Date.now();
+      void this.runUiBundleOtaCheck(true);
+    }
+  }
+
+  private maybeRunAutoUiOtaCheck(): void {
+    if (!this.autoCheckUiOta) {
+      return;
+    }
+    const session = this.sessions[0];
+    if (!session || !session.endpoint) {
+      return;
+    }
+    const now = Date.now();
+    if (this.lastAutoOtaCheckAt > 0 && now - this.lastAutoOtaCheckAt < AUTO_OTA_CHECK_INTERVAL_MS) {
+      return;
+    }
+    this.lastAutoOtaCheckAt = now;
+    void this.runUiBundleOtaCheck(true);
   }
 
   private applyAutoFloatOnExit(enabled: boolean): void {
@@ -924,7 +963,7 @@ struct Index {
           this.flushInboundToWeb();
           if (session.endpoint) {
             void this.refreshCandidateEndpoints(session.endpoint);
-            void this.runUiBundleOtaCheck(true);
+            this.maybeRunAutoUiOtaCheck();
           }
         }
       })

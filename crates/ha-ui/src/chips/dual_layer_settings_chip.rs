@@ -2023,6 +2023,20 @@ fn render_plugins_sub_tab(store: &UiV2AppStore) -> String {
     out
 }
 
+fn format_client_version_badge(app_version_name: Option<&str>) -> String {
+    app_version_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|v| {
+            mux::mux2_owned(
+                v.starts_with('v') || v.starts_with('V'),
+                v.to_string(),
+                format!("v{v}"),
+            )
+        })
+        .unwrap_or_else(|| "客户端 OTA".to_string())
+}
+
 fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
     let staged_label = store
         .remote_flags
@@ -2030,8 +2044,49 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
         .as_deref()
         .unwrap_or("无待切换版本");
     let has_staged = store.remote_flags.ota_staged_version.is_some();
-    let mut ota_rows = Vec::new();
-    ota_rows.extend(supports_client_app_ota(&store.bootstrap).then(|| {
+    let is_harmony = store.bootstrap.platform == ClientPlatform::Harmony;
+    let is_android_ota = supports_client_app_ota(&store.bootstrap);
+    let mut client_rows = Vec::new();
+    client_rows.extend(
+        is_harmony
+            .then(|| {
+                let ver_badge =
+                    format_client_version_badge(store.bootstrap.app_version_name.as_deref());
+                vec![
+                    PlanarGroupRow {
+                        leading_icon: Some((IconId::SysOta, DotSemantic::None)),
+                        title: "鸿蒙客户端版本".into(),
+                        subtitle: Some(
+                            "系统限制应用内自装 .hap；界面与前端逻辑通过客户端 UI 包自动热更新"
+                                .into(),
+                        ),
+                        trailing_text: Some(ver_badge),
+                        trailing_dot: DotSemantic::Normal,
+                        action_attr: None,
+                        highlighted: false,
+                    },
+                    PlanarGroupRow::interactive(
+                        Some((IconId::SysOta, DotSemantic::Normal)),
+                        "立即检查客户端 OTA",
+                        Some("直连或经 ZTerm 中继拉取最新客户端界面包".into()),
+                        "立即检查 ›",
+                        "data-ui-act",
+                        "client-check-update",
+                    ),
+                    PlanarGroupRow::interactive(
+                        Some((IconId::SysOta, DotSemantic::Normal)),
+                        "自动检查客户端 OTA",
+                        Some("启动与回前台时自动检测并静默热更新客户端界面".into()),
+                        "切换",
+                        "data-ui-act",
+                        "harmony-toggle-auto-ota",
+                    ),
+                ]
+            })
+            .into_iter()
+            .flatten(),
+    );
+    client_rows.extend(is_android_ota.then(|| {
         let trailing = store
             .bootstrap
             .app_version_name
@@ -2049,7 +2104,8 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
             "client-check-update",
         )
     }));
-    ota_rows.extend([
+    let has_client_section = !client_rows.is_empty();
+    let daemon_rows = [
         PlanarGroupRow::static_kv(
             "当前运行守护进程版本",
             store.remote_flags.active_daemon_version.clone(),
@@ -2078,8 +2134,24 @@ fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
             "CLI: humanagent-rs daemon rollback",
             DotSemantic::Normal,
         ),
-    ]);
-    render_planar_group_box(&ota_rows)
+    ];
+    let mut out = String::new();
+    out.extend(has_client_section.then(|| {
+        format!(
+            "{}{}",
+            render_sec_label("客户端 OTA（App 与界面包）", "client-ota-section"),
+            render_planar_group_box(&client_rows)
+        )
+    }));
+    let daemon_label = mux::mux2_lazy(
+        has_client_section,
+        (),
+        |_| render_sec_label_spaced("服务端守护进程 OTA（Daemon）", "daemon-ota-section", 12),
+        |_| render_sec_label("服务端守护进程 OTA（Daemon）", "daemon-ota-section"),
+    );
+    out.push_str(&daemon_label);
+    out.push_str(&render_planar_group_box(&daemon_rows));
+    out
 }
 
 
@@ -2933,9 +3005,13 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
         ),
         "无感 OTA 与回滚",
         mux::mux2(
-            is_android_ota,
-            "检查 App 客户端升级、守护进程版本与待切换更新包",
-            "查看守护进程版本、待切换更新包与双备份灾备",
+            is_harmony,
+            "客户端 UI 包热更新与远端守护进程版本管理",
+            mux::mux2(
+                is_android_ota,
+                "检查 App 客户端升级、守护进程版本与待切换更新包",
+                "查看守护进程版本、待切换更新包与双备份灾备",
+            ),
         ),
         &ota_meta,
         "data-server-tab",
@@ -3008,7 +3084,7 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
                 "",
             ));
 
-            let pref_rows = render_settings_nav_row(
+            let mut pref_rows = render_settings_nav_row(
                 IconId::ActTheme,
                 DotSemantic::None,
                 "外观与调试",
@@ -3018,6 +3094,20 @@ fn render_settings_home(store: &UiV2AppStore) -> String {
                 "appearance",
                 "",
             );
+            pref_rows.extend(is_harmony.then(|| {
+                let ver_badge =
+                    format_client_version_badge(store.bootstrap.app_version_name.as_deref());
+                render_settings_nav_row(
+                    IconId::SysOta,
+                    DotSemantic::Normal,
+                    "客户端 OTA 与自动更新",
+                    "检查鸿蒙客户端界面热更新、开关启动与回前台自动检查",
+                    &ver_badge,
+                    "data-server-tab",
+                    "ota",
+                    "",
+                )
+            }));
 
             let mut adv_rows = String::new();
             adv_rows.push_str(&render_settings_nav_row(
@@ -3784,12 +3874,10 @@ fn render_settings_background_page(_store: &UiV2AppStore) -> String {
 
 fn render_settings_subpage(store: &UiV2AppStore) -> String {
     let is_remote_only = is_remote_ui_only_client(&store.bootstrap);
-    let is_harmony = store.bootstrap.platform == ClientPlatform::Harmony;
     let raw_tab = store.drawer.settings_server_tab.as_str();
     let requested = mux::mux2(raw_tab.is_empty(), "providers", raw_tab);
     let is_android_only_tab = crate::wire_tables::is_android_local_only_settings_tab(requested);
-    let is_blocked_for_remote = is_remote_only
-        && (is_android_only_tab || (is_harmony && requested == "ota"));
+    let is_blocked_for_remote = is_remote_only && is_android_only_tab;
     let android_surface =
         is_storage_bridge_client(&store.bootstrap) || is_android_local_host_mode(&store.bootstrap);
     let is_blocked_for_desktop = !android_surface && is_android_only_tab;
@@ -4657,6 +4745,8 @@ mod tests {
         assert!(harmony_home.contains("Provider 连接池"));
         assert!(harmony_home.contains("角色路由与回退"));
         assert!(harmony_home.contains("外观与调试"));
+        assert!(harmony_home.contains("客户端 OTA 与自动更新"));
+        assert!(harmony_home.contains(r#"data-server-tab="ota""#));
         assert!(harmony_home.contains(r#"<details class="v2-settings-section""#));
         assert!(harmony_home.contains("远端服务器管理（高级）"));
         assert!(!harmony_home.contains("本地 Linux 环境"));
@@ -4665,9 +4755,9 @@ mod tests {
         assert!(!harmony_home.contains("本机与远端节点"));
         assert!(!harmony_home.contains("App 客户端版本检查"));
 
-        // Harmony subpage requests for unsupported OTA or local tabs safely fall back to nodes.
+        // Harmony subpage requests for Android-only local tabs safely fall back to nodes.
         store.drawer.settings_layer = SettingsLayer::RemoteServerAndProviders;
-        for blocked in ["ota", "sandbox", "storage", "vscreen", "mobile", "background"] {
+        for blocked in ["sandbox", "storage", "vscreen", "mobile", "background"] {
             store.drawer.settings_server_tab = blocked.to_string();
             let sub_html = render_dual_layer_settings_chip(&store).unwrap();
             assert!(
@@ -4679,6 +4769,13 @@ mod tests {
                 "harmony tab `{blocked}` must not render OTA controls"
             );
         }
+        // Harmony OTA subpage opens cleanly with Client OTA separated from Daemon OTA.
+        store.drawer.settings_server_tab = "ota".to_string();
+        let harmony_ota = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(harmony_ota.contains("客户端 OTA（App 与界面包）"));
+        assert!(harmony_ota.contains("服务端守护进程 OTA（Daemon）"));
+        assert!(harmony_ota.contains("立即检查客户端 OTA"));
+        assert!(harmony_ota.contains("自动检查客户端 OTA"));
 
         // Harmony provider pool notice omits offline/local framing.
         store.drawer.settings_server_tab = "providers".to_string();
@@ -4977,5 +5074,24 @@ mod tests {
             .pending_http_effects
             .iter()
             .any(|e| e.tag == "op:runtime.reload_settings"));
+    }
+
+    #[test]
+    fn harmony_ota_sub_tab_renders_manual_and_auto_ota_menu_rows() {
+        let mut store = UiV2AppStore::new(390);
+        store.bootstrap.platform = ClientPlatform::Harmony;
+        store.bootstrap.app_version_name = Some("0.1.24".to_string());
+        let html = render_ota_sub_tab(&store);
+        assert!(html.contains("客户端 OTA（App 与界面包）"));
+        assert!(html.contains("服务端守护进程 OTA（Daemon）"));
+        assert!(html.contains("鸿蒙客户端版本"));
+        assert!(html.contains("v0.1.24"));
+        assert!(html.contains("立即检查客户端 OTA"));
+        assert!(html.contains("自动检查客户端 OTA"));
+        assert!(html.contains(r#"data-ui-act="client-check-update""#));
+        assert!(html.contains(r#"data-ui-act="harmony-toggle-auto-ota""#));
+        let client_pos = html.find("客户端 OTA（App 与界面包）").unwrap();
+        let daemon_pos = html.find("服务端守护进程 OTA（Daemon）").unwrap();
+        assert!(client_pos < daemon_pos);
     }
 }

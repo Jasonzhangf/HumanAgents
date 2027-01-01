@@ -34,6 +34,7 @@ export class EndpointPickerBridge {
   private readonly uiOtaChunk?: (fileName: string, offset: number, base64: string) => boolean;
   private readonly uiOtaCommit?: (buildId: string) => boolean;
   private readonly getUiOtaStatus?: () => Object;
+  private readonly setAutoCheckUiOta?: (enabled: boolean) => void;
 
   constructor(
     openPicker: () => void,
@@ -50,6 +51,7 @@ export class EndpointPickerBridge {
     uiOtaChunk?: (fileName: string, offset: number, base64: string) => boolean,
     uiOtaCommit?: (buildId: string) => boolean,
     getUiOtaStatus?: () => Object,
+    setAutoCheckUiOta?: (enabled: boolean) => void,
   ) {
     this.openPicker = openPicker;
     this.openExternal = openExternal;
@@ -65,6 +67,7 @@ export class EndpointPickerBridge {
     this.uiOtaChunk = uiOtaChunk;
     this.uiOtaCommit = uiOtaCommit;
     this.getUiOtaStatus = getUiOtaStatus;
+    this.setAutoCheckUiOta = setAutoCheckUiOta;
   }
 
   postCommand(json: string): string {
@@ -125,6 +128,13 @@ export class EndpointPickerBridge {
           throw new Error('不支持此原生命令');
         }
         this.setAutoFloatOnExit(Boolean(command.enabled));
+        return '{"ok":true}';
+      }
+      case 'setAutoCheckUiOta': {
+        if (!this.setAutoCheckUiOta) {
+          throw new Error('不支持此原生命令');
+        }
+        this.setAutoCheckUiOta(Boolean(command.enabled));
         return '{"ok":true}';
       }
       case 'saveRelayConfig': {

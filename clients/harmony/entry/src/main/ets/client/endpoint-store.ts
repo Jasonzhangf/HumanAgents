@@ -14,6 +14,7 @@ export interface RelayConfig {
 export class EndpointStore {
   private static readonly ENDPOINTS = 'endpoints';
   private static readonly AUTO_FLOAT_ON_EXIT = 'auto_float_on_exit';
+  private static readonly AUTO_CHECK_UI_OTA = 'auto_check_ui_ota';
   private static readonly RELAY_CONFIG = 'zterm_relay_config';
   private readonly prefs: preferences.Preferences;
 
@@ -37,6 +38,15 @@ export class EndpointStore {
 
   async saveAutoFloatOnExit(enabled: boolean): Promise<void> {
     this.prefs.putSync(EndpointStore.AUTO_FLOAT_ON_EXIT, Boolean(enabled));
+    await this.prefs.flush();
+  }
+
+  loadAutoCheckUiOta(): boolean {
+    return this.prefs.getSync(EndpointStore.AUTO_CHECK_UI_OTA, true) as boolean;
+  }
+
+  async saveAutoCheckUiOta(enabled: boolean): Promise<void> {
+    this.prefs.putSync(EndpointStore.AUTO_CHECK_UI_OTA, Boolean(enabled));
     await this.prefs.flush();
   }
 

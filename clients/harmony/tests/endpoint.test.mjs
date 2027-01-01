@@ -67,6 +67,7 @@ test('document start publishes the active and saved addresses only on the select
     },
     preferences: {
       autoFloatOnExit: true,
+      autoCheckUiOta: true,
     },
     ztermRelay: null,
     activeEndpoint: next + '/ui',
@@ -77,10 +78,11 @@ test('document start publishes the active and saved addresses only on the select
   });
   const disabledWindow = { location: { origin: next } };
   vm.runInNewContext(
-    bootstrapScriptForOrigin(next + '/ui', next, [next + '/ui', first], { autoFloatOnExit: false }),
+    bootstrapScriptForOrigin(next + '/ui', next, [next + '/ui', first], { autoFloatOnExit: false, autoCheckUiOta: false }),
     { window: disabledWindow },
   );
   assert.equal(disabledWindow.__HA_CLIENT_BOOTSTRAP__.preferences.autoFloatOnExit, false);
+  assert.equal(disabledWindow.__HA_CLIENT_BOOTSTRAP__.preferences.autoCheckUiOta, false);
   assert.deepEqual(JSON.parse(pickerProxyPermission('http', '192.0.2.10', '10086')), {
     javascriptProxyPermission: {
       urlPermissionList: [{ scheme: 'http', host: '192.0.2.10', port: '10086', path: '/*' }],

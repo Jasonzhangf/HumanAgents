@@ -10,6 +10,7 @@ export interface BootstrapRelayConfig {
 
 export interface BootstrapOptions {
   autoFloatOnExit?: boolean;
+  autoCheckUiOta?: boolean;
   offlineOrigin?: boolean;
   ztermRelay?: BootstrapRelayConfig | null;
 }
@@ -25,6 +26,7 @@ export function bootstrapScript(
       isDefault: ${address === endpoint} }`
   );
   const autoFloatOnExit = options?.autoFloatOnExit !== false;
+  const autoCheckUiOta = options?.autoCheckUiOta !== false;
   const offlineOrigin = options?.offlineOrigin === true;
   const relayJson = options?.ztermRelay ? JSON.stringify(options.ztermRelay) : 'null';
   return `window.__HA_CLIENT_BOOTSTRAP__ = Object.freeze({
@@ -47,7 +49,8 @@ export function bootstrapScript(
         nativeHapOtaSupported: false
       },
       preferences: {
-        autoFloatOnExit: ${autoFloatOnExit}
+        autoFloatOnExit: ${autoFloatOnExit},
+        autoCheckUiOta: ${autoCheckUiOta}
       },
       ztermRelay: ${relayJson},
       activeEndpoint: ${JSON.stringify(endpoint)},

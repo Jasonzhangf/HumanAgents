@@ -19,6 +19,7 @@ const HARMONY_BRIDGE_ACTIONS = [
   ['toggleGlobalFloatingWindow', { action: 'toggleGlobalFloatingWindow', enabled: true }],
   ['takeInboundItem', { action: 'takeInboundItem' }],
   ['setAutoFloatOnExit', { action: 'setAutoFloatOnExit', enabled: false }],
+  ['setAutoCheckUiOta', { action: 'setAutoCheckUiOta', enabled: false }],
 ];
 
 test('harmony endpoint normalization matches the shared contract vectors', () => {
@@ -64,6 +65,14 @@ test('harmony bridge dispatches every shared bridge command action', () => {
     record('toggleGlobalFloatingWindow'),
     record('takeInboundItem'),
     record('setAutoFloatOnExit'),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    record('setAutoCheckUiOta'),
   );
   for (const [name, command] of HARMONY_BRIDGE_ACTIONS) {
     assert.doesNotThrow(() => bridge.postCommand(JSON.stringify(command)), `${name} must be supported`);
