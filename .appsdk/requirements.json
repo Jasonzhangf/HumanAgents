@@ -1160,9 +1160,36 @@
         "version": 1
       },
       "version": 43
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "怎么可能交互agent才6%上下文占用？另外我说这个ota是客户端ota,不是daemon ota",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "humanagent",
+        "request_id": "humanagent-live-ctx-pct-client-ota-20261231",
+        "requirement_id": "humanagent-live-ctx-pct-client-ota",
+        "text": "Fix interactive-agent live context percentage to track task_live_telemetry.last_request_input_tokens for focused drill/worker or live own root task (syncing provider_model on SSE), clearly separate Client OTA from Daemon OTA in settings with a top-level HarmonyOS Client OTA entry, rebuild ha_ui.wasm, sync offline bundles, and bump HarmonyOS client to 0.1.24.\nappsdk-feature: {\"feature_id\":\"FEAT-live-ctx-pct-client-ota\",\"files\":[\"crates/ha-ui/src/store.rs\",\"crates/ha-ui/src/chips/composer_inject_chip.rs\",\"crates/ha-ui/src/chips/app_shell_chip.rs\",\"crates/ha-ui/src/live_sync/actions.rs\",\"crates/ha-ui/src/chips/dual_layer_settings_chip.rs\",\"crates/ha-ui/src/micro_chips/endpoint_account.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/endpoint.test.mjs tests/ui/harmony-client-contract.mjs\"}"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "怎么可能交互agent才6%上下文占用？另外我说这个ota是客户端ota,不是daemon ota",
+          "role": "user",
+          "source": "当前会话用户明确指令（2026-12-31）"
+        },
+        "requirement_id": "humanagent-live-ctx-pct-client-ota",
+        "status": "active",
+        "text": "Fix interactive-agent live context percentage to track task_live_telemetry.last_request_input_tokens for focused drill/worker or live own root task (syncing provider_model on SSE), clearly separate Client OTA from Daemon OTA in settings with a top-level HarmonyOS Client OTA entry, rebuild ha_ui.wasm, sync offline bundles, and bump HarmonyOS client to 0.1.24.\nappsdk-feature: {\"feature_id\":\"FEAT-live-ctx-pct-client-ota\",\"files\":[\"crates/ha-ui/src/store.rs\",\"crates/ha-ui/src/chips/composer_inject_chip.rs\",\"crates/ha-ui/src/chips/app_shell_chip.rs\",\"crates/ha-ui/src/live_sync/actions.rs\",\"crates/ha-ui/src/chips/dual_layer_settings_chip.rs\",\"crates/ha-ui/src/micro_chips/endpoint_account.rs\"],\"acceptance_cmd\":\"cargo test -p ha-ui --lib -- --quiet && node --test clients/harmony/tests/endpoint.test.mjs tests/ui/harmony-client-contract.mjs\"}",
+        "version": 1
+      },
+      "version": 44
     }
   ],
   "project_id": "humanagent",
   "schema_version": 1,
-  "version": 43
+  "version": 44
 }

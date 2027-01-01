@@ -377,7 +377,7 @@ fn emit_desktop_endpoint_body(
         vec![
             PlanarGroupRow::interactive(
                 None,
-                "检查界面更新",
+                "检查客户端 OTA 更新",
                 None,
                 client_version_check_label(app_version_name),
                 "data-ui-act",
@@ -385,8 +385,8 @@ fn emit_desktop_endpoint_body(
             ),
             PlanarGroupRow::interactive(
                 None,
-                "自动检查界面 OTA",
-                Some("启动与回前台时自动检测并热更新界面".to_string()),
+                "自动检查客户端 OTA",
+                Some("启动与回前台时自动检测并热更新客户端界面".to_string()),
                 "切换",
                 "data-ui-act",
                 "harmony-toggle-auto-ota",
@@ -572,8 +572,8 @@ mod tests {
         assert!(html.contains("可用机器"));
         assert!(!html.contains("127.0.0.1:10086"));
         assert!(!html.contains("App 客户端版本检查"));
-        assert!(html.contains("检查界面更新"));
-        assert!(html.contains("自动检查界面 OTA"));
+        assert!(html.contains("检查客户端 OTA 更新"));
+        assert!(html.contains("自动检查客户端 OTA"));
         assert!(html.contains(r#"data-ui-act="harmony-toggle-auto-ota""#));
         assert!(html.contains(r#"data-ui-act="harmony-toggle-float""#));
         assert!(html.contains(r#"data-ui-act="harmony-toggle-auto-float""#));

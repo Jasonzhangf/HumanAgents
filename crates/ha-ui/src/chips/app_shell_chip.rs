@@ -211,15 +211,7 @@ fn render_scope_menu(
         |n| format!("{n} 待处理 ›"),
         |_| "空闲 ›".to_string(),
     );
-    let limit = store.provider_model.context_limit_tokens;
-    let ctx_pct = mux::mux2_lazy(
-        limit == 0,
-        limit,
-        |_| 0,
-        |limit| {
-            (u64::from(store.provider_model.context_used_tokens) * 100 / u64::from(limit)).min(100)
-        },
-    );
+    let (_, _, ctx_pct) = store.resolve_active_context_usage();
     let trace_attr = mux::mux_opt_lazy(
         live_drill_tid,
         |tid| format!(r#"data-drill-task="{}""#, escape_html(tid)),
