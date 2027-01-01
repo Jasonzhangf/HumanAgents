@@ -193,10 +193,38 @@ async fn run_serve(args: CliArgs) -> Result<(), String> {
 
     let app = build_app_router(Arc::clone(&rt));
     let shutdown_rt = Arc::clone(&rt);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(wait_for_signal())
-        .await
-        .map_err(|e| format!("http server error: {e}"))?;
+    let sig_rt = Arc::clone(&rt);
+    let (sig_done_tx, sig_done_rx) = tokio::sync::oneshot::channel::<()>();
+    let graceful = async move {
+        wait_for_signal().await;
+        eprintln!(
+            "[humanagent-mini] termination signal received; freezing active turns and closing SSE streams"
+        );
+        sig_rt
+            .restarting_freeze
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        sig_rt.sse.close_all();
+        if sig_done_tx.send(()).is_err() {
+            log_warn("signal shutdown timer", "receiver dropped");
+        }
+    };
+    let mut serve_fut = Box::pin(std::future::IntoFuture::into_future(
+        axum::serve(listener, app).with_graceful_shutdown(graceful),
+    ));
+    tokio::select! {
+        res = &mut serve_fut => {
+            res.map_err(|e| format!("http server error: {e}"))?;
+        }
+        _ = async {
+            if sig_done_rx.await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {
+            log_warn("graceful HTTP shutdown timed out after 5s", "forcing drain completion");
+        }
+    }
 
     shutdown_rt
         .restarting_freeze
